@@ -205,6 +205,9 @@ def test_extract_bibliography_llm_only_skips_grobid(tmp_path):
                     with patch('refchecker.utils.grobid.extract_pdf_references_with_grobid_fallback') as helper_mock:
                         references = checker.extract_bibliography(paper, input_spec=str(pdf_path))
 
-    assert references == [{'title': 'LLM Ref'}]
+    [reference] = references
+    assert reference['title'] == 'LLM Ref'
+    assert reference['extraction_provenance']['parser'] == 'llm'
+    assert reference['extraction_provenance']['review']['source'] == {'parsed': 'LLM Ref', 'source': None}
     parse_mock.assert_called_once()
     helper_mock.assert_not_called()

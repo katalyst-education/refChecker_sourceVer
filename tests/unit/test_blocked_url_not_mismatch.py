@@ -36,14 +36,20 @@ def test_scholarly_url_access_failure_is_not_a_missing_page(status, monkeypatch)
     data, errors, url = checker.verify_raw_url_for_unverified_reference(reference)
     reason = checker.check_unverified_url_reference(reference)
     assert data is None
+    if status == 401:
+        assert reason == 'authentication required'
+        assert errors[0]['requires_authentication'] is True
+        assert errors[0]['http_status'] == 401
+        return
     assert reason == errors[0]['error_details']
-    message = EnhancedHybridReferenceChecker._url_failure_message(reason, url)
-    if status == 404:
-        assert 'Non-existent web page' in message
-    else:
-        assert 'could not be accessed' in message
-        assert 'Non-existent' not in message
-        assert 'does not reference' not in message
+    message = EnhancedHybridReferenceChecker._url_failure_message(reason, url, errors[0]['access_failure_type'])
+    assert reason in message
+    assert url in message
+    assert 'does not reference' not in message
+    assert errors[0]['access_failure_type'] == {
+        None: 'request_error', 403: 'access_blocked', 429: 'rate_limited',
+        500: 'server_error', 503: 'server_error', 404: 'not_found',
+    }[status]
 
 
 @pytest.fixture

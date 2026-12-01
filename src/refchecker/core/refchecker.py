@@ -58,6 +58,7 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
+from refchecker.utils.correction_patch import CORRECTION_FIELDS
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
@@ -2278,6 +2279,11 @@ class ArxivReferenceChecker:
         Returns:
             List of author names
         """
+        from refchecker.utils.unquoted_books import parse_corporate_author_list
+        from refchecker.utils.text_utils import parse_authors_with_initials
+        corporate_authors = parse_corporate_author_list(authors_text, parse_authors_with_initials)
+        if corporate_authors is not None:
+            return corporate_authors
         # Check if the text is a URL
         if re.match(r'^https?://', authors_text):
             # This is a URL, not an author list
@@ -2383,6 +2389,11 @@ class ArxivReferenceChecker:
         
         # Remove any leading reference numbers like [1]
         cleaned_ref = re.sub(r'^\s*\[\d+\]\s*', '', cleaned_ref)
+
+        from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
+        unquoted = parse_unquoted_book_boundaries(cleaned_ref)
+        if unquoted.authors and unquoted.title:
+            return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
         
         # Handle specific problematic cases from the bibliography
         # Case 1: Legal cases like "[1]1976. Tarasoff v. Regents of University of California - 17 Cal.3d 425"
@@ -3380,7 +3391,7 @@ class ArxivReferenceChecker:
             # Convert errors to our format if needed
             formatted_errors = []
             for error in errors:
-                formatted_error = {}
+                formatted_error = dict(error)
                 
                 # Handle error_type, warning_type, and info_type properly
                 if 'error_type' in error:
@@ -3472,6 +3483,44 @@ class ArxivReferenceChecker:
             return None, [{"error_type": "unverified", "error_details": "Reference could not be verified"}], web_url
 
     def verify_reference_standard(
+        self,
+        source_paper,
+        reference,
+        force_all_databases=False,
+    ):
+        """Verify and identity-check results for every public checking path."""
+        self._fixup_reference_fields(reference)
+        from refchecker.utils.reference_metadata import normalize_reference_components
+        normalize_reference_components(reference)
+        from refchecker.utils.citation_structure import assess_citation_structure
+        findings, url, data = self._verify_reference_standard(
+            source_paper, reference, force_all_databases=force_all_databases,
+        )
+        from refchecker.utils.contributors import assess_contributors
+        data, findings = assess_contributors(reference, data, findings)
+        if isinstance(data, dict) and data.get('_verification_basis') != 'arxiv_preprint_fallback':
+            from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+            assessor = EnhancedHybridReferenceChecker.__new__(EnhancedHybridReferenceChecker)
+            data, findings, identity = assessor._admit_candidate(reference, data, findings)
+            if data is None:
+                findings = [{
+                    'error_type': 'unverified',
+                    'error_details': f"The returned candidate requires a different source: {identity['reason']}.",
+                    'metadata_classification': 'candidate_identity_unverified',
+                    'correction_supported': False,
+                }]
+                url = None
+        if isinstance(data, dict):
+            # The contributor assessment above rebuilds author findings; apply
+            # the shared two-source rule to them again so every path agrees.
+            from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
+            findings = _Hybrid.__new__(_Hybrid)._require_author_corroboration(reference, data, findings)
+        # Provider post-processing can recover fields as well. Assess the final
+        # citation so each wrapper retains the same current source findings.
+        data, findings = assess_citation_structure(reference, data, findings)
+        return findings or None, url, data
+
+    def _verify_reference_standard(
         self,
         source_paper,
         reference,
@@ -3812,6 +3861,13 @@ class ArxivReferenceChecker:
                     consolidated_entry['ref_url_correct'] = error['ref_url_correct']
                 if error.get('ref_venue_correct'):
                     consolidated_entry['ref_venue_correct'] = error['ref_venue_correct']
+                if error.get('author_list_diff'):
+                    consolidated_entry['author_list_diff'] = error['author_list_diff']
+                if error.get('correction_supported') is False:
+                    consolidated_entry['correction_supported'] = False
+                for field in CORRECTION_FIELDS:
+                    if error.get(f'ref_{field}_correct') not in (None, '', []):
+                        consolidated_entry[f'ref_{field}_correct'] = error[f'ref_{field}_correct']
             
             # Set consolidated error information
             consolidated_entry['error_type'] = 'multiple'
@@ -3894,6 +3950,12 @@ class ArxivReferenceChecker:
                 error_entry['ref_venue_correct'] = error.get('ref_venue_correct', '')
             
             # Preserve verification source tracking for reports and diagnostics.
+            for field in ('author_list_diff', 'correction_supported'):
+                if field in error:
+                    error_entry[field] = error[field]
+            for field in CORRECTION_FIELDS:
+                if error.get(f'ref_{field}_correct') not in (None, '', []):
+                    error_entry[f'ref_{field}_correct'] = error[f'ref_{field}_correct']
             if 'sources_checked' in error:
                 error_entry['sources_checked'] = error['sources_checked']
             if 'sources_negative' in error:
@@ -3909,7 +3971,8 @@ class ArxivReferenceChecker:
             
             # Add standard format using the correct information (only for non-unverified errors)
             if error_type != 'unverified':
-                error_entry['ref_standard_format'] = self.format_standard_reference(error)
+                if error.get('correction_supported') is not False:
+                    error_entry['ref_standard_format'] = self.format_standard_reference(error)
                 
                 # Generate corrected reference in all formats for user convenience
                 corrected_data = self._extract_corrected_data_from_error(error, verified_data)
@@ -4043,56 +4106,9 @@ class ArxivReferenceChecker:
         Returns:
             Dictionary with corrected data fields
         """
-        corrected_data = {}
-        
-        # Extract corrected information from error object
-        # Always try to get title - either the corrected one or from verified_data
-        if error.get('ref_title_correct'):
-            corrected_data['title'] = error['ref_title_correct']
-        elif verified_data and verified_data.get('title'):
-            corrected_data['title'] = verified_data['title']
-            
-        if error.get('ref_authors_correct'):
-            corrected_data['authors'] = error['ref_authors_correct']
-        elif verified_data and verified_data.get('authors'):
-            # Format authors from verified data
-            if isinstance(verified_data['authors'], list):
-                if verified_data['authors'] and isinstance(verified_data['authors'][0], dict):
-                    # Semantic Scholar format: [{'name': 'Author Name'}, ...]
-                    author_names = [author.get('name', '') for author in verified_data['authors']]
-                    corrected_data['authors'] = ', '.join(author_names)
-                else:
-                    # Simple list of names
-                    corrected_data['authors'] = ', '.join(verified_data['authors'])
-            else:
-                corrected_data['authors'] = str(verified_data['authors'])
-                
-        if error.get('ref_year_correct'):
-            corrected_data['year'] = error['ref_year_correct']
-        elif verified_data and verified_data.get('year'):
-            corrected_data['year'] = verified_data['year']
-            
-        if error.get('ref_url_correct'):
-            corrected_data['url'] = error['ref_url_correct']
-        elif verified_data and verified_data.get('url'):
-            corrected_data['url'] = verified_data['url']
-            
-        # Add venue information
-        if error.get('ref_venue_correct'):
-            corrected_data['venue'] = error['ref_venue_correct']
-        elif verified_data:
-            if verified_data.get('venue'):
-                corrected_data['venue'] = verified_data['venue']
-            elif verified_data.get('journal'):
-                corrected_data['journal'] = verified_data['journal']
-        
-        # Add DOI if available from verified data
-        if verified_data:
-            external_ids = verified_data.get('externalIds', {})
-            if external_ids and external_ids.get('DOI'):
-                corrected_data['doi'] = external_ids['DOI']
-                
-        return corrected_data
+        # Retain source assessments and structured author boundaries so the
+        # shared correction patch can enforce the evidence's review status.
+        return dict(verified_data or {})
     
     def run(self, debug_mode=False, specific_paper_id=None, local_pdf_path=None, input_specs=None):
         """
@@ -4795,14 +4811,15 @@ class ArxivReferenceChecker:
         if self.llm_extractor:
             extracted = self.llm_extractor.extract_references(raw_entry)
             candidates = self._process_llm_extracted_references(extracted or [])
-            if len(candidates) == 1 and validate_parsed_references(candidates, require_all=True)['is_valid']:
+            if len(candidates) == 1:
                 result = dict(candidates[0], raw_text=raw_entry, entry_number=number)
                 record_extraction_source(result, 'llm', source_text=raw_entry, entry_number=number)
                 reconcile_reference_source(result)
-                self.last_reference_parser_method = 'llm'
-                self.fatal_error = False
-                self.fatal_error_message = None
-                return result
+                if validate_parsed_references([result], require_all=True)['is_valid']:
+                    self.last_reference_parser_method = 'llm'
+                    self.fatal_error = False
+                    self.fatal_error_message = None
+                    return result
         raise ValueError(f'Could not extract reference {number} reliably from its source entry.')
 
     def parse_references(self, bibliography_text, progress_callback=None):
@@ -7009,7 +7026,10 @@ class ArxivReferenceChecker:
             )
             if grobid_references:
                 attach_bibliography_sources(grobid_references, None, 'grobid')
-                return ground_pdf_references(grobid_references, text, pdf_content=pdf_content)
+                return ground_pdf_references(
+                    grobid_references, text, pdf_content=pdf_content,
+                    extraction_mode=self.extraction_mode,
+                )
             logger.warning(f"Could not find bibliography section for {paper_id}")
             return []
 
@@ -7045,7 +7065,10 @@ class ArxivReferenceChecker:
             )
             if grobid_references:
                 references = attach_bibliography_sources(grobid_references, bibliography_text, 'grobid')
-                ground_pdf_references(references, text, pdf_content=pdf_content)
+                ground_pdf_references(
+                    references, text, pdf_content=pdf_content,
+                    bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
+                )
         
         # Save the extracted references for debugging
         if debug_mode:

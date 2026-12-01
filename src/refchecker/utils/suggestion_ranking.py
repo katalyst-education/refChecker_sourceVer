@@ -15,12 +15,13 @@ def merge_reference_suggestions(candidates):
     from refchecker.utils.text_utils import enhanced_name_match
 
     def same_work(left, right):
-        left_ids = EnhancedHybridReferenceChecker._candidate_identifiers(left)
-        right_ids = EnhancedHybridReferenceChecker._candidate_identifiers(right)
-        shared = set(left_ids) & set(right_ids)
-        if any(left_ids[k] != right_ids[k] for k in shared):
+        from refchecker.utils.candidate_identity import assess_identifier_consistency
+        left_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(left)
+        right_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(right)
+        identifiers = assess_identifier_consistency(left_ids, right_ids)
+        if identifiers['conflicting']:
             return False
-        if shared:
+        if identifiers['matching']:
             return True
         def title(item):
             return re.sub(r'[^\w]+', ' ', str(item.get('title') or '').casefold()).strip()
@@ -67,7 +68,7 @@ def rank_reference_suggestions(reference, candidates):
         similarity = identity.get('title_similarity') or 0.0
         author_match = identity.get('author_overlap') is True
         year_gap = identity.get('year_gap')
-        compatible = identity.get('status') != 'wrong_match'
+        compatible = identity.get('status') in {'same_work', 'direct_source', 'same_work_different_version'}
         strong = compatible and (
             bool(identity.get('matching_identifiers'))
             or (similarity >= 0.9 and author_match and year_gap is not None and year_gap <= 1)

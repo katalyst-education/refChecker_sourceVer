@@ -50,8 +50,48 @@ History:
    17 - preserve bare numeric BibTeX fields; explicit cited years must not
         disappear or be replaced by an inferred preprint year.
    18 - report a known arXiv copy as preprint evidence when the publication DOI is unverified.
+   19 - preserve specific webpage transport and HTTP failure reasons across checking paths.
+   20 - preserve nested quoted titles and literal author accents during citation extraction.
+   21 - validate extracted citation fields against bibliography sources in every extraction mode.
+   22 - recover journal-coordinate matches across author/year errors and audit publication coordinates.
+   23 - compare edition, publisher, and series fields with manifestation-safe corrections.
+   24 - preserve contributor roles when comparing authors and proposing corrections.
+   25 - report complete author-list differences and preserve author-list uncertainty.
+   26 - enforce candidate identity across routes, fingerprint complete cited inputs,
+        and share supported correction patches across application and exports.
+   27 - validate unfinished citations, parse unquoted books, and compare chapters
+        with their containing book and edition evidence.
+   28 - preserve printed chapter fields, contributor identities and identifier
+        aliases, and enforce supported corrections through edits and exports.
+   29 - reconcile encoded identifiers and native provider contributors, retain
+        chapter evidence, and guard correction aliases and browser exports.
+   30 - distinguish institutional report citations from individual credits and
+        confirm institutional authorship from the report's recommended citation.
+   31 - keep exact-title records across a wrong year and one-letter spelling
+        variants, name the work at cited journal coordinates, require a shared
+        author for catalogue title-segment matches, tolerate combined volumes
+        and adjacent edition years, repair PDF-glued citation text, and never
+        cache or accept an empty provider answer as "not found".
+   32 - select the matched record in a fixed source order (registries first
+        for articles, catalogues first for books) instead of arrival order.
+   33 - let catalogues decide early exits for books, and search Crossref
+        without its field list when Crossref rejects that list.
+   34 - reject a journal article or review as the match for a cited book,
+        note a lone database's different spelling of an author instead of
+        reporting an error, ask subject databases only when the general ones
+        found nothing, and ask Crossref by DOI once the work is identified.
+   35 - treat a reference whose venue is only a publishing house as a book
+        when choosing between databases, stop asking Crossref for a field
+        its search does not offer, send every Semantic Scholar request
+        through one queue, and skip its follow-up searches once two other
+        databases agree on the work.
+   36 - space every Semantic Scholar request by the configured delay without
+        the pause for all callers that stalled a check under 35, send the
+        card-detail and publication-year lookups with the check's key through
+        the same queue, and ask Semantic Scholar only when the other
+        databases do not verify a reference cleanly with at least two matches.
 """
 
-VERIFICATION_LOGIC_VERSION = 18
+VERIFICATION_LOGIC_VERSION = 36
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

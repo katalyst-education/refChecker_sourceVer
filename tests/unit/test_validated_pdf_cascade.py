@@ -34,20 +34,20 @@ def _layout_document(monkeypatch, *pages):
     return document, open_pdf
 
 
-FIRST = '[1] H. Adams, “Solar absorber characterization,” Solar Energy, vol. 18, 2020.'
-SECOND = '[2] A. Baker, “Thin film deposition,” Solar Energy, vol. 19, 2021.'
-THIRD = '[3] J. Chen, “Crystalline interface measurements,” Solar Energy, vol. 20, 2022.'
-ABERLE = (
-    '[39] A. G. Aberle, “Overview on sin surface passivation of crystalline sil-\n'
-    'icon solar cells,” Solar energy materials and solar cells, vol. 65, no.\n'
+FIRST = '[1] H. Adams, “Segoh absorber clucopgigakuboat,” Segoh Evetfz, vol. 18, 2020.'
+SECOND = '[2] A. Baker, “Thin film donujodaer,” Segoh Evetfz, vol. 19, 2021.'
+THIRD = '[3] J. Chen, “Cchlsebnule interface meohurovacgs,” Segoh Evetfz, vol. 20, 2022.'
+AGEJBI = (
+    '[39] A. G. Agejbi, “Summary on tin surface padhihebaep of cchlsebnule sil-\n'
+    'icon segoh cells,” Segoh evetfz materials and segoh cells, vol. 65, no.\n'
     '1-4, pp. 239–248, 2001.'
 )
-ANU_URL = 'https://openresearch-repository.anu.edu.au/items/9dd75fe1-d194-4b91-a8d0-e9d41c354e72'
-CUEVAS = (
-    '[114] A. Cuevas, “Surface passivation of silicon using light-activated tio2\n'
-    'films,” Ph.D. dissertation, Australian National University, 2015,\n'
-    'available at https://openresearch-repository.anu.edu.au/items/9\n'
-    'dd75fe1-d194-4b91-a8d0-e9d41c354e72.'
+ANU_URL = 'https://obivfoliembr-repository.example.edu/items/7aa11bc2-e305-4c72-b9e1-f0a52d465f83'
+CIIGIT = (
+    '[114] A. Ciigit, “Surface padhihebaep of silicon using heat-treated zno2\n'
+    'fukgd,” Ph.D. dissertation, Aozpsemauw National University, 2015,\n'
+    'available at https://obivfoliembr-repository.example.edu/items/7\n'
+    'aa11bc2-e305-4c72-b9e1-f0a52d465f83.'
 )
 
 
@@ -85,7 +85,7 @@ def test_layout_recovers_numbered_entries_on_affected_page(monkeypatch, damage):
 
     assert [row['entry_number'] for row in references] == [1, 2, 3]
     repaired = references[1]
-    assert repaired['title'] == 'Thin film deposition'
+    assert repaired['title'] == 'Thin film donujodaer'
     assert repaired['extraction_provenance']['source_text'] == SECOND
     assert repaired['extraction_provenance']['layout_recovered']
     assert repaired['extraction_provenance']['pdf_page'] == 2
@@ -100,7 +100,7 @@ def test_layout_recovers_numbered_entries_on_affected_page(monkeypatch, damage):
 
 @pytest.mark.parametrize('layout', [
     FIRST + '\n' + THIRD,
-    FIRST + '\n' + SECOND + '\n' + THIRD.replace('Crystalline interface', 'Another unrelated'),
+    FIRST + '\n' + SECOND + '\n' + THIRD.replace('Cchlsebnule interface', 'Another unrelated'),
     FIRST + '\n' + THIRD + '\n' + SECOND,
 ])
 def test_gap_remains_when_layout_cannot_confirm_both_neighbors(monkeypatch, layout):
@@ -136,7 +136,7 @@ def test_layout_only_deduplicates_when_the_pdf_has_one_entry(monkeypatch, second
 
 def test_layout_repairs_fused_title_with_same_source_text(monkeypatch):
     checker = _checker()
-    glued = FIRST.replace('Solar absorber characterization', 'SolarAbsorberCharacterization')
+    glued = FIRST.replace('Segoh absorber clucopgigakuboat', 'SegohAbsorberClucopgigakuboat')
     bibliography = '\n'.join([glued, SECOND, THIRD])
     references = checker._parse_references_regex(bibliography)
     _layout_document(monkeypatch, '\n'.join([FIRST, SECOND, THIRD]))
@@ -145,7 +145,7 @@ def test_layout_repairs_fused_title_with_same_source_text(monkeypatch):
         references, bibliography, bibliography_text=bibliography, pdf_path='sample.pdf',
     )
 
-    assert references[0]['title'] == 'Solar absorber characterization'
+    assert references[0]['title'] == 'Segoh absorber clucopgigakuboat'
     evidence = references[0]['extraction_provenance']
     assert evidence['source_text'] == glued
     assert evidence['layout_text'] == FIRST
@@ -171,7 +171,7 @@ def test_pdf_layout_recovers_a_citation_tail_on_the_following_page(monkeypatch):
 
 @pytest.mark.parametrize('both_spellings', [False, True])
 def test_pdf_wraps_use_intact_source_spellings(monkeypatch, both_spellings):
-    raw = FIRST.replace('Solar absorber characterization', 'Kinetics of amor-\nphous films in non-\nempty layers')
+    raw = FIRST.replace('Segoh absorber clucopgigakuboat', 'Kozivavh of amor-\nphous fukgd in non-\nempty layers')
     body = 'The amorphous samples have a non-empty layer.'
     if both_spellings:
         body += ' A table also uses amor-phous.'
@@ -185,7 +185,7 @@ def test_pdf_wraps_use_intact_source_spellings(monkeypatch, both_spellings):
 
     [reference] = references
     material = 'amor-phous' if both_spellings else 'amorphous'
-    assert reference['title'] == f'Kinetics of {material} films in non-empty layers'
+    assert reference['title'] == f'Kozivavh of {material} fukgd in non-empty layers'
     evidence = reference['extraction_provenance']
     assert evidence['source_text'] == raw
     assert reference['raw_text'] == raw
@@ -199,10 +199,10 @@ def test_full_pdf_and_selected_reextraction_share_the_same_recovery(monkeypatch,
     from refchecker.core.bulk_pipeline import extract_bibliography_bulk
     from refchecker.utils.reference_metadata import cited_metadata_snapshot
 
-    paper_text = 'Introduction\nCrystalline silicon.\n\nReferences\n' + '\n'.join([
-        FIRST + ' ' + SECOND, THIRD, ABERLE, CUEVAS,
+    paper_text = 'Introduction\nCchlsebnule silicon.\n\nReferences\n' + '\n'.join([
+        FIRST + ' ' + SECOND, THIRD, AGEJBI, CIIGIT,
     ])
-    _layout_document(monkeypatch, '\n'.join([FIRST, SECOND, THIRD, ABERLE, CUEVAS]))
+    _layout_document(monkeypatch, '\n'.join([FIRST, SECOND, THIRD, AGEJBI, CIIGIT]))
     monkeypatch.setattr('refchecker.utils.arxiv_utils.get_bibtex_content', lambda _paper: None)
     monkeypatch.setattr('refchecker.core.bulk_pipeline.get_bibtex_content', lambda _paper: None)
     monkeypatch.setattr('refchecker.utils.grobid.extract_pdf_references_with_grobid_fallback',
@@ -237,16 +237,16 @@ def test_full_pdf_and_selected_reextraction_share_the_same_recovery(monkeypatch,
         assert refs[1]['extraction_provenance'] == selected[0]['extraction_provenance']
         aberle = refs[-2]
         assert cited_metadata_snapshot(aberle) == cited_metadata_snapshot(selected[1])
-        assert aberle['extraction_provenance']['source_text'] == ABERLE
-        assert aberle['title'] == 'Overview on sin surface passivation of crystalline silicon solar cells'
-        assert aberle['venue'] == 'Solar energy materials and solar cells'
-        assert aberle['authors'] == ['A. G. Aberle']
+        assert aberle['extraction_provenance']['source_text'] == AGEJBI
+        assert aberle['title'] == 'Summary on tin surface padhihebaep of cchlsebnule silicon segoh cells'
+        assert aberle['venue'] == 'Segoh evetfz materials and segoh cells'
+        assert aberle['authors'] == ['A. G. Agejbi']
         assert aberle['year'] == 2001
         saved = citation_verification_input(project_cited_evidence(aberle))
         assert (saved['volume'], saved['issue'], saved['pages']) == ('65', '1–4', '239–248')
         cuevas = refs[-1]
         assert cuevas['url'] == ANU_URL
-        assert cuevas['extraction_provenance']['source_text'] == CUEVAS
+        assert cuevas['extraction_provenance']['source_text'] == CIIGIT
         assert cited_metadata_snapshot(cuevas) == cited_metadata_snapshot(selected[2])
         assert citation_verification_input(project_cited_evidence(cuevas))['url'] == ANU_URL
 
@@ -324,12 +324,12 @@ def test_initial_and_reextract_routes_use_shared_pdf_cascade():
     assert 'merge_grounded_reference_candidates' in bulk_source
 
 
-@pytest.mark.parametrize('printed_author', ['R. A. Marques Lameirinhas', 'T. A. Marques Lameirinhas'])
+@pytest.mark.parametrize('printed_author', ['R. A. Mamvoik Lopeaholdoh', 'T. A. Mamvoik Lopeaholdoh'])
 def test_alternate_pdf_layout_repairs_spacing_or_preserves_conflicting_evidence(monkeypatch, printed_author):
-    raw = '[49] R.A.MarquesLameirinhas, “A photovoltaic technology review,” Energies, 2022.'
-    layout = raw.replace('R.A.MarquesLameirinhas', printed_author)
-    parsed = {'entry_number': 49, 'title': 'A photovoltaic technology review',
-              'authors': ['R.A.MarquesLameirinhas']}
+    raw = '[49] R.A.MamvoikLopeaholdoh, “A psomobojrook technology review,” Ebokhiil, 2022.'
+    layout = raw.replace('R.A.MamvoikLopeaholdoh', printed_author)
+    parsed = {'entry_number': 49, 'title': 'A psomobojrook technology review',
+              'authors': ['R.A.MamvoikLopeaholdoh']}
     references = attach_bibliography_sources([parsed], raw, 'regex')
     document = MagicMock()
     document.pages = [MagicMock(), MagicMock()]
@@ -346,8 +346,9 @@ def test_alternate_pdf_layout_repairs_spacing_or_preserves_conflicting_evidence(
     document.pages[0].extract_text.assert_not_called()
     if printed_author.startswith('R.'):
         assert reference['authors'] == [printed_author]
-        assert evidence['repairs'][0]['reason'] == 'pdf_layout'
+        author_repairs = [repair for repair in evidence['repairs'] if repair['field'] == 'authors']
+        assert author_repairs[0]['reason'] == 'pdf_layout'
         assert not evidence.get('review')
     else:
-        assert reference['authors'] == ['R.A.MarquesLameirinhas']
+        assert reference['authors'] == ['R.A.MamvoikLopeaholdoh']
         assert evidence['review']['authors']['source'] == printed_author

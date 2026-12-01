@@ -355,6 +355,13 @@ def is_copublication_venue_pair(title: Optional[str], venue1: Optional[str], ven
     return _in_group(n1) and _in_group(n2)
 
 
+def _alnum_key(venue: Optional[str]) -> str:
+    """Letters and digits only, case-folded and accent-normalized."""
+    import unicodedata
+    text = unicodedata.normalize('NFKC', str(venue or '')).casefold()
+    return ''.join(char for char in text if char.isalnum())
+
+
 def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     """Style-independent: do two venue strings name the same journal, allowing
     a ':' subtitle on either side and NLM-style word abbreviations?
@@ -366,6 +373,12 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     Returns False when it cannot confidently align the cores (caller then runs
     the standard mismatch check), so it only ever SUPPRESSES false positives.
     """
+    # Identical once punctuation, case and line-wrap hyphens are ignored
+    # ("Journal of ap-plied physics" ↔ "Journal of Applied Physics").
+    key1, key2 = _alnum_key(venue1), _alnum_key(venue2)
+    if key1 and key1 == key2:
+        return True
+
     c1, c2 = _venue_core(venue1), _venue_core(venue2)
     if not c1 or not c2:
         return False

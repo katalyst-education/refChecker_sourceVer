@@ -141,12 +141,8 @@ def create_author_error(error_details: str, correct_authors: List[Dict[str, str]
     Returns:
         Standardized error or warning dictionary
     """
-    correct_names = []
-    for author in correct_authors or []:
-        if isinstance(author, dict):
-            correct_names.append(author.get('name', ''))
-        else:
-            correct_names.append(str(author))
+    from refchecker.utils.contributors import author_names
+    correct_names = author_names({'authors': correct_authors})
 
     details = str(error_details or '')
     is_minor_author_issue = (

@@ -13,6 +13,7 @@ import {
   countLabel,
 } from '../../utils/formatters'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { fetchAuthorProfile, findAuthorProfile, getVenueProfile } from '../../utils/api'
 import { useStyleStore } from '../../stores/useStyleStore'
@@ -176,6 +177,7 @@ const COLLAPSE_LINES = 3
 const LINE_HEIGHT_EM = 1.4
 
 function CollapsibleText({ text }) {
+  const displayText = formatFindingValue(text)
   const [expanded, setExpanded] = useState(false)
   const [needsCollapse, setNeedsCollapse] = useState(false)
   const contentRef = useRef(null)
@@ -187,9 +189,9 @@ function CollapsibleText({ text }) {
       const lineH = parseFloat(getComputedStyle(el).lineHeight) || (parseFloat(getComputedStyle(el).fontSize) * LINE_HEIGHT_EM)
       setNeedsCollapse(el.scrollHeight > lineH * COLLAPSE_LINES + 2)
     }
-  }, [text])
+  }, [displayText])
 
-  if (!text) return null
+  if (!displayText) return null
 
   return (
     <div style={{ position: 'relative', minWidth: 0 }}>
@@ -255,7 +257,7 @@ function CollapsibleText({ text }) {
           overflow: 'hidden',
         }}
       >
-        {renderTextWithLinks(text)}
+        {renderTextWithLinks(displayText)}
       </span>
     </div>
   )
@@ -1053,7 +1055,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               enrichment data is available. */}
           <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
           {/* Additional Info: abstract / claim / preprint / full text + Add to Library */}
-          <AdditionalInfoBar reference={reference} checkId={activeCheckId} />
+          <AdditionalInfoBar reference={reference} checkId={selectedCheckId || activeCheckId} index={numberToShow} />
 
           {/* Unverified message */}
           {reference.status === 'unverified' && (
@@ -1102,6 +1104,11 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             )
           })}
 
+          {reference.citation_choices?.map((choice, i) => <div key={`citation-choice-${i}`} className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
+            <strong>{choice.decision === 'both' ? 'Both citation versions accepted' : 'Preferred citation (your choice)'}</strong>
+            {choice.decision !== 'both' && <p>{Object.values(choice.accepted_citations?.[0] || {}).map(v => Array.isArray(v) ? v.join(', ') : v).filter(Boolean).join(' · ')}</p>}
+          </div>)}
+
           {/* Warnings */}
           {displayWarnings.map((warning, i) => {
             // Warnings reach us under two field-name conventions: the verifier's
@@ -1111,8 +1118,14 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             // here and — if we only read error_* — renders as a meaningless
             // "Unknown mismatch" that hides its real text. Normalize both.
             const wType = warning.error_type || warning.warning_type
+            if (wType === 'cache_inconsistency') return (
+              <div key={`warning-${i}`} style={{ color: 'var(--color-warning)' }}>
+                <strong>Warning</strong> This citation differs from an earlier check. Choose the correct version, or accept both. Your choice is remembered for future reference checks.
+              </div>
+            )
             const wDetails = warning.error_details || warning.warning_details
             const parsedDetails = parseErrorDetails(wDetails)
+            const comparison = findingComparisonValues(warning, parsedDetails)
             const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
 
             // Extract version annotation from the type if present
@@ -1137,20 +1150,20 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                     <span>⚠️</span>
                     <span><span className="font-bold">Warning</span>{' '}{warningText}</span>
                   </div>
-                  {(parsedDetails?.cited || warning.cited_value) && (
+                  {comparison.cited && (
                       <div className="flex ml-6">
           <span className="flex-shrink-0" style={{ width: '70px' }}>
             <span className="font-bold">cited</span>{': '}
           </span>
-                        <CollapsibleText text={parsedDetails?.cited || warning.cited_value} />
+                        <CollapsibleText text={comparison.cited} />
                       </div>
                   )}
-                  {(parsedDetails?.actual || warning.actual_value) && (
+                  {comparison.actual && (
                       <div className="flex ml-6">
           <span className="flex-shrink-0" style={{ width: '70px' }}>
             <span className="font-bold">actual</span>{': '}
           </span>
-                        <CollapsibleText text={parsedDetails?.actual || warning.actual_value} />
+                        <CollapsibleText text={comparison.actual} />
                       </div>
                   )}
                   {Array.isArray(warning.source_years) && warning.source_years.length > 0 && (
@@ -1165,6 +1178,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {/* Errors (non-unverified) */}
           {displayErrors.map((error, i) => {
             const parsedDetails = parseErrorDetails(error.error_details)
+            const comparison = findingComparisonValues(error, parsedDetails)
             const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
 
             // Extract version annotation from error_type if present (e.g., "title (v3 vs v1 update)" -> "(v3 vs v1 update)")
@@ -1206,16 +1220,16 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   </span>
                 </div>
                 {/* Show parsed cited/actual on separate lines, or use direct fields */}
-                {(parsedDetails?.cited || error.cited_value) && (
+                {comparison.cited && (
                   <div className="flex ml-6">
                     <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">cited:</span></span>
-                    <CollapsibleText text={parsedDetails?.cited || error.cited_value} />
+                    <CollapsibleText text={comparison.cited} />
                   </div>
                 )}
-                {(parsedDetails?.actual || error.actual_value) && (
+                {comparison.actual && (
                   <div className="flex ml-6">
                     <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">actual:</span></span>
-                    <CollapsibleText text={parsedDetails?.actual || error.actual_value} />
+                    <CollapsibleText text={comparison.actual} />
                   </div>
                 )}
               </div>

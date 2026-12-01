@@ -4,6 +4,18 @@ from unittest.mock import patch
 from refchecker.core.refchecker import ArxivReferenceChecker
 
 
+def _assert_admitted_result(result, expected):
+    findings, url, data = result
+    expected_findings, expected_url, expected_data = expected
+    assert findings == expected_findings
+    assert url == expected_url
+    for field, value in expected_data.items():
+        assert data[field] == value
+    assert set(data) - set(expected_data) <= {'_author_list_diff', '_candidate_identity_assessment', '_citation_structure'}
+    assert data['_citation_structure'] == []
+    assert data['_candidate_identity_assessment']['status'] in {'same_work', 'direct_source'}
+
+
 def test_standard_verification_prefers_webpage_checker_for_web_reference():
     checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
     checker.verify_github_reference = MagicMock(return_value=None)
@@ -22,7 +34,7 @@ def test_standard_verification_prefers_webpage_checker_for_web_reference():
 
     result = checker.verify_reference_standard(None, reference)
 
-    assert result == (None, reference["url"], {"title": "Llama 3.3"})
+    _assert_admitted_result(result, (None, reference["url"], {"title": "Llama 3.3"}))
     checker.verify_github_reference.assert_called_once_with(reference)
     checker.verify_webpage_reference.assert_called_once_with(reference)
     checker.non_arxiv_checker.verify_reference.assert_not_called()
@@ -49,7 +61,7 @@ def test_standard_verification_falls_back_to_academic_checker_when_not_webpage()
 
     result = checker.verify_reference_standard(None, reference)
 
-    assert result == (None, "https://arxiv.org/abs/1706.03762", {"title": "Attention Is All You Need"})
+    _assert_admitted_result(result, (None, "https://arxiv.org/abs/1706.03762", {"title": "Attention Is All You Need"}))
     checker.non_arxiv_checker.verify_reference.assert_called_once_with(reference)
 
 
@@ -80,7 +92,7 @@ def test_arxiv_url_is_dispatched_to_scholarly_checker_not_generic_webpage():
     ) as generic_web_verify:
         result = checker.verify_reference_standard(None, reference)
 
-    assert result == (None, "https://arxiv.org/abs/1709.09657", verified)
+    _assert_admitted_result(result, (None, "https://arxiv.org/abs/1709.09657", verified))
     generic_web_verify.assert_not_called()
     checker.non_arxiv_checker.verify_reference.assert_called_once_with(reference)
 
@@ -135,7 +147,7 @@ def test_force_all_queries_databases_for_web_reference_and_keeps_direct_fallback
         reference,
         force_all_databases=True,
     )
-    assert result == webpage_result
+    _assert_admitted_result(result, webpage_result)
 
 
 def test_standard_verification_checks_venue_named_site_before_title_search():
@@ -156,7 +168,7 @@ def test_standard_verification_checks_venue_named_site_before_title_search():
 
     result = checker.verify_reference_standard(None, reference)
 
-    assert result == (None, reference["cited_url"], {"title": "Periodensystem der Elemente"})
+    _assert_admitted_result(result, (None, reference["cited_url"], {"title": "Periodensystem der Elemente"}))
     checker.verify_webpage_reference.assert_called_once_with(reference)
     checker.non_arxiv_checker.verify_reference.assert_not_called()
 

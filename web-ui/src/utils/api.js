@@ -369,6 +369,9 @@ export const cancelReferenceSearch = (operationId) =>
 export const decideReferenceWarning = (checkId, refId, payload) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/warning-decision`, payload)
 
+export const getCitationComparisons = (checkId, refId) =>
+  api.get(`/history/${checkId}/references/${encodeURIComponent(refId)}/citation-comparison`)
+
 // Per-check LLM token + cost accumulator for the $ badge
 export const getLLMUsage = (checkId) =>
   api.get(`/history/${checkId}/llm-usage`)

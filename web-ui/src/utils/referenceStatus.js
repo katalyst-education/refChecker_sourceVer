@@ -24,6 +24,11 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
   const hasSuggestions = Array.isArray(reference.suggestions) && reference.suggestions.length > 0
 
   if (hasErrors) return 'error'
+  // Nothing was matched: that is the headline. A drafting note or a malformed
+  // author abbreviation stays listed on the row as a warning, but it must not
+  // make a reference no database holds read as "found, minor issue". This
+  // mirrors the precedence in backend/reference_status.py.
+  if (baseStatus === 'unverified') return 'unverified'
   if (hasWarnings) return 'warning'
   if (hasSuggestions) return 'suggestion'
   if (isWebsiteVerifiedReference(reference)) return 'website_verified'

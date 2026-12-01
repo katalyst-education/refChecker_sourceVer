@@ -235,6 +235,8 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     display-ready dict. Returns {} when there's nothing to surface."""
     if not isinstance(verified_data, dict):
         return {}
+    from refchecker.utils.contributors import normalize_contributor_record
+    verified_data = normalize_contributor_record(verified_data)
 
     enrichment: Dict[str, Any] = {}
 
@@ -487,6 +489,11 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
     enriched_authors: List[Dict[str, Any]] = []
     for cand in candidate_author_lists:
+        if verified_data.get('_contributor_assessment', {}).get('role_evidence'):
+            from refchecker.utils.text_utils import enhanced_name_match
+            known = [person['name'] for person in verified_data.get('authors', [])]
+            cand = [person for person in cand if any(
+                enhanced_name_match(person.get('name', ''), name) for name in known)]
         if not cand:
             continue
         cand_ids = sum(1 for a in cand if a.get('orcid') or a.get('openalex_id'))
@@ -755,7 +762,8 @@ def _canonical_doi_for_backfill(verified_data: Dict[str, Any],
 
 def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
                    headers: Optional[Dict[str, str]] = None,
-                   timeout: float = _BACKFILL_TIMEOUT_SECONDS) -> Optional[Dict[str, Any]]:
+                   timeout: float = _BACKFILL_TIMEOUT_SECONDS,
+                   before_request=None) -> Optional[Dict[str, Any]]:
     """GET → parsed JSON dict, with exactly ONE retry and a short timeout.
     Returns None on any failure (network / non-200 / non-dict body) — the
     caller soft-fails. Bounded by the module concurrency semaphore so a wide
@@ -766,6 +774,10 @@ def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
         return None
     last_exc: Optional[Exception] = None
     for attempt in range(2):  # 1 try + 1 retry
+        # A provider's own queue is waited for before the shared semaphore, so
+        # a waiting lookup does not hold up the other providers' lookups.
+        if before_request is not None and not before_request():
+            return None
         acquired = _BACKFILL_SEMAPHORE.acquire(timeout=timeout)
         if not acquired:
             return None
@@ -831,9 +843,14 @@ def _fetch_s2_by_doi(doi: str) -> Dict[str, Any]:
     """Semantic Scholar /paper/DOI:{doi} → citationCount, referenceCount, tldr,
     abstract. tldr comes back nested as {model, text}; build_enrichment already
     accepts that shape."""
+    # With the key of the running check and in the checker's queue: the key's
+    # limit of one request per second covers this lookup as well.
+    from refchecker.utils.semantic_scholar_rate_limiter import semantic_scholar_headers, semantic_scholar_turn
     data = _http_get_json(
         f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='')}",
         params={'fields': 'citationCount,referenceCount,tldr,abstract'},
+        headers=semantic_scholar_headers(),
+        before_request=semantic_scholar_turn,
     )
     if not isinstance(data, dict):
         return {}

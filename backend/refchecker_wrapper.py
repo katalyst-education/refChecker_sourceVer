@@ -32,7 +32,7 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result
 
-from refchecker.utils.text_utils import compare_authors, extract_latex_references
+from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from backend.reference_urls import build_authoritative_urls
 from backend.reference_result import (
@@ -40,13 +40,13 @@ from backend.reference_result import (
     project_verification_result,
     safe_correction_candidate,
 )
-from refchecker.utils.error_utils import is_author_list_membership_mismatch
 from refchecker.utils.book_editions import is_book_citation
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.utils.publication_fields import STRUCTURED_CITATION_BASIS, journal_citation_locator
 from refchecker.utils.reference_metadata import attach_bibliography_sources, cited_metadata_changed
 from refchecker.utils.reference_metadata import normalize_reference_fields as _normalize_reference_fields
+from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -194,6 +194,26 @@ _TITLE_MATCH_THRESHOLD = _title_match_threshold()
 _TITLE_MISMATCH_THRESHOLD = _TITLE_MATCH_THRESHOLD * 0.5
 
 
+def _cached_author_evidence(cached_result):
+    """Restore structured author evidence retained by the shared verifier."""
+    difference = cached_result.get('author_list_diff') or {}
+    authors = cached_result.get('verified_authors')
+    if not isinstance(authors, list) or not authors:
+        authors = difference.get('actual_authors')
+    if not isinstance(authors, list) or not authors:
+        return None
+    evidence = {'authors': authors}
+    if cached_result.get('contributors'):
+        evidence['contributors'] = cached_result['contributors']
+        if isinstance(cached_result.get('contributor_assessment'), dict):
+            evidence['_contributor_assessment'] = cached_result['contributor_assessment']
+    if difference.get('actual_complete') is not None:
+        evidence['author_list_complete'] = difference['actual_complete']
+    elif difference.get('actual_truncated'):
+        evidence['author_list_complete'] = False
+    return evidence
+
+
 def _diff_cited_vs_truth(reference, truth):
     """Compare a cited reference against a known-verified truth row.
 
@@ -255,13 +275,6 @@ def _diff_cited_vs_truth(reference, truth):
         else:
             s = s.lower()
         return _re_dvt.sub(r"\s+", " ", s).strip()
-
-    def _first_surname(s):
-        s = (s or "").split(",")[0].split(";")[0].strip()
-        parts = s.split()
-        if not parts:
-            return ""
-        return _norm(parts[-1])
 
     # ── Title ─────────────────────────────────────────────────────────
     # A fuzzy hit landed us here; if the fuzzy 60–80 char prefix match
@@ -349,45 +362,29 @@ def _diff_cited_vs_truth(reference, truth):
             })
 
     # ── Authors ───────────────────────────────────────────────────────
-    cited_authors = reference.get("authors") or []
-    if isinstance(cited_authors, list):
-        cited_authors_str = ", ".join(a for a in cited_authors if a)
-    else:
-        cited_authors_str = str(cited_authors or "")
-    truth_authors_str = truth.get("authors") or ""
-    if not cited_authors_str and truth_authors_str:
-        warnings.append({
-            "warning_type": "authors",
-            "warning_details": "Authors missing from citation; cached verification has full author list",
-            "cited_value": "",
-            "actual_value": truth_authors_str[:200],
-        })
-    elif cited_authors_str and not truth_authors_str:
-        warnings.append({
-            "warning_type": "authors_unverified",
-            "warning_details": "Citation authors couldn't be cross-checked (cached record has none)",
-            "cited_value": cited_authors_str[:200],
-            "actual_value": "",
-        })
-    elif cited_authors_str and truth_authors_str and _norm(cited_authors_str) != _norm(truth_authors_str):
-        def _first_n_surnames(s, n=3):
-            parts = [p.strip() for p in s.replace(";", ",").split(",") if p.strip()]
-            return [_first_surname(p) for p in parts[:n]]
-        cited_surnames = _first_n_surnames(cited_authors_str)
-        truth_surnames = _first_n_surnames(truth_authors_str)
-        cited_names = cited_authors if isinstance(cited_authors, list) else cited_authors_str.split(",")
-        _, comparison = compare_authors(cited_names, truth_authors_str.split(","))
-        membership_mismatch = is_author_list_membership_mismatch(comparison)
-        if membership_mismatch or cited_surnames != truth_surnames:
+    from refchecker.utils.contributors import assess_contributors, contributor_name
+    cited_authors = reference.get('authors') or []
+    cached_authors = truth.get('authors') or []
+    cited_list = cited_authors if isinstance(cited_authors, list) else [cited_authors]
+    cited_display = ', '.join(filter(None, (contributor_name(author) for author in cited_list)))
+    ambiguous_legacy_authors = isinstance(cached_authors, str) and ',' in cached_authors
+    if ambiguous_legacy_authors:
+        # Legacy SQL rows flatten list separators and surname commas together.
+        # Equal displays preserve the original evidence; changed citations
+        # require structured provider names before author identity comparison.
+        if cited_display and _norm(cited_display) != _norm(cached_authors):
             warnings.append({
-                "warning_type": "authors",
-                "warning_details": (
-                    comparison if membership_mismatch
-                    else "Author list disagrees with the cached verification of this paper"
-                ),
-                "cited_value": cited_authors_str[:200],
-                "actual_value": truth_authors_str[:200],
+                'warning_type': 'authors',
+                'warning_details': 'Cached author boundaries require confirmation from structured source metadata.',
+                'metadata_classification': 'author_list_unverified',
+                'cited_value': cited_authors,
+                'actual_value': cached_authors,
+                'correction_supported': False,
             })
+    else:
+        _, author_findings = assess_contributors(reference, truth, [])
+        for finding in author_findings:
+            (warnings if finding.get('warning_type') else errors).append(finding)
 
     # ── Venue ─────────────────────────────────────────────────────────
     cited_venue = reference.get("venue") or ""
@@ -1168,11 +1165,21 @@ class ProgressRefChecker:
             debug_mode=False,
             cache_dir=cache_dir,
             llm_provider=self.llm,
+            # Crossref and OpenAlex give identified clients a higher request
+            # allowance; without this the web UI always used the anonymous one.
+            # Read per check, so a change in the settings applies to the next one.
+            contact_email=os.environ.get("REFCHECKER_CONTACT_EMAIL") or None,
         )
         if db_path:
             logger.info(f"Using local Semantic Scholar database at {db_path}")
 
-    def _format_verification_result(
+    def _format_verification_result(self, *args, **kwargs):
+        """Format a result; its card-detail lookups use this check's Semantic Scholar key."""
+        from refchecker.utils.semantic_scholar_rate_limiter import key_of_checker, use_semantic_scholar_key
+        with use_semantic_scholar_key(key_of_checker(getattr(self, 'checker', None))):
+            return self._format_verification_result_with_key(*args, **kwargs)
+
+    def _format_verification_result_with_key(
         self,
         reference: Dict[str, Any],
         index: int,
@@ -3089,15 +3096,18 @@ class ProgressRefChecker:
         Both the initial WebUI check and per-reference document re-extraction
         call this method so they cannot silently choose different PDF parsers.
         """
-        if self.extraction_mode == 'llm-only':
-            references = await self._extract_references(paper_text)
-            await asyncio.to_thread(ground_pdf_references, references, paper_text, pdf_path=pdf_path)
-            return references, self._last_reference_parser_method or 'llm'
-
         cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
         bibliography_text = await asyncio.to_thread(
             cli_checker.find_bibliography_section, paper_text
         )
+        if self.extraction_mode == 'llm-only':
+            references = await self._extract_references(paper_text)
+            await asyncio.to_thread(
+                ground_pdf_references, references, paper_text, pdf_path=pdf_path,
+                bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
+            )
+            return references, self._last_reference_parser_method or 'llm'
+
         from refchecker.utils.extraction_quality import (
             merge_grounded_reference_candidates,
             strict_numbered_text_candidate,
@@ -3141,7 +3151,7 @@ class ProgressRefChecker:
                 attach_bibliography_sources(grobid_candidate, bibliography_text, 'grobid')
                 await asyncio.to_thread(
                     ground_pdf_references, grobid_candidate, paper_text, pdf_path=pdf_path,
-                    bibliography_text=bibliography_text,
+                    bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
                 )
                 return [_normalize_reference_fields(ref) for ref in grobid_candidate], 'grobid'
             logger.info(
@@ -3156,7 +3166,7 @@ class ProgressRefChecker:
         parsed_references = await self._extract_references(paper_text)
         await asyncio.to_thread(
             ground_pdf_references, parsed_references, paper_text, pdf_path=pdf_path,
-            bibliography_text=bibliography_text,
+            bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
         )
         if parsed_references:
             return [_normalize_reference_fields(ref) for ref in parsed_references], self._last_reference_parser_method or 'pdf'
@@ -3166,7 +3176,7 @@ class ProgressRefChecker:
             attach_bibliography_sources(grobid_candidate, bibliography_text, 'grobid')
             await asyncio.to_thread(
                 ground_pdf_references, grobid_candidate, paper_text, pdf_path=pdf_path,
-                bibliography_text=bibliography_text,
+                bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
             )
             return [_normalize_reference_fields(ref) for ref in grobid_candidate], 'grobid'
         if grobid_error is not None:
@@ -3317,9 +3327,7 @@ class ProgressRefChecker:
                 cached = await _db.lookup_verified_reference(reference)
                 if cached and isinstance(cached.get("result"), dict) and cached["result"]:
                     cached_result = dict(cached["result"])
-                    if self._can_reuse_cached_result(cached_result) and not cited_metadata_changed(
-                        cached_result.get("cited_metadata", reference), reference,
-                    ):
+                    if self._can_reuse_cached_result(cached_result) and cached_verification_matches(reference, cached_result):
                         cached_result.update(project_cited_evidence(reference))
                         cached_result["index"] = index
                         cached_result["from_cache"] = True
@@ -3512,7 +3520,9 @@ class ProgressRefChecker:
                 from .database import db as _db
                 cached = await _db.lookup_verified_reference(reference)
                 locator = journal_citation_locator(reference)
-                if not locator and not is_book_citation(reference) and not (
+                if not locator and not any(reference.get(field) for field in (
+                    'volume', 'issue', 'pages', 'article_number', 'edition', 'publisher', 'series',
+                )) and not is_book_citation(reference) and not (
                     cached and isinstance(cached.get("result"), dict) and cached["result"]
                 ):
                     fuzzy = await _db.find_verified_by_fuzzy(reference)
@@ -3528,12 +3538,19 @@ class ProgressRefChecker:
                         )
                 if cached and isinstance(cached.get("result"), dict) and cached["result"]:
                     cached_result = dict(cached["result"])
-                    if not self._can_reuse_cached_result(cached_result) or (
+                    same_cited_snapshot = isinstance(cached_result.get('cited_metadata'), dict) and not cited_metadata_changed(
+                        cached_result['cited_metadata'], reference,
+                    )
+                    cached_author_evidence = _cached_author_evidence(cached_result)
+                    if not self._can_reuse_cached_result(cached_result) or not cached_verification_matches(reference, cached_result) or (
                         cached_result.get("verification_basis") == STRUCTURED_CITATION_BASIS and not locator
                     ) or (
                         "_fuzzy_match_score" not in cached and cited_metadata_changed(
                             cached_result.get("cited_metadata", reference), reference,
                         )
+                    ) or (
+                        '_fuzzy_match_score' in cached and not same_cited_snapshot
+                        and reference.get('authors') and cached_author_evidence is None
                     ):
                         cached = None
                     else:
@@ -3555,6 +3572,8 @@ class ProgressRefChecker:
                     if "_fuzzy_match_score" in cached:
                         cached_result["from_fuzzy_cache"] = True
                         cached_result["fuzzy_match_score"] = cached["_fuzzy_match_score"]
+                    if "_fuzzy_match_score" in cached and not same_cited_snapshot:
+                        cached_result['authors'] = reference.get('authors') or []
                         # Build a verified-truth dict from the cached
                         # entry and walk the cited ref against it. We
                         # don't trust the cached_result's stale
@@ -3569,11 +3588,15 @@ class ProgressRefChecker:
                             "doi": cached.get("doi"),
                             "arxiv_id": cached.get("arxiv_id"),
                         }
+                        if cached_author_evidence is not None:
+                            verified_truth.update(cached_author_evidence)
                         fresh_errors, fresh_warnings = _diff_cited_vs_truth(
                             reference, verified_truth,
                         )
                         cached_result["errors"] = fresh_errors
                         cached_result["warnings"] = fresh_warnings
+                        from refchecker.utils.author_lists import diff_author_lists
+                        cached_result['author_list_diff'] = diff_author_lists(reference, verified_truth)
                         # Status follows the same precedence the
                         # standard verifier uses: errors → error,
                         # warnings → warning, else → verified.
@@ -3587,7 +3610,9 @@ class ProgressRefChecker:
                         # cached truth so Apply Fix in the Corrections
                         # tab gets the right values to merge in.
                         cached_result["corrected_reference"] = {
-                            k: v for k, v in verified_truth.items() if v not in (None, "")
+                            k: v for k, v in verified_truth.items()
+                            if k in {'title', 'year', 'venue', 'doi', 'arxiv_id'}
+                            and v not in (None, "")
                         }
                     # Merge in citation contexts from the fresh reference —
                     # the global cache stores verification metadata only
@@ -3614,7 +3639,7 @@ class ProgressRefChecker:
                             cached_result["corrected_reference"],
                             [*(cached_result.get("errors") or []), *(cached_result.get("warnings") or [])],
                         )
-                    return cached_result
+                    return await self._add_citation_comparisons(reference, cached_result)
             except Exception as _e:
                 logger.debug("Global cache lookup skipped: %s", _e)
 
@@ -3683,9 +3708,23 @@ class ProgressRefChecker:
         # newer document — which is a strong tell for typos, swapped
         # citations, or inconsistent metadata. Soft-fails: errors here
         # never block the verification result.
+        return await self._add_citation_comparisons(reference, result)
+
+    async def _add_citation_comparisons(self, reference, result):
+        """Apply account history choices for fresh results and cache replay."""
+        result.pop('citation_choices', None)
+        result.pop('preferred_citation', None)
+        old_warnings = result.get('warnings') or []
+        result['warnings'] = [w for w in old_warnings
+                              if (w.get('warning_type') or w.get('error_type')) != 'cache_inconsistency']
+        if old_warnings and not result['warnings'] and not result.get('errors') and result.get('status') == 'warning':
+            result['status'] = 'suggestion' if result.get('suggestions') else 'verified'
         try:
             from .database import db as _db
-            xcheck = await _db.cross_check_seen_refs(reference)
+            owner_id = await _db.get_check_owner_id(self.check_id) if self.check_id else None
+            if not is_multiuser_mode():
+                owner_id = 0
+            xcheck = await _db.cross_check_seen_refs(reference, user_id=owner_id)
             if xcheck:
                 warnings_list = result.setdefault("warnings", [])
                 field_labels = {
@@ -3713,7 +3752,12 @@ class ProgressRefChecker:
                         "cached_title": entry.get("cached_title"),
                         "cached_identity": entry.get("cached_identity"),
                         "diffs": entry.get("diffs"),
+                        "current_citation": entry.get("current_citation"),
+                        "previous_citation": entry.get("previous_citation"),
+                        "preferred_citation": entry.get("preferred_citation"),
                     })
+                if not result.get('errors') and result.get('status') in ('verified', 'suggestion'):
+                    result['status'] = 'warning'
         except Exception as _xc_err:
             logger.debug("cross_check_seen_refs skipped: %s", _xc_err)
 

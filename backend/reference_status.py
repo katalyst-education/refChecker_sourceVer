@@ -90,7 +90,10 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         if not _actual:
             _actual = (err.get('ref_year_correct') or err.get('ref_venue_correct')
                        or err.get('ref_title_correct') or err.get('ref_authors_correct')
-                       or err.get('ref_doi_correct'))
+                       or err.get('ref_doi_correct') or err.get('ref_volume_correct')
+                       or err.get('ref_issue_correct') or err.get('ref_pages_correct')
+                       or err.get('ref_article_number_correct') or err.get('ref_edition_correct')
+                       or err.get('ref_publisher_correct') or err.get('ref_series_correct'))
         _san = {
             # Map 'timeout' to 'unverified' since timeouts mean we couldn't verify.
             "error_type": 'unverified' if e_type == 'timeout' else (e_type or 'unknown'),
@@ -105,7 +108,7 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
             _san['source_years'] = err.get('source_years')
         if err.get('metadata_classification'):
             _san['metadata_classification'] = err.get('metadata_classification')
-        for field in ('verification_reason', 'http_status', 'sources_checked', 'sources_negative'):
+        for field in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
             if field in err:
                 _san[field] = err[field]
         if err.get('requires_user_confirmation'):
@@ -132,7 +135,9 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         # builder can recover year/venue/title/authors even when the checker
         # only set the typed field.
         for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct",
-                   "ref_authors_correct", "ref_doi_correct"):
+                   "ref_authors_correct", "ref_doi_correct", "ref_volume_correct",
+                   "ref_issue_correct", "ref_pages_correct", "ref_article_number_correct",
+                   "ref_edition_correct", "ref_publisher_correct", "ref_series_correct"):
             if err.get(_k):
                 _san[_k] = err.get(_k)
         sanitized.append(_san)
@@ -156,6 +161,8 @@ def classify_verification_result(
     """Return `(status, sanitized_errors)` for one verified reference.
 
     `status` is one of: error, warning, suggestion, verified, unverified.
+    Precedence: error, then unverified when no record was matched, then
+    warning, suggestion, verified.
     """
     sanitized = sanitize_errors(errors)
 
@@ -198,8 +205,15 @@ def classify_verification_result(
             sanitized = [e for e in sanitized if e.get('error_type') != 'url']
             has_errors = False
 
+    # Nothing was matched: the search outcome is the headline. A drafting note or
+    # a malformed author abbreviation is still listed as a warning on the row,
+    # but it must not make an unfound reference read as "found, minor issue".
+    nothing_matched = is_unverified and not verified_data and not url_references_paper
+
     if has_errors:
         status = 'error'
+    elif nothing_matched:
+        status = 'unverified'
     elif has_warnings:
         status = 'warning'
     elif has_suggestions:

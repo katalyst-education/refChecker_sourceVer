@@ -68,6 +68,42 @@ def pytest_collection_modifyitems(config, items):
         if "network" in item.keywords and not run_network:
             item.add_marker(skip_network)
 
+@pytest.fixture(autouse=True)
+def unpaced_semantic_scholar(request):
+    """Tests with a faked Semantic Scholar must not wait in the real queue.
+
+    The checker's searches are spaced by the shared limiter. Live network tests keep the real pacing.
+    """
+    from refchecker.utils.semantic_scholar_rate_limiter import SemanticScholarRateLimiter
+    if request.node.get_closest_marker('network'):
+        yield
+        return
+    SemanticScholarRateLimiter.reset_instance()
+    limiter = SemanticScholarRateLimiter.get_instance()
+    limiter._delay = 0.0
+    yield
+    SemanticScholarRateLimiter.reset_instance()
+
+
+@pytest.fixture(autouse=True)
+def fresh_provider_queues():
+    """A test's first DBLP request does not wait for an earlier test's, and no
+    test downloads the ACL Anthology: its index must be given by the test."""
+    from refchecker.checkers.dblp import DBLPReferenceChecker
+    from refchecker.utils import acl_anthology_index
+    DBLPReferenceChecker._next_request_at = 0.0
+    acl_anthology_index.AnthologyIndex.reset()
+    original = acl_anthology_index._records_from_library
+
+    def no_download(_directory):
+        raise acl_anthology_index.AnthologyUnavailable('not available in tests')
+
+    acl_anthology_index._records_from_library = no_download
+    yield
+    acl_anthology_index._records_from_library = original
+    acl_anthology_index.AnthologyIndex.reset()
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory for test files."""

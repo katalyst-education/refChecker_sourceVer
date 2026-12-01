@@ -1,6 +1,10 @@
 """Compare cited metadata with retrieved evidence using shared matching rules."""
 
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+from refchecker.utils.publication_fields import compare_publication_fields
+from refchecker.utils.contributors import normalize_contributors
+from refchecker.utils.author_lists import author_list_findings, diff_author_lists
+from refchecker.utils.candidate_identity import assess_identifier_consistency, candidate_identity_findings
 from refchecker.utils.text_utils import (
     are_venues_substantially_different, compare_authors,
     titles_align_with_subtitle_tolerance,
@@ -44,15 +48,41 @@ def compare_reference_evidence(reference, evidence):
             findings.append({'error_type': 'unverified', 'error_details': f'The retrieved source does not independently confirm the cited {field}.'})
 
     compare('title', reference.get('title'), evidence.get('title') or evidence.get('display_name'), titles_align_with_subtitle_tolerance)
+    contributors = normalize_contributors(evidence)
+    cited_contributors = normalize_contributors(reference)
+    author_roles_uncertain = any(item['assessment']['role_evidence'] and item['assessment']['status'] != 'resolved'
+                                 for item in (contributors, cited_contributors))
     compare('author', EnhancedHybridReferenceChecker._candidate_author_names(reference),
-            EnhancedHybridReferenceChecker._candidate_author_names(evidence), lambda a, b: compare_authors(a, b)[0])
+            None if author_roles_uncertain else EnhancedHybridReferenceChecker._candidate_author_names(evidence),
+            lambda a, b: diff_author_lists(reference, evidence)['status'] == 'confirmed')
+    author_diff = diff_author_lists(reference, evidence)
+    author_field = next(field for field in fields if field['field'] == 'author')
+    if not copied_web_metadata and author_diff['status'] == 'uncertain' and author_field['status'] == 'different':
+        author_field['status'] = 'unknown'
+    if not copied_web_metadata and author_field['status'] in {'different', 'unknown'}:
+        detailed = author_list_findings(author_diff)
+        if detailed:
+            findings = [item for item in findings if item.get('warning_type') != 'author'] + detailed
     compare('year', reference.get('year'), evidence.get('publication_year') or evidence.get('year'), lambda a, b: str(a) == str(b))
     compare('venue', _venue(reference), _venue(evidence), lambda a, b: not are_venues_substantially_different(
         a, b, citation_style=reference.get('citation_style'), paper_title=reference.get('title')))
-    cited_ids = EnhancedHybridReferenceChecker._candidate_identifiers(reference)
-    actual_ids = EnhancedHybridReferenceChecker._candidate_identifiers(evidence)
-    for kind, value in cited_ids.items():
-        compare(kind, value, actual_ids.get(kind), lambda a, b: a == b)
+    cited_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(reference)
+    actual_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(evidence)
+    identifiers = assess_identifier_consistency(cited_ids, actual_ids)
+    for kind in sorted(set(cited_ids) | set(identifiers['authoritative_conflicts'])):
+        left, right = cited_ids.get(kind, []), actual_ids.get(kind, [])
+        compare(kind, left[0] if len(left) == 1 else left,
+                right[0] if len(right) == 1 else right,
+                lambda _a, _b: bool(set(left) & set(right)) and kind not in identifiers['conflicting'])
+        if kind in identifiers['authoritative_conflicts'] and fields[-1]['status'] == 'not_cited':
+            fields[-1]['status'] = 'unknown'
+    if identifiers['authoritative_conflicts']:
+        findings.extend(candidate_identity_findings({
+            'status': 'same_work_identifier_conflict', 'identifier_assessment': identifiers,
+        }))
+    publication = compare_publication_fields(reference, evidence)
+    fields.extend(publication['fields'])
+    findings.extend(publication['findings'])
     checked = [field for field in fields if field['status'] != 'not_cited']
     confirmed = bool(reference.get('title')) and bool(checked) and all(field['status'] == 'confirmed' for field in checked)
-    return {'confirmed': confirmed, 'fields': fields, 'findings': findings}
+    return {'confirmed': confirmed, 'fields': fields, 'findings': findings, 'author_list_diff': author_diff}

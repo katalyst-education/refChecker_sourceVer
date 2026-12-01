@@ -26,7 +26,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
     
     # Only extract DOIs from actual DOI URLs, not from other domains
     # This prevents false positives from URLs like aclanthology.org
-    if 'doi.org' not in url and 'doi:' not in url:
+    if 'doi.org' not in url.casefold() and 'doi:' not in url.casefold():
         return None
     
     # DOI patterns ordered by specificity and reliability
@@ -36,7 +36,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
     ]
     
     for pattern in doi_patterns:
-        match = re.search(pattern, url)
+        match = re.search(pattern, url, re.IGNORECASE)
         if match:
             doi_candidate = match.group(1)
             # DOIs must start with "10." and have a meaningful suffix after the slash
@@ -45,7 +45,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
                 suffix = doi_candidate.split('/', 1)[1]
                 if len(suffix) < 2:
                     continue
-                return strip_citation_url_punctuation(doi_candidate)
+                return strip_citation_url_punctuation(unquote(doi_candidate))
     
     return None
 
@@ -88,13 +88,14 @@ def normalize_doi(doi: str) -> str:
     if not doi:
         return ""
     
-    # Remove common URL prefixes
-    normalized = doi.replace('https://doi.org/', '').replace('http://doi.org/', '')
-    normalized = re.sub(r'^https?://dx[.]doi[.]org/', '', normalized.lstrip(), flags=re.IGNORECASE)
-    normalized = normalized.replace('doi:', '')
-    
-    # Remove hash fragments and query parameters
-    normalized = normalized.split('#')[0].split('?')[0]
+    normalized = re.sub(r'^doi\s*:\s*', '', doi.strip(), flags=re.IGNORECASE)
+    resolver = re.match(r'^https?://(?:dx\.)?doi\.org/', normalized, re.IGNORECASE)
+    # Resolver paths contain URI escapes. Decode that representation once;
+    # bare identifier suffixes can contain a literal percent sign.
+    if resolver:
+        normalized = unquote(normalized[resolver.end():].split('#')[0].split('?')[0])
+    else:
+        normalized = normalized.split('#')[0].split('?')[0]
     
     # Clean whitespace and trailing punctuation
     normalized = normalized.strip()

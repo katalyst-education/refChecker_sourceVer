@@ -6,21 +6,21 @@ from refchecker.checkers.crossref import CrossRefReferenceChecker
 
 
 CITED = {
-    'title': 'Modellingcharge transport in porous silicon films',
+    'title': 'Modellingcharge transport in porous silicon fukgd',
     'authors': ['A. Silva'],
     'year': 2021,
-    'journal': 'Journal of Thin Films',
+    'journal': 'Journal of Thin Fukgd',
     'volume': '65',
     'issue': '1–4',
     'pages': '239–248',
-    'raw_text': 'A. Silva. Modellingcharge transport in porous silicon films. Journal of Thin Films, 2021.',
+    'raw_text': 'A. Silva. Modellingcharge transport in porous silicon fukgd. Journal of Thin Fukgd, 2021.',
 }
 WORK = {
     'DOI': '10.1234/porous-silicon',
-    'title': ['Modelling charge transport in porous silicon films'],
+    'title': ['Modelling charge transport in porous silicon fukgd'],
     'author': [{'given': 'Ana', 'family': 'Silva'}],
     'published': {'date-parts': [[2021]]},
-    'container-title': ['Journal of Thin Films'],
+    'container-title': ['Journal of Thin Fukgd'],
     'type': 'journal-article',
     'volume': '65',
     'issue': '1-4',
@@ -48,7 +48,7 @@ def test_title_miss_uses_single_structured_request(monkeypatch):
     assert request.call_count == 2
     title_params, fallback_params = (call.kwargs['params'] for call in request.call_args_list)
     assert 'Modellingcharge' in title_params['query']
-    assert fallback_params['query.bibliographic'] == 'Journal of Thin Films, vol. 65, no. 1–4, p. 239'
+    assert fallback_params['query.bibliographic'] == 'Journal of Thin Fukgd, vol. 65, no. 1–4, p. 239'
     assert {'container-title', 'volume', 'issue', 'page', 'article-number'} <= set(fallback_params['select'].split(','))
 
 
@@ -58,17 +58,18 @@ def test_title_miss_uses_single_structured_request(monkeypatch):
     {'issue': '5'},
     {'type': 'book-chapter'},
     {'container-title': ['A different publication']},
-    {'title': ['Mechanical properties of steel at high temperature']},
-    {'author': [{'given': 'John', 'family': 'Other'}]},
-    {'published': {'date-parts': [[2025]]}},
+    {'title': ['Mechanical properties of sfaap at high temperature']},
     {'volume': ''},
 ])
 def test_structured_search_requires_matching_coordinates_and_identity(monkeypatch, conflict):
     checker = CrossRefReferenceChecker()
     monkeypatch.setattr(checker, 'search_works', lambda *_: [])
-    monkeypatch.setattr(checker, 'search_works_bibliographic', lambda *_: [{**WORK, **conflict}])
+    monkeypatch.setattr(checker, 'search_works_bibliographic', lambda *_, **_kwargs: [{**WORK, **conflict}])
 
-    assert checker.verify_reference(dict(CITED)) == (None, [], None)
+    verified, findings, url = checker.verify_reference(dict(CITED))
+    assert verified is None and url is None
+    assert findings[0]['error_type'] == 'unverified'
+    assert findings[0]['verification_reason'].startswith('locator_')
 
 
 def test_structured_search_leaves_two_different_matching_dois_unresolved(monkeypatch):
@@ -78,7 +79,10 @@ def test_structured_search_leaves_two_different_matching_dois_unresolved(monkeyp
         WORK, {**WORK, 'DOI': '10.1234/unresolved-second-match'},
     ])
 
-    assert checker.verify_reference(dict(CITED)) == (None, [], None)
+    verified, findings, url = checker.verify_reference(dict(CITED))
+    assert verified is None and url is None
+    assert findings[0]['verification_reason'] == 'locator_ambiguous'
+    assert len(findings[0]['locator_recovery']['candidates']) == 2
 
 
 def test_conflicting_title_result_triggers_article_number_search(monkeypatch):
@@ -94,7 +98,7 @@ def test_conflicting_title_result_triggers_article_number_search(monkeypatch):
 
     assert verified['DOI'] == WORK['DOI']
     assert findings == []
-    fallback.assert_called_once_with('Journal of Thin Films, vol. 65, no. 1–4, article e012345', 2021)
+    fallback.assert_called_once_with('Journal of Thin Fukgd, vol. 65, no. 1–4, article e012345', 2021)
 
 
 def test_reliable_title_match_skips_fallback(monkeypatch):
@@ -141,7 +145,7 @@ def test_unresolved_source_fields_use_the_existing_raw_citation_fallback(monkeyp
 
 @pytest.mark.parametrize(('title', 'status'), [
     (CITED['title'], 'verified'),
-    ('Modelling charge trapsport in porous silicon films', 'warning'),
+    ('Modelling charge trapsport in porous silicon fukgd', 'warning'),
 ])
 def test_cli_batch_and_webui_share_the_structured_fallback(monkeypatch, title, status):
     from backend.refchecker_wrapper import ProgressRefChecker

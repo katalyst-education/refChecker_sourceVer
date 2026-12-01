@@ -36,6 +36,7 @@ from refchecker.utils.doi_utils import extract_doi_from_url
 from refchecker.utils.text_utils import normalize_author_name, normalize_text, clean_title_basic, find_best_match, is_name_match, compare_authors, clean_title_for_search
 from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch
 from refchecker.config.settings import get_config
+from refchecker.utils.provider_diagnostics import note_exception, note_response
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -77,13 +78,15 @@ class OpenAlexReferenceChecker:
         self.backoff_factor = 2  # Exponential backoff factor
     
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
-        from refchecker.utils.cache_utils import cached_api_response, cache_api_response
+        from refchecker.utils.cache_utils import cached_api_response, cache_api_response, trace_provider_search
         cache_q = f"{query}|{year}|{limit}"
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q)
         if hit is not None:
+            trace_provider_search(logger, 'OPENALEX_TRACE', 'title_search', cache_hit=True, query=query, year=year, results=hit)
             return hit
         result = self._search_works_uncached(query, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q, result)
+        trace_provider_search(logger, 'OPENALEX_TRACE', 'title_search', cache_hit=False, query=query, year=year, results=result)
+        cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q, result, confirmed_empty=True)
         return result
 
     def _search_works_uncached(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
@@ -105,13 +108,20 @@ class OpenAlexReferenceChecker:
             params["filter"] = f"publication_year:{year}"
         
         # Make the request with retries and backoff
+        last_error = 'no response'
         for attempt in range(self.max_retries):
             try:            
                 response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                note_response('openalex', 'title_search', response)
                 
                 # Check for rate limiting (OpenAlex returns 429 for rate limits)
                 if response.status_code == 429:
+                    last_error = 'HTTP 429'
                     wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
+                    try:
+                        wait_time = min(int(response.headers.get('Retry-After')) + 1, 30)
+                    except (TypeError, ValueError, AttributeError):
+                        pass
                     logger.debug(f"OpenAlex rate limit exceeded. Retrying in {wait_time:.2f} seconds...")
                     time.sleep(wait_time)
                     continue
@@ -127,13 +137,21 @@ class OpenAlexReferenceChecker:
                 return results
                 
             except requests.exceptions.RequestException as e:
+                note_exception('openalex', 'title_search', e)
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                last_error = f'HTTP {status}' if isinstance(status, int) else type(e).__name__
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.debug(f"OpenAlex request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
                 time.sleep(wait_time)
         
-        # If we get here, all retries failed
-        logger.debug(f"Failed to search OpenAlex after {self.max_retries} attempts")
-        return []
+        # Every attempt failed. An empty list here would read as "no such work"
+        # (and be cached as that), so the failure is raised for the caller to
+        # report as a provider failure instead.
+        logger.warning(f"Failed to search OpenAlex after {self.max_retries} attempts (last error: {last_error})")
+        raise requests.exceptions.RequestException(
+            f"OpenAlex search failed after {self.max_retries} attempts "
+            f"(rate limit or connection error; last error: {last_error})"
+        )
     
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
@@ -167,6 +185,7 @@ class OpenAlexReferenceChecker:
                 time.sleep(self.request_delay)
                 
                 response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                note_response('openalex', 'doi_lookup', response)
                 
                 # Check for rate limiting
                 if response.status_code == 429:
@@ -189,6 +208,7 @@ class OpenAlexReferenceChecker:
                 return work_data
                 
             except requests.exceptions.RequestException as e:
+                note_exception('openalex', 'doi_lookup', e)
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.debug(f"OpenAlex request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
                 time.sleep(wait_time)

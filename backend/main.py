@@ -38,6 +38,8 @@ if _SOURCE_ROOT.is_dir():
 
 from refchecker.__version__ import __version__
 from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed
+from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
+from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
 
 # Fix Windows encoding issues with Unicode characters (e.g., Greek letters in paper titles).
@@ -68,6 +70,7 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
+from .scan_logging import start_scan_log, finish_scan_log  # TEMPORARY scan diagnostics
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from .reference_result import (
@@ -83,6 +86,7 @@ from .reference_matching import find_reextracted_reference_index
 from .reference_editing import (
     EDITABLE_REFERENCE_FIELDS,
     apply_manual_reference_edit,
+    apply_reference_overrides,
     restore_extracted_reference_metadata,
 )
 from .models import CheckRequest, CheckHistoryItem
@@ -1588,9 +1592,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.debug(f"Could not hydrate Paperclip key: {e}")
         try:
-            stored_contact_email = await db.get_setting("contact_email")
-            if stored_contact_email and not os.environ.get("REFCHECKER_CONTACT_EMAIL"):
-                os.environ["REFCHECKER_CONTACT_EMAIL"] = stored_contact_email
+            # An address saved in the settings wins over the one in .env, so a
+            # change made in the UI survives a restart.
+            from . import contact_email as _contact_email
+            _contact_email.apply(await db.get_setting("contact_email"))
             stored_open_library_delay = await db.get_setting("open_library_rate_limit_delay")
             if stored_open_library_delay:
                 os.environ["REFCHECKER_OPEN_LIBRARY_RATE_LIMIT_DELAY"] = stored_open_library_delay
@@ -1608,6 +1613,12 @@ async def lifespan(app: FastAPI):
                 os.environ["REFCHECKER_GOOGLE_BOOKS_INCLUDE_MAGAZINES"] = stored_google_books_magazines
         except Exception as e:
             logger.debug(f"Could not hydrate Google Books settings: {e}")
+        try:
+            stored_dblp_delay = await db.get_setting("dblp_rate_limit_delay")
+            if stored_dblp_delay:
+                os.environ["REFCHECKER_DBLP_RATE_LIMIT_DELAY"] = stored_dblp_delay
+        except Exception as e:
+            logger.debug(f"Could not hydrate DBLP settings: {e}")
         try:
             stored_springer_key = await db.get_setting("springer_nature_api_key")
             if stored_springer_key and not os.environ.get("SPRINGER_NATURE_API_KEY"):
@@ -2872,6 +2883,8 @@ async def run_check(
     provider = user_row.get("provider") if user_row else None
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
+    # TEMPORARY: preserve large scans' backend output beyond terminal scrollback.
+    scan_log_handler = start_scan_log(check_id, paper_source, source_type)
     try:
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
         # Resolve local checker database paths from environment/settings
@@ -3160,7 +3173,10 @@ async def run_check(
             except Exception:
                 pass
         active_checks.pop(session_id, None)
-        await _release_user_check_slot(user_id)
+        try:
+            await _release_user_check_slot(user_id)
+        finally:
+            finish_scan_log(scan_log_handler)  # TEMPORARY scan diagnostics
 
 
 @app.get("/api/history")
@@ -4414,23 +4430,16 @@ async def locate_preview_spans(
 
 
 def _correction_targets_for_check(check: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Per flagged reference that carries a verified ``corrected_reference``, build
-    a locate target whose ``text`` is the ORIGINAL cited line (so it can be found
-    in the PDF) and whose ``corrected`` is the verified should-be line.
-
-    Honesty contract: a target is produced ONLY when a real ``corrected_reference``
-    exists AND it actually differs from the cited line — never a fabricated
-    correction, never a no-op strikeout. Returns [] when nothing should change."""
+    """Locate the original source for supported, visibly changed correction patches."""
     from backend import export as _export
     refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
     targets: List[Dict[str, Any]] = []
     for ref in refs:
-        if not isinstance(ref, dict) or not isinstance(ref.get("corrected_reference"), dict):
+        if not isinstance(ref, dict):
             continue
-        corrected = _export._corrected_str(ref)
+        cited, corrected = _export._correction_lines(ref)
         if not corrected:
             continue
-        cited = _export._cited_str(ref)
         if not cited or cited.strip() == corrected.strip():
             # No baseline to strike, or an identical "correction" — skip (no
             # fabricated annotation).
@@ -6743,10 +6752,12 @@ async def get_contact_email(current_user: UserInfo = Depends(require_user)):
             "storage": "environment" if env_email else "environment-only",
             "message": "Contact email is configured by the server in multi-user mode",
         }
+    from . import contact_email as _contact_email
+    email, storage = _contact_email.describe(await db.get_setting("contact_email"))
     return {
-        "contact_email": env_email or await db.get_setting("contact_email") or "",
-        "storage": "environment" if env_email else "database",
-        "message": "Used in RefChecker's User-Agent for Open Library and other public metadata APIs",
+        "contact_email": email,
+        "storage": storage,
+        "message": "Identifies RefChecker to Crossref, OpenAlex, Open Library and other public metadata APIs",
     }
 
 
@@ -6763,8 +6774,9 @@ async def set_contact_email(
         )
     email = _validate_contact_email(str(data.get("contact_email") or ""))
     await db.set_setting("contact_email", email)
-    # The WebUI's shared checker is created per check and reads this value.
-    os.environ["REFCHECKER_CONTACT_EMAIL"] = email
+    # Every checker is created per check and reads this value.
+    from . import contact_email as _contact_email
+    _contact_email.apply(email)
     return {"contact_email": email, "storage": "database", "message": "Contact email saved and active for the next check"}
 
 
@@ -6777,8 +6789,13 @@ async def delete_contact_email(current_user: UserInfo = Depends(require_user)):
             detail="Contact email is configured by the server in multi-user mode",
         )
     await db.delete_setting("contact_email")
-    os.environ.pop("REFCHECKER_CONTACT_EMAIL", None)
-    return {"contact_email": "", "storage": "database", "message": "Contact email removed"}
+    # Falls back to the address from the environment (.env), when there is one.
+    from . import contact_email as _contact_email
+    email, storage = _contact_email.apply(None)
+    return {
+        "contact_email": email, "storage": storage,
+        "message": "Saved contact email removed; using the one from the environment" if email else "Contact email removed",
+    }
 
 
 @app.get("/api/settings/paperclip")
@@ -6982,6 +6999,17 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "max": 10.0,
                 "step": 0.1,
             },
+            "dblp_rate_limit_delay": {
+                "value": float(await db.get_setting("dblp_rate_limit_delay") or 0.5),
+                "default": 0.5,
+                "type": "number",
+                "label": "DBLP Rate Limit (seconds)",
+                "description": "Minimum delay between DBLP requests, shared by all checks. DBLP publishes no fixed rate; it answers too many requests with HTTP 429.",
+                "section": "API Keys",
+                "min": 0.0,
+                "max": 10.0,
+                "step": 0.1,
+            },
             "google_books_include_magazines": {
                 "value": str(await db.get_setting("google_books_include_magazines") or "true").lower() == "true",
                 "default": True,
@@ -7063,6 +7091,7 @@ async def update_setting(
             "ss_rate_limit_delay",
             "open_library_rate_limit_delay",
             "google_books_rate_limit_delay",
+            "dblp_rate_limit_delay",
             "google_books_include_magazines",
         }
         if setting_key not in valid_keys:
@@ -7104,6 +7133,20 @@ async def update_setting(
                 )
             await db.set_setting("google_books_rate_limit_delay", str(delay))
             os.environ["REFCHECKER_GOOGLE_BOOKS_RATE_LIMIT_DELAY"] = str(delay)
+            return {"key": setting_key, "value": delay, "message": "Setting updated"}
+
+        if setting_key == "dblp_rate_limit_delay":
+            try:
+                delay = float(update.value)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="dblp_rate_limit_delay must be a number")
+            if delay < 0.0 or delay > 10.0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="dblp_rate_limit_delay must be between 0 and 10 seconds",
+                )
+            await db.set_setting("dblp_rate_limit_delay", str(delay))
+            os.environ["REFCHECKER_DBLP_RATE_LIMIT_DELAY"] = str(delay)
             return {"key": setting_key, "value": delay, "message": "Setting updated"}
 
         if setting_key == "google_books_include_magazines":
@@ -8912,6 +8955,19 @@ class _WarningDecisionRequest(BaseModel):
     expected_id: Optional[Any] = None
     expected_index: Optional[int] = None
     expected_title: Optional[str] = None
+    cached_identity: Optional[str] = None
+
+
+@app.get("/api/history/{check_id}/references/{ref_id}/citation-comparison")
+async def get_citation_comparison(check_id: int, ref_id: str, current_user: UserInfo = Depends(require_user)):
+    refs = await db.get_check_references(check_id, user_id=get_user_id_filter(current_user))
+    if refs is None:
+        raise HTTPException(status_code=404, detail="Check not found")
+    idx = _find_ref_index_precise(refs, ref_id)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Reference not found")
+    return [await db.citation_comparison(refs[idx], w) for w in refs[idx].get('warnings', [])
+            if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency']
 
 
 @app.post("/api/history/{check_id}/references/{ref_id}/warning-decision")
@@ -8927,6 +8983,33 @@ async def decide_reference_warning(
     This endpoint records dismissal of a speculative candidate while keeping
     the warning in an audit list rather than silently losing it.
     """
+    if body.warning_type == 'cache_inconsistency':
+        from refchecker.utils.citation_choices import choice_key, resolve_citation_warning
+        await _get_owned_check_or_404(check_id, current_user)
+        user_id = get_user_id_filter(current_user)
+        refs = await db.get_check_references(check_id, user_id=user_id)
+        idx = _find_ref_index_precise(refs, ref_id, expected_id=body.expected_id,
+                                      expected_index=body.expected_index, expected_title=body.expected_title)
+        if idx is None:
+            raise HTTPException(status_code=404, detail='Reference not found')
+        warning = next((w for w in refs[idx].get('warnings', [])
+                        if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency'
+                        and w.get('cached_identity') == body.cached_identity), None)
+        if warning is None:
+            raise HTTPException(status_code=409, detail='Citation comparison changed. Refresh and try again.')
+        comparison = await db.citation_comparison(refs[idx], warning)
+        try:
+            updated, choice = resolve_citation_warning(refs[idx], comparison, body.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        outcome = await db.replace_check_reference_if_unchanged(
+            check_id, refs[idx], updated, user_id=user_id,
+            citation_choice=(current_user.id, choice_key(comparison['current_citation'], comparison['previous_citation']), choice),
+        )
+        if outcome != 'saved':
+            raise HTTPException(status_code=409, detail='Reference changed. Refresh and try again.')
+        return {'decision': body.decision, 'reference': updated}
+
     if body.decision != "dismissed":
         raise HTTPException(status_code=400, detail="Unsupported warning decision")
 
@@ -9107,18 +9190,11 @@ async def _verify_single_reference_impl(
 
     if body and body.apply_correction:
         findings = [*(target.get("errors") or []), *(target.get("warnings") or [])]
-        corrected = safe_correction_candidate(target.get("corrected_reference"), findings) or {}
-        # Older saved checks predate stored correction payloads. A positional
-        # author fix also supersedes any stale one-name payload: Apply Fix
-        # updates the named author while retaining every other cited author.
-        derived_correction = derive_corrected_reference(target, findings)
-        if derived_correction:
-            corrected = {**corrected, **derived_correction}
-        if isinstance(corrected, dict) and corrected:
-            for k in ("title", "authors", "year", "venue", "doi", "arxiv_id"):
-                v = corrected.get(k)
-                if v not in (None, "", []):
-                    target[k] = v
+        corrected = build_correction_patch(
+            target, findings, candidate=target.get("corrected_reference"),
+        )
+        if corrected:
+            target = apply_correction_patch(target, corrected)
             # Drop the cached "errors / warnings" from the previous run so
             # the badge isn't penalised by stale issues that the fix resolved.
             target["errors"] = []
@@ -9135,12 +9211,7 @@ async def _verify_single_reference_impl(
         and isinstance(getattr(body, 'overrides', None), dict)
         and body.overrides
     ):
-        for k in EDITABLE_REFERENCE_FIELDS:
-            if k in body.overrides:
-                v = body.overrides[k]
-                # Allow explicit empty / None to clear a field — the
-                # snapshot may legitimately carry an empty DOI etc.
-                target[k] = v
+        apply_reference_overrides(target, body.overrides, replace_components=True)
         # Reset the verify cache so the verifier runs fresh against the
         # restored metadata rather than replaying the last result.
         target["errors"] = []
@@ -9303,7 +9374,7 @@ async def _verify_single_reference_impl(
         and isinstance(cached.get("result"), dict)
         and cached["result"]
         and not _cache_is_pre_split(cached["result"])
-        and not cited_metadata_changed(cached["result"].get("cited_metadata", target), target)
+        and cached_verification_matches(target, cached["result"])
     ):
         updated = {**cached["result"], **project_cited_evidence(target)}
         updated["id"] = target.get("id")
@@ -9332,6 +9403,9 @@ async def _verify_single_reference_impl(
         from refchecker.core.refchecker import ArxivReferenceChecker
 
         ss_api_key = await _resolve_semantic_scholar_api_key(None)
+        # Later card-detail and year lookups of this request use the same key.
+        from refchecker.utils.semantic_scholar_rate_limiter import set_semantic_scholar_key
+        set_semantic_scholar_key(ss_api_key)
         checker = await _create_reference_search_checker(
             semantic_scholar_api_key=ss_api_key,
             google_books_api_key=await _resolve_google_books_api_key(None),

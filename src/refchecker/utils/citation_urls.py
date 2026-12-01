@@ -53,7 +53,15 @@ def _supported_join(left, right):
         return True
     if _UUID.search(combined) and not _UUID.search(left):
         return True
-    if re.match(r'^[\w%-]+/[\w./~%-]+', right):
+    if re.match(r'^[\w%()-]+/[\w./~%()-]+', right):
+        return True
+    # A path never restarts prose with an underscore, so "_Modules_(…)/…" continues the link.
+    if re.match(r'^_[\w%()-]{2,}', right):
+        return True
+    # An arXiv identifier broken inside its number: "…/abs/17" + "05.03554".
+    if re.search(r'arxiv\.org/(?:abs|pdf)/\d{0,4}\.?\d{0,4}$', left, re.I) and re.search(
+        r'arxiv\.org/(?:abs|pdf)/\d{4}\.\d{4,5}(?:v\d+)?$', combined, re.I,
+    ):
         return True
     if re.fullmatch(r'\d{2,}[.,;]?', right) and re.search(r'(?:[?&][\w-]+=\d*|[/=][\w-]{3,}\d)$', left):
         return True

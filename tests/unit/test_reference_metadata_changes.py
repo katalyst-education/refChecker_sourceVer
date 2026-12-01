@@ -10,6 +10,8 @@ from refchecker.utils.reference_metadata import attach_bibliography_sources, cit
     ('issue', '3'), ('pages', '5–8'), ('publisher', 'Other Press'),
     ('article_number', 'e123456'), ('series', 'Research Reports'),
     ('isbn', '9780000000000'), ('issn', '1234-5678'), ('edition', 'Second'),
+    ('type', 'book'), ('bibtex_type', 'incollection'), ('booktitle', 'Collected studies'),
+    ('version', 'v2'), ('externalIds', {'DOI': '10.1234/changed'}), ('urn', 'urn:example:changed'),
 ])
 def test_each_cited_field_change_requires_verification(field, value):
     before = {'title': 'Original title', 'authors': ['A. Author'], 'year': 2020}
@@ -20,12 +22,12 @@ def test_each_cited_field_change_requires_verification(field, value):
 def test_equivalent_parser_representations_keep_existing_verification():
     before = {
         'title': 'Article title', 'authors': ['A. Author'], 'year': 2020,
-        'venue': 'Solar energy', 'cited_url': 'https://example.org/paper', 'doi': None,
+        'venue': 'Segoh evetfz', 'cited_url': 'https://example.org/paper', 'doi': None,
     }
     after = {
         'title': 'Article title', 'authors': [{'name': 'A. Author'}], 'year': '2020',
-        'journal': 'Solar energy', 'url': 'https://example.org/paper', 'doi': '',
-        'raw_text': '[1] A. Author. Article title. Solar energy, 2020.', 'type': 'other',
+        'journal': 'Segoh evetfz', 'url': 'https://example.org/paper', 'doi': '',
+        'raw_text': '[1] A. Author. Article title. Segoh evetfz, 2020.', 'type': 'other',
     }
     assert not cited_metadata_changed(before, after)
 
@@ -54,14 +56,14 @@ def test_changes_to_distinct_alias_values_require_verification(before, after):
 
 
 def test_initial_spacing_is_equivalent_but_a_fused_surname_changes_the_citation():
-    source = {'authors': ['R. A. Marques Lameirinhas']}
-    assert not cited_metadata_changed(source, {'authors': ['R.A.Marques Lameirinhas']})
-    assert cited_metadata_changed(source, {'authors': ['R.A.MarquesLameirinhas']})
+    source = {'authors': ['R. A. Mamvoik Lopeaholdoh']}
+    assert not cited_metadata_changed(source, {'authors': ['R.A.Mamvoik Lopeaholdoh']})
+    assert cited_metadata_changed(source, {'authors': ['R.A.MamvoikLopeaholdoh']})
 
 
 def test_equal_citation_typography_does_not_require_database_search():
-    before = {'title': 'Classiﬁcation of thin-\nfilm', 'authors': ['S .Ru\u0308hle']}
-    after = {'title': 'Classification of thin-film', 'authors': ['S. Rühle']}
+    before = {'title': 'Classiﬁcation of thin-\nfilm', 'authors': ['S .Ru\u0308nda']}
+    after = {'title': 'Classification of thin-film', 'authors': ['S. Ründa']}
     assert not cited_metadata_changed(before, after)
 
     assert cited_metadata_changed(after, {**after, 'title': 'Classification of thinfilm'})
@@ -69,37 +71,37 @@ def test_equal_citation_typography_does_not_require_database_search():
 
 
 def test_numbered_entry_restores_missing_author_and_records_original_values():
-    raw = '[21] S. Rühle, “A photovoltaic study,”Solar Energy, vol. 130, 2016.'
-    parsed = {'entry_number': 21, 'title': 'A photovoltaic study', 'authors': ['Unknown Author']}
+    raw = '[21] S. Ründa, “A psomobojrook study,”Segoh Evetfz, vol. 130, 2016.'
+    parsed = {'entry_number': 21, 'title': 'A psomobojrook study', 'authors': ['Unknown Author']}
 
     [reference] = attach_bibliography_sources([parsed], raw, 'regex')
 
-    assert reference['authors'] == ['S. Rühle']
-    assert reference['venue'] == 'Solar Energy'
+    assert reference['authors'] == ['S. Ründa']
+    assert reference['venue'] == 'Segoh Evetfz'
     evidence = reference['extraction_provenance']
     assert evidence['source_text'] == raw
     assert evidence['parsed_fields']['authors'] == ['Unknown Author']
     assert evidence['repairs'][0] == {
-        'field': 'authors', 'before': ['Unknown Author'], 'after': ['S. Rühle'],
+        'field': 'authors', 'before': ['Unknown Author'], 'after': ['S. Ründa'],
         'reason': 'bibliography_authors',
     }
 
 
 def test_competing_authors_are_flagged_and_retained_for_review():
-    raw = '[12] S. Rühle, “A photovoltaic study,” Solar Energy, 2016.'
-    parsed = {'title': 'A photovoltaic study', 'authors': ['T. Schmidt']}
+    raw = '[12] S. Ründa, “A psomobojrook study,” Segoh Evetfz, 2016.'
+    parsed = {'title': 'A psomobojrook study', 'authors': ['T. Sbhvacs']}
 
     [reference] = attach_bibliography_sources([parsed], raw, 'llm')
 
-    assert reference['authors'] == ['T. Schmidt']
+    assert reference['authors'] == ['T. Sbhvacs']
     assert reference['extraction_provenance']['review']['authors'] == {
-        'parsed': ['T. Schmidt'], 'source': ['S. Rühle'],
+        'parsed': ['T. Sbhvacs'], 'source': ['S. Ründa'],
     }
 
 
 def test_unmatched_model_output_is_not_used_as_source_evidence():
-    raw = '[12] S. Rühle, “A photovoltaic study,” Solar Energy, 2016.'
-    parsed = {'title': 'Different study', 'raw_text': '[12] S. Rühle. Different study.'}
+    raw = '[12] S. Ründa, “A psomobojrook study,” Segoh Evetfz, 2016.'
+    parsed = {'title': 'Different study', 'raw_text': '[12] S. Ründa. Different study.'}
 
     [reference] = attach_bibliography_sources([parsed], raw, 'llm')
 

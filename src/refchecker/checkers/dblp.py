@@ -11,6 +11,8 @@ See: https://dblp.org/faq/How+to+use+the+dblp+search+API
 """
 
 import logging
+import os
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,10 +51,23 @@ class DBLPReferenceChecker:
 
     BASE_URL = 'https://dblp.org/search/publ/api'
     REQUEST_TIMEOUT = 15
-    # DBLP asks for ≤1 req/s for unauthenticated clients
-    MIN_REQUEST_INTERVAL = 1.1
+    # DBLP publishes no request rate: its FAQ only says that too many requests
+    # are answered HTTP 429 with a Retry-After header. The spacing is our own
+    # caution and can be changed in the settings.
+    DEFAULT_REQUEST_INTERVAL = 0.5
+    DELAY_ENV = 'REFCHECKER_DBLP_RATE_LIMIT_DELAY'
+
+    @property
+    def MIN_REQUEST_INTERVAL(self) -> float:
+        """The configured spacing, read on every turn so a change applies at once."""
+        try:
+            return min(10.0, max(0.0, float(os.environ.get(self.DELAY_ENV, ''))))
+        except ValueError:
+            return self.DEFAULT_REQUEST_INTERVAL
     manages_retries = True
     _retry_policy = ProviderRetryPolicy()
+    _rate_lock = threading.Lock()
+    _next_request_at = 0.0
 
     def __init__(self, email: Optional[str] = None, *, wait=time.sleep):
         self.session = requests.Session()
@@ -60,13 +75,23 @@ class DBLPReferenceChecker:
             'Accept': 'application/json',
             'User-Agent': 'RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)',
         })
-        self._last_request_time = 0.0
         self._wait = wait
 
     def _throttle(self) -> None:
-        elapsed = time.time() - self._last_request_time
-        if elapsed < self.MIN_REQUEST_INTERVAL:
-            self._wait(self.MIN_REQUEST_INTERVAL - elapsed)
+        """Take the next turn in the queue shared by all threads and checkers.
+
+        Each caller reserves the next free moment, one interval after the one
+        before it, and waits until then. The spacing used to be kept per
+        checker object and unguarded, so references checked in parallel sent
+        their requests together.
+        """
+        checker_type = type(self)
+        with checker_type._rate_lock:
+            now = time.monotonic()
+            wait = max(0.0, checker_type._next_request_at - now)
+            checker_type._next_request_at = max(now, checker_type._next_request_at) + self.MIN_REQUEST_INTERVAL
+        if wait:
+            self._wait(wait)
 
     def _search(self, query: str, max_hits: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
@@ -86,10 +111,7 @@ class DBLPReferenceChecker:
         }
 
         def fetch(_attempt):
-            try:
-                return self.session.get(self.BASE_URL, params=params, timeout=self.REQUEST_TIMEOUT)
-            finally:
-                self._last_request_time = time.time()
+            return self.session.get(self.BASE_URL, params=params, timeout=self.REQUEST_TIMEOUT)
 
         def parse(response):
             hits = response.json().get('result', {}).get('hits', {}).get('hit', [])

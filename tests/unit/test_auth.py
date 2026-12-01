@@ -27,38 +27,60 @@ def _import_auth_direct(env_overrides=None):
     import path `auth → database` doesn't cascade into FastAPI/refchecker.
     """
     env_overrides = env_overrides or {}
-    original_env = {}
-    for k, v in env_overrides.items():
-        original_env[k] = os.environ.get(k)
-        if v == "":
-            os.environ.pop(k, None)
-        else:
-            os.environ[k] = v
+    original_env = {key: os.environ.get(key) for key in env_overrides}
+    missing = object()
+    original_modules = {name: sys.modules.get(name, missing)
+                        for name in ("backend", "backend.database", "backend.auth")}
+    package = sys.modules.get("backend")
+    original_attributes = {name: vars(package).get(name, missing) for name in ("database", "auth")} if package else {}
+    try:
+        for key, value in env_overrides.items():
+            if value == "":
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
-    # Stub out backend.database so auth.py's `from .database import db` works
-    stub_db = MagicMock()
-    sys.modules.setdefault("backend", MagicMock(__path__=[str(_BACKEND_DIR)]))
-    sys.modules["backend.database"] = MagicMock(db=stub_db)
+        stub_db = MagicMock()
+        sys.modules.setdefault("backend", MagicMock(__path__=[str(_BACKEND_DIR)]))
+        sys.modules["backend.database"] = MagicMock(db=stub_db)
+        sys.modules.pop("backend.auth", None)
+        spec = importlib.util.spec_from_file_location("backend.auth", _BACKEND_DIR / "auth.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["backend.auth"] = module
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        # Keep the isolated auth module available through its returned object;
+        # sibling tests continue using the real package and database modules.
+        for name, original in original_modules.items():
+            if original is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = original
+        if package is not None:
+            for name, original in original_attributes.items():
+                if original is missing:
+                    vars(package).pop(name, None)
+                else:
+                    setattr(package, name, original)
+        for key, original in original_env.items():
+            if original is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = original
 
-    # Remove any previously cached version so env changes take effect
-    sys.modules.pop("backend.auth", None)
 
-    spec = importlib.util.spec_from_file_location(
-        "backend.auth",
-        _BACKEND_DIR / "auth.py",
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["backend.auth"] = module
-    spec.loader.exec_module(module)
+def test_isolated_auth_import_restores_backend_module_identity():
+    import backend
+    from backend import database
 
-    # Restore env
-    for k, orig in original_env.items():
-        if orig is None:
-            os.environ.pop(k, None)
-        else:
-            os.environ[k] = orig
-
-    return module
+    previous_auth = sys.modules.get("backend.auth")
+    isolated = _import_auth_direct({"JWT_SECRET_KEY": "isolated-test-secret"})
+    assert sys.modules["backend"] is backend
+    assert sys.modules["backend.database"] is database
+    assert backend.database is database
+    assert sys.modules.get("backend.auth") is previous_auth
+    assert isolated.JWT_SECRET_KEY == "isolated-test-secret"
 
 
 # ---------------------------------------------------------------------------

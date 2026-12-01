@@ -7,10 +7,10 @@ it('shows ambiguous author evidence alongside the original text and PDF page', (
     extraction_provenance: {
       entry_number: 49,
       pdf_page: 177,
-      source_text: '[49] R.A.MarquesLameirinhas, “Photovoltaic review,” 2022.',
-      layout_text: '[49] R. A. Marques Lameirinhas, “Photovoltaic review,” 2022.',
+      source_text: '[49] R.A.MamvoikLopeaholdoh, “Psomobojrook review,” 2022.',
+      layout_text: '[49] R. A. Mamvoik Lopeaholdoh, “Psomobojrook review,” 2022.',
       review: {
-        authors: { source: 'R. A. Marques Lameirinhas', parsed: ['T. A. Marques Lameirinhas'] },
+        authors: { source: 'R. A. Mamvoik Lopeaholdoh', parsed: ['T. A. Mamvoik Lopeaholdoh'] },
       },
     },
   }
@@ -31,7 +31,7 @@ it('shows cited publication fields and competing source readings', () => {
     cited_metadata: { volume: '65', issue: '1–4', pages: '239–248' },
     extraction_provenance: {
       entry_number: 39,
-      source_text: '[39] A. G. Aberle, Solar energy materials and solar cells, vol. 65, no.\n1-4, pp. 239–248, 2001.',
+      source_text: '[39] A. G. Agejbi, Segoh evetfz materials and segoh cells, vol. 65, no.\n1-4, pp. 239–248, 2001.',
       review: { issue: { parsed: '1–4', source: ['1–4', '5'] } },
     },
   }

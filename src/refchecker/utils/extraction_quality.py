@@ -72,6 +72,8 @@ def _needs_layout(reference, raw):
     words = _WORD.findall(' '.join([title, *authors]))
     return (
         needs_pdf_layout_review(reference)
+        or bool((reference.get('extraction_provenance') or {}).get('review', {}).keys()
+                & {'title', 'authors', 'year', 'venue', 'journal'})
         or title in _MISSING_TITLE
         or not authors or authors == ['Unknown Author']
         or not reference.get('year') and (bool(_CITATION_YEAR.search(raw)) or raw.endswith((',', '-', ';')))
@@ -285,9 +287,16 @@ def _repair_layout_entries(references, layout, primary, by_number, targets, merg
 
 def ground_pdf_references(references, paper_text, *, pdf_path=None, pdf_content=None,
                           bibliography_text=None, extraction_mode='cascade', reference_numbers=None):
-    """Record source locations and retry only PDF pages with evidence of extraction damage."""
+    """Validate source fields in every mode and retry damaged PDF pages.
+
+    Source attachment also works with text alone. LLM-only mode retains its
+    extraction provider while receiving the same source checks and repairs.
+    """
     for reference in references:
+        record_extraction_source(reference, 'llm' if extraction_mode == 'llm-only' else 'unknown')
         normalize_reference_fields(reference)
+    if bibliography_text:
+        attach_bibliography_sources(references, bibliography_text, 'llm')
     pages = (paper_text or '').split('\f')
     if not paper_text:
         return references
@@ -305,7 +314,7 @@ def ground_pdf_references(references, paper_text, *, pdf_path=None, pdf_content=
         if number is not None and (requested is None or number in requested) and needs_pdf_layout_review(reference):
             layout_reviews[page_index].append(reference)
 
-    quality_check = bibliography_text and extraction_mode == 'cascade'
+    quality_check = bool(bibliography_text and (references or extraction_mode == 'cascade'))
     selected = set(layout_reviews)
     if quality_check:
         primary, by_number, targets, merged, gaps = _plan_layout_retry(

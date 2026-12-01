@@ -3,10 +3,15 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
+import { getCorrectionCandidate } from '../utils/formatters'
+import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 
 const DETAIL_CACHE_TTL_MS = 30 * 1000
 let checkSelectionVersion = 0
 let batchSelectionVersion = 0
+const terminalRefreshVersions = new Map()
+const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
+const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
 
 /**
  * Store for check history management
@@ -676,42 +681,14 @@ export const useHistoryStore = create((set, get) => ({
     get().selectBatch(batchId)
   },
 
-  /**
-   * Optimistically mark a reference as "verified" in the currently
-   * selected check, merging the verifier's `corrected_reference` into
-   * the stored metadata and clearing the existing errors/warnings.
-   * Used by Apply Fix so the health-badge moves immediately, before
-   * the slower /verify roundtrip lands. The /verify call afterwards
-   * is the authoritative update; this just keeps the UI snappy.
-   */
+  // Preview cited values and retain findings until the server response arrives.
   optimisticApplyCorrection: (refId) => {
     const { selectedCheck } = get()
     if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
     const findHit = (r, i) => referenceMatchesIdentity(r, i, refId)
     const nextResults = selectedCheck.results.map((r, i) => {
       if (!findHit(r, i)) return r
-      const corrected = r.corrected_reference || {}
-      const merged = { ...r }
-      // Snapshot the pre-correction state ONCE so optimisticRevertCorrection /
-      // revertAllOptimisticCorrections can roll the badge back when the user
-      // clicks Restore / Reset on a history-viewed check (the badge reads
-      // selectedCheck.results for those, so without this the chip stays frozen).
-      if (!merged._pre_correction) {
-        merged._pre_correction = {
-          status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-          title: r.title, authors: r.authors, year: r.year,
-          venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-        }
-      }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-          merged[k] = corrected[k]
-        }
-      }
-      merged.status = 'verified'
-      merged.errors = []
-      merged.warnings = []
-      return merged
+      return previewCorrection(r, getCorrectionCandidate(r))
     })
     set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -726,17 +703,7 @@ export const useHistoryStore = create((set, get) => ({
       const hit = referenceMatchesIdentity(r, i, refId)
       if (!hit || !r?._pre_correction) return r
       touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-        else delete restored[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
+      return revertCorrectionPreview(r)
     })
     if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -750,17 +717,7 @@ export const useHistoryStore = create((set, get) => ({
     const nextResults = selectedCheck.results.map((r) => {
       if (!r?._pre_correction) return r
       touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-        else delete restored[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
+      return revertCorrectionPreview(r)
     })
     if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -828,6 +785,36 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  refreshTerminalCheck: async (id) => {
+    const initial = get()
+    const initialItem = initial.history.find(item => item.id === id)
+    const initialSelected = initial.selectedCheck?.id === id ? initial.selectedCheck : null
+    const terminal = initialItem || initialSelected
+    if (!terminal || !TERMINAL_CHECK_STATUSES.includes(terminal.status)) return
+    const version = (terminalRefreshVersions.get(id) || 0) + 1
+    terminalRefreshVersions.set(id, version)
+    try {
+      const check = (await api.getCheckDetail(id)).data
+      if (check?.id !== id || !TERMINAL_CHECK_STATUSES.includes(check.status)) return
+      set(state => {
+        const currentItem = state.history.find(item => item.id === id)
+        const currentSelected = state.selectedCheck?.id === id ? state.selectedCheck : null
+        // A newer edit, detail load, deletion, or restarted run owns its state.
+        if (terminalRefreshVersions.get(id) !== version || currentItem !== initialItem
+          || (currentSelected && currentSelected !== initialSelected && currentSelected !== initialItem)
+          || (currentItem && !TERMINAL_CHECK_STATUSES.includes(currentItem.status))) return state
+        const refreshed = { ...(initialItem || initialSelected), ...check }
+        return {
+          history: state.history.map(item => item.id === id ? refreshed : item),
+          selectedCheck: currentSelected ? { ...currentSelected, ...check } : state.selectedCheck,
+          detailCache: { ...state.detailCache, [id]: { check: refreshed, fetchedAt: Date.now() } },
+        }
+      })
+    } catch (error) {
+      logger.warn('HistoryStore', 'Could not refresh completed check detail', { id, error: error?.message })
+    }
+  },
+
   updateHistoryProgress: (id, payload = {}) => {
     if (!id) {
       logger.warn('HistoryStore', 'updateHistoryProgress called with no id')
@@ -836,6 +823,10 @@ export const useHistoryStore = create((set, get) => ({
     const cleanPayload = Object.fromEntries(
         Object.entries(payload).filter(([, value]) => value !== undefined)
     )
+    const previous = get().history.find(item => item.id === id)
+      || (get().selectedCheck?.id === id ? get().selectedCheck : null)
+    const becameTerminal = ACTIVE_CHECK_STATUSES.includes(previous?.status)
+      && TERMINAL_CHECK_STATUSES.includes(cleanPayload.status)
     set(state => {
       const nextCache = { ...state.detailCache }
       // Invalidate cached detail when progress/status changes for this check.
@@ -853,10 +844,14 @@ export const useHistoryStore = create((set, get) => ({
         detailCache: nextCache,
       }
     })
+    if (becameTerminal) {
+      // Finish the current WebSocket batch before capturing the refresh guard.
+      return Promise.resolve().then(() => get().refreshTerminalCheck(id))
+    }
   },
 
   // Update a single reference result within a history item (for concurrent session updates)
-  updateHistoryReference: (checkId, refIndex, refData) => {
+  updateHistoryReference: (checkId, refIndex, refData, { replace = false } = {}) => {
     if (!checkId || refIndex < 0) {
       logger.warn('HistoryStore', 'updateHistoryReference called with invalid args', { checkId, refIndex })
       return
@@ -868,7 +863,7 @@ export const useHistoryStore = create((set, get) => ({
       const newResults = Array.from({ length: size }, (_, index) => item.results?.[index] || { index, status: 'pending' })
       const existingIndex = newResults[refIndex]?.index
       newResults[refIndex] = {
-        ...newResults[refIndex],
+        ...(replace ? {} : newResults[refIndex]),
         ...refData,
         // Historical checks may carry 1-based citation indices. Preserve the
         // server identity instead of replacing it with the array position.

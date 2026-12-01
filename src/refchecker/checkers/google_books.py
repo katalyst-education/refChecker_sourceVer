@@ -18,6 +18,28 @@ logger = logging.getLogger(__name__)
 SIMILARITY_THRESHOLD = get_config()["text_processing"]["similarity_threshold"]
 
 
+def _explicit_series_metadata(info):
+    """Preserve human series names and keep opaque series IDs separate."""
+    names, identifiers = [], []
+
+    def collect(value):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            for key in ('title', 'name'):
+                if isinstance(value.get(key), str) and value[key].strip():
+                    names.append(value[key].strip())
+            identifier = value.get('seriesId') or value.get('id')
+            if isinstance(identifier, str) and identifier.strip():
+                identifiers.append(identifier.strip())
+            collect(value.get('bookSeries'))
+
+    collect(info.get('seriesInfo'))
+    collect(info.get('bookSeries'))
+    return list(dict.fromkeys(names)), list(dict.fromkeys(identifiers))
+
+
 class GoogleBooksReferenceChecker:
     """Verify book citations against the Google Books Volumes API.
 
@@ -168,7 +190,8 @@ class GoogleBooksReferenceChecker:
             query = f'intitle:"{title}"'
             if first_author:
                 query += f' inauthor:"{first_author}"'
-        cache_key = f"{print_type}|{query}|{limit}"
+        projection = "full"
+        cache_key = f"{projection}|{print_type}|{query}|{limit}"
         if cache_key in self._memory_cache:
             logger.info(
                 "GOOGLE_BOOKS_API_TRACE event=cache_hit print_type=%s query=%r count=%d",
@@ -181,7 +204,7 @@ class GoogleBooksReferenceChecker:
         params = {
             "q": query,
             "printType": print_type,
-            "projection": "lite",
+            "projection": projection,
             "orderBy": "relevance",
             "maxResults": min(max(limit, 1), 40),
         }
@@ -245,6 +268,11 @@ class GoogleBooksReferenceChecker:
             for item in identifiers
             if isinstance(item, dict) and item.get("identifier")
         }
+        raw_publishers = info.get('publisher') or []
+        raw_publishers = [raw_publishers] if isinstance(raw_publishers, str) else raw_publishers
+        publishers = list(dict.fromkeys(value.strip() for value in raw_publishers
+                                       if isinstance(value, str) and value.strip())) if isinstance(raw_publishers, (list, tuple)) else []
+        series, series_ids = _explicit_series_metadata(info)
         normalised = {
             "google_books_id": result.get("id"),
             "google_books_url": (
@@ -254,7 +282,11 @@ class GoogleBooksReferenceChecker:
             "title": main_title,
             "subtitle": subtitle,
             "authors": [{"name": name} for name in (info.get("authors") or [])],
-            "publisher": info.get("publisher"),
+            "publisher": next(iter(publishers), None),
+            "publisher_values": publishers,
+            "series": next(iter(series), None),
+            "series_values": series,
+            "series_ids": series_ids,
             "published_date": published_date or None,
             "publication_year": int(year) if year else None,
             "year": int(year) if year else None,

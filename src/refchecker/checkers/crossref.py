@@ -24,22 +24,27 @@ Usage:
     verified_data, errors, url = checker.verify_reference(reference)
 """
 
+import os
 import requests
 import time
 import logging
 import re
+import threading
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
-from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, validate_doi_resolves
+from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi, validate_doi_resolves
 from refchecker.utils.text_utils import (
     clean_title_basic, clean_title_for_search, compare_authors, compare_titles_with_latex_cleaning,
     find_best_match, is_name_match, normalize_author_name, normalize_text, titles_match_with_typo_tolerance,
 )
-from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch, format_title_mismatch
+from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch, format_title_mismatch, format_venue_mismatch
 from refchecker.utils.publication_fields import (
-    STRUCTURED_CITATION_BASIS, first_cited_page, journal_citation_locator, publication_value_key,
+    STRUCTURED_CITATION_BASIS, compare_publication_fields, first_cited_page,
+    journal_citation_locator, publication_value_key,
 )
+from refchecker.utils.locator_recovery import LocatorRecovery
 from refchecker.utils.venue_abbreviations import venues_core_match
+from refchecker.utils.provider_diagnostics import note_exception, note_response
 from refchecker.config.settings import get_config
 
 # Set up logging
@@ -75,7 +80,12 @@ config = get_config()
 SIMILARITY_THRESHOLD = config["text_processing"]["similarity_threshold"]
 _STRUCTURED_TITLE_THRESHOLD = 0.65
 _PUBLICATION_DATE_FIELDS = ('published-print', 'published-online', 'published', 'issued')
-_LOCATOR_SELECT = ",short-container-title,volume,issue,page,article-number"
+# "edition-number" must not be listed here: it is not a selectable field of
+# the /works route, and Crossref answered every search that asked for it with
+# HTTP 400 (all 284 searches of one 262-reference run).
+_LOCATOR_SELECT = ",short-container-title,volume,issue,page,article-number,ISBN"
+# Cache keys keep the earlier field list, so answers already cached stay valid.
+_LOCATOR_CACHE_TAG = ",short-container-title,volume,issue,page,article-number,edition-number,ISBN"
 
 class CrossRefReferenceChecker:
     """
@@ -95,7 +105,10 @@ class CrossRefReferenceChecker:
             "User-Agent": "RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)"
         }
         
-        # Add email to headers for polite pool access
+        # Add email to headers for polite pool access. Checkers created without
+        # one (enrichment, cross-checks) still identify themselves when a
+        # contact address is configured, instead of using the anonymous pool.
+        email = email or os.environ.get("REFCHECKER_CONTACT_EMAIL") or None
         if email:
             self.headers["User-Agent"] += f"; mailto:{email}"
         
@@ -105,13 +118,15 @@ class CrossRefReferenceChecker:
         self.backoff_factor = 2
     
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
-        from refchecker.utils.cache_utils import cached_api_response, cache_api_response
-        cache_q = f"{query}|{year}|{limit}|{_LOCATOR_SELECT}"
+        from refchecker.utils.cache_utils import cached_api_response, cache_api_response, trace_provider_search
+        cache_q = f"{query}|{year}|{limit}|{_LOCATOR_CACHE_TAG}"
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q)
         if hit is not None:
+            trace_provider_search(logger, 'CROSSREF_TRACE', 'title_search', cache_hit=True, query=query, year=year, results=hit)
             return hit
         result = self._search_works_uncached(query, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q, result)
+        trace_provider_search(logger, 'CROSSREF_TRACE', 'title_search', cache_hit=False, query=query, year=year, results=result)
+        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q, result, confirmed_empty=True)
         return result
 
     def _search_works_uncached(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
@@ -131,45 +146,78 @@ class CrossRefReferenceChecker:
         if year:
             params["filter"] = f"from-pub-date:{year},until-pub-date:{year}"
         
-        # Make the request with retries and backoff
+        return self._request_works(
+            endpoint, params,
+            warning=f"Failed to search CrossRef after {self.max_retries} attempts",
+            failure=f"CrossRef search failed after {self.max_retries} attempts",
+        )
+
+    # Set once Crossref answers HTTP 400 to a request carrying ``select``: one
+    # field it does not offer makes it reject the whole search, so later
+    # requests ask for the full record instead of failing every time.
+    _select_rejected = False
+
+    def _request_works(self, endpoint: str, params: Dict[str, Any], *, warning: str, failure: str) -> List[Dict[str, Any]]:
+        """GET /works with retries; raise with the last error when all fail."""
+        params = dict(params)
+        if CrossRefReferenceChecker._select_rejected:
+            params.pop('select', None)
+        last_error = 'no response'
+        # Crossref allows one search at a time without a contact e-mail (public
+        # pool) and three with one (polite pool); more are answered HTTP 429.
+        polite = 'mailto:' in str(self.headers.get('User-Agent', ''))
+        gate = CrossRefReferenceChecker._polite_gate if polite else CrossRefReferenceChecker._public_gate
+        with gate:
+            return self._request_works_gated(endpoint, params, warning=warning, failure=failure)
+
+    _public_gate = threading.BoundedSemaphore(1)
+    _polite_gate = threading.BoundedSemaphore(3)
+
+    def _request_works_gated(self, endpoint: str, params: Dict[str, Any], *, warning: str, failure: str) -> List[Dict[str, Any]]:
+        last_error = 'no response'
         for attempt in range(self.max_retries):
             try:
-                # Add delay to respect rate limits
                 time.sleep(self.request_delay)
-                
                 response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                
-                # Check for rate limiting
+                note_response('crossref', 'search', response)
+                if response.status_code == 400 and 'select' in params:
+                    logger.warning(
+                        "CrossRef rejected the requested field list (HTTP 400: %s); "
+                        "searching without it from now on",
+                        str(getattr(response, 'text', '') or '')[:200],
+                    )
+                    CrossRefReferenceChecker._select_rejected = True
+                    params.pop('select')
+                    response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                    note_response('crossref', 'search', response)
                 if response.status_code == 429:
-                    # Check if rate limit info is in headers
+                    last_error = 'HTTP 429'
                     retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
+                    try:
+                        wait_time = min(int(retry_after) + 1, 30)
+                    except (TypeError, ValueError):
                         wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                    
                     logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
                     time.sleep(wait_time)
                     continue
-                
-                # Check for other errors
                 response.raise_for_status()
-                
-                # Parse the response
-                data = response.json()
-                results = data.get('message', {}).get('items', [])
-                
-                logger.debug(f"CrossRef search returned {len(results)} results for query: {query[:50]}...")
+                results = response.json().get('message', {}).get('items', [])
+                logger.debug(f"CrossRef search returned {len(results)} results")
                 return results
-                
             except requests.exceptions.RequestException as e:
+                note_exception('crossref', 'search', e)
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                last_error = f'HTTP {status}' if isinstance(status, int) else type(e).__name__
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.debug(f"CrossRef request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
                 time.sleep(wait_time)
-        
-        # If we get here, all retries failed
-        logger.warning(f"Failed to search CrossRef after {self.max_retries} attempts")
-        return []
+
+        # Every attempt failed: raise, so "could not ask" is never mistaken for
+        # (or cached as) "no such work".
+        logger.warning("%s (last error: %s)", warning, last_error)
+        raise requests.exceptions.RequestException(
+            f"{failure} (rate limit or connection error; last error: {last_error})"
+        )
     
     def search_works_bibliographic(
         self,
@@ -189,12 +237,15 @@ class CrossRefReferenceChecker:
         cited title in the PDF was mangled by extraction).
         """
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
-        cache_q = f"bib|{bib_string}|{year}|{limit}|{_LOCATOR_SELECT}"
+        cache_q = f"bib|{bib_string}|{year}|{limit}|{_LOCATOR_CACHE_TAG}"
+        from refchecker.utils.cache_utils import trace_provider_search
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q)
         if hit is not None:
+            trace_provider_search(logger, 'CROSSREF_TRACE', 'bibliographic_search', cache_hit=True, query=bib_string, year=year, results=hit)
             return hit
         result = self._search_works_bibliographic_uncached(bib_string, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q, result)
+        trace_provider_search(logger, 'CROSSREF_TRACE', 'bibliographic_search', cache_hit=False, query=bib_string, year=year, results=result)
+        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q, result, confirmed_empty=True)
         return result
 
     def _search_works_bibliographic_uncached(
@@ -222,27 +273,11 @@ class CrossRefReferenceChecker:
                 params["filter"] = f"from-pub-date:{y - 1},until-pub-date:{y + 1}"
             except (TypeError, ValueError):
                 pass
-        for attempt in range(self.max_retries):
-            try:
-                time.sleep(self.request_delay)
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                if response.status_code == 429:
-                    retry_after = response.headers.get('Retry-After')
-                    wait_time = int(retry_after) + 1 if retry_after else self.request_delay * (self.backoff_factor ** attempt) + 1
-                    logger.debug(f"CrossRef rate limit exceeded (bib). Retrying in {wait_time}s")
-                    time.sleep(wait_time)
-                    continue
-                response.raise_for_status()
-                data = response.json()
-                results = data.get('message', {}).get('items', [])
-                logger.debug(f"CrossRef bibliographic search returned {len(results)} results")
-                return results
-            except requests.exceptions.RequestException as e:
-                wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                logger.debug(f"CrossRef bib request failed: {e}. Retrying in {wait_time:.2f}s")
-                time.sleep(wait_time)
-        logger.warning(f"CrossRef bibliographic search failed after {self.max_retries} attempts")
-        return []
+        return self._request_works(
+            endpoint, params,
+            warning=f"CrossRef bibliographic search failed after {self.max_retries} attempts",
+            failure=f"CrossRef bibliographic search failed after {self.max_retries} attempts",
+        )
 
     def _build_bibliographic_query(self, reference: Dict[str, Any]) -> str:
         """
@@ -351,6 +386,94 @@ class CrossRefReferenceChecker:
             return None
         return {**next(iter(matches.values())), '_verification_basis': STRUCTURED_CITATION_BASIS}
 
+    def recover_by_locator(self, reference: Dict[str, Any], *, title_candidates=()) -> LocatorRecovery:
+        """Try one normal search and one bounded search across publication years.
+
+        Relaxing author/year agreement requires confirmed journal coordinates
+        and a meaningful, strongly matching title. Every accepted DOI is unique
+        among candidates meeting those requirements.
+        """
+        locator = journal_citation_locator(reference)
+        if locator is None:
+            return LocatorRecovery('no_match', reason='Reliable journal coordinates are unavailable.')
+        title, authors, year = (reference.get('title') or '').strip(), reference.get('authors') or [], reference.get('year')
+        if title.casefold() in {'unknown title', 'untitled reference'}:
+            title = ''
+        query = self._build_locator_query(locator)
+        works, attempts = {}, []
+        meaningful = len(title.split()) >= 3 and sum(char.isalnum() for char in title) >= 15
+        for work in self._search_candidates(list(title_candidates)[:5]):
+            if work.get('type') in (None, '', 'journal-article'):
+                key = normalize_doi(work.get('DOI') or '') or repr((work['title'], work.get('volume'), work.get('page')))
+                works.setdefault(key, work)
+
+        def inspect(relaxed):
+            summaries, strict, strong = [], {}, {}
+            for key, work in works.items():
+                coordinates = self._compare_journal_locator(locator, work)
+                score = compare_titles_with_latex_cleaning(title, work['title']) if title else 0.0
+                strong_title = meaningful and score >= max(0.9, SIMILARITY_THRESHOLD)
+                names = [authors] if isinstance(authors, str) else authors
+                first = self._author_name(names[0]) if names else ''
+                actual_names = work.get('authors') or []
+                author_match = bool(first and actual_names and is_name_match(first, actual_names[0]))
+                summary = {
+                    'doi': work.get('DOI'), 'title': work['title'],
+                    'year': work.get('publication_year'), 'venue': work.get('container-title'),
+                    'volume': work.get('volume'), 'issue': work.get('issue'),
+                    'pages': work.get('page'), 'article_number': work.get('article-number'),
+                    'coordinate_status': 'match' if coordinates is True else 'conflict' if coordinates is False else 'unknown',
+                    'title_similarity': score, 'strong_title': strong_title,
+                    'first_author_agrees': author_match,
+                }
+                summaries.append(summary)
+                if normalize_doi(work.get('DOI') or '') and coordinates is True:
+                    if self._pick_locator_match([work], locator, title, authors, year):
+                        strict[key] = work
+                    if strong_title:
+                        strong[key] = work
+            supported = {**strict, **strong} if relaxed else strict
+            potential = {**strict, **strong}
+            if len(potential) > 1:
+                status, work, reason = 'ambiguous', None, 'Multiple DOIs have matching journal coordinates and supporting titles.'
+            elif len(supported) == 1:
+                status, work = 'supported_recovery', next(iter(supported.values()))
+                reason = 'Journal coordinates and title identify one work.'
+            elif any(item['coordinate_status'] == 'match' and item['strong_title'] for item in summaries):
+                status, work, reason = 'ambiguous', None, 'A matching record lacks a usable DOI.'
+            elif any(item['coordinate_status'] == 'match' for item in summaries):
+                status, work = ('locator_collision' if title else 'ambiguous'), None
+                reason = 'Journal coordinates identify records whose titles do not establish the cited work.' if title else 'A title is needed to establish identity from the coordinate matches.'
+            elif any(item['coordinate_status'] == 'conflict' and item['strong_title'] and item['first_author_agrees'] for item in summaries):
+                status, work, reason = 'locator_collision', None, 'A title and author match has conflicting journal coordinates.'
+            elif any(item['coordinate_status'] == 'unknown' for item in summaries):
+                status, work, reason = 'ambiguous', None, 'Retrieved records have incomplete journal coordinates.'
+            else:
+                status, work, reason = 'no_match', None, 'The journal-coordinate searches found no supported match.'
+            result = LocatorRecovery(status, work, tuple(summaries), tuple(attempts), reason, relaxed)
+            if work is not None:
+                result = LocatorRecovery(status, {
+                    **work, '_verification_basis': STRUCTURED_CITATION_BASIS,
+                    '_locator_recovery': result.as_dict(),
+                }, result.candidates, result.attempts, reason, relaxed)
+            return result
+
+        for relaxed in (False, True):
+            results = self.search_works_bibliographic(query, None, limit=20) if relaxed else self.search_works_bibliographic(query, year)
+            results = list(results)[:20 if relaxed else 5]
+            attempts.append({'year': None if relaxed else year, 'limit': 20 if relaxed else 5, 'result_count': len(results)})
+            for work in self._search_candidates(results):
+                if work.get('type') not in (None, '', 'journal-article'):
+                    continue
+                key = normalize_doi(work.get('DOI') or '') or repr((work['title'], work.get('volume'), work.get('page')))
+                works.setdefault(key, work)
+            result = inspect(relaxed)
+            if result.status == 'supported_recovery' or result.status == 'ambiguous' and sum(
+                item['coordinate_status'] == 'match' and item['strong_title'] for item in result.candidates
+            ) > 1:
+                return result
+        return result
+
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi)
@@ -383,6 +506,7 @@ class CrossRefReferenceChecker:
                 time.sleep(self.request_delay)
                 
                 response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                note_response('crossref', 'doi_lookup', response)
                 
                 # Check for rate limiting
                 if response.status_code == 429:
@@ -411,6 +535,7 @@ class CrossRefReferenceChecker:
                 return work_data
                 
             except requests.exceptions.RequestException as e:
+                note_exception('crossref', 'doi_lookup', e)
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.warning(f"CrossRef request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
                 time.sleep(wait_time)
@@ -617,7 +742,7 @@ class CrossRefReferenceChecker:
         authors = reference.get('authors', [])
         year = reference.get('year', 0)
         url = reference.get('url', '')
-        locator = journal_citation_locator(reference) if title and authors else None
+        locator = journal_citation_locator(reference)
         
         # If we have a DOI, try to get the work directly
         doi = None
@@ -636,6 +761,7 @@ class CrossRefReferenceChecker:
         
         work_data = None
         deferred_title_match = None
+        title_candidates = []
         
         if doi:
             # Try to get the work by DOI
@@ -663,8 +789,9 @@ class CrossRefReferenceChecker:
             
             # Search for the work
             search_results = self.search_works(cleaned_title, year)
+            title_candidates = list(self._search_candidates(search_results))
             processed_results = [
-                work for work in self._search_candidates(search_results)
+                work for work in title_candidates
                 if not locator or self._compare_journal_locator(locator, work) is not False
             ]
             
@@ -711,12 +838,29 @@ class CrossRefReferenceChecker:
             bib_query = self._build_locator_query(locator) if locator else self._build_bibliographic_query(reference)
             if locator or len(bib_query) >= 20:
                 logger.debug(f"Trying CrossRef bibliographic search: {bib_query[:80]}...")
-                candidates = self._search_candidates(self.search_works_bibliographic(bib_query, year))
                 if locator:
-                    work_data = self._pick_locator_match(candidates, locator, title, authors, year)
+                    recovery = self.recover_by_locator(reference, title_candidates=title_candidates)
+                    work_data = recovery.work
                     if work_data:
                         logger.debug("Found work by Crossref journal locator: %s", work_data.get('DOI'))
+                    else:
+                        reason = 'locator_' + recovery.status if recovery.status in {'ambiguous', 'no_match'} else recovery.status
+                        details = [recovery.reason]
+                        relevant = [candidate for candidate in recovery.candidates if
+                                    candidate['coordinate_status'] != 'conflict' or candidate['strong_title']]
+                        for candidate in relevant[:3]:
+                            label = candidate.get('title') or 'Untitled record'
+                            identifier = f"; DOI: {candidate['doi']}" if candidate.get('doi') else ''
+                            details.append(f'Possible record: {label}{identifier}')
+                        if len(relevant) > 3:
+                            details.append(f'{len(relevant) - 3} additional records need review.')
+                        return None, [{
+                            'error_type': 'unverified', 'error_details': '\n'.join(details),
+                            'verification_reason': reason,
+                            'locator_recovery': recovery.as_dict(),
+                        }], None
                 else:
+                    candidates = self._search_candidates(self.search_works_bibliographic(bib_query, year))
                     # When the title field is present we score against the
                     # clean Crossref title and demand the normal threshold.
                     # When title is missing entirely (extractor mangled it)
@@ -759,6 +903,7 @@ class CrossRefReferenceChecker:
             logger.debug("Could not find matching work in CrossRef")
             return None, [], None
 
+        work_data = _normalize_crossref_work(work_data)
         if (
             work_data.get('_verification_basis') == STRUCTURED_CITATION_BASIS
             and compare_titles_with_latex_cleaning(title, work_data['title']) < SIMILARITY_THRESHOLD
@@ -837,6 +982,17 @@ class CrossRefReferenceChecker:
                     work_doi,
                 )
         
+        publication = compare_publication_fields(reference, work_data)
+        errors.extend(finding for finding in publication['findings'] if finding.get('warning_type'))
+        work_data = dict(work_data, _publication_field_assessment=publication['fields'])
+        cited_venue = reference.get('venue') or reference.get('journal')
+        venues = [work_data[key] for key in ('container-title', 'short-container-title') if work_data.get(key)]
+        if cited_venue and venues and not any(venues_core_match(cited_venue, actual) for actual in venues):
+            errors.append({
+                'warning_type': 'venue', 'warning_details': format_venue_mismatch(cited_venue, venues[0]),
+                'cited_value': cited_venue, 'actual_value': venues[0], 'ref_venue_correct': venues[0],
+            })
+
         # Extract URL from work data
         work_url = self.extract_url_from_work(work_data)
         

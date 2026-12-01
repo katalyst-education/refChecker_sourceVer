@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from backend.database import Database
 from backend.refchecker_wrapper import ProgressRefChecker
+from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def setup_batch(tmp_path, monkeypatch):
 
     database = Database(str(tmp_path / 'batch.db'))
     asyncio.run(database.init_db())
-    check_id = asyncio.run(database.create_pending_check('Solar paper', str(tmp_path / 'paper.pdf'), source_type='file'))
+    check_id = asyncio.run(database.create_pending_check('Segoh paper', str(tmp_path / 'paper.pdf'), source_type='file'))
     rows = [
         {'index': i, 'title': f'Article number {i}', 'authors': ['Unknown Author'] if i < 3 else ['A. Author'],
          'status': status, 'errors': [], 'warnings': []}
@@ -32,7 +33,7 @@ def setup_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'manager', SimpleNamespace(send_message=AsyncMock()))
     monkeypatch.setattr(main, '_source_pdf_path_for_check', AsyncMock(return_value=str(tmp_path / 'paper.pdf')))
     text = 'Introduction\nText.\n\nReferences\n' + '\n'.join(
-        f'[{i}] A. Author, “Article number {i},” Solar energy, 2020.' for i in range(1, 5)
+        f'[{i}] A. Author, “Article number {i},” Segoh evetfz, 2020.' for i in range(1, 5)
     )
     extractor = ProgressRefChecker.__new__(ProgressRefChecker)
     extractor.llm = None
@@ -131,9 +132,9 @@ def test_batch_searches_only_changed_records_and_preserves_unchanged_results(set
         fresh, _ = await original_extract(extractor._extract_pdf_text_scoped.return_value, [1, 2])
         rows = await database.get_check_references(check_id)
         for i in range(2):
-            rows[i].update(title=fresh[i]['title'], authors=fresh[i]['authors'], year=fresh[i]['year'])
+            rows[i].update({field: fresh[i][field] for field in CITED_REFERENCE_FIELDS if field in fresh[i]})
         rows[0]['cited_metadata'] = {
-            'title': fresh[0]['title'], 'authors': fresh[0]['authors'], 'year': fresh[0]['year'],
+            field: fresh[0][field] for field in CITED_REFERENCE_FIELDS if field in fresh[0]
         }
         rows[0]['authors'] = ['Display Author']
         rows[0]['doi'] = '10.1000/verified'

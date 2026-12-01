@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { addSeenReference, removeSeenReference } from '../../utils/api'
+import CitationChoice from './CitationChoice'
 
 /**
  * "Additional Info" row under a reference: surfaces the NEW article-intelligence
@@ -12,7 +13,7 @@ import { addSeenReference, removeSeenReference } from '../../utils/api'
  * nothing when there's no real signal. Citation/reference counts are shown by
  * ReferenceEnrichmentStrip, so they are intentionally NOT duplicated here.
  */
-function Pill({ onClick, href, title, color, children }) {
+function Pill({ onClick, href, title, color, children, ...buttonProps }) {
   // 8px radius (BUTTON_DESIGN §1.0 / §4.7) — the ONE radius decision; the
   // most-seen pill in the app must read as part of the same family as the
   // re-check/action pills. Dense geometry: --control-pad-x-sm (9px), 11px font.
@@ -35,15 +36,27 @@ function Pill({ onClick, href, title, color, children }) {
   if (!onClick) {
     return <span title={title} style={style}>{children}</span>
   }
-  return <button type="button" onClick={onClick} title={title} style={style}>{children}</button>
+  return <button type="button" onClick={onClick} title={title} style={style} {...buttonProps}>{children}</button>
 }
 
-export default function AdditionalInfoBar({ reference, checkId }) {
+export default function AdditionalInfoBar({ reference, checkId, index }) {
   const e = (reference && reference.enrichment) || {}
   const [panel, setPanel] = useState(null)  // 'abstract' | 'tldr' | null
   const [lib, setLib] = useState(null)      // null | 'adding' | 'done' | 'error'
   const [libN, setLibN] = useState(0)
   const [rem, setRem] = useState(null)      // null | 'removing' | 'removed' | 'error'
+  const citationWarnings = (reference?.warnings || []).filter(w =>
+    (w.warning_type || w.error_type) === 'cache_inconsistency')
+  const comparisonAction = citationWarnings.length > 0 ? (
+    <Pill key="citations" color="var(--color-warning)" onClick={() => toggle('citations')}
+      title="Compare citation versions and choose which to accept" aria-expanded={panel === 'citations'}>
+      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10.3 3.9 2.1 18.1A2 2 0 0 0 3.8 21h16.4a2 2 0 0 0 1.7-2.9L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+        <path d="M12 9v4m0 4h.01" />
+      </svg>
+      Compare citations
+    </Pill>
+  ) : null
 
   const oaUrl = e.oa_pdf_url || (e.links && e.links.oa_pdf) || null
   const toggle = (p) => setPanel((cur) => (cur === p ? null : p))
@@ -136,6 +149,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
     // in-library state to a single honest "Removed" pill (no stale "✓ In
     // Library" alongside it, no fabricated count).
     if (rem === 'removed') {
+      if (comparisonAction) actions.push(comparisonAction)
       actions.push(
         <Pill key="lib" title="Removed from your Seen-References library." color="var(--color-text-muted)">
           Removed
@@ -169,6 +183,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
       // Per-reference "Remove" — deletes only THIS reference from the
       // Seen-References cache by its identity key. Not offered while the
       // library is mid-confirm or known to have no identity key.
+      if (comparisonAction) actions.push(comparisonAction)
       if (lib !== 'error') {
         const remLabel = rem === 'removing'
           ? 'Removing…'
@@ -190,6 +205,8 @@ export default function AdditionalInfoBar({ reference, checkId }) {
     }
   }
 
+  if (!canCache && comparisonAction) actions.push(comparisonAction)
+
   if (badges.length === 0 && actions.length === 0) return null
 
   return (
@@ -201,6 +218,9 @@ export default function AdditionalInfoBar({ reference, checkId }) {
         {badges}
         {actions}
       </div>
+      {panel === 'citations' && citationWarnings.map(warning => (
+        <CitationChoice key={warning.cached_identity} reference={reference} warning={warning} checkId={checkId} index={index} />
+      ))}
       {panel === 'abstract' && e.abstract && (
         <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
           {e.abstract}
