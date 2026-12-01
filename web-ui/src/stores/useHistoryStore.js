@@ -60,6 +60,7 @@ export const useHistoryStore = create((set, get) => ({
             currentCheckId: detail.id,
             paperTitle: detail.paper_title,
             paperSource: detail.paper_source,
+            providerHealth: detail.provider_health ?? null,
             references: Array.isArray(detail.results)
                 ? detail.results.map((ref, index) => ({
                   ...ref,

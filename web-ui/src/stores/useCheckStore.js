@@ -3,6 +3,7 @@ import { logger } from '../utils/logger'
 import { countLabel } from '../utils/formatters'
 import { useHistoryStore } from './useHistoryStore'
 import { referenceMatchesIdentity, referenceRowIdentity } from '../utils/referenceIdentity'
+import { healthProviders } from '../utils/databaseHealth'
 
 /**
  * Store for current check state management
@@ -18,6 +19,7 @@ export const useCheckStore = create((set, get) => ({
   paperSource: null, // URL or filename being checked
   sourceType: null, // 'url', 'file', or 'text'
   statusMessage: '',
+  providerHealth: null,
   progress: 0,
   references: [],
   stats: {
@@ -62,6 +64,7 @@ export const useCheckStore = create((set, get) => ({
       paperSource,
       sourceType,
       statusMessage: 'Starting check...',
+      providerHealth: null,
       progress: 0,
       references: [],
       stats: {
@@ -115,6 +118,7 @@ export const useCheckStore = create((set, get) => ({
       id,
       paper_title,
       paper_source,
+      provider_health = null,
       results = [],
       total_refs = 0,
       errors_count = 0,
@@ -167,6 +171,7 @@ export const useCheckStore = create((set, get) => ({
       paperTitle: paper_title,
       paperSource: paper_source,
       statusMessage: 'Reconnected to in-progress check',
+      providerHealth: provider_health,
       progress: progress_percent,
       references: Array.isArray(results)
         ? results.map((ref, index) => ({ ...ref, index, status: ref.status || 'pending' }))
@@ -456,6 +461,7 @@ export const useCheckStore = create((set, get) => ({
       paperTitle: null,
       paperSource: null,
       statusMessage: '',
+      providerHealth: null,
       progress: 0,
       references: [],
       stats: {
@@ -487,6 +493,15 @@ export const useCheckStore = create((set, get) => ({
 
     // Determine which check_id this message belongs to
     const checkIdForMessage = messageCheckId || store.sessionToCheckMap[messageSessionId] || store.currentCheckId
+
+    // Keep availability with its run, including concurrent sessions. Progress
+    // messages can replace statusMessage while the saved observation remains.
+    if (type === 'provider_health') {
+      const providers = healthProviders(data)
+      if (checkIdForMessage) historyStore.updateHistoryProgress(checkIdForMessage, { provider_health: providers })
+      if (checkIdForMessage === store.currentCheckId) set({ providerHealth: providers })
+      return
+    }
 
     // If this message is for a different session than the current one, route updates to history only
     const isOtherSession = messageSessionId && store.sessionId && messageSessionId !== store.sessionId

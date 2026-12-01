@@ -10,6 +10,7 @@ import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
+import { DatabaseAvailabilityHeader } from './components/DatabaseAvailability/DatabaseAvailability'
 import { logger } from './utils/logger'
 import { useAuthStore } from './stores/useAuthStore'
 import { useSettingsStore } from './stores/useSettingsStore'
@@ -177,6 +178,7 @@ function App() {
             </h1>
           </div>
           <div className="flex items-center gap-2 lg:gap-4">
+            <DatabaseAvailabilityHeader />
             <a
               href={UPSTREAM_GITHUB_URL}
               target="_blank"

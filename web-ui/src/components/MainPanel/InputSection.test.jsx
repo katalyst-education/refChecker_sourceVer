@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
 
+vi.mock('../DatabaseAvailability/DatabaseAvailability', () => ({ DatabaseAvailabilityPanel: () => <div>Database availability</div> }))
+
 const mocks = vi.hoisted(() => ({
   startBatchCheck: vi.fn(),
   startCheck: vi.fn(),

@@ -171,6 +171,7 @@ class BulkPaperResult:
     fatal_error_message: Optional[str] = None
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
+    provider_health: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -556,6 +557,9 @@ class _BulkCheckerConfig:
     max_workers: int
     report_format: str
     cache_dir: Optional[str]
+    db_paths: Optional[Dict[str, str]] = None
+    extraction_mode: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
 
     @classmethod
     def from_checker(cls, checker: Any) -> '_BulkCheckerConfig':
@@ -569,6 +573,9 @@ class _BulkCheckerConfig:
             max_workers=getattr(checker, 'max_workers', 4),
             report_format=getattr(checker, 'report_format', 'json'),
             cache_dir=getattr(checker, 'cache_dir', None),
+            db_paths=dict(getattr(checker, 'db_paths', {}) or {}),
+            extraction_mode=getattr(checker, 'extraction_mode', None),
+            springer_nature_api_key=getattr(checker, 'springer_nature_api_key', None),
         )
 
     def create_worker_checker(self) -> Any:
@@ -583,6 +590,9 @@ class _BulkCheckerConfig:
             report_file=None,
             report_format=self.report_format,
             cache_dir=self.cache_dir,
+            db_paths=self.db_paths,
+            extraction_mode=self.extraction_mode,
+            springer_nature_api_key=self.springer_nature_api_key,
         )
 
 
@@ -639,6 +649,10 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         _safe_print('All papers already completed in checkpoint. Generating final report.')
 
     if remaining > 0:
+        # Share the invocation's observation with every worker and its checkpoint.
+        collect_health = getattr(root_checker, 'collect_provider_health', None)
+        if callable(collect_health):
+            collect_health()
         # Process up to 3 papers concurrently. Higher values cause API rate-limit
         # contention that negates the parallelism benefit. 3 workers provide good
         # I/O overlap while keeping API call rates within limits.
@@ -650,6 +664,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
         def worker() -> None:
             checker = config.create_worker_checker()
+            checker.provider_health = list(getattr(root_checker, 'provider_health', []) or [])
             while True:
                 job = job_queue.get()
                 try:
@@ -862,6 +877,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         fatal_error_message=checker.fatal_error_message,
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
+        provider_health=list(getattr(checker, 'provider_health', []) or []),
     )
 
 
@@ -1483,6 +1499,7 @@ def _record_reference_result_silent(
 
 
 def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -> None:
+    root_checker._bulk_paper_results = list(results)
     root_checker.total_papers_processed = len(results)
     root_checker.total_references_processed = sum(result.references_processed for result in results)
     root_checker.total_errors_found = sum(result.total_errors_found for result in results)

@@ -1,0 +1,111 @@
+"""Functional probe regressions using real adapter parsers and source identities."""
+
+import json
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from refchecker.checkers.acl_anthology import ACLAnthologyReferenceChecker
+from refchecker.checkers.arxiv_citation import ArXivCitationChecker
+from refchecker.checkers.dblp import DBLPReferenceChecker
+from refchecker.checkers.dnb_sru import DnbSruReferenceChecker
+from refchecker.checkers.open_library import OpenLibraryReferenceChecker
+from refchecker.database.local_database_updater import _ensure_common_schema
+from refchecker.utils import provider_health
+
+
+@pytest.fixture(autouse=True)
+def isolated_health_cache():
+    provider_health.clear_health_cache()
+    yield
+    provider_health.clear_health_cache()
+
+
+def _response(body, content_type='application/json'):
+    response = requests.Response()
+    response.status_code = 200
+    response.headers['Content-Type'] = content_type
+    response._content = (json.dumps(body) if isinstance(body, dict) else body).encode()
+    response._content_consumed = True
+    return response
+
+
+def _check(monkeypatch, provider, instance, response):
+    monkeypatch.setattr(provider_health, '_request', lambda *args: response)
+    results = provider_health.check_providers(SimpleNamespace(**{provider: instance}), timeout=2, force=True)
+    return next(row for row in results if row['provider'] == provider)
+
+
+def test_arxiv_probe_accepts_real_bibtex_parser_identifier(monkeypatch):
+    bibtex = '''@misc{vaswani2017attention,
+      title={Attention Is All You Need}, author={Vaswani, Ashish},
+      year={2017}, eprint={1706.03762}, archivePrefix={arXiv}
+    }'''
+    result = _check(monkeypatch, 'arxiv_citation', ArXivCitationChecker(), _response(bibtex, 'application/x-bibtex'))
+    assert result['status'] == 'ok'
+
+
+def test_open_library_probe_uses_canonical_work_after_catalogue_merge(monkeypatch):
+    # OL262758W redirects to OL27482W on Open Library; search returns this canonical ID.
+    payload = {'docs': [{'key': '/works/OL27482W', 'title': 'The Hobbit'}]}
+    result = _check(monkeypatch, 'open_library', OpenLibraryReferenceChecker(), _response(payload))
+    assert result['status'] == 'ok'
+
+
+def test_dblp_probe_rejects_a_different_record_with_the_same_title(monkeypatch):
+    payload = {'result': {'hits': {'hit': [{'info': {
+        'key': 'journals/example/different-work', 'title': 'Attention Is All You Need',
+    }}]}}}
+    result = _check(monkeypatch, 'dblp', DBLPReferenceChecker(), _response(payload))
+    assert result['status'] == 'no_match'
+
+
+def test_acl_probe_rejects_a_different_record_with_the_same_title(monkeypatch):
+    bibtex = '''@inproceedings{different,
+      title={Bleu: a Method for Automatic Evaluation of Machine Translation},
+      author={Papineni, Kishore}, year={2002},
+      url={https://aclanthology.org/P01-9999/}, doi={10.3115/1073083.1073135}
+    }'''
+    result = _check(monkeypatch, 'acl_anthology', ACLAnthologyReferenceChecker(), _response(bibtex, 'application/x-bibtex'))
+    assert result['status'] == 'no_match'
+
+
+def test_sru_diagnostic_document_is_a_failed_functional_lookup(monkeypatch):
+    xml = '''<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">
+      <diagnostics><diagnostic xmlns="http://www.loc.gov/zing/srw/diagnostic/">
+        <uri>info:srw/diagnostic/1/16</uri><message>Unsupported index</message>
+      </diagnostic></diagnostics>
+    </searchRetrieveResponse>'''
+    result = _check(monkeypatch, 'dnb', DnbSruReferenceChecker(), _response(xml, 'application/xml'))
+    assert result['status'] == 'failed'
+    assert result['reason'] == 'invalid_response'
+
+
+@pytest.mark.parametrize('definition', [
+    'CREATE TABLE papers (title TEXT)',
+    "CREATE VIEW papers AS SELECT 'A title' AS title",
+])
+def test_local_probe_rejects_schema_that_verification_cannot_query(tmp_path, definition):
+    path = tmp_path / 'local.db'
+    with sqlite3.connect(path) as connection:
+        connection.execute(definition)
+    results = provider_health.check_providers(SimpleNamespace(db_paths={'s2': str(path)}), timeout=1)
+    result = next(row for row in results if row['provider'] == 'local_s2')
+    assert result['status'] == 'failed'
+    assert result['reason'] == 'schema'
+
+
+def test_local_probe_reads_standard_schema_without_modifying_snapshot(tmp_path):
+    path = tmp_path / 'local.db'
+    with sqlite3.connect(path) as connection:
+        _ensure_common_schema(connection)
+        connection.execute("INSERT INTO papers (paperId, title) VALUES ('known', 'Known local record')")
+    original_bytes = path.read_bytes()
+    original_time = path.stat().st_mtime_ns
+    results = provider_health.check_providers(SimpleNamespace(db_paths={'s2': str(path)}), timeout=1)
+    result = next(row for row in results if row['provider'] == 'local_s2')
+    assert result['status'] == 'ok'
+    assert path.read_bytes() == original_bytes
+    assert path.stat().st_mtime_ns == original_time

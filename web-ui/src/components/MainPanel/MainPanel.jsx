@@ -15,6 +15,7 @@ import GraphView from './GraphView'
 import SimilarPapersPanel from './SimilarPapersPanel'
 import ExploreGraphView from './ExploreGraphView'
 import HealthBadge from './HealthBadge'
+import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
 import RetractionCheck from './RetractionCheck'
 import GapFinder from './GapFinder'
 import CitationIntegrity from './CitationIntegrity'
@@ -124,6 +125,7 @@ export default function MainPanel() {
     references: checkStoreRefs,
     stats: checkStoreStats,
     currentCheckId,
+    providerHealth: checkStoreProviderHealth,
     clearStatusFilter,
     statusFilter,
   } = useCheckStore(useShallow(s => ({
@@ -131,6 +133,7 @@ export default function MainPanel() {
     references: s.references,
     stats: s.stats,
     currentCheckId: s.currentCheckId,
+    providerHealth: s.providerHealth,
     clearStatusFilter: s.clearStatusFilter,
     statusFilter: s.statusFilter,
   })))
@@ -420,6 +423,10 @@ export default function MainPanel() {
         {/* Status Section */}
         {showContent && (
           <StatusSection />
+        )}
+
+        {showContent && (
+          <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
         )}
 
         {showContent && (

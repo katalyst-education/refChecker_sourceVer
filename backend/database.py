@@ -131,6 +131,15 @@ def _sanitize_loaded_reference_results(results: Any) -> Any:
     return ensure_reference_uids(cleaned)
 
 
+def _read_provider_health(value: Optional[str]) -> List[Dict[str, Any]]:
+    """Older checks and incomplete snapshots have an empty availability history."""
+    try:
+        providers = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [provider for provider in providers if isinstance(provider, dict)] if isinstance(providers, list) else []
+
+
 def _read_reference_lists(value: Optional[str]) -> List[Dict[str, str]]:
     if value is None:
         return [
@@ -483,6 +492,7 @@ class Database:
                     refs_with_warnings_only INTEGER DEFAULT 0,
                     refs_verified INTEGER DEFAULT 0,
                     results_json TEXT,
+                    provider_health_json TEXT,
                     reference_lists_json TEXT,
                     llm_provider TEXT,
                     llm_model TEXT,
@@ -758,6 +768,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN custom_label TEXT")
         if "reference_lists_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN reference_lists_json TEXT")
+        if "provider_health_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
         if "suggestions_count" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN suggestions_count INTEGER DEFAULT 0")
         if "refs_with_errors" not in columns:
@@ -1162,7 +1174,7 @@ class Database:
                 "refs_with_errors, refs_with_warnings_only, refs_with_suggestions_only, refs_verified, "
                 "llm_provider, llm_model, "
                 "status, source_type, batch_id, batch_label, "
-                "bibliography_source_kind, original_filename, results_json, reference_lists_json, "
+                "bibliography_source_kind, original_filename, results_json, reference_lists_json, provider_health_json, "
                 "status"
             )
             if user_id is not None:
@@ -1190,6 +1202,7 @@ class Database:
                     # Completed checks open directly from history on startup.
                     # Include their saved lists alongside the reference rows.
                     item["reference_lists"] = _read_reference_lists(item.pop("reference_lists_json", None))
+                    item["provider_health"] = _read_provider_health(item.pop("provider_health_json", None))
                     raw_results = item.pop('results_json', None)
                     # v0.7.65: recompute display stats from results_json
                     # so processed_refs / unverified_count reflect the
@@ -1255,6 +1268,7 @@ class Database:
                 if row:
                     result = dict(row)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
+                    result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     # Parse JSON results
                     if result['results_json']:
                         result['results'] = _sanitize_loaded_reference_results(
@@ -1360,6 +1374,17 @@ class Database:
             ))
             await db.commit()
             return cursor.lastrowid
+
+    async def update_check_provider_health(self, check_id: int, providers: List[Dict[str, Any]]) -> bool:
+        """Keep the scan's availability observations alongside its reference results."""
+        async with aiosqlite.connect(self.db_path) as connection:
+            await connection.execute("PRAGMA busy_timeout=5000")
+            cursor = await connection.execute(
+                "UPDATE check_history SET provider_health_json = ? WHERE id = ?",
+                (json.dumps(providers), check_id),
+            )
+            await connection.commit()
+            return cursor.rowcount > 0
 
     async def update_check_results(self,
                                     check_id: int,
@@ -3904,7 +3929,7 @@ class Database:
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
                       status, source_type, batch_id, batch_label,
-                      bibliography_source_kind, original_filename, reference_lists_json
+                      bibliography_source_kind, original_filename, reference_lists_json, provider_health_json
                 FROM check_history
                 WHERE batch_id = ?
             """
@@ -3920,6 +3945,7 @@ class Database:
                 checks = [dict(row) for row in rows]
                 for check in checks:
                     check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
+                    check["provider_health"] = _read_provider_health(check.pop("provider_health_json", None))
                 return checks
 
     async def get_batch_summary(self, batch_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -3991,7 +4017,7 @@ class Database:
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
                       status, source_type, batch_id, batch_label, team_id,
-                      bibliography_source_kind, original_filename, reference_lists_json
+                      bibliography_source_kind, original_filename, reference_lists_json, provider_health_json
                 FROM check_history
                 WHERE batch_id = ?
                 """
@@ -4003,6 +4029,7 @@ class Database:
                 checks = [dict(row) for row in rows]
                 for check in checks:
                     check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
+                    check["provider_health"] = _read_provider_health(check.pop("provider_health_json", None))
                 return checks
 
     async def get_batch_summary_accessible(

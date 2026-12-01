@@ -28,6 +28,7 @@ An unverified result is an abstention, not a claim that a citation is fabricated
 - PDF, LaTeX, BibTeX, BBL, text, URL, and arXiv input.
 - LLM-assisted or structural reference extraction.
 - Multi-source metadata verification and identifier normalization.
+- Database availability checks using known references, with saved observations for each run.
 - Reference-level evidence, corrections, and authoritative links.
 - Inline-citation numbering checks.
 - Retraction screening.
@@ -85,6 +86,19 @@ python run_refchecker.py --paper ./paper.pdf
 ```
 
 Run `refchecker-webui check --help` for the authoritative option list.
+
+Database availability appears above **Check References** on a new refcheck and
+in the header indicator while a document is open. Expand a provider to see its
+test reference, result, response time, and any cooldown. **Check again** requests
+a fresh observation while respecting provider rate limits. Healthy checks
+confirm the expected record; missing test records appear as inconclusive.
+
+Availability checks run through the shared core in the Web UI, CLI, and bulk
+paths. Recent observations are reused for 60 seconds. Local snapshots are opened
+read-only, with their readability and snapshot freshness shown separately.
+Verification continues through the usual sources when a health check reports a
+problem. Each saved Web UI run and structured JSON report retains its database
+availability observations alongside the reference results.
 
 ## Configuration
 

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { logger } from './logger'
+import { useKeyStore } from '../stores/useKeyStore'
 
 const api = axios.create({
   baseURL: '/api',
@@ -15,7 +16,8 @@ const api = axios.create({
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
-    logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`, config.data)
+    logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`,
+      config.url === '/databases/health' ? { force: config.data?.force === true } : config.data)
     return config
   },
   (error) => {
@@ -48,6 +50,17 @@ export const setAuthToken = (_token) => {}
 // fail-fast, not hang for the 90 s default. 5 s for liveness probes,
 // 8 s for auth bootstrap.
 export const health = () => api.get('/health', { timeout: 5000 })
+
+// The same browser-scoped provider credentials accompany reference checks.
+export const checkDatabaseHealth = ({ force = false } = {}) => {
+  const keys = useKeyStore.getState()
+  const credentials = Object.fromEntries(
+    ['semantic_scholar', 'google_books', 'springer_nature', 'paperclip']
+      .map(provider => [`${provider}_api_key`, keys.getKey(provider)])
+      .filter(([, value]) => value),
+  )
+  return api.post('/databases/health', { force, ...credentials }, { timeout: 35000 })
+}
 
 // -----------------------------------------------------------------------
 // Auth endpoints

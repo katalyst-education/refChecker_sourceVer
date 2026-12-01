@@ -315,6 +315,8 @@ class ArxivReferenceChecker:
             extraction_mode or (llm_config or {}).get('extraction_mode')
         )
         self.last_paper_text = ''
+        self.provider_health = []
+        self._provider_health_checked = False
 
         self.report_builder = ReportBuilder(
             report_file=report_file,
@@ -530,9 +532,46 @@ class ArxivReferenceChecker:
 
     def _build_structured_report_payload(self):
         """Build the structured summary, paper rollups, and records payload."""
-        return self.report_builder.build_structured_report_payload(
+        payload = self.report_builder.build_structured_report_payload(
             self.errors, self._get_report_stats()
         )
+        payload['provider_health'] = list(getattr(self, 'provider_health', []) or [])
+        bulk_results = getattr(self, '_bulk_paper_results', None)
+        if bulk_results:
+            payload['paper_provider_health'] = [
+                {
+                    'source_paper_id': result.paper_id,
+                    'source_url': result.source_url,
+                    'provider_health': result.provider_health,
+                }
+                for result in bulk_results
+            ]
+        return payload
+
+    def collect_provider_health(self):
+        """Observe configured databases once for this CLI or bulk invocation."""
+        if getattr(self, '_provider_health_checked', False):
+            return self.provider_health
+        self._provider_health_checked = True
+        from refchecker.utils.provider_health import check_providers, health_message
+
+        try:
+            self.provider_health = check_providers(self.non_arxiv_checker)
+            active = [
+                row for row in self.provider_health
+                if row.get('enabled', row.get('status') not in {'disabled', 'unconfigured'})
+            ]
+            available = sum(row.get('status') == 'ok' for row in active)
+            if active:
+                print(f'Database availability: {available} of {len(active)} available.')
+            message = health_message(self.provider_health)
+            if message:
+                print(message)
+        except Exception as exc:
+            self.provider_health = []
+            logger.warning('Database availability check failed (%s)', type(exc).__name__)
+            print('Database availability check could not finish. Verification continues.')
+        return self.provider_health
 
     def write_structured_report(self, payload=None):
         """Write structured output for downstream triage workflows."""
@@ -4124,6 +4163,9 @@ class ArxivReferenceChecker:
         self.total_unverified_refs = 0
         self.used_regex_extraction = False
         self.used_unreliable_extraction = False  # Only set for fallback regex parsing, not BibTeX
+        self.provider_health = []
+        self._provider_health_checked = False
+        self._bulk_paper_results = []
         
         try:
             # Get papers to process
@@ -4175,6 +4217,8 @@ class ArxivReferenceChecker:
             if not papers:
                 logger.error("No papers could be prepared for processing")
                 return None
+
+            self.collect_provider_health()
 
             self.single_paper_mode = len(papers) == 1
             if self.single_paper_mode:

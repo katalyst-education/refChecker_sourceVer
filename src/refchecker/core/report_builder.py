@@ -81,6 +81,8 @@ class ReportBuilder:
                     payload["records"],
                     payload["papers"],
                     payload["summary"],
+                    provider_health=payload.get("provider_health"),
+                    paper_provider_health=payload.get("paper_provider_health"),
                 )
         except Exception as exc:
             logger.error("Failed to write structured report: %s", exc)
@@ -91,6 +93,8 @@ class ReportBuilder:
         records: List[Dict[str, Any]],
         paper_rollups: List[Dict[str, Any]],
         summary: Dict[str, Any],
+        provider_health: Optional[List[Dict[str, Any]]] = None,
+        paper_provider_health: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         if self.report_format == "csv":
             self._write_csv(handle, records)
@@ -98,12 +102,17 @@ class ReportBuilder:
             for record in records:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         elif self.report_format == "json":
-            json.dump({
+            document = {
                 "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "summary": summary,
                 "papers": paper_rollups,
                 "records": records,
-            }, handle, indent=2, ensure_ascii=False)
+            }
+            if provider_health is not None:
+                document['provider_health'] = provider_health
+            if paper_provider_health is not None:
+                document['paper_provider_health'] = paper_provider_health
+            json.dump(document, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
         else:
             self._write_text(handle, records, summary)

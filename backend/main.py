@@ -2,7 +2,7 @@
 FastAPI application for RefChecker Web UI
 """
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
 import time
 import uuid
@@ -406,6 +406,26 @@ async def _get_configured_database_paths() -> Dict[str, str]:
                 path,
             )
     return filtered
+
+
+async def _get_database_health_paths() -> Dict[str, str]:
+    """Include explicitly configured missing files so their health remains visible."""
+    paths = await _get_configured_database_paths()
+    configured_s2 = os.environ.get("REFCHECKER_DB_PATH") or await db.get_setting("db_path")
+    if configured_s2:
+        candidate = _resolve_semantic_scholar_db_path(configured_s2)
+        if candidate is not None:
+            paths.setdefault("s2", str(candidate))
+    for name, variable in (
+        ("openalex", "REFCHECKER_OPENALEX_DB_PATH"),
+        ("crossref", "REFCHECKER_CROSSREF_DB_PATH"),
+        ("dblp", "REFCHECKER_DBLP_DB_PATH"),
+        ("acl", "REFCHECKER_ACL_DB_PATH"),
+    ):
+        configured = os.environ.get(variable)
+        if configured:
+            paths.setdefault(name, str(Path(configured).expanduser()))
+    return paths
 
 
 async def _get_planned_s2_bootstrap_path() -> Optional[Path]:
@@ -1439,6 +1459,16 @@ class BatchUrlsRequest(BaseModel):
     semantic_scholar_api_key: Optional[str] = None
     google_books_api_key: Optional[str] = None
     paperclip_api_key: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
+
+
+class DatabaseHealthRequest(BaseModel):
+    """Use the same per-request provider credentials as a reference check."""
+    force: bool = False
+    semantic_scholar_api_key: Optional[str] = None
+    google_books_api_key: Optional[str] = None
+    paperclip_api_key: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
 
 
 class TeamCreate(BaseModel):
@@ -1875,6 +1905,53 @@ async def health():
 async def version():
     """Return server/CLI version from refchecker package."""
     return {"version": __version__}
+
+
+@app.post("/api/databases/health")
+async def database_health(
+    data: DatabaseHealthRequest,
+    response: Response,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Check real provider lookups from the server with the effective scan configuration."""
+    from refchecker.utils.provider_health import (
+        DEFAULT_CACHE_TTL_SECONDS,
+        check_configured_providers,
+    )
+
+    configuration = {
+        "semantic_scholar_api_key": await _resolve_semantic_scholar_api_key(data.semantic_scholar_api_key),
+        "google_books_api_key": await _resolve_google_books_api_key(data.google_books_api_key),
+        "paperclip_api_key": await _resolve_paperclip_api_key(data.paperclip_api_key),
+        "springer_nature_api_key": await _resolve_springer_nature_api_key(data.springer_nature_api_key),
+        "contact_email": os.environ.get("REFCHECKER_CONTACT_EMAIL") or None,
+        "db_paths": await _get_database_health_paths(),
+    }
+    try:
+        providers = await asyncio.to_thread(
+            check_configured_providers, configuration, force=data.force,
+        )
+    except Exception:
+        logger.warning("Database availability check could not complete", exc_info=True)
+        raise HTTPException(status_code=503, detail="Database availability could not be checked. Try again shortly.")
+    observations = []
+    for provider in providers:
+        if provider.get("enabled") and provider.get("checked_at"):
+            try:
+                observed = datetime.fromisoformat(provider["checked_at"].replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    observed = observed.replace(tzinfo=timezone.utc)
+                observations.append(observed)
+            except (TypeError, ValueError):
+                pass
+    checked_at = min(observations) if observations else datetime.now(timezone.utc)
+    response.headers.update(_private_artifact_headers())
+    return {
+        "providers": providers,
+        "checked_at": checked_at.isoformat(),
+        "expires_at": (checked_at + timedelta(seconds=DEFAULT_CACHE_TTL_SECONDS)).isoformat(),
+        "cache_ttl_seconds": DEFAULT_CACHE_TTL_SECONDS,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2590,6 +2667,7 @@ async def start_check(
     semantic_scholar_api_key: Optional[str] = Form(None),
     google_books_api_key: Optional[str] = Form(None),
     paperclip_api_key: Optional[str] = Form(None),
+    springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
 ):
@@ -2627,6 +2705,7 @@ async def start_check(
             _form_default_value(semantic_scholar_api_key)
         )
         google_books_api_key = _form_default_value(google_books_api_key)
+        springer_nature_api_key = _form_default_value(springer_nature_api_key)
 
         # Generate session ID
         session_id = str(uuid.uuid4())
@@ -2811,6 +2890,7 @@ async def start_check(
                 context_length=llm_context_length,
                 timeout_seconds=llm_timeout_seconds,
                 paperclip_api_key=paperclip_api_key,
+                springer_nature_api_key=springer_nature_api_key,
             )
         )
         slot_acquired = False  # ownership transferred to run_check's finally block
@@ -2853,6 +2933,7 @@ async def run_check(
     max_tokens: Optional[int] = None,
     context_length: Optional[int] = None,
     timeout_seconds: Optional[int] = None,
+    springer_nature_api_key: Optional[str] = None,
 ):
     """
     Run reference check in background and emit progress updates
@@ -2873,10 +2954,14 @@ async def run_check(
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
     try:
+        semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
+        paperclip_api_key = await _resolve_paperclip_api_key(paperclip_api_key)
+        springer_nature_api_key = await _resolve_springer_nature_api_key(springer_nature_api_key)
         # Resolve local checker database paths from environment/settings
         db_paths = await _get_configured_database_paths()
         db_path = db_paths.get("s2")
+        health_db_paths = await _get_database_health_paths()
 
         # Resolve cache directory from environment or settings
         cache_dir = await _get_configured_cache_dir()
@@ -2903,6 +2988,11 @@ async def run_check(
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
             nonlocal accumulated_results, last_save_count
+            if event_type == "provider_health":
+                try:
+                    await db.update_check_provider_health(check_id, data.get("providers") or [])
+                except Exception:
+                    logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
             # Assign the durable row identity before either transport or
             # persistence sees the reference. Doing this across the accumulated
             # list also disambiguates two otherwise identical citation rows.
@@ -2982,13 +3072,20 @@ async def run_check(
             google_books_api_key=google_books_api_key,
             db_path=db_path,
             db_paths=db_paths,
+            health_db_paths=health_db_paths,
             cache_dir=cache_dir,
             paperclip_api_key=paperclip_api_key,
+            springer_nature_api_key=springer_nature_api_key,
             extraction_mode=extraction_mode,
         )
 
         # Run the check
         result = await checker.check_paper(paper_source, source_type)
+        if "provider_health" in result:
+            try:
+                await db.update_check_provider_health(check_id, result["provider_health"])
+            except Exception:
+                logger.warning("Could not save final database availability for check %s", check_id, exc_info=True)
 
         # For file uploads, don't overwrite the original filename with "Unknown Paper"
         # The correct title was already set in the database when the check was created
@@ -5249,6 +5346,7 @@ async def start_batch_check(
                     request.use_llm, cancel_event, user_id,
                     semantic_scholar_api_key=semantic_scholar_api_key,
                     google_books_api_key=request.google_books_api_key,
+                    springer_nature_api_key=request.springer_nature_api_key,
                     reasoning_effort=llm_reasoning_effort,
                     max_tokens=llm_max_tokens,
                     context_length=llm_context_length,
@@ -5298,6 +5396,7 @@ async def start_batch_check_files(
     semantic_scholar_api_key: Optional[str] = Form(None),
     google_books_api_key: Optional[str] = Form(None),
     paperclip_api_key: Optional[str] = Form(None),
+    springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
 ):
@@ -5316,6 +5415,7 @@ async def start_batch_check_files(
         semantic_scholar_api_key = _form_default_value(semantic_scholar_api_key)
         google_books_api_key = _form_default_value(google_books_api_key)
         paperclip_api_key = _form_default_value(paperclip_api_key)
+        springer_nature_api_key = _form_default_value(springer_nature_api_key)
 
         if not files or len(files) == 0:
             raise HTTPException(status_code=400, detail="No files provided")
@@ -5487,6 +5587,7 @@ async def start_batch_check_files(
                     use_llm, cancel_event, user_id,
                     semantic_scholar_api_key=semantic_scholar_api_key,
                     google_books_api_key=google_books_api_key,
+                    springer_nature_api_key=springer_nature_api_key,
                     reasoning_effort=llm_reasoning_effort,
                     max_tokens=llm_max_tokens,
                     context_length=llm_context_length,
@@ -6296,6 +6397,18 @@ async def _resolve_paperclip_api_key(api_key: Optional[str]) -> Optional[str]:
     if is_multiuser_mode():
         return None
     return await db.get_setting("paperclip_api_key")
+
+
+async def _resolve_springer_nature_api_key(api_key: Optional[str]) -> Optional[str]:
+    """Use a browser key, server environment, or the single-user stored key."""
+    if api_key:
+        return api_key
+    env_api_key = os.getenv("SPRINGER_NATURE_API_KEY") or os.getenv("SPRINGER_API_KEY")
+    if env_api_key:
+        return env_api_key
+    if is_multiuser_mode():
+        return None
+    return await db.get_setting("springer_nature_api_key")
 
 
 @app.post("/api/settings/semantic-scholar/validate")

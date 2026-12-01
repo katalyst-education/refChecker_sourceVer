@@ -26,6 +26,22 @@ vi.mock('axios', () => ({
 }))
 
 import * as api from './api'
+import { useKeyStore } from '../stores/useKeyStore'
+
+describe('database availability API', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useKeyStore.setState({ keys: {} })
+  })
+
+  it('sends browser provider credentials to the bounded health endpoint', () => {
+    useKeyStore.setState({ keys: { semantic_scholar: 'ss-test', google_books: 'books-test', springer_nature: 'springer-test', paperclip: 'paperclip-test', anthropic: 'unrelated-llm-test' } })
+    api.checkDatabaseHealth({ force: true })
+    expect(mocks.apiInstance.post).toHaveBeenCalledWith('/databases/health', {
+      force: true, semantic_scholar_api_key: 'ss-test', google_books_api_key: 'books-test', springer_nature_api_key: 'springer-test', paperclip_api_key: 'paperclip-test',
+    }, { timeout: 35000 })
+  })
+})
 
 describe('export status options', () => {
   beforeEach(() => vi.clearAllMocks())

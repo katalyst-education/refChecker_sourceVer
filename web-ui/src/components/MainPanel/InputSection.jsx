@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import Button from '../common/Button'
 import FileDropZone from './FileDropZone'
 import BulkInputZone from './BulkInputZone'
+import { DatabaseAvailabilityPanel } from '../DatabaseAvailability/DatabaseAvailability'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -158,6 +159,8 @@ export default function InputSection() {
       if (ssKey) formData.append('semantic_scholar_api_key', ssKey)
       const googleBooksKey = keyStore.getKey('google_books')
       if (googleBooksKey) formData.append('google_books_api_key', googleBooksKey)
+      const springerNatureKey = keyStore.getKey('springer_nature')
+      if (springerNatureKey) formData.append('springer_nature_api_key', springerNatureKey)
       const paperclipKey = keyStore.getKey('paperclip')
       if (paperclipKey) formData.append('paperclip_api_key', paperclipKey)
 
@@ -267,6 +270,7 @@ export default function InputSection() {
       const llmKey = getConfigApiKey(keyStore, config)
       const ssKey = keyStore.getKey('semantic_scholar')
       const googleBooksKey = keyStore.getKey('google_books')
+      const springerNatureKey = keyStore.getKey('springer_nature')
       const paperclipKey = keyStore.getKey('paperclip')
       
       let response
@@ -285,6 +289,7 @@ export default function InputSection() {
           semantic_scholar_api_key: ssKey,
           paperclip_api_key: paperclipKey,
           ...(googleBooksKey ? { google_books_api_key: googleBooksKey } : {}),
+          ...(springerNatureKey ? { springer_nature_api_key: springerNatureKey } : {}),
         })
       } else {
         // File batch
@@ -302,6 +307,7 @@ export default function InputSection() {
         if (llmKey) formData.append('api_key', llmKey)
         if (ssKey) formData.append('semantic_scholar_api_key', ssKey)
         if (googleBooksKey) formData.append('google_books_api_key', googleBooksKey)
+        if (springerNatureKey) formData.append('springer_nature_api_key', springerNatureKey)
         if (paperclipKey) formData.append('paperclip_api_key', paperclipKey)
 
         response = await api.startBatchFileCheck(formData)
@@ -527,6 +533,8 @@ export default function InputSection() {
           />
         )}
       </div>
+
+      <DatabaseAvailabilityPanel />
 
       {/* Action buttons */}
       <div className="flex items-center gap-3">

@@ -28,6 +28,7 @@ Usage:
 """
 
 import json
+import hashlib
 import logging
 import os
 import random
@@ -189,10 +190,9 @@ class EnhancedHybridReferenceChecker:
                 error_level='error',
             )
             if checker is None:
-                raise RuntimeError(
-                    f"Failed to open local {checker_label} database at {db_file}. "
-                    f"Check that the file exists and contains a valid 'papers' table."
-                )
+                # Retain the configured path for availability diagnostics and
+                # keep verification running through the online sources.
+                continue
             self.local_db_checkers.append((checker_key, checker_label, checker))
             if db_name == 's2':
                 self.local_db = checker
@@ -331,6 +331,27 @@ class EnhancedHybridReferenceChecker:
         # Google Scholar removed - using more reliable APIs only
 
         self.datacite = self._initialize_checker('datacite', 'DataCiteChecker', 'DataCite API')
+
+        # Preserve configured intent when an optional adapter cannot initialize.
+        self._provider_enabled = {
+            'arxiv_citation': bool(enable_arxiv_citation), 'semantic_scholar': True,
+            'openalex': bool(enable_openalex), 'crossref': bool(enable_crossref),
+            'springer_nature': bool(enable_springer_nature),
+            'open_library': bool(enable_open_library), 'econbiz': bool(enable_econbiz),
+            'dnb': bool(enable_dnb), 'tib': bool(enable_tib), 'zdb': bool(enable_zdb),
+            'google_books': bool(enable_google_books), 'openreview': True, 'dblp': True,
+            'acl_anthology': bool(enable_acl_anthology), 'paperclip': bool(enable_paperclip),
+            'datacite': True,
+        }
+        self._provider_key_present = {
+            'springer_nature': bool(springer_nature_api_key or os.environ.get('SPRINGER_NATURE_API_KEY') or os.environ.get('SPRINGER_API_KEY')),
+            'google_books': bool(google_books_api_key or os.environ.get('GOOGLE_BOOKS_API_KEY')),
+            'paperclip': bool(paperclip_api_key or os.environ.get('PAPERCLIP_API_KEY')),
+        }
+        if self.paperclip is not None:
+            self.paperclip._health_credential_fingerprint = hashlib.sha256(
+                (paperclip_api_key or os.environ.get('PAPERCLIP_API_KEY') or '').encode('utf-8')
+            ).hexdigest()
 
         # Propagate cache_dir to all sub-checkers for API response caching
         self.cache_dir = cache_dir

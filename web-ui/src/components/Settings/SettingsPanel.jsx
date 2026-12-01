@@ -740,6 +740,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       setContactEmail(response.data.contact_email || contactEmailDraft.trim())
       setContactEmailEditing(false)
       setContactEmailDraft('')
+      notifyApiKeyStatusChanged()
     } catch (err) {
       setContactEmailError(formatApiError(err.response?.data?.detail, 'Failed to save contact email'))
     } finally {
@@ -755,6 +756,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       setContactEmail('')
       setContactEmailDraft('')
       setContactEmailEditing(false)
+      notifyApiKeyStatusChanged()
     } catch (err) {
       setContactEmailError(formatApiError(err.response?.data?.detail, 'Failed to remove contact email'))
     } finally {

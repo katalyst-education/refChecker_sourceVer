@@ -1074,7 +1074,9 @@ class ProgressRefChecker:
                  context_length: Optional[int] = None,
                  timeout_seconds: Optional[int] = None,
                  enrich_enabled: bool = True,
-                 extraction_mode: Optional[str] = None):
+                 extraction_mode: Optional[str] = None,
+                 springer_nature_api_key: Optional[str] = None,
+                 health_db_paths: Optional[Dict[str, str]] = None):
         """
         Initialize the progress-aware refchecker
 
@@ -1110,6 +1112,7 @@ class ProgressRefChecker:
 
         self.paperclip_api_key = paperclip_api_key
         self.google_books_api_key = google_books_api_key
+        self.springer_nature_api_key = springer_nature_api_key
         # Cross-source enrichment backfill is ON by default (mirrors the web/API
         # default). The CLI exposes a `--no-enrich` opt-out which sets this to
         # False so verification results carry no backfilled counts/abstract/tldr.
@@ -1163,14 +1166,35 @@ class ProgressRefChecker:
             semantic_scholar_api_key=ss_api_key,
             paperclip_api_key=self.paperclip_api_key,
             google_books_api_key=self.google_books_api_key,
+            springer_nature_api_key=self.springer_nature_api_key,
             db_path=db_path,
             db_paths=db_paths,
             debug_mode=False,
             cache_dir=cache_dir,
             llm_provider=self.llm,
+            contact_email=os.environ.get("REFCHECKER_CONTACT_EMAIL") or None,
         )
         if db_path:
             logger.info(f"Using local Semantic Scholar database at {db_path}")
+        self.checker.health_db_paths = dict(health_db_paths if health_db_paths is not None else (db_paths or {}))
+        if db_path:
+            self.checker.health_db_paths.setdefault("s2", db_path)
+
+    async def _collect_provider_health(self) -> List[Dict[str, Any]]:
+        """Publish the shared functional probes as soon as their snapshot is ready."""
+        from refchecker.utils.provider_health import check_providers, health_message
+
+        try:
+            providers = await asyncio.to_thread(check_providers, self.checker)
+            self.provider_health = providers
+            await self.emit_progress("provider_health", {
+                "providers": providers,
+                "message": health_message(providers),
+            })
+            return providers
+        except Exception:
+            logger.warning("Database availability check could not complete", exc_info=True)
+            return []
 
     def _format_verification_result(
         self,
@@ -1769,6 +1793,8 @@ class ProgressRefChecker:
             pass
 
 
+        provider_health_task = None
+        self.provider_health = []
         try:
             # NOTE: do NOT reset the process-wide backend.usage_tracker here.
             # That tracker holds the LIFETIME (session) token/$ totals shown on
@@ -1785,6 +1811,9 @@ class ProgressRefChecker:
                 "message": "Starting reference check...",
                 "source": paper_source
             })
+            # Ask every database one known question while the references are
+            # being extracted, so an unavailable database is reported up front.
+            provider_health_task = asyncio.create_task(self._collect_provider_health())
 
             paper_title = "Unknown Paper"
             paper_text = ""
@@ -2436,6 +2465,11 @@ class ProgressRefChecker:
                 logger.debug("LLM citation-context fallback skipped: %s", e)
 
 
+            try:
+                await asyncio.wait_for(provider_health_task, timeout=30)
+            except Exception:
+                logger.warning("Database health check did not finish", exc_info=True)
+
             if not references:
                 # Diagnostic: log every signal that helps explain why
                 # extraction returned empty. v0.7.51 added this after
@@ -2474,6 +2508,7 @@ class ProgressRefChecker:
                     "extraction_method": extraction_method,
                     "bibliography_source_kind": bibliography_source_kind,
                     "references": [],
+                    "provider_health": self.provider_health,
                     "summary": {
                         "total_refs": 0,
                         "errors_count": 0,
@@ -2557,6 +2592,7 @@ class ProgressRefChecker:
                 "extraction_method": extraction_method,
                 "bibliography_source_kind": bibliography_source_kind,
                 "references": results,
+                "provider_health": self.provider_health,
                 "summary": {
                     "total_refs": final_total_refs,
                     "processed_refs": final_total_refs,
@@ -2588,6 +2624,11 @@ class ProgressRefChecker:
                 "details": type(e).__name__
             })
             raise
+        finally:
+            if provider_health_task is not None and not provider_health_task.done():
+                provider_health_task.cancel()
+                await asyncio.gather(provider_health_task, return_exceptions=True)
+
     async def _download_and_extract_pdf_body(self, url: str) -> str:
         """Download a single URL and, if it is a PDF, extract its text.
 

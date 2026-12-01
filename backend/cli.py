@@ -142,7 +142,7 @@ examples:
 
 structured output:
   --json prints a single JSON document to stdout with keys:
-    paper_title, paper_source, source_type, summary, references,
+    paper_title, paper_source, source_type, summary, references, provider_health,
     and (when the corresponding flag is set) citation_order, retractions,
     and suggestions. Progress logging goes to stderr so stdout
     stays machine-readable.
@@ -354,6 +354,7 @@ async def _analyze_paper(args):
         "extraction_method": result.get("extraction_method"),
         "summary": result.get("summary", {}),
         "references": refs,
+        "provider_health": result.get("provider_health") or [],
     }
 
     # --- inline-citation numbering/ordering --------------------------------
@@ -399,6 +400,20 @@ def _print_human_report(output):
     print(f"  Warnings:     {s.get('warnings_count', 0)}")
     print(f"  Suggestions:  {s.get('suggestions_count', 0)}")
     print(f"  Unverified:   {s.get('unverified_count', 0)}")
+
+    providers = output.get('provider_health') or []
+    if providers:
+        from refchecker.utils.provider_health import health_message
+        active = [
+            row for row in providers
+            if row.get('enabled', row.get('status') not in {'disabled', 'unconfigured'})
+        ]
+        available = sum(row.get('status') == 'ok' for row in active)
+        print()
+        print(f'Database availability: {available} of {len(active)} available.')
+        message = health_message(providers)
+        if message:
+            print(message)
 
     co = output.get("citation_order")
     if co is not None:
