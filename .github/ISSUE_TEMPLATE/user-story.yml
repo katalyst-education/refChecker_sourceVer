@@ -1,0 +1,48 @@
+name: User Story
+description: A user story with acceptance criteria, Definition of Ready and Definition of Done.
+title: "[User Story] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **User Story** — fill in role, functionality and value.
+  - type: textarea
+    id: user_story
+    attributes:
+      label: User Story
+      description: "As a _role_ I want _functionality_ so that _value_"
+      value: |
+        As a **role** I want **functionality** so that **value**
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      value: |
+        - [ ] Acceptance Criterion 1
+        - [ ] Acceptance Criterion 2
+    validations:
+      required: true
+  - type: checkboxes
+    id: definition_of_ready
+    attributes:
+      label: Definition of Ready
+      options:
+        - label: User Story is small enough for Sprint
+        - label: User Story is clearly understandable for everyone involved
+        - label: User Story effort is estimated
+        - label: User Story has acceptance criteria
+        - label: User Story has added value for the product or development
+  - type: checkboxes
+    id: definition_of_done
+    attributes:
+      label: Definition of Done
+      options:
+        - label: All acceptance criteria are met
+        - label: The implementation of the User Story has been successfully accepted by the Product Owner
+        - label: The implementation is in GitHub
+        - label: Documentation in realization created (source code)
+        - label: Changelog created (Clear description in merge request)
+        - label: There are no known bugs
+        - label: Rendering behaviour is optimized
