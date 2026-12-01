@@ -1926,6 +1926,8 @@ async def database_health(
         "springer_nature_api_key": await _resolve_springer_nature_api_key(data.springer_nature_api_key),
         "contact_email": os.environ.get("REFCHECKER_CONTACT_EMAIL") or None,
         "db_paths": await _get_database_health_paths(),
+        # Springer Nature stores its request budget under the checker cache path.
+        "cache_dir": await _get_configured_cache_dir(),
     }
     try:
         providers = await asyncio.to_thread(

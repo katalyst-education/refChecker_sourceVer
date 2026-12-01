@@ -42,11 +42,13 @@ def snapshot():
     }]
 
 
-def test_health_endpoint_uses_effective_scan_keys_and_private_response(api, monkeypatch):
+def test_health_endpoint_uses_effective_scan_settings_and_private_response(api, monkeypatch, tmp_path):
     main, database = api
     run(database.set_setting("semantic_scholar_api_key", "stored-ss"))
     run(database.set_setting("google_books_api_key", "stored-books"))
     run(database.set_setting("paperclip_api_key", "stored-paperclip"))
+    cache_dir = str(tmp_path / "checker-cache")
+    monkeypatch.setenv("REFCHECKER_CACHE_DIR", cache_dir)
     monkeypatch.setenv("SPRINGER_NATURE_API_KEY", "server-springer")
     monkeypatch.setenv("REFCHECKER_CONTACT_EMAIL", "operator@example.com")
     monkeypatch.setattr(main, "_get_database_health_paths", AsyncMock(return_value={"s2": "missing.db"}))
@@ -68,6 +70,7 @@ def test_health_endpoint_uses_effective_scan_keys_and_private_response(api, monk
         "semantic_scholar_api_key": "browser-ss", "google_books_api_key": "stored-books",
         "paperclip_api_key": "stored-paperclip", "springer_nature_api_key": "server-springer",
         "contact_email": "operator@example.com", "db_paths": {"s2": "missing.db"},
+        "cache_dir": cache_dir,
     }, True)]
     body = response.json()
     assert body["providers"] == snapshot()
