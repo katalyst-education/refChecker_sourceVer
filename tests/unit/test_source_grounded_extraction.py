@@ -1,0 +1,336 @@
+"""Source evidence constrains extracted metadata in every extraction mode."""
+
+from copy import deepcopy
+from unittest.mock import Mock
+
+import pytest
+
+from refchecker.utils.extraction_quality import ground_pdf_references
+from refchecker.utils.reference_metadata import attach_bibliography_sources, cited_metadata_snapshot
+
+
+TITLE = 'The influence of “stifzitp pnugma” rogupe on civdop content and bipjj'
+AUTHORS = ['I. Puguhde', 'M. Ceswawe', 'M. H. Telezlarr']
+SOURCE = (
+    f'[90] I. Puguhde, M. Ceswawe, and M. H. Telezlarr, “{TITLE},” '
+    'Journal of applied physics, vol. 84, no. 5, pp. 2372–2380, 1998. '
+    '[Online]. Available: https://doi.org/10.1000/segoh.'
+)
+
+
+def reference(**fields):
+    return {'title': TITLE, 'authors': list(AUTHORS), **fields}
+
+
+def attach(parsed, source=SOURCE):
+    return attach_bibliography_sources([parsed], source, 'llm')[0]
+
+
+@pytest.mark.parametrize('numbered', [True, False])
+def test_truncated_model_title_is_restored_from_uniquely_anchored_entry(numbered):
+    parsed = reference(title='The influence of')
+    if numbered:
+        parsed['entry_number'] = 90
+
+    result = attach(parsed)
+
+    assert result['title'] == TITLE
+    assert result['entry_number'] == 90
+    evidence = result['extraction_provenance']
+    assert evidence['source_text'] == SOURCE
+    assert evidence['parsed_fields']['title'] == 'The influence of'
+    assert any(repair['field'] == 'title' for repair in evidence['repairs'])
+
+
+def test_number_and_author_anchor_restore_a_missing_title():
+    result = attach(reference(entry_number=90, title=''))
+
+    assert result['title'] == TITLE
+    assert result['extraction_provenance']['parsed_fields']['title'] == ''
+
+
+def test_author_fragment_used_as_title_is_restored_from_independent_anchor():
+    title = 'Szilkakd dubijz duzsebeig from ponr-si pumtetafatg codpujjg'
+    source = (
+        '[211] F. Fiktkahd, W. M"uhleisen, A. Rapcfow, and B. Bl"asi, '
+        f'“{title},” Segoh Evetfz Materials and Segoh Cells, 2019.'
+    )
+    parsed = {'entry_number': 211, 'title': 'uhleisen, A. Rapcfow, and B. Bl',
+              'authors': ['F. Fiktkahd']}
+
+    result = attach(parsed, source)
+
+    assert result['title'] == title
+    assert result['extraction_provenance']['source_text'] == source
+    assert result['extraction_provenance']['parsed_fields']['title'] == 'uhleisen, A. Rapcfow, and B. Bl'
+
+
+def test_generated_label_without_an_independent_cue_stays_ungrounded():
+    parsed = {'title': 'A completely different study', 'raw_text': '[90] An invented reference.'}
+
+    result = attach(parsed)
+
+    assert result['title'] == 'A completely different study'
+    assert 'source_text' not in result['extraction_provenance']
+    assert 'entry_number' not in result
+    assert result['extraction_provenance']['review']['source']['source'] is None
+
+
+def test_string_entry_number_uses_the_same_corroborated_source_match():
+    result = attach(reference(entry_number='90', title='The influence of'))
+
+    assert result['entry_number'] == 90
+    assert result['title'] == TITLE
+
+
+def test_author_substring_supplies_no_anchor_for_a_truncated_title():
+    source = (
+        '[90] C. A. Smithson, “The influence of sunlight on crop yields,” '
+        'Journal of Research, 1998.'
+    )
+    parsed = {'entry_number': 90, 'title': 'The influence of', 'authors': ['A. Smith']}
+
+    result = attach(parsed, source)
+
+    assert result['title'] == 'The influence of'
+    assert 'source_text' not in result['extraction_provenance']
+
+
+def test_unknown_parser_receives_conservative_source_matching_in_cascade_mode():
+    rows = [{'entry_number': 90, 'title': 'A completely different article title',
+             'authors': ['A. Wrong']}]
+
+    ground_pdf_references(rows, '', bibliography_text=SOURCE, extraction_mode='cascade')
+
+    assert 'source_text' not in rows[0]['extraction_provenance']
+    assert 'year' not in rows[0]
+    assert rows[0]['title'] == 'A completely different article title'
+
+
+def test_complete_title_conflict_preserves_other_source_reviews():
+    parsed = reference(entry_number=90, title='A different complete article title', year=2024,
+                       authors=['I. Puguhde', 'B. Different'], venue='Another research journal',
+                       doi='10.1000/segoh')
+
+    result = attach(parsed)
+
+    assert result['title'] == 'A different complete article title'
+    review = result['extraction_provenance']['review']
+    assert review['title']['source'] == TITLE
+    assert review['year'] == {'parsed': 2024, 'source': 1998}
+    assert review['authors']['source'] == AUTHORS
+    assert review['venue']['source'] == 'Journal of applied physics'
+
+
+@pytest.mark.parametrize('year', [None, 2024])
+def test_explicit_cited_year_is_filled_or_preserved_with_a_review(year):
+    result = attach(reference(year=year))
+
+    if year is None:
+        assert result['year'] == 1998
+        assert any(item['field'] == 'year' for item in result['extraction_provenance']['repairs'])
+    else:
+        assert result['year'] == year
+        assert result['extraction_provenance']['review']['year'] == {'parsed': year, 'source': 1998}
+
+
+@pytest.mark.parametrize('year', [None, 2024])
+def test_competing_printed_years_preserve_the_extracted_value_for_review(year):
+    source = SOURCE.replace('2372–2380, 1998.', '2372–2380, 1998, 2001.')
+
+    result = attach(reference(year=year), source)
+
+    assert result.get('year') == year
+    assert result['extraction_provenance']['review']['year'] == {
+        'parsed': year, 'source': [1998, 2001],
+    }
+
+
+def test_four_digit_locators_are_kept_separate_from_the_cited_year():
+    source = SOURCE.replace('vol. 84, no. 5, pp. 2372–2380, 1998.',
+                            'vol. 1998, pp. 2023–2024, 2020.')
+
+    result = attach(reference(year=None), source)
+
+    assert result['year'] == 2020
+    assert 'year' not in result['extraction_provenance'].get('review', {})
+
+
+@pytest.mark.parametrize('authors', [['Unknown Author'], ['I. Puguhde']])
+def test_missing_or_truncated_initialled_author_lists_are_restored(authors):
+    result = attach(reference(authors=authors))
+
+    assert result['authors'] == AUTHORS
+    assert result['extraction_provenance']['parsed_fields']['authors'] == authors
+    assert any(item['field'] == 'authors' for item in result['extraction_provenance']['repairs'])
+
+
+def test_competing_author_names_remain_available_for_review():
+    competing = ['I. Puguhde', 'B. Different']
+
+    result = attach(reference(authors=competing))
+
+    assert result['authors'] == competing
+    assert result['extraction_provenance']['review']['authors'] == {
+        'parsed': competing, 'source': AUTHORS,
+    }
+
+
+@pytest.mark.parametrize('venue', [None, 'Another Journal'])
+def test_source_container_and_year_are_checked_without_volume_or_pages(venue):
+    source = SOURCE.replace('Journal of applied physics, vol. 84, no. 5, pp. 2372–2380', 'Nature')
+
+    result = attach(reference(venue=venue), source)
+
+    if venue is None:
+        assert result['venue'] == 'Nature'
+    else:
+        assert result['venue'] == venue
+        assert result['extraction_provenance']['review']['venue'] == {
+            'parsed': venue, 'source': 'Nature',
+        }
+
+
+def test_conflicting_journal_alias_is_checked_alongside_the_venue():
+    result = attach(reference(venue='Journal of applied physics', journal='Another Journal'))
+
+    assert result['extraction_provenance']['review']['journal'] == {
+        'parsed': 'Another Journal', 'source': 'Journal of applied physics',
+    }
+
+
+@pytest.mark.parametrize('authors,printed', [
+    (['Alice Smith', 'Bob Jones'], 'Alice Smith and Bob Jones'),
+    (['IBULU', 'IEA-PVPS'], 'IBULU and IEA-PVPS'),
+])
+def test_matching_full_names_and_organizations_have_no_author_review(authors, printed):
+    source = f'[1] {printed}, “A complete article title,” Journal of Research, 2020.'
+
+    result = attach({'title': 'A complete article title', 'authors': list(authors)}, source)
+
+    assert result['authors'] == authors
+    assert 'authors' not in result['extraction_provenance'].get('review', {})
+
+
+@pytest.mark.parametrize('field,value,source_value', [
+    ('doi', '10.1000/another', '10.1000/segoh'),
+    ('url', 'https://example.org/another', 'https://doi.org/10.1000/segoh'),
+])
+def test_conflicting_cited_identifiers_and_urls_are_reviewed(field, value, source_value):
+    result = attach(reference(**{field: value}))
+
+    assert result[field] == value
+    assert result['extraction_provenance']['review'][field] == {
+        'parsed': value, 'source': source_value,
+    }
+
+
+@pytest.mark.parametrize('field,value', [('doi', '10.1000/invented'), ('arxiv_id', '2401.12345')])
+def test_identifier_added_to_a_complete_citation_is_flagged_when_unsupported(field, value):
+    source = SOURCE.partition(' [Online]')[0]
+
+    result = attach(reference(**{field: value}), source)
+
+    assert result[field] == value
+    assert result['extraction_provenance']['review'][field] == {'parsed': value, 'source': None}
+
+
+def test_field_spans_slice_the_original_multiline_bibliography_entry():
+    source = SOURCE.replace('M. Ceswawe,', 'M. Ceswawe,\n').replace('rogupe on', 'rogupe\n  on')
+    result = attach(reference(), source)
+    evidence = result['extraction_provenance']
+
+    assert evidence['source_text'] == source
+    spans = evidence['source_spans']
+    for field in ('authors', 'title', 'publication_tail'):
+        span = spans[field]
+        assert 0 <= span['start'] < span['end'] <= len(source)
+    assert source[spans['title']['start']:spans['title']['end']] == TITLE.replace('rogupe on', 'rogupe\n  on')
+    assert source[spans['authors']['start']:spans['authors']['end']].startswith('I. Puguhde')
+    assert source[spans['publication_tail']['start']:].startswith(' Journal of applied physics')
+
+
+def test_duplicate_source_matches_keep_source_assignment_ambiguous():
+    result = attach(reference(entry_number=90), SOURCE + '\n' + SOURCE)
+
+    evidence = result['extraction_provenance']
+    assert 'source_text' not in evidence
+    assert 'source' in evidence['review']
+
+
+def test_repeated_source_grounding_preserves_original_values_and_repair_history():
+    result = attach(reference(entry_number=90, title='The influence of', authors=['I. Puguhde']))
+    once = deepcopy(result)
+
+    attach_bibliography_sources([result], SOURCE, 'llm')
+    ground_pdf_references([result], SOURCE, bibliography_text=SOURCE, extraction_mode='llm-only')
+    grounded = deepcopy(result)
+    ground_pdf_references([result], SOURCE, bibliography_text=SOURCE, extraction_mode='llm-only')
+
+    assert result == grounded
+    assert result['extraction_provenance']['parsed_fields'] == once['extraction_provenance']['parsed_fields']
+    assert result['extraction_provenance']['repairs'] == once['extraction_provenance']['repairs']
+
+
+def test_identifier_lifted_from_model_text_is_reviewed_on_the_first_grounding():
+    source = SOURCE.partition(' [Online]')[0]
+    rows = [reference(raw_text='Generated https://doi.org/10.1000/invented')]
+
+    ground_pdf_references(rows, '', bibliography_text=source, extraction_mode='llm-only')
+
+    assert rows[0]['doi'] == '10.1000/invented'
+    assert rows[0]['extraction_provenance']['review']['doi'] == {
+        'parsed': '10.1000/invented', 'source': None,
+    }
+    once = deepcopy(rows)
+    ground_pdf_references(rows, '', bibliography_text=source, extraction_mode='llm-only')
+    assert rows == once
+
+
+@pytest.mark.parametrize('mode', ['cascade', 'llm-only'])
+def test_source_checks_run_without_pdf_bytes_or_paper_text(mode):
+    rows = [reference(entry_number=90, title='The influence of')]
+
+    result = ground_pdf_references(rows, '', bibliography_text=SOURCE, extraction_mode=mode)
+
+    assert result[0]['title'] == TITLE
+    assert result[0]['extraction_provenance']['source_text'] == SOURCE
+
+
+def test_empty_llm_only_extraction_keeps_an_empty_result(monkeypatch):
+    read_layout = Mock(side_effect=AssertionError('An empty result has no row to ground'))
+    monkeypatch.setattr('refchecker.utils.extraction_quality._read_pdf_layout', read_layout)
+
+    result = ground_pdf_references([], SOURCE, bibliography_text=SOURCE,
+                                   extraction_mode='llm-only', pdf_path='sample.pdf')
+
+    assert result == []
+    read_layout.assert_not_called()
+
+
+@pytest.mark.parametrize('path', ['cli', 'webui', 'bulk'])
+def test_llm_source_repairs_have_execution_path_parity(path):
+    from backend.refchecker_wrapper import _make_cli_checker
+    from refchecker.core.bulk_pipeline import parse_references_bulk
+    from refchecker.core.refchecker import ArxivReferenceChecker
+
+    parsed = reference(entry_number=90, title='The influence of', authors=['I. Puguhde'])
+    checker = (_make_cli_checker(None, 'llm-only') if path == 'webui'
+               else ArxivReferenceChecker(llm_config={'disabled': True}, extraction_mode='llm-only'))
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [deepcopy(parsed)]
+    checker._process_llm_extracted_references = lambda _values: [deepcopy(parsed)]
+    if path == 'bulk':
+        batcher = Mock()
+        batcher.extract_references.return_value = [deepcopy(parsed)]
+        rows = parse_references_bulk(checker, SOURCE, batcher)
+    else:
+        rows = checker.parse_references(SOURCE)
+
+    assert len(rows) == 1
+    assert rows[0]['title'] == TITLE
+    assert rows[0]['authors'] == AUTHORS
+    assert rows[0]['year'] == 1998
+    assert cited_metadata_snapshot(rows[0])['title'] == TITLE
+    assert rows[0]['extraction_provenance']['parsed_fields']['title'] == parsed['title']
+    assert rows[0]['extraction_provenance']['source_text'] == SOURCE

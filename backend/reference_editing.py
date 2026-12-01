@@ -1,19 +1,62 @@
 """Validation, provenance, and undo helpers for user-edited citations."""
 
 from datetime import datetime, timezone
+from copy import deepcopy
 import json
 from typing import Any, Dict, Optional
 
+from refchecker.utils.correction_patch import CORRECTION_FIELDS, CORRECTION_FIELD_ALIASES, apply_correction_patch
 
-EDITABLE_REFERENCE_FIELDS = (
-    "title",
-    "authors",
-    "year",
-    "venue",
-    "doi",
-    "arxiv_id",
-    "cited_url",
-)
+
+EDITABLE_REFERENCE_FIELDS = (*CORRECTION_FIELDS, "cited_url", "chapter")
+_FIELD_ALIASES = {alias: field for field, aliases in CORRECTION_FIELD_ALIASES.items() for alias in aliases}
+
+
+def apply_reference_overrides(reference, overrides, *, replace_components=False):
+    """Apply chosen citation fields and synchronize their existing aliases."""
+    selected = {field: deepcopy(overrides[field]) for field in EDITABLE_REFERENCE_FIELDS if field in overrides}
+    patch = {field: value for field, value in selected.items() if field in CORRECTION_FIELDS}
+    if 'cited_url' in selected and 'url' not in selected:
+        patch['url'] = selected['cited_url']
+    updated = apply_correction_patch(reference, patch, allow_empty=True, replace_components=replace_components)
+    if 'cited_url' in selected:
+        updated['cited_url'] = selected['cited_url']
+    if 'chapter' in selected:
+        chapter = selected['chapter']
+        updated['chapter'] = deepcopy(chapter)
+        if isinstance(chapter, dict):
+            identity = {field: chapter[field] for field in ('title', 'authors', 'year', 'doi', 'pages')
+                        if field in chapter and field not in selected}
+            updated = apply_correction_patch(updated, identity, allow_empty=True)
+    reference.clear()
+    reference.update(updated)
+
+
+def _resolve_edited_source_review(reference, overrides):
+    provenance = reference.get('extraction_provenance')
+    review = provenance.get('review') if isinstance(provenance, dict) else None
+    if not isinstance(review, dict):
+        return []
+    resolved = {field for field, value in overrides.items()
+                if field not in {'host_book', 'chapter'} or not isinstance(value, dict)}
+    resolved.update(_FIELD_ALIASES.get(field, field) for field in list(resolved))
+    resolved.update('chapter.' + field for field in ('title', 'authors', 'pages', 'doi', 'year') if field in overrides)
+    for component in ('host_book', 'chapter'):
+        value = overrides.get(component)
+        if not isinstance(value, dict):
+            continue
+        resolved.update(component + '.' + field for field in value)
+        resolved.update(value if component == 'chapter' else
+                        ('venue' if field == 'title' else field for field in value))
+    for field in ('edition', 'publisher', 'series', 'isbn', 'volume'):
+        if field in overrides:
+            resolved.add('host_book.' + field)
+    removed = [field for field in review if field != 'source' and (
+        field in resolved or _FIELD_ALIASES.get(field, field) in resolved
+    )]
+    for field in removed:
+        review.pop(field)
+    return removed
 
 
 def reference_metadata_snapshot(reference: Dict[str, Any]) -> Dict[str, Any]:
@@ -31,7 +74,14 @@ def normalize_manual_reference_overrides(overrides: Dict[str, Any]) -> Dict[str,
         if field not in overrides:
             continue
         value = overrides[field]
-        if field == "authors":
+        if field in {"host_book", "chapter"}:
+            if value is None:
+                normalized[field] = None
+                continue
+            if not isinstance(value, dict):
+                raise ValueError(f"{field.replace('_', ' ').capitalize()} must be supplied as structured metadata.")
+            normalized[field] = json.loads(json.dumps(value))
+        elif field == "authors":
             if value is None:
                 normalized[field] = []
                 continue
@@ -76,6 +126,7 @@ def clear_previous_reference_verification(reference: Dict[str, Any]) -> None:
         "matched_db", "matched_database", "enrichment", "errors", "warnings",
         "infos", "suggestions",
         "publication_year_assessment", "book_edition_assessment", "match_decision",
+        "host_book_assessment", "citation_components", "citation_structure", "verification_cache_key",
     ):
         reference.pop(field, None)
 
@@ -93,22 +144,28 @@ def apply_manual_reference_edit(
         if isinstance(existing, dict) and isinstance(existing.get("original"), dict)
         else reference_metadata_snapshot(reference)
     )
+    original_review = deepcopy(existing.get('original_source_review')) if isinstance(existing, dict) and 'original_source_review' in existing else deepcopy(
+        (reference.get('extraction_provenance') or {}).get('review') or {}
+    )
+    resolved_fields = set(existing.get('resolved_source_fields') or []) if isinstance(existing, dict) else set()
     normalized = normalize_manual_reference_overrides(overrides)
     if not normalized:
         raise ValueError("No editable reference fields were supplied.")
-    for field, value in normalized.items():
-        reference[field] = value
+    apply_reference_overrides(reference, normalized)
+    resolved_fields.update(_resolve_edited_source_review(reference, normalized))
     clear_previous_reference_verification(reference)
     edited_fields = [
         field for field in EDITABLE_REFERENCE_FIELDS
         if reference.get(field) != original.get(field)
     ]
-    if edited_fields:
+    if edited_fields or resolved_fields:
         reference["manual_edit"] = {
             "original": original,
             "edited_fields": edited_fields,
             "edited_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             "edited_by": edited_by,
+            "original_source_review": original_review,
+            "resolved_source_fields": sorted(resolved_fields),
         }
     else:
         # Manually changing every field back to the extracted values is
@@ -122,12 +179,11 @@ def restore_extracted_reference_metadata(reference: Dict[str, Any]) -> None:
     original = manual_edit.get("original") if isinstance(manual_edit, dict) else None
     if not isinstance(original, dict):
         raise ValueError("This reference has no saved extracted metadata to restore.")
-    for field in EDITABLE_REFERENCE_FIELDS:
-        value = original.get(field)
-        reference[field] = (
-            value
-            if field in ("authors", "year")
-            else str(value or "")
-        )
+    overrides = {field: deepcopy(original.get(field)) if field in ("authors", "year", "host_book", "chapter")
+                 else str(original.get(field) or "") for field in EDITABLE_REFERENCE_FIELDS}
+    apply_reference_overrides(reference, overrides, replace_components=True)
+    if 'original_source_review' in manual_edit:
+        provenance = reference.setdefault('extraction_provenance', {})
+        provenance['review'] = deepcopy(manual_edit['original_source_review'])
     reference.pop("manual_edit", None)
     clear_previous_reference_verification(reference)

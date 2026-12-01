@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 SIMILARITY_THRESHOLD = get_config()["text_processing"]["similarity_threshold"]
 
 
+def _publication_names(value):
+    values = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else []
+    return list(dict.fromkeys(item.strip() for item in values if isinstance(item, str) and item.strip()))
+
+
 def _result_summary(results: List[Dict[str, Any]], max_results: int = 5) -> List[Dict[str, Any]]:
     """Return the useful, compact part of an Open Library search response."""
     return [
@@ -186,6 +191,8 @@ class OpenLibraryReferenceChecker:
         dates = book_publication_dates({"book_publication_dates": {publication_label: date}})
         year = dates.get(publication_label)
         isbns = (entry.get("isbn_13") or []) + (entry.get("isbn_10") or [])
+        publishers = _publication_names(entry.get("publishers"))
+        series = _publication_names(entry.get("series"))
         return {
             **work,
             "type": "book",
@@ -193,7 +200,10 @@ class OpenLibraryReferenceChecker:
             "key": entry.get("key"),
             "edition": label,
             "volume": book_volume(description),
-            "publisher": next(iter(entry.get("publishers") or []), None),
+            "publisher": next(iter(publishers), None),
+            "publisher_values": publishers,
+            "series": next(iter(series), None),
+            "series_values": series,
             "isbn": next(iter(isbns), None),
             "isbn_values": isbns,
             "book_publication_dates": dates,
@@ -218,8 +228,14 @@ class OpenLibraryReferenceChecker:
         normalised["authors"] = [{"name": name} for name in result.get("author_name", [])]
         normalised["type"] = "book"
         normalised["_book_work_level"] = True
-        # The search response aggregates ISBNs across all of a work's editions.
-        normalised.pop("isbn", None)
+        # Search results aggregate manifestations. Edition-specific fields
+        # come from the selected edition record.
+        for field in (
+            'isbn', 'isbn_values', 'edition', 'edition-number', 'edition_name', 'volume',
+            'publisher', 'publisher_values', 'publishers', 'series', 'series_values',
+            'book_publication_dates',
+        ):
+            normalised.pop(field, None)
         normalised["publication_year"] = result.get("first_publish_year")
         normalised["year"] = result.get("first_publish_year")
         return normalised

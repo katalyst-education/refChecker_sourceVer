@@ -250,9 +250,6 @@ def _request_plan(name: str, instance: Any, reference: dict) -> tuple[str, Optio
         return base, {'q': f'isbn:{reference["isbn"]}', 'maxResults': 1, 'printType': 'books', 'projection': 'full'}
     if name == 'openreview':
         return f'{instance.api_v2_url}/notes', {'id': reference['openreview_id']}
-    if name == 'acl_anthology':
-        root = str(instance.SEARCH_URL).rsplit('/search', 1)[0].rstrip('/')
-        return f'{root}/{reference["acl_id"]}.bib', None
     if name == 'datacite':
         from refchecker.checkers.datacite import API_BASE
         return f'{API_BASE}/{quote(doi, safe="/")}', None
@@ -273,14 +270,6 @@ def _records(name: str, instance: Any, response: requests.Response) -> List[dict
         if not isinstance(record, dict) or not record.get('title'):
             raise ValueError('Invalid BibTeX record')
         return [record]
-    if name == 'acl_anthology':
-        from refchecker.utils.bibtex_parser import parse_bibtex_entries
-        if not response.text.lstrip().startswith('@'):
-            raise ValueError('Invalid catalogue BibTeX response')
-        records = [entry['fields'] for entry in parse_bibtex_entries(response.text)]
-        if not records:
-            raise ValueError('Invalid catalogue BibTeX record')
-        return records
     payload = response.json()
     if not isinstance(payload, dict):
         raise ValueError('Invalid JSON response envelope')
@@ -347,7 +336,7 @@ def _matches(name: str, record: dict, reference: dict) -> bool:
         key = record.get('key') or urlsplit(str(record.get('url') or '')).path.removeprefix('/rec/').removesuffix('.html')
         return key == reference['dblp_key']
     if name == 'acl_anthology':
-        return (urlsplit(str(record.get('url') or '')).path.strip('/') == reference['acl_id']
+        return (record.get('id') == reference['acl_id']
                 and normalize_doi(record.get('doi')) == normalize_doi(reference['doi']))
     if name == 'open_library':
         return record.get('key') == reference['open_library_key']
@@ -434,6 +423,19 @@ def _probe(name: str, instance: Any, reference: dict, deadline: float) -> Dict[s
         records = [dict(row) if isinstance(row, Mapping) else row.model_dump() for row in rows or []]
         found = any(_matches(name, row, reference) for row in records)
         return _base_result('ok' if found else 'no_match', 'Test reference found.' if found else 'The database answered; the test reference was missing.')
+    if name == 'acl_anthology':
+        from refchecker.utils.acl_anthology_index import AnthologyUnavailable
+
+        # Verification uses the shared title index, not the Anthology website.
+        try:
+            records = instance._search(reference['title'])
+        except AnthologyUnavailable:
+            return _base_result('failed', 'The ACL Anthology index could not be loaded.', reason='index_unavailable')
+        _remaining(deadline)
+        found = any(_matches(name, row, reference) for row in records)
+        return _base_result('ok' if found else 'no_match',
+                            'Test reference found.' if found else 'The index answered; the expected test reference was missing.',
+                            probe_found=found)
     url, params = _request_plan(name, instance, reference)
     responses: List[requests.Response] = []
 

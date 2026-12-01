@@ -15,6 +15,21 @@ describe('referenceStatus', () => {
     expect(getEffectiveReferenceStatus({ status: 'unverified', errors: [], warnings: [] }, true)).toBe('unverified')
   })
 
+  it('keeps an unfound reference unverified even when it carries a warning', () => {
+    // Refs 1, 2, 143, 145 and 146 of the 262-reference run: searched, found
+    // nowhere, and shown only as "drafting note" warnings.
+    expect(getEffectiveReferenceStatus({
+      status: 'unverified',
+      errors: [{ error_type: 'unverified', error_details: 'Paper not found by any checker' }],
+      warnings: [{ error_type: 'citation_drafting_note' }],
+    })).toBe('unverified')
+    expect(getEffectiveReferenceStatus({
+      status: 'error',
+      errors: [{ error_type: 'unverified' }, { error_type: 'author' }],
+      warnings: [{ error_type: 'citation_drafting_note' }],
+    })).toBe('error')
+  })
+
   it('recognizes a website-grounded verified reference', () => {
     const reference = {
       status: 'verified',

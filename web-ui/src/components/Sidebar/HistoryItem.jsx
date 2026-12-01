@@ -33,7 +33,7 @@ function expandArxivId(source) {
  * @param {boolean} [props.compact=false] - Whether to show in compact mode (for batch groups)
  */
 const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false }) {
-  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress } = useHistoryStore()
+  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress, selectedCheckId, selectedCheck } = useHistoryStore()
   // Only subscribe to the specific values we need to minimize re-renders
   const currentSessionId = useCheckStore(state => state.sessionId)
   const storeCancelCheck = useCheckStore(state => state.cancelCheck)
@@ -52,14 +52,16 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
   const liveReferences = useCheckStore(state => (isCurrentCheck ? state.references : null))
   const liveStats = useCheckStore(state => (isCurrentCheck ? state.stats : null))
   const liveStatus = useCheckStore(state => (isCurrentCheck ? state.status : null))
+  const useLiveCheckStore = isCurrentCheck && ['checking', 'in_progress'].includes(liveStatus)
+  const savedCheck = selectedCheckId === item.id && selectedCheck?.id === item.id ? selectedCheck : item
   // Subscribe to the active citation style so the per-history-item
   // counters re-evaluate when the user flips the style dropdown — the
   // sidebar otherwise lagged behind the main view's style-aware counts.
   const activeStyle = useStyleStore(s => s.format)
   const summaryCounts = useMemo(() => {
-    const rawRefs = Array.isArray(liveReferences) && liveReferences.length > 0
+    const rawRefs = useLiveCheckStore && Array.isArray(liveReferences) && liveReferences.length > 0
       ? liveReferences
-      : (Array.isArray(item.results) ? item.results : [])
+      : (Array.isArray(savedCheck.results) ? savedCheck.results : [])
     // Apply the same style filter the main Summary chips and Corrections
     // tab use, so the sidebar badge never reads "⚠1" while the main
     // view shows 0 warnings (which happens when the only warning is a
@@ -71,12 +73,12 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
       if (filteredErrors === r.errors && filteredWarnings === r.warnings) return r
       return { ...r, errors: filteredErrors, warnings: filteredWarnings }
     })
-    const stats = isCurrentCheck && liveStats ? liveStats : item
-    const summaryIsComplete = isCurrentCheck
+    const stats = useLiveCheckStore && liveStats ? liveStats : savedCheck
+    const summaryIsComplete = useLiveCheckStore
       ? ['completed', 'cancelled', 'error'].includes(liveStatus)
-      : isComplete
+      : ['completed', 'cancelled', 'error'].includes(savedCheck.status)
     return buildReferenceSummary({ stats, references: refs, isComplete: summaryIsComplete })
-  }, [isCurrentCheck, liveStats, liveStatus, liveReferences, item, isComplete, activeStyle])
+  }, [useLiveCheckStore, liveStats, liveStatus, liveReferences, savedCheck, activeStyle])
 
   const totalRefs = summaryCounts.totalRefs
   const processedRefs = summaryCounts.processedRefs

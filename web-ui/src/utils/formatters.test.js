@@ -1,19 +1,180 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { applyStatusFilter, buildReferenceSummary } from './referenceStatus'
 import { classifyCorrectionReference, hasActionableCorrection } from './correctionUtils'
-import { exportResultsAsJsonl, filterIssuesForStyle } from './formatters'
+import { exportResultsAsJsonl, filterIssuesForStyle, getCorrectionCandidate } from './formatters'
 import { formatDate, formatAuthors, truncate, formatFileSize, getStatusColors, formatReference, displayReferenceValue, exportReferenceAsBibtex, exportReferenceAsStyle, exportResultsAsMarkdown, normalizeAuthors, isEtAlSentinel, hasEtAlSentinel, plural, countLabel } from './formatters'
 
+describe('supported correction patches', () => {
+  const source = { title: 'A source citation', authors: ['Alice Author'], volume: '12', year: 2024 }
+
+  it.each(['volume', 'issue', 'pages', 'article_number', 'edition', 'publisher', 'series'])(
+    'withholds a stale %s candidate when the finding requires review', field => {
+      const ref = { ...source, warnings: [{ error_type: field, correction_supported: false,
+        [`ref_${field}_correct`]: 'Review replacement' }], corrected_reference: { [field]: 'Review replacement' } }
+      expect(getCorrectionCandidate(ref)).toEqual({})
+      expect(exportReferenceAsBibtex(ref)).not.toContain('Review replacement')
+    },
+  )
+
+  it('exports a supported volume fix while retaining review-only authors', () => {
+    const ref = { ...source, corrected_reference: { volume: '13', authors: ['Unsupported Author'] },
+      warnings: [{ error_type: 'author', correction_supported: false,
+        metadata_classification: 'author_list_unverified', ref_authors_correct: 'Unsupported Author' }] }
+    expect(getCorrectionCandidate(ref)).toEqual({ volume: '13' })
+    const output = exportReferenceAsBibtex(ref)
+    expect(output).toContain('volume = {13}')
+    expect(output).toContain('Alice Author')
+    expect(output).not.toContain('Unsupported Author')
+  })
+
+  it('withholds disputed identities throughout the correction preview', () => {
+    const ref = { ...source, corrected_reference: { title: 'Unsupported title', volume: '13' },
+      candidate_identity_assessment: { conflicting_identifiers: ['doi'] },
+      errors: [{ error_type: 'title', ref_title_correct: 'Unsupported title' }],
+      warnings: [{ error_type: 'volume', ref_volume_correct: '13' }] }
+    expect(getCorrectionCandidate(ref)).toEqual({})
+    expect(exportReferenceAsBibtex(ref)).not.toContain('Unsupported title')
+    expect(exportReferenceAsBibtex(ref)).toContain('volume = {12}')
+  })
+
+  it('preserves source fields awaiting an extraction review', () => {
+    const ref = { ...source, extraction_provenance: { review: { volume: { parsed: '12', source: 'Uncertain' } } },
+      corrected_reference: { volume: '13' }, warnings: [{ error_type: 'volume', ref_volume_correct: '13' }] }
+    expect(getCorrectionCandidate(ref)).toEqual({})
+    expect(exportReferenceAsBibtex(ref)).toContain('volume = {12}')
+  })
+})
+
+describe('complete author-list differences', () => {
+  const actual = ['Sibaz Medcdof Ahmad', 'Cbeez Siu Luarh', 'K. Sapuej', 'Sazeud H. Zuedo']
+  const authorDiff = {
+    status: 'different', cited_authors: ['S. Ahmad'], actual_authors: actual,
+    matched: [{ cited: 'S. Ahmad', cited_position: 1, actual: actual[0], actual_position: 1 }],
+    missing: actual.slice(1).map((name, index) => ({ name, position: index + 2 })),
+    extra: [], substitutions: [], order_changes: [],
+    cited_truncated: false, actual_truncated: false,
+  }
+  const authorFinding = {
+    error_type: 'author',
+    error_details: 'Author count mismatch: 1 cited vs 4 correct. Missing authors: Cbeez Siu Luarh; K. Sapuej; Sazeud H. Zuedo.',
+    actual_value: actual.join('; '), author_list_diff: authorDiff,
+    metadata_classification: 'author_list_mismatch', correction_supported: false,
+  }
+
+  it.each(['mla', 'ieee', 'apa'])('keeps source omissions visible under %s style', style => {
+    const ref = { authors: ['S. Ahmad'], verified_authors: actual, author_list_diff: authorDiff }
+    expect(filterIssuesForStyle([authorFinding], ref, style)).toEqual([authorFinding])
+  })
+
+  it('retains a complete comparison when only the reference carries its payload', () => {
+    const issue = { error_type: 'author', error_details: 'Author count mismatch: 1 cited vs 4 correct' }
+    const ref = { authors: ['S. Ahmad'], verified_authors: actual, author_list_diff: authorDiff }
+    expect(filterIssuesForStyle([issue], ref, 'mla')).toEqual([issue])
+  })
+
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ])('preserves the cited author list in review-only previews (saved=%s, confirmation=%s)', (saved, confirmation) => {
+    const ref = {
+      title: 'Role of mixing duration', year: 2018,
+      authors: ['S. Ahmad'], cited_metadata: { authors: ['S. Ahmad'] },
+      warnings: [{ ...authorFinding, requires_user_confirmation: confirmation }],
+      corrected_reference: saved ? { authors: actual } : null,
+    }
+    for (const rendered of [exportReferenceAsBibtex(ref), exportReferenceAsStyle(ref, 'ieee')]) {
+      expect(rendered).toContain('Ahmad')
+      expect(rendered).not.toContain('Luarh')
+      expect(rendered).not.toContain('Sapuej')
+      expect(rendered).not.toContain('Zuedo')
+    }
+    expect(hasActionableCorrection(ref, 'ieee')).toBe(false)
+  })
+
+  it('uses cited metadata when a whole-list comparison is uncertain', () => {
+    const ref = {
+      title: 'Thesis', year: 2012, authors: ['Database Contributor'],
+      cited_metadata: { authors: ['Printed Author'] },
+      author_list_diff: { ...authorDiff, status: 'uncertain' },
+      corrected_reference: { title: 'Confirmed thesis title', authors: ['Replacement Contributor'] },
+      warnings: [{ error_type: 'author', error_details: 'Author 1 mismatch', actual_value: 'Replacement Contributor' }],
+    }
+    const rendered = exportReferenceAsBibtex(ref)
+    expect(rendered).toContain('Printed Author')
+    expect(rendered).toContain('Confirmed thesis title')
+    expect(rendered).not.toContain('Replacement Contributor')
+    expect(rendered).not.toContain('Database Contributor')
+  })
+
+  it('retains every named difference in the Markdown report', () => {
+    const markdown = exportResultsAsMarkdown({
+      paperTitle: 'Audit', stats: {},
+      references: [{ title: 'Role of mixing duration', authors: ['S. Ahmad'], warnings: [authorFinding] }],
+    })
+    expect(markdown).toContain('Missing authors: Cbeez Siu Luarh; K. Sapuej; Sazeud H. Zuedo.')
+  })
+})
+
 describe('formatters', () => {
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ])('preserves cited thesis authors when contributor roles need review (saved=%s, confirmation=%s)', (saved, confirmation) => {
+    const ref = {
+      title: 'Nidobipzda Sevajucoecen von Dünnschichtsolarzellen',
+      authors: ['S. E. Gioßujcödjil'],
+      year: 2012,
+      warnings: [{
+        error_type: 'author',
+        error_details: 'Contributor roles need review.',
+        actual_value: ['Stefan Ewald Gioßujcödjil', 'Carsten Agert', 'Jüpfol Parisi'],
+        ref_authors_correct: 'Stefan Ewald Gioßujcödjil, Carsten Agert, Jüpfol Parisi',
+        metadata_classification: 'contributor_role_unverified',
+        correction_supported: false,
+        requires_user_confirmation: confirmation,
+      }],
+      corrected_reference: saved ? { authors: ['Stefan Ewald Gioßujcödjil', 'Carsten Agert', 'Jüpfol Parisi'] } : null,
+    }
+
+    for (const rendered of [exportReferenceAsBibtex(ref, 0), exportReferenceAsStyle(ref, 'ieee')]) {
+      expect(rendered).toContain('Gioßujcödjil')
+      expect(rendered.includes('Agert')).toBe(false)
+      expect(rendered.includes('Parisi')).toBe(false)
+    }
+    expect(hasActionableCorrection(ref, 'ieee')).toBe(false)
+  })
+
+  it('uses the cited authors when the contributor assessment is uncertain', () => {
+    const ref = {
+      title: 'Thesis', year: 2012,
+      authors: ['S. E. Gioßujcödjil', 'Carsten Agert'],
+      cited_metadata: { authors: ['S. E. Gioßujcödjil'] },
+      contributor_assessment: { status: 'uncertain' },
+      corrected_reference: { authors: ['Carsten Agert'], title: 'Confirmed thesis title' },
+      warnings: [{ error_type: 'author', error_details: 'Author 1 mismatch', actual_value: 'Carsten Agert' }],
+    }
+    const rendered = exportReferenceAsBibtex(ref, 0)
+    expect(rendered).toContain('Gioßujcödjil')
+    expect(rendered).toContain('Confirmed thesis title')
+    expect(rendered.includes('Agert')).toBe(false)
+  })
+
+  it('retains cited names for unsupported author corrections without a role classification', () => {
+    const ref = {
+      title: 'Thesis', authors: ['S. E. Gioßujcödjil'], year: 2012,
+      warnings: [{ error_type: 'author', error_details: 'Author 1 mismatch', actual_value: 'Carsten Agert', correction_supported: false }],
+    }
+    expect(exportReferenceAsStyle(ref, 'ieee')).toContain('Gioßujcödjil')
+    expect(exportReferenceAsStyle(ref, 'ieee').includes('Agert')).toBe(false)
+  })
+
   it('keeps a saved author disagreement visible under IEEE with a longer database author list', () => {
-    const authors = ['M. Hassan', 'K. Anuar', 'A. Mohamed']
-    const actual = 'Sta, I., Jlassi, M., Hajji, M., Boujmil, M. F., Jerbi, R., Kandyla, M., Kompitsas, M., Ezzaouia, H.'
+    const authors = ['M. Hugtes', 'K. Agioc', 'A. Musovof']
+    const actual = 'Sta, I., Jrigbo, M., Hupke, M., Baudluj, M. F., Julvu, R., Kegtccu, M., Kiwkolcus, M., Emceaiuu, H.'
     const error = {
       error_type: 'author',
       error_details: `no matching authors:\n       cited:  ${authors.join(', ')}\n       actual: ${actual}`,
       actual_value: actual,
     }
-    const saved = { title: 'Structural and optical properties of titanium dioxide films', authors, status: 'error', errors: [error], warnings: [] }
+    const saved = { title: 'Structural and ondatah properties of teromoir doocozo fukgd', authors, status: 'error', errors: [error], warnings: [] }
     const reopened = JSON.parse(JSON.stringify(saved))
     const row = { ...reopened, errors: filterIssuesForStyle(reopened.errors, reopened, 'ieee') }
 
@@ -28,7 +189,7 @@ describe('formatters', () => {
 
   it('suppresses a count-only warning when the cited names match the leading authors', () => {
     const issue = { warning_type: 'author', warning_details: 'Author count mismatch: 1 cited vs 3 correct' }
-    const ref = { authors: ['J. Smith', 'et al.'], verified_authors: ['John Smith', 'Mary Chen', 'S. Ahmed'] }
+    const ref = { authors: ['J. Smith', 'et al.'], verified_authors: ['John Smith', 'Mary Chen', 'S. Arcij'] }
 
     expect(filterIssuesForStyle([issue], ref, 'mla')).toEqual([])
     expect(filterIssuesForStyle([issue], { ...ref, authors: ['M. Chen', 'et al.'] }, 'mla')).toEqual([issue])
@@ -252,13 +413,122 @@ describe('formatters', () => {
   })
 
   describe('exportReferenceAsBibtex — corrected values', () => {
+    it('previews and exports the complete supported publication correction payload', () => {
+      const corrected = {
+        edition: 'Third edition', publisher: 'Selected Press', series: 'Selected Series',
+        volume: '4', issue: '5', pages: '239-248', article_number: 'e12345',
+      }
+      const ref = {
+        title: 'Silicon transport handbook', authors: ['A. Author'], year: 2020,
+        cited_metadata: {
+          edition: 'Second edition', publisher: 'Original Press', series: 'Original Series',
+          volume: '1', issue: '2', pages: '239-999', article_number: 'e99999',
+        },
+        corrected_reference: corrected,
+        book_edition_assessment: { status: 'matched' },
+        warnings: Object.keys(corrected).map(field => ({
+          error_type: field, [`ref_${field}_correct`]: `lower priority ${field}`,
+        })),
+      }
+
+      const bibtex = exportReferenceAsBibtex(ref)
+      for (const [field, value] of Object.entries(corrected)) {
+        const key = { issue: 'number', article_number: 'eid' }[field] || field
+        expect(bibtex).toContain(`${key} = {${value}}`)
+      }
+      expect(bibtex).not.toContain('lower priority')
+      expect(bibtex).not.toContain('Original Press')
+      const preview = exportReferenceAsStyle(ref, 'ieee')
+      for (const value of ['Third edition', 'Selected Press', 'Selected Series', 'vol. 4', 'no. 5', 'pp. 239-248', 'article e12345']) {
+        expect(preview).toContain(value)
+        expect(exportReferenceAsStyle(ref, 'plaintext')).toContain(value)
+      }
+    })
+
+    it('applies explicit typed publication replacements in historical rows', () => {
+      const ref = {
+        title: 'An article about silicon transport', authors: ['A. Author'],
+        venue: 'Journal of Thin Fukgd', publisher: 'Old Press', series: 'Old Series',
+        volume: '1', issue: '2', pages: '239-999', article_number: 'e99999',
+        warnings: [
+          { error_type: 'publisher', ref_publisher_correct: 'New Press', actual_value: ['Unselected Press'] },
+          { error_type: 'series', ref_series_correct: 'New Series' },
+          { error_type: 'volume', ref_volume_correct: '65' },
+          { error_type: 'issue', ref_issue_correct: '3' },
+          { error_type: 'pages', ref_pages_correct: '239-248' },
+          { error_type: 'article_number', ref_article_number_correct: 'e12345' },
+        ],
+      }
+      const bibtex = exportReferenceAsBibtex(ref)
+      for (const value of ['publisher = {New Press}', 'series = {New Series}', 'volume = {65}',
+        'number = {3}', 'pages = {239-248}', 'eid = {e12345}']) expect(bibtex).toContain(value)
+      expect(bibtex).not.toContain('Unselected Press')
+      const preview = exportReferenceAsStyle(ref, 'ieee')
+      expect(preview).toContain('Journal of Thin Fukgd, vol. 65, no. 3, pp. 239-248')
+      expect(preview).not.toContain('New Press, vol.')
+    })
+
+    it('keeps original publication fields when alternatives lack supported replacements', () => {
+      const ref = {
+        title: 'Cjvbrah Structures', authors: ['A. Author'], year: 1963,
+        edition: 'Display edition', publisher: 'Display Press', series: 'Display Series',
+        cited_metadata: { edition: 'Second edition', publisher: 'Original Press', series: 'Original Series', volume: '1' },
+        book_edition_assessment: { status: 'unverified' },
+        warnings: [
+          { error_type: 'edition', actual_value: 'Third edition' },
+          { error_type: 'publisher', actual_value: ['Other Press', 'Another Press'] },
+          { error_type: 'series', error_details: 'Series mismatch\ncited: Original Series\nactual: Other Series' },
+        ],
+        authoritative_urls: [{ type: 'doi', url: 'https://doi.org/10.1234/other-edition' }],
+      }
+      const bibtex = exportReferenceAsBibtex(ref)
+      expect(bibtex).toContain('edition = {Second edition}')
+      expect(bibtex).toContain('publisher = {Original Press}')
+      expect(bibtex).toContain('series = {Original Series}')
+      for (const value of ['Display', 'Other Press', 'Other Series', 'Third edition', '10.1234/other-edition']) {
+        expect(bibtex).not.toContain(value)
+      }
+      expect(exportReferenceAsStyle(ref, 'ieee')).toContain('Original Press')
+    })
+
+    it('retains explicitly absent citation fields rather than display metadata', () => {
+      const ref = {
+        title: 'A cited article', edition: 'Third edition', publisher: 'Display Press',
+        cited_metadata: { edition: null, publisher: null, series: null, volume: null },
+      }
+      const bibtex = exportReferenceAsBibtex(ref)
+      expect(bibtex).toMatch(/^@article/)
+      expect(bibtex).not.toContain('edition =')
+      expect(bibtex).not.toContain('publisher =')
+    })
+
+    it('leaves fields unchanged when a finding explicitly withholds correction support', () => {
+      const ref = {
+        title: 'A cited handbook', edition: 'Second edition', publisher: 'Original Press',
+        warnings: [{ error_type: 'publisher', ref_publisher_correct: 'Other Press', correction_supported: false }],
+      }
+      const bibtex = exportReferenceAsBibtex(ref)
+      expect(bibtex).toContain('publisher = {Original Press}')
+      expect(bibtex).not.toContain('Other Press')
+    })
+
+    it('keeps an unverified book catalogue arXiv link out of its citation export', () => {
+      const ref = {
+        title: 'A cited handbook', edition: 'Second edition', publisher: 'Original Press',
+        book_edition_assessment: { status: 'unverified' },
+        authoritative_urls: [{ type: 'arxiv', url: 'https://arxiv.org/abs/2401.12345' }],
+      }
+      expect(exportReferenceAsBibtex(ref)).not.toContain('2401.12345')
+      expect(exportReferenceAsStyle(ref, 'ieee')).not.toContain('2401.12345')
+    })
+
     it('keeps cited book details and treats a work-level lookup as review evidence', () => {
       const ref = {
-        title: 'Crystal Structures',
-        authors: ['R. W. G. Wyckoff'],
+        title: 'Cjvbrah Structures',
+        authors: ['R. W. G. Wbtdihk'],
         year: 1963,
         cited_metadata: {
-          title: 'Crystal Structures', authors: ['R. W. G. Wyckoff'], year: 1963,
+          title: 'Cjvbrah Structures', authors: ['R. W. G. Wbtdihk'], year: 1963,
           edition: '2nd ed.', volume: '1', publisher: 'Interscience Publishers',
         },
         book_edition_assessment: { status: 'unverified', first_publish_year: 1948 },
@@ -314,7 +584,7 @@ describe('formatters', () => {
         venue: 'Proceedings of the AAAI Conference on Artificial Intelligence',
         warnings: [{ error_type: 'author', actual_value: 'P. K. S' }],
         corrected_reference: {
-          authors: ['Aarush Sinha', 'Pavan Kumar S', 'Roshan Balaji', 'Nirav Pravinbhai Bhatt'],
+          authors: ['Aarush Sinha', 'Pavan Kizev S', 'Roshan Balaji', 'Nirav Pravinbhai Bhatt'],
           venue: 'Proceedings of the AAAI Conference on Artificial Intelligence',
         },
       }
@@ -333,8 +603,8 @@ describe('formatters', () => {
         venue: 'Proceedings of the AAAI Conference on Artificial Intelligence',
         warnings: [{
           error_type: 'author',
-          error_details: 'Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kumar S',
-          actual_value: 'Pavan Kumar S',
+          error_details: 'Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kizev S',
+          actual_value: 'Pavan Kizev S',
         }],
       }
 
@@ -346,24 +616,24 @@ describe('formatters', () => {
     it.each([false, true])(
       'preserves handbook contributors when an author is missing from a catalogue list',
       (hasSavedCorrection) => {
-        const authors = ['J. W. Fleming', 'M. J. Weber', 'G. W. Day', 'A. Feldman', 'B. H. Chai', 'M. G. Kuzyk', 'et al.']
-        const correctedReference = hasSavedCorrection ? { authors: ['Marvin J. Weber', ...authors.slice(1)] } : null
+        const authors = ['J. W. Fjicazh', 'M. J. Wawit', 'G. W. Day', 'A. Fefjsuk', 'B. H. Cvie', 'M. G. Komcc', 'et al.']
+        const correctedReference = hasSavedCorrection ? { authors: ['Marvin J. Wawit', ...authors.slice(1)] } : null
         const ref = {
-          title: 'Handbook of optical materials',
+          title: 'Handbook of ondatah materials',
           authors,
           year: 2018,
           venue: 'CRC Press',
           warnings: [{
             error_type: 'author',
-            error_details: 'Author 1 mismatch\n       cited: J. W. Fleming (not found in author list - et al case)\n       actual: Marvin J. Weber',
-            actual_value: 'Marvin J. Weber',
+            error_details: 'Author 1 mismatch\n       cited: J. W. Fjicazh (not found in author list - et al case)\n       actual: Marvin J. Wawit',
+            actual_value: 'Marvin J. Wawit',
           }],
           authoritative_urls: [{ type: 'book', url: 'https://openlibrary.org/works/OL25118960W' }],
           corrected_reference: correctedReference,
         }
         const ieee = exportReferenceAsStyle(ref, 'ieee')
         expect(ieee).toContain(authors.slice(0, -1).join(', '))
-        expect(ieee.match(/Weber/g)).toHaveLength(1)
+        expect(ieee.match(/Wawit/g)).toHaveLength(1)
         expect(hasActionableCorrection(ref, 'ieee')).toBe(false)
         expect(hasActionableCorrection({
           ...ref, corrected_reference: { ...correctedReference, year: 2003 },

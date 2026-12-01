@@ -27,6 +27,11 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from refchecker.utils.correction_patch import (
+    CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
+)
+from refchecker.utils.venue_utils import resolve_publication_type
+
 # Status / band colours are the RefChecker app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
 # report is recognisably the same product, not a generic look-alike. The full
@@ -227,7 +232,7 @@ def _citation_line(authors: Any, year: Any, title: Any, venue: Any,
     return s or None
 
 
-_CORRECTION_FIELDS = ("title", "authors", "year", "venue", "doi", "url", "arxiv_id")
+_CORRECTION_FIELDS = CORRECTION_FIELDS
 _DOI_LINK = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.I)
 _ARXIV_LINK = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/", re.I)
 
@@ -242,73 +247,62 @@ def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
         cited = ref
     return {
         **{field: cited.get(field) for field in _CORRECTION_FIELDS},
-        "venue": cited.get("venue") or cited.get("journal"),
+        "venue": cited.get("venue") or cited.get("journal") or cited.get("booktitle"),
         "url": cited.get("cited_url") or cited.get("url"),
+        "issue": cited.get("issue") or cited.get("number"),
+        "extraction_provenance": ref.get("extraction_provenance") or cited.get("extraction_provenance"),
+        "type": cited.get("type"),
+        "bibtex_type": cited.get("bibtex_type"),
+        "booktitle": cited.get("booktitle"),
+        "chapter": cited.get("chapter"),
     }
 
 
 def _correction_fields(ref: Dict[str, Any]) -> Dict[str, Any]:
-    """Read citation fields from stored, typed, or legacy evidence, in that order."""
-    typed: Dict[str, Any] = {}
-    legacy: Dict[str, Any] = {}
-    for issue in [*_as_list(ref.get("errors")), *_as_list(ref.get("warnings"))]:
-        for field in _CORRECTION_FIELDS:
-            value = issue.get(f"ref_{field}_correct")
-            if value not in (None, "", []):
-                typed[field] = value
-        kind = str(issue.get("error_type") or issue.get("warning_type") or "").lower()
-        field = "authors" if kind == "author" else kind
-        if field not in _CORRECTION_FIELDS:
-            continue
-        details = str(issue.get("error_details") or issue.get("warning_details") or "")
-        # A positional or membership finding is not a replacement author list.
-        if field == "authors" and re.search(
-            r"\b(?:author\s+\d+|first author|author list|cited list)\b", details, re.I,
-        ):
-            continue
-        actual = issue.get("actual_value")
-        if actual in (None, "", []):
-            match = re.search(r"\bcited:.*?\bactual:[ \t]*([^\r\n]+)", details, re.I | re.S)
-            actual = match.group(1).strip() if match else None
-        if actual not in (None, "", []):
-            legacy[field] = actual
-
-    fixes = {**legacy, **typed}
-    stored = _as_dict(ref.get("corrected_reference")) or {}
-    for field in _CORRECTION_FIELDS:
-        value = stored.get(field)
-        if field == "venue":
-            value = stored.get("journal") or value
-        elif field == "url":
-            value = value or stored.get("verified_url")
-        if value not in (None, "", []):
-            fixes[field] = value
-
-    if isinstance(fixes.get("authors"), str):
-        fixes["authors"] = [part.strip() for part in re.split(
-            r",\s*(?:and\s+)?|;\s*|\s+and\s+", fixes["authors"],
-        ) if part.strip()]
-    if fixes.get("doi"):
-        fixes["doi"] = _DOI_LINK.sub("", str(fixes["doi"]).strip())
-    return fixes
+    """Use the same supported field patch as Apply Fix and the CLI."""
+    return build_correction_patch(
+        _cited_ref_data(ref),
+        [*_as_list(ref.get("errors")), *_as_list(ref.get("warnings"))],
+        verified_data={
+            "_candidate_identity_assessment": ref.get("candidate_identity_assessment"),
+            "_contributor_assessment": ref.get("contributor_assessment"),
+            "_author_list_diff": ref.get("author_list_diff"),
+            "_book_edition_assessment": ref.get("book_edition_assessment"),
+            "_host_book_assessment": ref.get("host_book_assessment"),
+            "_verification_basis": ref.get("verification_basis"),
+        },
+        candidate=_as_dict(ref.get("corrected_reference")),
+    )
 
 
 def _apply_corrections(cited: Dict[str, Any], fixes: Dict[str, Any]) -> Dict[str, Any]:
-    data = {**cited, **fixes}
-    url = str(data.get("url") or "")
-    if not fixes.get("url"):
-        if fixes.get("arxiv_id") and (not url or _ARXIV_LINK.match(url)):
-            arxiv_id = re.sub(r"^arxiv:\s*", "", str(fixes["arxiv_id"]).strip(), flags=re.I)
-            data["url"] = f"https://arxiv.org/abs/{arxiv_id}"
-        elif fixes.get("doi") and _DOI_LINK.match(url):
-            data["url"] = f"https://doi.org/{fixes['doi']}"
-    return data
+    return apply_correction_patch(cited, fixes)
+
+
+def _publication_details(data: Dict[str, Any]) -> str:
+    data = citation_presentation_values(data)
+    parts = []
+    for field, prefix in (
+        ("edition", ""), ("volume", "vol. "), ("issue", "no. "),
+        ("pages", "pp. "), ("article_number", "article "),
+        ("publisher", ""), ("series", ""), ("isbn", "ISBN "),
+    ):
+        value = data.get(field)
+        if value not in (None, "", []):
+            parts.append(f"{prefix}{value}")
+    if data.get('host_editors'):
+        parts.append('edited by ' + ', '.join(data['host_editors']))
+    if data.get('host_year'):
+        parts.append('book year ' + str(data['host_year']))
+    return ", ".join(parts)
 
 
 def _citation_data_str(data: Dict[str, Any], *, show_url: bool = False) -> Optional[str]:
+    data = citation_presentation_values(data)
+    venue = ", ".join(str(value) for value in (data.get("venue"), _publication_details(data)) if value)
     return _citation_line(
         data.get("authors"), data.get("year"), data.get("title"),
-        data.get("venue"), data.get("doi"),
+        venue, data.get("doi"),
         data.get("url") if show_url or not data.get("doi") else None,
     )
 
@@ -521,12 +515,20 @@ CITATION_STYLES: Tuple[str, ...] = (
 
 def _style_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
     """Format the same corrected citation used by the report for a style."""
-    data = _apply_corrections(_cited_ref_data(ref), _correction_fields(ref))
+    data = citation_presentation_values(_apply_corrections(_cited_ref_data(ref), _correction_fields(ref)))
     result = {field: str(data.get(field) or "").strip()
-              for field in ("title", "year", "venue", "doi", "url")}
+              for field in _CORRECTION_FIELDS if field != "authors"}
     if not result["url"] and result["doi"]:
         result["url"] = f"https://doi.org/{result['doi']}"
-    return {**result, "authors": _authors_list(data.get("authors"))}
+    from refchecker.utils.contributors import contributor_name
+    from refchecker.utils.corporate_authorship import is_corporate_author
+    raw_authors = data.get('authors') or []
+    raw_authors = [raw_authors] if isinstance(raw_authors, (str, dict)) else raw_authors
+    return {**result, "authors": _authors_list(data.get("authors")),
+            "literal_authors": [contributor_name(author) for author in raw_authors if is_corporate_author(author)],
+            "publication_type": 'book-chapter' if isinstance(data.get('host_book'), dict) and data['host_book'] else resolve_publication_type(data).publication_type,
+            "bibtex_type": data.get("bibtex_type"), 'host_editors': data.get('host_editors'),
+            'host_year': data.get('host_year')}
 
 
 def _bibtex_key(ref: Dict[str, Any], index: int) -> str:
@@ -549,20 +551,42 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
 
     if style == "bibtex":
         key = _bibtex_key(ref, index)
+        entry_type = {
+            "whole-book": "book", "book-chapter": "incollection",
+            "conference-paper": "inproceedings", "thesis": "misc", "preprint": "misc",
+        }.get(d["publication_type"], "article")
+        if d["bibtex_type"] in {"phdthesis", "mastersthesis"}:
+            entry_type = d["bibtex_type"]
         fields = []
         if auth_str:
-            fields.append(f"  author = {{{' and '.join(authors)}}}")
+            from refchecker.utils.corporate_authorship import is_corporate_author
+            bibtex_authors = ' and '.join('{' + author + '}' if is_corporate_author(author) or author in d['literal_authors'] else author for author in authors)
+            fields.append(f"  author = {{{bibtex_authors}}}")
         if title:
             fields.append(f"  title = {{{title}}}")
+        if d.get('host_editors'):
+            fields.append('  editor = {' + ' and '.join(d['host_editors']) + '}')
+        if d.get('host_year'):
+            fields.append(f"  note = {{Containing book publication year: {d['host_year']}}}")
         if year:
             fields.append(f"  year = {{{year}}}")
-        if venue:
-            fields.append(f"  journal = {{{venue}}}")
+        if venue and entry_type in {"article", "inproceedings", "incollection"}:
+            venue_field = "journal" if entry_type == "article" else "booktitle"
+            fields.append(f"  {venue_field} = {{{venue}}}")
+        for source, target in (
+            ("volume", "volume"), ("issue", "number"), ("pages", "pages"),
+            ("article_number", "eid"), ("edition", "edition"),
+            ("publisher", "publisher"), ("series", "series"), ("isbn", "isbn"),
+        ):
+            if d.get(source):
+                fields.append(f"  {target} = {{{d[source]}}}")
         if doi:
             fields.append(f"  doi = {{{doi}}}")
         elif url:
             fields.append(f"  url = {{{url}}}")
-        return "@article{%s,\n%s\n}" % (key, ",\n".join(fields))
+        return "@%s{%s,\n%s\n}" % (entry_type, key, ",\n".join(fields))
+
+    venue = ", ".join(value for value in (venue, _publication_details(d)) if value)
 
     if style == "apa":
         parts = []
@@ -687,12 +711,8 @@ def _authors_list(authors: Any) -> List[str]:
         return []
     if isinstance(authors, str):
         return [authors]
-    out = []
-    for a in authors:
-        if isinstance(a, dict):
-            out.append(str(a.get("name") or ""))
-        else:
-            out.append(str(a or ""))
+    from refchecker.utils.contributors import contributor_name
+    out = [contributor_name(author) for author in ([authors] if isinstance(authors, dict) else authors)]
     return [o for o in out if o]
 
 

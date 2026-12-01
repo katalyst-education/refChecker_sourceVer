@@ -14,6 +14,7 @@ from refchecker.utils.text_normalization import (
     normalize_pdf_typography,
     normalize_wrapped_hyphens,
 )
+from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
 logger = logging.getLogger(__name__)
 
@@ -3558,6 +3559,31 @@ def _authors_are_permutation(cited_names: list, correct_names: list) -> bool:
 
 
 def compare_authors(cited_authors: list, correct_authors: list, normalize_func=None) -> tuple:
+    """Keep the public tuple API while checking every named author's identity."""
+    from refchecker.utils.author_lists import diff_author_lists
+    legacy = _compare_authors_legacy(cited_authors, correct_authors, normalize_func)
+    difference = diff_author_lists(cited_authors, correct_authors)
+    if difference['status'] == 'confirmed':
+        if difference['reason'] == 'author_order_differs' and not difference['cited_truncated'] and not difference['actual_truncated']:
+            return True, 'Authors match (same authors, different order)'
+        if not legacy[0]:
+            return True, 'Authors match (all named authors verified)'
+    elif difference['status'] == 'different' and legacy[0]:
+        # The shared final assessment reports the existing minor-omission allowance.
+        if (not difference['extra'] and len(difference['missing']) == 1
+                and len(difference['cited_authors']) >= 3):
+            return legacy
+        from refchecker.utils.error_utils import format_author_count_mismatch, format_author_mismatch
+        if difference['substitutions']:
+            item = difference['substitutions'][0]
+            return False, format_author_mismatch(item['cited_position'], item['cited'], item['actual'])
+        return False, format_author_count_mismatch(
+            len(difference['cited_authors']), len(difference['actual_authors']),
+            difference['cited_authors'], difference['actual_authors'])
+    return legacy
+
+
+def _compare_authors_legacy(cited_authors: list, correct_authors: list, normalize_func=None) -> tuple:
     """
     Compare author lists to check if they match.
     This is the centralized, shared method used across all checker modules.
@@ -3570,11 +3596,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     Returns:
         Tuple of (match_result, error_message)
     """
-    # Extract author names from database data if they're dict objects
-    if correct_authors and isinstance(correct_authors[0], dict):
-        correct_names = [author.get('name', '') for author in correct_authors]
-    else:
-        correct_names = correct_authors[:]  # Make a copy to avoid modifying original
+    from refchecker.utils.contributors import author_names
+    cited_authors = author_names({'authors': cited_authors})
+    correct_names = author_names({'authors': correct_authors})
     
     # Clean up correct author names and handle potential duplicates
     # Some databases may have duplicate entries or empty names
@@ -4808,12 +4832,15 @@ def _parsed_author_issues(authors):
     if not isinstance(authors, (list, tuple)):
         return ['authors are not a list']
 
-    cleaned = [str(author or '').strip() for author in authors]
+    from refchecker.utils.unquoted_books import is_corporate_byline
+    from refchecker.utils.contributors import contributor_name
+
+    cleaned = [contributor_name(author) for author in authors]
     if any(not author for author in cleaned):
         issues.append('empty author entry')
 
-    for author in cleaned:
-        if re.search(r'\s+and\s+', author, re.IGNORECASE) or ';' in author:
+    for raw_author, author in zip(authors, cleaned):
+        if (re.search(r'\s+and\s+', author, re.IGNORECASE) or ';' in author) and not is_corporate_byline(raw_author):
             issues.append('multiple authors collapsed into one entry')
             break
         if len(author) > 140:
@@ -4912,7 +4939,7 @@ def validate_parsed_references(references, *, require_all=False, expected_count=
             
         # Check year validity
         year = ref.get('year')
-        if year and (not isinstance(year, int) or year < 1900 or year > 2030):
+        if year and not plausible_bibliography_year(year):
             ref_issues.append('invalid year')
         
         if not ref_issues:
@@ -5523,52 +5550,46 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
 
 
 def _extract_corrected_reference_data(error_entry: dict, corrected_data: dict, original_reference: dict) -> dict:
-    """
-    Extract corrected reference data from error entry and corrected data.
-    
-    Args:
-        error_entry: Error entry containing corrected reference information
-        corrected_data: Verified data from API response
-        original_reference: Citation before verification
-        
-    Returns:
-        Dictionary containing corrected reference information
-    """
-    # Get the corrected information
-    correct_title = error_entry.get('ref_title_correct') or corrected_data.get('title', '')
-    
-    # Handle authors - can be string or list of dicts from API
-    authors_raw = error_entry.get('ref_authors_correct') or corrected_data.get('authors', '')
-    from refchecker.utils.error_utils import is_author_list_membership_mismatch
-    if is_author_list_membership_mismatch(str(error_entry.get('error_details') or error_entry.get('warning_details') or '')):
-        authors_raw = original_reference.get('authors') or ''
-    if isinstance(authors_raw, list):
-        # Convert list of author dicts to comma-separated string
-        if authors_raw and isinstance(authors_raw[0], dict):
-            correct_authors = ', '.join([author.get('name', '') for author in authors_raw])
-        else:
-            correct_authors = ', '.join(authors_raw)
-    else:
-        correct_authors = str(authors_raw) if authors_raw else ''
-        
-    correct_year = display_reference_value(error_entry.get('ref_year_correct') or corrected_data.get('year', ''))
-    
-    # Prioritize the verified URL that was actually used for verification
-    correct_url = (error_entry.get('ref_url_correct') or 
-                   error_entry.get('ref_verified_url') or 
-                   corrected_data.get('url', ''))
-    
-    correct_venue = display_reference_value(corrected_data.get('journal', '') or corrected_data.get('venue', ''))
-    correct_doi = corrected_data.get('externalIds', {}).get('DOI', '') if corrected_data else ''
-    
-    return {
-        'title': correct_title,
-        'authors': correct_authors,
-        'year': correct_year,
-        'url': correct_url,
-        'venue': correct_venue,
-        'doi': correct_doi
-    }
+    """Apply the shared supported patch before rendering any CLI citation."""
+    from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch, citation_presentation_values
+
+    error_entry = error_entry or {}
+    patch = build_correction_patch(
+        original_reference, error_entry, corrected_data,
+        candidate=error_entry.get('corrected_reference'),
+    )
+    result = citation_presentation_values(apply_correction_patch(original_reference, patch))
+    authors = result.get('authors') or []
+    if isinstance(authors, str):
+        authors = parse_authors_with_initials(authors)
+    authors = [author.get('name') or author.get('display_name') or ''
+               if isinstance(author, dict) else str(author) for author in authors]
+    result['author_names'] = [name for name in authors if name]
+    result['authors'] = ', '.join(result['author_names'])
+    result['title'] = result.get('title') or ''
+    result['venue'] = display_reference_value(result.get('venue') or result.get('journal') or result.get('booktitle'))
+    result['year'] = display_reference_value(result.get('year'))
+    result['url'] = result.get('url') or result.get('cited_url') or ''
+    result['doi'] = result.get('doi') or ''
+    return result
+
+
+def _corrected_publication_parts(reference):
+    """Render the same supported publication fields in text and bibitem output."""
+    parts = []
+    for field, prefix in (('edition', ''), ('volume', 'vol. '), ('issue', 'no. '),
+                          ('pages', 'pp. '), ('article_number', 'article '),
+                          ('publisher', ''), ('series', 'series: ')):
+        value = reference.get(field) or (reference.get('number') if field == 'issue' else None)
+        if value not in (None, ''):
+            parts.append(prefix + str(value))
+    if reference.get('isbn'):
+        parts.append('ISBN ' + str(reference['isbn']))
+    if reference.get('host_editors'):
+        parts.append('edited by ' + ', '.join(reference['host_editors']))
+    if reference.get('host_year'):
+        parts.append('book year ' + str(reference['host_year']))
+    return parts
 
 
 def format_corrected_reference(original_reference, corrected_data, error_entry):
@@ -5612,44 +5633,43 @@ def format_corrected_bibtex(original_reference, corrected_data, error_entry):
     # Get original BibTeX details
     bibtex_key = original_reference.get('bibtex_key', 'unknown')
     bibtex_type = original_reference.get('bibtex_type', 'article')
+    if corrected_ref.get('host_book') and bibtex_type not in {'incollection', 'inbook'}:
+        bibtex_type = 'incollection'
     
     # Build the corrected BibTeX entry
     lines = [f"@{bibtex_type}{{{bibtex_key},"]
     
     # Add fields in typical BibTeX order
     if correct_authors:
-        # Format authors for BibTeX (replace commas with ' and ')
-        if ', ' in correct_authors:
-            authors = correct_authors.split(', ')
-            bibtex_authors = ' and '.join(authors)
-        else:
-            bibtex_authors = correct_authors
+        bibtex_authors = ' and '.join(corrected_ref['author_names'])
         lines.append(f"  author = {{{bibtex_authors}}},")
     
     if correct_title:
         lines.append(f"  title = {{{correct_title}}},")
     
-    # Add journal/venue field - prefer original if available, otherwise use corrected data
-    original_journal = original_reference.get('journal', '') or original_reference.get('booktitle', '')
-    corrected_journal = corrected_data.get('journal', '') or corrected_data.get('venue', '') if corrected_data else ''
+    journal_to_use = corrected_ref['venue']
     
-    # Ensure corrected_journal is a string (sometimes it can be a dict)
-    if isinstance(corrected_journal, dict):
-        corrected_journal = corrected_journal.get('name', '') if corrected_journal else ''
-    elif corrected_journal and not isinstance(corrected_journal, str):
-        corrected_journal = str(corrected_journal)
-    
-    journal_to_use = display_reference_value(original_journal or corrected_journal)
-    
-    if journal_to_use and bibtex_type in ['article', 'inproceedings', 'conference']:
+    if journal_to_use and bibtex_type in ['article', 'inproceedings', 'conference', 'incollection', 'inbook']:
         field_name = 'journal' if bibtex_type == 'article' else 'booktitle'
         lines.append(f"  {field_name} = {{{journal_to_use}}},")
+    if corrected_ref.get('host_editors'):
+        lines.append('  editor = {' + ' and '.join(corrected_ref['host_editors']) + '},')
     
-    # Add other common fields from original reference if present
-    original_fields_to_preserve = ['eprint', 'archiveprefix', 'primaryclass', 'volume', 'number', 'pages', 'publisher', 'note']
+    original_fields_to_preserve = ['eprint', 'archiveprefix', 'primaryclass', 'note']
     for field in original_fields_to_preserve:
-        if original_reference.get(field):
-            lines.append(f"  {field} = {{{original_reference[field]}}},")
+        if corrected_ref.get(field) and not (field == 'note' and corrected_ref.get('host_year')):
+            lines.append(f"  {field} = {{{corrected_ref[field]}}},")
+    if corrected_ref.get('host_year'):
+        note = '; '.join(str(value) for value in (
+            corrected_ref.get('note'), f"Containing book publication year: {corrected_ref['host_year']}",
+        ) if value)
+        lines.append('  note = {' + note + '},')
+    for field, bibtex_field in (('volume', 'volume'), ('issue', 'number'), ('pages', 'pages'),
+                                ('article_number', 'eid'), ('edition', 'edition'),
+                                ('publisher', 'publisher'), ('series', 'series'), ('isbn', 'isbn')):
+        value = corrected_ref.get(field) or (corrected_ref.get('number') if field == 'issue' else None)
+        if value not in (None, ''):
+            lines.append(f"  {bibtex_field} = {{{value}}},")
     
     correct_year = display_reference_value(correct_year)
     if correct_year:
@@ -5712,6 +5732,9 @@ def format_corrected_bibitem(original_reference, corrected_data, error_entry):
     correct_venue = display_reference_value(correct_venue)
     if correct_venue:
         citation_parts.append(f"In \\textit{{{correct_venue}}}")
+    citation_parts.extend(_corrected_publication_parts(corrected_ref))
+    if corrected_ref.get('doi'):
+        citation_parts.append(f"doi:{corrected_ref['doi']}")
     
     if correct_url:
         citation_parts.append(f"\\url{{{correct_url}}}")
@@ -5754,6 +5777,9 @@ def format_corrected_plaintext(original_reference, corrected_data, error_entry):
     correct_venue = display_reference_value(correct_venue)
     if correct_venue:
         citation_parts.append(f"In {correct_venue}")
+    citation_parts.extend(_corrected_publication_parts(corrected_ref))
+    if corrected_ref.get('doi'):
+        citation_parts.append(f"doi:{corrected_ref['doi']}")
     
     if correct_url:
         citation_parts.append(f"{correct_url}")
@@ -6066,6 +6092,45 @@ def normalize_extracted_title_artifacts(title: str) -> str:
         title = title.replace(symbol, f' {name} ')
 
     return re.sub(r'\s+', ' ', title).strip()
+
+
+SPELLING_VARIANT_TITLE_SCORE = 0.85
+
+
+def _differs_by_one_letter(left: str, right: str) -> bool:
+    """True when two words differ by a single inserted, dropped or changed letter."""
+    if left == right:
+        return True
+    if abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) > len(right):
+        left, right = right, left
+    start = 0
+    while start < len(left) and left[start] == right[start]:
+        start += 1
+    if len(left) == len(right):
+        return left[start + 1:] == right[start + 1:]
+    return left[start:] == right[start + 1:]
+
+
+def _titles_differ_only_by_spelling_variants(words1: List[str], words2: List[str]) -> bool:
+    """Word-for-word equal titles where at most two long words vary by one letter.
+
+    Short words, numbers and formulas must agree exactly: a one-letter change
+    there ("SiN"/"TiN", "2D"/"3D") is a different subject, not a spelling.
+    """
+    if len(words1) != len(words2) or len(words1) < 4:
+        return False
+    variants = 0
+    for left, right in zip(words1, words2):
+        if left == right:
+            continue
+        if min(len(left), len(right)) < 6 or not (left.isalpha() and right.isalpha()):
+            return False
+        if not _differs_by_one_letter(left, right):
+            return False
+        variants += 1
+    return 0 < variants <= 2
 
 
 def calculate_title_similarity(title1: str, title2: str) -> float:
@@ -7101,6 +7166,16 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         
         # Calculate similarity score using utility function
         score = calculate_title_similarity(cleaned_title, result_title)
+        # The same words in the same order with a one-letter spelling variant of
+        # one or two long words ("metallization"/"metalization") is the same
+        # work. The candidate is lifted just over the acceptance threshold; the
+        # title comparison that follows still reports the spelling difference.
+        if score < SPELLING_VARIANT_TITLE_SCORE and _titles_differ_only_by_spelling_variants(
+            re.findall(r'\w+', str(cleaned_title or '').casefold()),
+            re.findall(r'\w+', str(result_title or '').casefold()),
+        ):
+            score = SPELLING_VARIANT_TITLE_SCORE
+        title_score = score
         
         # Year alignment: small bonus when years match, growing penalty
         # when the gap exceeds plausible reprint / accepted-vs-published
@@ -7139,7 +7214,16 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         # and adding +0.2 there would exactly cancel the year penalty,
         # letting a different-paper-same-surname candidate sneak past
         # the SIMILARITY_THRESHOLD when the title is only fuzzy-matched.
-        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3):
+        # A specific title that matches word for word identifies the work even
+        # when the printed year is wrong (cited 2005, published 1980) or the
+        # database year is. Such a record is kept when its first author agrees,
+        # so the year is reported as a discrepancy instead of the reference
+        # being reported as not found. Short generic titles keep the penalty.
+        exact_specific_title = (
+            year_gap is not None and year_gap > 3 and title_score >= 0.95
+            and len(re.findall(r'\w+', cleaned_title or '')) >= 5
+        )
+        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3 or exact_specific_title):
             def _author_to_name(author_value):
                 """Normalize mixed author payloads (string/dict) to a comparable name."""
                 if isinstance(author_value, dict):
@@ -7161,7 +7245,10 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
 
                 # Check if first authors match using existing name matching logic
                 if cited_first_author and result_first_author_name and is_name_match(cited_first_author, result_first_author_name):
-                    score += 0.2  # Significant bonus for first author match
+                    if exact_specific_title:
+                        score = title_score  # year penalty lifted, no bonus on top
+                    else:
+                        score += 0.2  # Significant bonus for first author match
         
         scored_results.append((score, result))
     

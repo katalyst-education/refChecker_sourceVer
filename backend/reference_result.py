@@ -12,57 +12,25 @@ from __future__ import annotations
 
 from copy import deepcopy
 import logging
-import re
 from uuid import uuid4
 from typing import Any, Dict, Iterable, List, Optional
 
 from backend.reference_status import classify_verification_result
 from backend.reference_urls import build_authoritative_urls
+from refchecker.utils.contributors import normalize_contributor_record
+from refchecker.utils.correction_patch import build_correction_patch, sanitize_correction_candidate
 from refchecker.utils.doi_utils import extract_cited_doi
-from refchecker.utils.error_utils import is_author_list_membership_mismatch
 from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS
 from refchecker.utils.reference_suggestions import suppress_redundant_arxiv_suggestions
+from refchecker.utils.verification_cache import build_verification_cache_key
 
 
 logger = logging.getLogger(__name__)
 
 
-_AUTHOR_POSITION_MISMATCH = re.compile(r"\bauthor\s+(\d+)\s+mismatch\b", re.IGNORECASE)
-_ACTUAL_VALUE_LINE = re.compile(r"^\s*actual:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
-
-
-def _author_name(value: Any) -> str:
-    """Return one usable author name from a checker/UI value."""
-    if isinstance(value, dict):
-        value = value.get("name") or value.get("display_name") or ""
-    if isinstance(value, (list, tuple)):
-        return _author_name(value[0]) if len(value) == 1 else ""
-    return " ".join(str(value or "").split()).strip()
-
-
-def _cited_author_list(value: Any) -> List[str]:
-    if isinstance(value, (list, tuple)):
-        return [name for name in (_author_name(item) for item in value) if name]
-    if isinstance(value, str):
-        return [part.strip() for part in value.split(",") if part.strip()]
-    return []
-
-
 def safe_correction_candidate(candidate: Any, findings: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Drop author replacements inferred from list-only comparison evidence."""
-    if not isinstance(candidate, dict):
-        return None
-    if "authors" not in candidate:
-        return candidate
-    issues = [issue for issue in findings if isinstance(issue, dict)]
-    if any(issue.get("requires_user_confirmation") for issue in issues):
-        return candidate
-    if any(
-        is_author_list_membership_mismatch(str(issue.get("error_details") or issue.get("warning_details") or ""))
-        for issue in issues
-    ):
-        return {key: value for key, value in candidate.items() if key != "authors"} or None
-    return candidate
+    """Project the core's supported correction fields for saved WebUI rows."""
+    return sanitize_correction_candidate(candidate, findings)
 
 
 def derive_corrected_reference(
@@ -70,52 +38,8 @@ def derive_corrected_reference(
     findings: Iterable[Dict[str, Any]],
     verified_data: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Build an Apply-Fix payload from explicit verification findings.
-
-    A finding such as ``Author 2 mismatch`` carries the replacement for one
-    position. It updates that position while preserving the surrounding cited
-    authors, which prevents a one-name value from replacing the whole list.
-    """
-    issues = [issue for issue in (findings or []) if isinstance(issue, dict)]
-    verified = verified_data if isinstance(verified_data, dict) else {}
-    if any(issue.get("requires_user_confirmation") for issue in issues):
-        candidate = {
-            key: verified[key]
-            for key in ("title", "authors", "year", "venue", "doi", "arxiv_id")
-            if verified.get(key) not in (None, "", [])
-        }
-        if candidate:
-            return candidate
-
-    authors = _cited_author_list((reference or {}).get("authors"))
-    corrected_authors = list(authors)
-    changed = False
-    for issue in issues:
-        issue_type = str(issue.get("error_type") or issue.get("warning_type") or "").lower()
-        if issue_type not in {"author", "authors"}:
-            continue
-        details = str(issue.get("error_details") or issue.get("warning_details") or "")
-        if is_author_list_membership_mismatch(details):
-            continue
-        match = _AUTHOR_POSITION_MISMATCH.search(details)
-        if not match:
-            continue
-        position = int(match.group(1)) - 1
-        if position < 0 or position >= len(corrected_authors):
-            continue
-        actual = _author_name(issue.get("actual_value"))
-        if not actual:
-            actual_match = _ACTUAL_VALUE_LINE.search(details)
-            actual = actual_match.group(1).strip() if actual_match else ""
-        if actual and corrected_authors[position] != actual:
-            corrected_authors[position] = actual
-            changed = True
-
-    correction = {"authors": corrected_authors} if changed else {}
-    for issue in issues:
-        if issue.get("metadata_classification") == "book_edition_date_mismatch" and issue.get("ref_year_correct"):
-            correction["year"] = issue["ref_year_correct"]
-    return correction or None
+    """Use the correction patch shared by CLI, bulk, and reports."""
+    return build_correction_patch(reference, findings, verified_data) or None
 
 
 def _format_findings(sanitized: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -138,11 +62,13 @@ def _format_findings(sanitized: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str
             "match_provenance", "supporting_evidence_source",
             "supporting_evidence_url", "supporting_evidence_title",
             "supporting_evidence_id", "ref_year_correct", "ref_venue_correct",
-            "ref_title_correct", "ref_authors_correct", "ref_doi_correct",
+            "ref_title_correct", "ref_authors_correct", "ref_doi_correct", "ref_volume_correct",
+            "ref_issue_correct", "ref_pages_correct", "ref_article_number_correct",
+            "ref_edition_correct", "ref_publisher_correct", "ref_series_correct",
         ):
             if err.get(key):
                 err_obj[key] = err[key]
-        for key in ('verification_reason', 'http_status', 'sources_checked', 'sources_negative'):
+        for key in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
             if key in err:
                 err_obj[key] = err[key]
 
@@ -226,6 +152,8 @@ def project_verification_result(
     fields and can therefore replace a prior projection wholesale.
     """
     cited = dict(reference or {})
+    if isinstance(verified_data, dict):
+        verified_data = normalize_contributor_record(verified_data)
     findings = findings or []
     status, sanitized = classify_verification_result(cited, verified_data, findings, verified_url)
     formatted_errors, formatted_warnings, formatted_infos, formatted_suggestions = _format_findings(sanitized)
@@ -270,6 +198,7 @@ def project_verification_result(
 
     result: Dict[str, Any] = {
         **project_cited_evidence(cited),
+        "verification_cache_key": build_verification_cache_key(cited),
         "index": cited.get("index") if index is None else index,
         "title": cited.get("title") or cited.get("cited_url") or cited.get("url") or "Unknown Title",
         "authors": display_authors or cited.get("authors", []),
@@ -290,7 +219,21 @@ def project_verification_result(
             "Web page" if verified_via_webpage else None
         ),
         "evidence_reconciliation": verified.get("_evidence_reconciliation"),
+        "candidate_identity_assessment": verified.get("_candidate_identity_assessment"),
+        "source_confirmation_assessments": verified.get("_source_confirmation_assessments"),
+        "contributors": verified.get("contributors") or [],
+        "contributor_assessment": verified.get("_contributor_assessment"),
+        "author_list_diff": verified.get("_author_list_diff"),
         "verification_basis": verified.get("_verification_basis"),
+        "locator_recovery": verified.get('_locator_recovery') or next((
+            finding['locator_recovery'] for finding in findings if finding.get('locator_recovery')
+        ), None),
+        "publication_field_assessment": verified.get('_publication_field_assessment'),
+        "host_book_assessment": verified.get('_host_book_assessment'),
+        "citation_components": verified.get('_citation_components'),
+        "citation_structure": verified.get('_citation_structure') or [
+            finding for finding in findings if finding.get('metadata_classification') == 'citation_structure'
+        ],
         "supporting_evidence": (
             {
                 "source": verified.get("supporting_evidence_source"),
@@ -339,6 +282,9 @@ def project_verification_result(
 VERIFICATION_DERIVED_FIELDS = frozenset({
     "status", "errors", "warnings", "infos", "suggestions", "verified_url",
     "authoritative_urls", "matched_database", "matched_db", "evidence_reconciliation",
+    "contributors", "contributor_assessment", "author_list_diff",
+    "verification_cache_key", "candidate_identity_assessment", "source_confirmation_assessments",
+    "host_book_assessment", "citation_components", "citation_structure",
     "verification_basis",
     "supporting_evidence", "verified_via_website", "enrichment",
     "publication_year_assessment", "book_edition_assessment", "corrected_reference",

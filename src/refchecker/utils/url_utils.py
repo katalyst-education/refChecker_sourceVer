@@ -251,11 +251,15 @@ def extract_arxiv_id_from_url(url: str) -> Optional[str]:
         return None
     
     # Pattern 1: arXiv: format (e.g., "arXiv:1610.10099" or "arXiv preprint arXiv:1610.10099")
-    arxiv_text_match = re.search(r'arXiv:(\d{4}\.\d{4,5})', url, re.IGNORECASE)
+    arxiv_text_match = re.search(r'arXiv:\s*(\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?!\d)', url, re.IGNORECASE)
     if arxiv_text_match:
         arxiv_id = arxiv_text_match.group(1)
         # Remove version number if present
         return re.sub(r'v\d+$', '', arxiv_id)
+
+    arxiv_doi_match = re.search(r'10\.48550/arxiv[.:](\d{4}\.\d{4,5})(?!\d)', url, re.IGNORECASE)
+    if arxiv_doi_match:
+        return arxiv_doi_match.group(1)
     
     # Pattern 2: Old-style arXiv URLs with category (e.g. arxiv.org/abs/astro-ph/9901001)
     arxiv_old_match = re.search(r'arxiv\.org/(?:abs|pdf|html)/([a-z-]+/\d{7})(?:v\d+)?', url, re.IGNORECASE)

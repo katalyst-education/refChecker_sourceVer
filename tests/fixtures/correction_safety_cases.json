@@ -1,0 +1,57 @@
+[
+  {
+    "name": "unresolved chapter pages retain the cited range",
+    "reference": {"title":"A chapter","authors":["A. Author"],"year":2020,"pages":"1-2","warnings":[{"error_type":"pages","ref_pages_correct":"3-4","correction_supported":true},{"error_type":"chapter_pages_unverified","field":"pages","component":"chapter","correction_supported":false}]},
+    "contains": ["1-2"], "excludes": ["3-4"]
+  },
+  {
+    "name": "a flat containing-book edition correction reaches the host",
+    "reference": {"title":"A chapter","authors":["A. Author"],"year":2020,"type":"book-chapter","chapter":{"title":"A chapter","authors":["A. Author"]},"host_book":{"title":"A handbook","edition":"2nd ed."},"corrected_reference":{"edition":"3rd ed."}},
+    "contains": ["A chapter","A handbook","3rd ed."], "excludes": ["2nd ed."]
+  },
+  {
+    "name": "an unresolved book edition retains its cited fields",
+    "reference": {"title":"A book","authors":["A. Author"],"year":2020,"type":"book","edition":"2nd ed.","book_edition_assessment":{"status":"unverified"},"corrected_reference":{"edition":"3rd ed.","year":2022}},
+    "contains": ["2nd ed.","2020"], "excludes": ["3rd ed.","2022"]
+  },
+  {
+    "name": "a supported ISBN correction appears in the export",
+    "reference": {"title":"A book","authors":["A. Author"],"year":2020,"type":"book","isbn":"9780128032244","corrected_reference":{"isbn":"9780123744135"}},
+    "contains": ["9780123744135"], "excludes": ["9780128032244"]
+  },
+  {
+    "name": "a supported URL correction appears in the export",
+    "reference": {"title":"A web reference","authors":["A. Author"],"year":2020,"cited_url":"https://example.org/old","corrected_reference":{"url":"https://example.org/new"}},
+    "contains": ["https://example.org/new"], "excludes": ["https://example.org/old"]
+  },
+  {
+    "name": "a denied host field stays blocked through typed fallbacks",
+    "reference": {"title":"A chapter","authors":["A. Author"],"year":2020,"type":"book-chapter","chapter":{"title":"A chapter"},"host_book":{"title":"A handbook","edition":"2nd ed."},"warnings":[{"error_type":"host_book_edition","correction_supported":false},{"error_type":"host_book_edition","ref_host_book_correct":{"edition":"3rd ed."},"correction_supported":true}],"corrected_reference":{"edition":"3rd ed."}},
+    "contains": ["2nd ed."], "excludes": ["3rd ed."]
+  },
+  {
+    "name": "source-reviewed DOI blocks recovered identifiers and resolver fallbacks",
+    "reference": {"title":"Study","authors":["A. Author"],"year":2020,"doi":"10.1234/unsupported","cited_metadata":{"title":"Study","authors":["A. Author"],"year":2020},"extraction_provenance":{"review":{"doi":{"source":"Unclear"}}},"corrected_reference":{"doi":"10.1234/unsupported"},"authoritative_urls":[{"type":"doi","url":"https://doi.org/10.1234/unsupported"}]},
+    "contains": ["Study"], "excludes": ["10.1234/unsupported"]
+  },
+  {
+    "name": "denied DOI blocks authoritative URL fallbacks",
+    "reference": {"title":"Study","authors":["A. Author"],"year":2020,"warnings":[{"error_type":"doi","correction_supported":false,"ref_doi_correct":"10.1234/unsupported"}],"authoritative_urls":[{"type":"doi","url":"https://doi.org/10.1234/unsupported"}]},
+    "contains": ["Study"], "excludes": ["10.1234/unsupported"]
+  },
+  {
+    "name": "unresolved identity retains the cited DOI through discovery suggestions",
+    "reference": {"title":"Study","authors":["A. Author"],"year":2020,"doi":"10.1234/unsupported","cited_metadata":{"title":"Study","authors":["A. Author"],"year":2020,"doi":"10.1234/printed"},"candidate_identity_assessment":{"status":"same_work_identifier_conflict","conflicting_identifiers":["doi"]},"corrected_reference":{"doi":"10.1234/unsupported"},"authoritative_urls":[{"type":"doi","url":"https://doi.org/10.1234/unsupported"}],"suggestions":[{"suggestion_details":"Alternative: https://arxiv.org/abs/2301.12345"}]},
+    "contains": ["10.1234/printed"], "excludes": ["10.1234/unsupported","2301.12345"]
+  },
+  {
+    "name": "cited URL source review blocks canonical URL replacement",
+    "reference": {"title":"Study","authors":["A. Author"],"year":2020,"cited_url":"https://example.org/parsed","extraction_provenance":{"review":{"cited_url":{"parsed":"https://example.org/parsed","source":"https://example.org/printed"}}},"corrected_reference":{"url":"https://example.org/unsupported"},"authoritative_urls":[{"type":"other","url":"https://example.org/unsupported"}]},
+    "contains": ["Study"], "excludes": ["https://example.org/unsupported"]
+  },
+  {
+    "name": "whole host review protects flat and nested host corrections",
+    "reference": {"title":"A chapter","authors":["A. Author"],"year":2020,"type":"book-chapter","host_book":{"title":"A handbook","edition":"2nd ed."},"extraction_provenance":{"review":{"host_book":{"source":"Unclear host"}}},"corrected_reference":{"edition":"3rd ed.","host_book":{"edition":"4th ed."}}},
+    "contains": ["2nd ed."], "excludes": ["3rd ed.","4th ed."]
+  }
+]

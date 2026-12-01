@@ -17,6 +17,7 @@ from refchecker.checkers.paperclip import PaperclipReferenceChecker
 from refchecker.checkers.provider_retry import ProviderRetryPolicy
 from refchecker.database.local_database_updater import LOCAL_DB_REQUIRED_COLUMNS
 from refchecker.utils import provider_health as health
+from refchecker.utils.acl_anthology_index import AnthologyIndex
 
 
 @pytest.fixture(autouse=True)
@@ -70,8 +71,6 @@ def provider_response(name):
         return response({'totalItems': 1, 'items': [{'volumeInfo': {'title': title, 'industryIdentifiers': [{'identifier': reference['isbn'], 'type': 'ISBN_13'}]}}]})
     if name == 'openreview':
         return response({'notes': [{'id': reference['openreview_id'], 'content': {'title': title, 'authors': ['Alexey Dosovitskiy']}}]})
-    if name == 'acl_anthology':
-        return response(content='@inproceedings{papineni-etal-2002-bleu,title={Bleu: a Method for Automatic Evaluation of Machine Translation},author={Papineni, Kishore},year={2002},url={https://aclanthology.org/P02-1040/},doi={10.3115/1073083.1073135}}')
     if name == 'datacite':
         return response({'data': {'attributes': {'doi': reference['doi'], 'titles': [{'title': title}]}}})
     raise AssertionError(name)
@@ -83,6 +82,12 @@ def one_provider(instance, name='crossref'):
 
 def test_default_config_probes_every_enabled_source_and_lists_optional_sources(monkeypatch):
     calls = []
+    acl = fixture('acl_anthology')
+    index = AnthologyIndex([[
+        acl['acl_id'], acl['title'], ['Kishore Papineni'], 2002, 'ACL',
+        f"https://aclanthology.org/{acl['acl_id']}/", acl['doi'],
+    ]])
+    monkeypatch.setattr(AnthologyIndex, 'get', lambda: index)
     monkeypatch.setattr(health, '_request', lambda instance, name, url, params, deadline: calls.append((name, url, params)) or provider_response(name))
     results = health.check_configured_providers({
         'enable_paperclip': False, 'enable_google_books': False, 'enable_springer_nature': False,
@@ -91,7 +96,9 @@ def test_default_config_probes_every_enabled_source_and_lists_optional_sources(m
     assert len(online) == 16
     assert len([row for row in results if row['kind'] == 'local']) == 5
     assert all(online[name]['status'] == 'ok' for name in set(online) - {'paperclip', 'google_books', 'springer_nature'})
-    assert {name for name, _url, _params in calls} == set(online) - {'paperclip', 'google_books', 'springer_nature'}
+    assert {name for name, _url, _params in calls} == set(online) - {
+        'paperclip', 'google_books', 'springer_nature', 'acl_anthology',
+    }
     assert all(row['probe']['identifier'] for row in online.values())
     assert all(row['checked_at'] and row['expires_at'] for row in online.values())
 

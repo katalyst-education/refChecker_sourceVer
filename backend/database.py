@@ -2486,35 +2486,10 @@ class Database:
     # Verification cache methods
 
     def _compute_reference_cache_key(self, reference: Dict[str, Any]) -> str:
-        """
-        Compute a cache key from reference data.
-        
-        Key is based on: title, authors (sorted), year, venue, url
-        All normalized to lowercase and stripped.
+        """Use the shared complete-citation fingerprint for cached judgments."""
+        from refchecker.utils.verification_cache import build_verification_cache_key
 
-        The checking-logic version is folded in as well, so results produced by
-        superseded logic simply stop being addressable rather than replaying a
-        verdict that later fixes have changed.
-        """
-        import hashlib
-        
-        title = (reference.get('title') or '').strip().lower()
-        authors = reference.get('authors') or []
-        # Normalize authors: lowercase, stripped, sorted for consistency
-        authors_normalized = sorted([a.strip().lower() for a in authors if a])
-        authors_str = '|'.join(authors_normalized)
-        year = str(reference.get('year') or '')
-        venue = (reference.get('venue') or '').strip().lower()
-        url = (reference.get('url') or '').strip().lower()
-        
-        # Create a deterministic string from reference fields
-        cache_input = (
-            f"logic:{current_verification_logic_version()}|title:{title}"
-            f"|authors:{authors_str}|year:{year}|venue:{venue}|url:{url}"
-        )
-        
-        # Hash it for a fixed-length key
-        return hashlib.sha256(cache_input.encode('utf-8')).hexdigest()
+        return build_verification_cache_key(reference, logic_version=current_verification_logic_version())
 
     async def get_cached_verification(self, reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
@@ -2801,7 +2776,7 @@ class Database:
             await db.commit()
             return cursor.rowcount > 0
 
-    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None):
+    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None):
         """Replace one unchanged row while preserving concurrent edits to others."""
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute('PRAGMA busy_timeout=5000')
@@ -2822,6 +2797,12 @@ class Database:
                 return 'list_not_found'
             results[matches[0]] = updated
             await self._write_updated_reference_rows(conn, check_id, results)
+            if citation_choice is not None:
+                owner, key, choice = citation_choice
+                await conn.execute('''INSERT INTO user_preferences(user_id, key, value, updated_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP''',
+                    (owner, key, json.dumps(choice)))
             await conn.commit()
             return 'saved'
 
@@ -3461,7 +3442,33 @@ class Database:
         candidate = re.sub(r"[^A-Za-z\u00C0-\u024F\-']", "", candidate)
         return candidate.lower()
 
-    async def cross_check_seen_refs(self, ref: Dict[str, Any]) -> List[Dict[str, Any]]:
+    async def citation_comparison(self, ref, warning):
+        """Hydrate older saved warnings with full citation options."""
+        from refchecker.utils.citation_choices import citation_snapshot
+        previous = warning.get('previous_citation')
+        if not previous:
+            async with aiosqlite.connect(self.db_path) as conn:
+                conn.row_factory = aiosqlite.Row
+                cursor = await conn.execute(
+                    'SELECT * FROM verified_reference_identity WHERE identity_key = ?',
+                    (warning.get('cached_identity'),),
+                )
+                row = await cursor.fetchone()
+            previous = dict(row) if row else {'title': warning.get('cached_title')}
+            previous['authors'] = self._author_names(previous.get('authors'))
+            # Saved differences describe the exact earlier snapshot even if the
+            # cache entry has since been refreshed.
+            for diff in warning.get('diffs') or []:
+                previous[diff['field']] = diff.get('cached')
+        return {**warning, 'current_citation': citation_snapshot(ref),
+                'previous_citation': citation_snapshot(previous)}
+
+    async def get_check_owner_id(self, check_id):
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await (await conn.execute('SELECT user_id FROM check_history WHERE id = ?', (check_id,))).fetchone()
+            return row[0] if row else None
+
+    async def cross_check_seen_refs(self, ref: Dict[str, Any], user_id=None) -> List[Dict[str, Any]]:
         """Cross-reference a cited ref against the Seen-Refs cache.
 
         Detects citation inconsistencies across uploads — e.g. when the
@@ -3561,11 +3568,24 @@ class Database:
             if not version_pair and cached_venue and ref_venue and cached_venue != ref_venue:
                 diffs.append({"field": "venue", "cached": r["venue"], "cited": ref.get("venue")})
             if diffs:
-                out.append({
+                from refchecker.utils.citation_choices import citation_snapshot, citation_signature, choice_key
+                previous = dict(r)
+                previous['authors'] = cached_author_names
+                comparison = {
                     "cached_title": r["title"],
                     "cached_identity": cached_ident,
                     "diffs": diffs,
-                })
+                    "current_citation": citation_snapshot(ref),
+                    "previous_citation": citation_snapshot(previous),
+                }
+                if user_id is not None:
+                    saved = await self.get_user_preference(user_id, choice_key(ref, previous))
+                    if saved:
+                        choice = json.loads(saved)
+                        if citation_signature(ref) in choice['accepted']:
+                            continue
+                        comparison['preferred_citation'] = choice['citations'][0]
+                out.append(comparison)
         return out
 
     async def list_verified_references(self, limit: int = 200, offset: int = 0, q: Optional[str] = None) -> List[Dict[str, Any]]:

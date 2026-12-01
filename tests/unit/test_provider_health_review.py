@@ -62,14 +62,25 @@ def test_dblp_probe_rejects_a_different_record_with_the_same_title(monkeypatch):
     assert result['status'] == 'no_match'
 
 
-def test_acl_probe_rejects_a_different_record_with_the_same_title(monkeypatch):
-    bibtex = '''@inproceedings{different,
-      title={Bleu: a Method for Automatic Evaluation of Machine Translation},
-      author={Papineni, Kishore}, year={2002},
-      url={https://aclanthology.org/P01-9999/}, doi={10.3115/1073083.1073135}
-    }'''
-    result = _check(monkeypatch, 'acl_anthology', ACLAnthologyReferenceChecker(), _response(bibtex, 'application/x-bibtex'))
-    assert result['status'] == 'no_match'
+@pytest.mark.parametrize(('paper_id', 'expected'), [('P02-1040', 'ok'), ('P01-9999', 'no_match')])
+def test_acl_probe_uses_scan_index_and_checks_record_identity(monkeypatch, paper_id, expected):
+    from refchecker.utils.acl_anthology_index import AnthologyIndex
+
+    index = AnthologyIndex([[
+        paper_id, 'Bleu: a Method for Automatic Evaluation of Machine Translation',
+        ['Kishore Papineni'], 2002, 'ACL', f'https://aclanthology.org/{paper_id}/',
+        '10.3115/1073083.1073135',
+    ]])
+    monkeypatch.setattr(AnthologyIndex, 'get', lambda: index)
+
+    def no_http(*args):
+        pytest.fail('The ACL health probe should use the scan index, not the website')
+
+    monkeypatch.setattr(provider_health, '_request', no_http)
+    results = provider_health.check_providers(
+        SimpleNamespace(acl_anthology=ACLAnthologyReferenceChecker()), timeout=2, force=True,
+    )
+    assert results[0]['status'] == expected
 
 
 def test_sru_diagnostic_document_is_a_failed_functional_lookup(monkeypatch):

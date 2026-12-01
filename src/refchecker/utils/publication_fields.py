@@ -3,7 +3,11 @@
 import re
 from typing import NamedTuple
 
-from refchecker.utils.book_editions import book_volume, edition_key, edition_label, isbn_digits, isbn_key
+from refchecker.utils.book_editions import (
+    bibliographic_text_values, book_edition_status, book_identifiers_agree, book_publication_dates,
+    book_volume, edition_evidence_key, edition_label, editions_agree,
+    isbn_digits, isbn_key, is_book_citation, publisher_key, series_key,
+)
 
 
 PUBLICATION_FIELDS = ('volume', 'issue', 'pages', 'article_number', 'publisher', 'series', 'edition')
@@ -11,7 +15,7 @@ STRUCTURED_CITATION_BASIS = 'structured_citation'
 
 _NUMBER = r'[A-Za-z]?\d+[A-Za-z]?'
 _RANGE = rf'{_NUMBER}(?:\s*[-\u2010-\u2014]+\s*{_NUMBER})?'
-_END = r'(?=\s*(?:[,;.]\s|[,;.]?$|\((?:19|20)\d{2}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.)))'
+_END = r'(?=\s*(?:[,;.]\s|[,;.]?$|\([12]\d{3}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.)))'
 _TEXT_FIELD = r'[^,;]+?(?=\s*(?:[,;]|\.?$))'
 _LABELS = (
     ('volume', r'vol(?:ume)?\.|volume\b|bd\.|band\b', _RANGE + _END),
@@ -31,12 +35,12 @@ _COMPACT_LOCATOR = re.compile(
     rf'[,.;\s]\s*(?P<volume>\d+)\s*(?:\(\s*(?P<issue>{_RANGE})\s*\))?'
     rf'\s*:\s*(?P<pages>{_RANGE}){_END}'
 )
-_YEAR = re.compile(r'\(((?:19|20)\d{2})\)|(?:^|[,.;])\s*((?:19|20)\d{2})(?=\s*[,.;]|\s*$)')
+_YEAR = re.compile(r'\(([12]\d{3})\)|(?:^|[,.;])\s*([12]\d{3})(?=\s*[,.;]|\s*$)')
 _TRAILING_LINK = re.compile(
     r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\[\s*(?:Online|\d+)\s*\]', re.IGNORECASE,
 )
 _PLACE_AND_PUBLISHER = re.compile(
-    r'[^,:;\d]+(?:,\s*[^,:;\d]+)?\s*:\s*([^,;]+),\s*(?:19|20)\d{2}[.;]?\s*$'
+    r'[^,:;\d]+(?:,\s*[^,:;\d]+)?\s*:\s*([^,;]+),\s*[12]\d{3}[.;]?\s*$'
 )
 
 
@@ -92,14 +96,213 @@ def publication_value_key(field, value):
     """Treat typographic variants of the same printed range as equivalent."""
     value = ' '.join(str(value).split()) if value is not None else ''
     if field == 'edition':
-        return edition_key(value)
+        return edition_evidence_key(value)
+    if field == 'publisher':
+        return publisher_key(value)
+    if field == 'series':
+        return series_key(value)
     if field == 'isbn':
         return isbn_key(value) or value
     return _locator(value) if field in {'volume', 'issue', 'pages'} else value
 
 
+def _publication_values(record):
+    """Read deposited journal coordinates across the supported provider shapes."""
+    nested = [record]
+    nested.extend(record[key] for key in ('journal', 'biblio') if isinstance(record.get(key), dict))
+    aliases = {
+        'volume': ('volume',), 'issue': ('issue', 'number'),
+        'pages': ('pages', 'page', 'pagination'),
+        'article_number': ('article_number', 'article-number', 'articleNumber'),
+    }
+    values = {}
+    for field, keys in aliases.items():
+        values[field] = next((data[key] for data in nested for key in keys if data.get(key)), None)
+    # Some providers deposit "volume issue" in the volume field ("38 14").
+    merged = re.fullmatch(r'\s*(\d+)\s+(\d+[A-Za-z]?)\s*', str(values['volume'] or ''))
+    if merged:
+        values['volume'] = merged[1]
+        values['issue'] = values['issue'] or merged[2]
+    if not values['pages']:
+        for data in nested:
+            first, last = data.get('first_page'), data.get('last_page')
+            if first:
+                values['pages'] = f'{first}–{last}' if last and str(last) != str(first) else str(first)
+                break
+    return values
+
+
+def _page_parts(value):
+    key = publication_value_key('pages', value).casefold().strip()
+    match = re.fullmatch(r'([a-z]*)(\d+)([a-z]*)(?:–([a-z]*)(\d+)([a-z]*))?', key)
+    if not match:
+        roman = re.fullmatch(r'([ivxlcdm]+)(?:–([ivxlcdm]+))?', key)
+        return roman.groups() if roman else None
+    prefix, first, suffix, last_prefix, last, last_suffix = match.groups()
+    start = prefix + first + suffix
+    if last is None:
+        return start, None
+    if len(last) < len(first) and (not last_prefix or last_prefix == prefix):
+        expanded = int(first[:-len(last)] + last)
+        if expanded < int(first):
+            expanded += 10 ** len(last)
+        last = str(expanded)
+    return start, (last_prefix or prefix) + last + (last_suffix or suffix)
+
+
+def _volumes_agree(cited, actual):
+    """Equal volumes, or a combined volume ("308–309") cited against one of its parts."""
+    left = publication_value_key('volume', cited).casefold()
+    right = publication_value_key('volume', actual).casefold()
+    if left == right:
+        return True
+    for combined, single in ((left, right), (right, left)):
+        parts = re.fullmatch(r'(\d+)\s*[–\-/]\s*(\d+)', combined)
+        if parts and single in parts.groups() and 0 < int(parts[2]) - int(parts[1]) <= 3:
+            return True
+    return False
+
+
+def _pages_agree(cited, actual):
+    left, right = _page_parts(cited), _page_parts(actual)
+    if left is None or right is None:
+        return True if publication_value_key('pages', cited).casefold() == publication_value_key('pages', actual).casefold() else None
+    if left[0] != right[0]:
+        return False
+    if left[1] is None:
+        return True
+    return left[1] == right[1] if right[1] is not None else None
+
+
+def compare_publication_fields(reference, evidence):
+    """Assess cited publication fields against independently retrieved metadata.
+
+    Full ranges use both endpoints; a cited first page can match a full range.
+    Missing or contested metadata remains unknown. Electronic article locators
+    can be deposited in Crossref's single-page field.
+    """
+    evidence = evidence or {}
+    from refchecker.utils.chapter_components import (
+        compare_chapter_fields, compare_host_book_fields, normalize_citation_components,
+    )
+
+    if (normalize_citation_components(reference)['is_chapter']
+            or normalize_citation_components(evidence)['is_chapter']):
+        chapter = compare_chapter_fields(reference, evidence)
+        host = compare_host_book_fields(reference, evidence)
+        return {'fields': chapter['fields'] + host['fields'],
+                'findings': chapter['findings'] + host['findings'],
+                'host_book_assessment': host['assessment']}
+    cited_values, actual_values = _publication_values(reference), _publication_values(evidence)
+    review = (reference.get('extraction_provenance') or {}).get('review') or {}
+    copied = bool(evidence.get('web_metadata')) or evidence.get('_verification_basis') == 'arxiv_preprint_fallback'
+    non_journal = evidence.get('type') in {'book', 'book-chapter', 'monograph', 'dissertation'}
+    fields, findings = [], []
+    for field in ('volume', 'issue', 'pages', 'article_number'):
+        cited, actual = cited_values[field], actual_values[field]
+        if field == 'article_number' and not actual:
+            page = actual_values['pages']
+            if page and re.fullmatch(_NUMBER, str(page)):
+                actual = page
+        elif field == 'pages' and not actual and actual_values['article_number']:
+            if cited and '–' not in publication_value_key('pages', cited):
+                actual = actual_values['article_number']
+        if cited in (None, '', []):
+            status = 'not_cited'
+        elif copied or non_journal or field in review or actual in (None, '', []):
+            status = 'unknown'
+        else:
+            matches = _pages_agree(cited, actual) if field == 'pages' else _volumes_agree(cited, actual) if field == 'volume' else (
+                publication_value_key(field, cited).casefold() == publication_value_key(field, actual).casefold()
+            )
+            status = 'unknown' if matches is None else 'confirmed' if matches else 'different'
+        fields.append({'field': field, 'cited': cited, 'actual': actual, 'status': status})
+        if status == 'different':
+            label = field.replace('_', ' ')
+            findings.append({
+                'warning_type': field,
+                'warning_details': f'{label.capitalize()} mismatch\ncited: {cited}\nactual: {actual}',
+                'cited_value': cited, 'actual_value': actual, f'ref_{field}_correct': actual,
+                'metadata_classification': 'publication_field_mismatch',
+            })
+        elif status == 'unknown':
+            findings.append({
+                'error_type': 'unverified',
+                'error_details': f'The retrieved source does not independently confirm the cited {field.replace("_", " ")}.',
+            })
+    from refchecker.utils.venue_utils import resolve_publication_type
+
+    actual_kind = resolve_publication_type({}, evidence).publication_type
+    book_context = actual_kind == 'whole-book' or (
+        actual_kind == 'unknown' and is_book_citation(reference)
+    ) or bool(evidence.get('_book_edition_assessment'))
+    edition_status = book_edition_status(reference, evidence) if book_context else None
+    exact_identifier = book_identifiers_agree(reference, evidence)
+    edition_supported = bool(reference.get('edition') or reference.get('edition-number')) and editions_agree(
+        reference.get('edition') or reference.get('edition-number'),
+        evidence.get('edition') or evidence.get('edition-number'),
+    ) is True
+    year_supported = bool(set(book_publication_dates({'year': reference.get('year')}).values())
+                          & set(book_publication_dates(evidence).values()))
+    manifestation_supported = not book_context or (
+        edition_status == 'matched' and (exact_identifier or edition_supported or year_supported)
+    )
+    aliases = {
+        'edition': ('edition', 'edition-number', 'edition_number', 'edition_name'),
+        'publisher': ('publisher', 'publisher_values', 'publishers'),
+        'series': ('series', 'series_values', 'series_title', 'series-title'),
+    }
+    unavailable = {'unknown', 'unknown publisher', 'unknown series', 'n/a', 'none',
+                   'not available', 's.n.', '[s.n.]', 'verlag nicht ermittelbar'}
+    for field, keys in aliases.items():
+        cited_values = [text for key in keys for text in bibliographic_text_values(reference.get(key))]
+        cited = cited_values[0] if cited_values else None
+        choices = list(dict.fromkeys(text for key in keys for text in bibliographic_text_values(evidence.get(key))
+                                    if text.casefold().strip() not in unavailable))
+        key_fn = {'edition': edition_evidence_key, 'publisher': publisher_key, 'series': series_key}[field]
+        unique = {}
+        for value in choices:
+            if key := key_fn(value):
+                unique.setdefault(key, value)
+        choices = list(unique.values())
+        actual = choices[0] if len(choices) == 1 else choices or None
+        supported = manifestation_supported or field == 'edition' and exact_identifier
+        if cited is None:
+            status = 'not_cited'
+        elif copied or evidence.get('_book_work_level') or field in review or not choices or not supported:
+            status = 'unknown'
+        else:
+            matches = [editions_agree(cited, value) if field == 'edition' else key_fn(cited) == key_fn(value)
+                       for value in choices]
+            if True in matches:
+                status, actual = 'confirmed', choices[matches.index(True)]
+            else:
+                status = 'different' if all(match is False for match in matches) else 'unknown'
+        fields.append({'field': field, 'cited': cited, 'actual': actual, 'status': status})
+        if status == 'different':
+            display = ' / '.join(choices)
+            finding = {
+                'warning_type': field,
+                'warning_details': f'{field.capitalize()} mismatch\ncited: {cited}\nactual: {display}',
+                'cited_value': cited, 'actual_value': actual,
+                'metadata_classification': 'publication_field_mismatch',
+                'correction_supported': len(choices) == 1 and manifestation_supported,
+            }
+            if len(choices) == 1 and manifestation_supported:
+                finding[f'ref_{field}_correct'] = actual
+            findings.append(finding)
+        elif status == 'unknown':
+            findings.append({
+                'error_type': 'unverified',
+                'error_details': f'The retrieved source does not independently confirm the cited {field}.',
+            })
+    return {'fields': fields, 'findings': findings}
+
+
 def parse_publication_tail(tail):
     """Return unambiguous fields and competing values from a delimited citation tail."""
+    from refchecker.utils.bibliography_dates import plausible_bibliography_year
+
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
     tail = ' '.join(_TRAILING_LINK.split(tail, maxsplit=1)[0].split())
@@ -111,11 +314,12 @@ def parse_publication_tail(tail):
         for field, value in match.groupdict().items():
             if value is None:
                 continue
-            value = publication_value_key(field, value.strip(' ,;'))
-            values.setdefault(field, {})[value] = None
+            value = value.strip(' ,;')
+            display = publication_value_key(field, value) if field in {'volume', 'issue', 'pages'} else value
+            values.setdefault(field, {}).setdefault(publication_value_key(field, value), display)
 
-    fields = {field: next(iter(items)) for field, items in values.items() if len(items) == 1}
-    ambiguous = {field: list(items) for field, items in values.items() if len(items) > 1}
+    fields = {field: next(iter(items.values())) for field, items in values.items() if len(items) == 1}
+    ambiguous = {field: list(items.values()) for field, items in values.items() if len(items) > 1}
     if isbn:
         fields['isbn'] = isbn
     edition = edition_label(tail)
@@ -131,8 +335,11 @@ def parse_publication_tail(tail):
         year_text = year_text[:match.start()] + ' ' * len(match[0]) + year_text[match.end():]
     years = list(_YEAR.finditer(year_text))
     year = years[-1] if years else None
-    if year and 1900 <= int(year[1] or year[2]) <= 2030:
-        fields['year'] = int(year[1] or year[2])
+    cited_years = list(dict.fromkeys(int(match[1] or match[2]) for match in years))
+    if len(cited_years) > 1:
+        ambiguous['year'] = cited_years
+    elif cited_years and plausible_bibliography_year(cited_years[0]):
+        fields['year'] = cited_years[0]
 
     if edition and year and tail[:tail.index(edition)].strip(' ,;.(') == '':
         edition_end = tail.index(edition) + len(edition)

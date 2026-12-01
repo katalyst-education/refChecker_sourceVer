@@ -4,7 +4,9 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 import re
 
+from refchecker.utils.citation_boundaries import CitationParts, parse_citation_boundaries
 from refchecker.utils.citation_urls import citation_links, strip_citation_url_punctuation
+from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, contributor_snapshot
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
@@ -15,6 +17,7 @@ from refchecker.utils.text_normalization import (
     normalize_initial_spacing,
     normalize_pdf_typography,
     normalize_wrapped_hyphens,
+    split_title_work_notes,
     unbroken_words,
     wrapped_word_parts,
 )
@@ -23,17 +26,36 @@ from refchecker.utils.text_normalization import (
 _CITATION_FIELDS = (
     'title', 'year', 'doi', 'arxiv_id', 'pmid', 'isbn', 'issn',
 ) + PUBLICATION_FIELDS
-CITED_REFERENCE_FIELDS = _CITATION_FIELDS + ('authors', 'venue', 'journal', 'url', 'cited_url')
+_CITATION_IDENTITY_FIELDS = (
+    'type', 'bibtex_type', 'publication_type', 'media_type', 'print_type', 'genre', 'publicationTypes',
+    'booktitle', 'container_title', 'container-title', 'host_book', 'chapter',
+    'book_year', 'host_year', 'book_publication_year', 'book_publication_dates',
+    'version', 'arxiv_version', 'cited_version', 'externalIds', 'external_ids', 'ids',
+    'eprint', 'archiveprefix', 'archivePrefix', 'primaryclass',
+    'DOI', 'arxiv', 'ArXiv', 'PMID', 'PubMed', 'pubmed', 'ISBN', 'ISSN',
+    'pmcid', 'PMCID', 'paperId', 'corpus_id', 'CorpusId', 'openalex_id',
+    'ppn', 'tibkat_id', 'TIBKAT', 'idn', 'zdb_id', 'urn', 'handle',
+    'patent_number', 'patent_id', 'report_number',
+    'edition-number', 'edition_number', 'edition_name', 'number', 'page', 'pagination',
+    'article-number', 'articleNumber', 'article_id',
+    'publisher_values', 'publishers', 'series_values', 'series_title', 'series-title',
+    'first_page', 'last_page', 'biblio',
+)
+CITED_REFERENCE_FIELDS = (
+    _CITATION_FIELDS + CONTRIBUTOR_FIELDS + ('venue', 'journal', 'url', 'cited_url')
+    + _CITATION_IDENTITY_FIELDS
+)
 REFERENCE_SOURCE_FIELDS = ('raw_text', 'entry_number', 'extraction_provenance')
 
 _NUMBERED_ENTRY = re.compile(r'(?m)^[ \t]*\[(\d{1,4})\][ \t]*')
-_QUOTED_TITLE = re.compile(r'^([^"“”]+?)[ \t\n]*[“"]([^"“”]+)[”"]')
 _INITIAL = r'[^\W\d_]\.'
 _INITIALLED_NAME = re.compile(
     rf'(?:{_INITIAL}(?:-{_INITIAL})?\s*)+\s+[^\W\d_][\w\s\-’\']*',
 )
 _FUSED_INITIALS = re.compile(rf'\b{_INITIAL}(?:-{_INITIAL})*(?=[^\W\d_])')
 _MISSING_AUTHOR = {'', 'unknown author', 'unknown', 'n/a'}
+_MISSING_TITLE = {'', 'unknown title', 'untitled reference'}
+_AUTHOR_SEPARATOR = re.compile(r'\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+')
 
 
 def _text(value):
@@ -41,7 +63,7 @@ def _text(value):
 
 
 def _authors(reference):
-    authors = reference.get('authors') or []
+    authors = reference.get('authors') or author_names(reference)
     if isinstance(authors, str):
         authors = [authors]
     names = []
@@ -70,6 +92,11 @@ def cited_metadata_snapshot(reference):
         normalize_initial_spacing(author)
         for author in _authors(reference)
     ]
+    result['contributor_roles'] = contributor_snapshot(reference)
+    result['document_identity'] = {
+        field: deepcopy(reference[field]) for field in _CITATION_IDENTITY_FIELDS if field in reference
+        and not (field == 'type' and str(reference[field]).casefold() in {'other', 'unknown', 'misc', ''})
+    }
     return result
 
 
@@ -87,6 +114,10 @@ def normalize_reference_fields(reference):
     text = [value for value in text if isinstance(value, str) and value]
     if not reference.get('doi'):
         for value in text:
+            resolver_doi = extract_doi_from_url(value.lower())
+            if resolver_doi:
+                reference['doi'] = resolver_doi
+                break
             match = re.search(r'10\.\d{4,9}/[\w.\-;()/:%]+', value)
             if match:
                 reference['doi'] = strip_citation_url_punctuation(match[0])
@@ -150,17 +181,77 @@ def _title_key(value):
 
 
 def _quoted_parts(raw_text):
-    content = _NUMBERED_ENTRY.sub('', raw_text.lstrip(), count=1)
-    match = _QUOTED_TITLE.match(content)
-    if match:
-        return match[1].strip().rstrip(',').strip(), match[2].strip().rstrip(',').strip(), content[match.end():]
-    return '', '', ''
+    parts: CitationParts = parse_citation_boundaries(raw_text)
+    return tuple(span.text if span else '' for span in (
+        parts.authors, parts.title, parts.publication_tail,
+    ))
 
 
 def _review_field(provenance, field, parsed, source):
     provenance.setdefault('review', {})[field] = {
         'parsed': deepcopy(parsed), 'source': deepcopy(source),
     }
+
+
+def _title_truncated(parsed, source):
+    key = _title_key(parsed)
+    return len(key) >= 12 and len(parsed.split()) >= 3 and _title_key(source).startswith(key)
+
+
+def _source_anchor(reference, source, *, numbered=False):
+    """Require a cited identifier or an author corroborating the title/label."""
+    printed = parse_citation_boundaries(source)
+    identifiers = normalize_reference_fields({'raw_text': source})
+    for field in ('doi', 'arxiv_id'):
+        before, after = reference.get(field), identifiers.get(field)
+        if before and after and (
+            normalize_doi(before) == normalize_doi(after) if field == 'doi'
+            else str(before).casefold() == str(after).casefold()
+        ):
+            return True
+    urls = {link.resolved for link in citation_links(source)}
+    if any(reference.get(field) in urls for field in ('url', 'cited_url')):
+        return True
+    if not printed.authors:
+        return False
+    prefix = _title_key(printed.authors.text)
+    source_authors = {
+        _compact(name).rstrip('.')
+        for name in _AUTHOR_SEPARATOR.split(_text(printed.authors.text))
+    }
+    authors_match = any(
+        len(key := _compact(author).rstrip('.')) >= 6 and key in source_authors
+        for author in _authors(reference) if author.casefold() not in _MISSING_AUTHOR
+    )
+    title = reference.get('title') or ''
+    fragment = len(_title_key(title)) >= 12 and _title_key(title) in prefix
+    return authors_match and (
+        numbered or fragment or bool(printed.title and _title_truncated(title, printed.title.text))
+    )
+
+
+def _reconcile_identifiers(reference, source, tail):
+    provenance = reference['extraction_provenance']
+    printed = normalize_reference_fields({'raw_text': source})
+    complete = 'year' in parse_publication_tail(tail)[0] and not source.rstrip().endswith((',', '-', ';'))
+    for field in ('doi', 'arxiv_id'):
+        before, after = reference.get(field), printed.get(field)
+        if after and not before:
+            reference[field] = after
+            record_extraction_change(reference, field, before, after, 'bibliography_identifier')
+        elif before and after:
+            equal = (
+                normalize_doi(before) == normalize_doi(after) if field == 'doi'
+                else str(before).casefold() == str(after).casefold()
+            )
+            if not equal:
+                _review_field(provenance, field, before, after)
+        elif before and complete and provenance.get('parser') == 'llm':
+            _review_field(provenance, field, before, None)
+    if complete and provenance.get('parser') == 'llm' and not citation_links(source):
+        for field in ('url', 'cited_url'):
+            if reference.get(field):
+                _review_field(provenance, field, reference[field], None)
 
 
 def _reconcile_citation_urls(reference, source, layout_source=''):
@@ -178,6 +269,8 @@ def _reconcile_citation_urls(reference, source, layout_source=''):
             matches = [link for link in links if before in (link.original, link.resolved, link.original.rstrip(')'))]
         else:
             matches = links
+        if not matches and len(links) == 1 and before:
+            _review_field(provenance, field, before, links[0].resolved)
         if len(matches) != 1:
             continue
         link = matches[0]
@@ -199,12 +292,21 @@ def _reconcile_citation_urls(reference, source, layout_source=''):
             record_extraction_change(reference, 'doi', previous_doi, doi, reason)
 
 
-def _reconcile_publication_fields(reference, tail, title):
+def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     fields, ambiguous = parse_publication_tail(tail)
+    if quoted and 'year' in fields and not fields.get('venue'):
+        # A quoted article can cite just its container and year, with all
+        # locators omitted. Keep this reading limited to a single clear name.
+        simple = re.match(
+            r'^\s*[,.;]?\s*(?:In:\s*)?([^,;]+),\s*(?:19|20)\d{2}\s*[.;]?'
+            r'(?=\s*(?:$|\[Online\]|https?://|DOI\b))', tail, re.IGNORECASE,
+        )
+        if simple:
+            fields['venue'] = simple[1].strip()
     provenance = reference['extraction_provenance']
     for field, values in ambiguous.items():
         _review_field(provenance, field, reference.get(field), values)
-    for field in (*PUBLICATION_FIELDS, 'isbn'):
+    for field in ('year', *PUBLICATION_FIELDS, 'isbn'):
         if field not in fields:
             continue
         source = fields[field]
@@ -226,8 +328,10 @@ def _reconcile_publication_fields(reference, tail, title):
         if 'journal' in reference:
             reference['journal'] = venue
         record_extraction_change(reference, 'venue', current, venue, 'bibliography_venue')
-    elif _title_key(venue) != _title_key(current) and len(venue.split()) > 1:
+    elif _title_key(venue) != _title_key(current):
         _review_field(provenance, 'venue', current, venue)
+    if reference.get('journal') and _title_key(reference['journal']) != _title_key(venue):
+        _review_field(provenance, 'journal', reference['journal'], venue)
 
 
 def recover_cited_book_fields(reference):
@@ -253,6 +357,51 @@ def recover_cited_book_fields(reference):
                 reference[field] = fields[field]
 
 
+def normalize_reference_components(reference):
+    """Preserve a chapter and its containing book as separate cited objects."""
+    from refchecker.utils.chapter_components import normalize_citation_components
+
+    components = normalize_citation_components(reference)
+    if not components['is_chapter']:
+        return reference
+    before = {field: deepcopy(reference.get(field)) for field in ('chapter', 'host_book', 'type')}
+    reference['chapter'] = components['chapter']
+    reference['host_book'] = components['host_book']
+    reference['type'] = 'book-chapter'
+    for field in ('title', 'authors', 'pages', 'doi', 'year'):
+        value = components['chapter'].get(field)
+        if not reference.get(field) and value:
+            reference[field] = deepcopy(value)
+    provenance = reference.get('extraction_provenance')
+    if provenance is None and components.get('source_host_book'):
+        provenance = record_extraction_source(reference, 'bibliography_components', source_text=reference.get('raw_text'))
+    if isinstance(provenance, dict):
+        provenance.setdefault('source_spans', {}).update(deepcopy(components['source_spans']))
+        if not reference.get('manual_edit'):
+            for field, value in (components.get('source_host_book') or {}).items():
+                previous = (before.get('host_book') or {}).get(field)
+                key = _title_key if field == 'title' else lambda item: publication_value_key(field, item)
+                if previous and key(previous) != key(value):
+                    _review_field(provenance, 'host_book.' + field, previous, value)
+            source = provenance.get('source_text') or reference.get('raw_text') or ''
+            parts = parse_citation_boundaries(source)
+            printed = normalize_reference_fields({'raw_text': source})
+            if parts.title:
+                printed['title'] = parts.title.text
+            if parts.publication_tail:
+                printed.update(parse_publication_tail(parts.publication_tail.text)[0])
+            for field in ('title', 'pages', 'doi', 'year'):
+                previous = (before.get('chapter') or {}).get(field)
+                current = reference['chapter'].get(field)
+                value = printed.get(field)
+                key = _title_key if field == 'title' else lambda item: publication_value_key(field, item)
+                if previous and current and value and key(previous) != key(current) and key(current) == key(value):
+                    _review_field(provenance, 'chapter.' + field, previous, value)
+        for field, value in before.items():
+            record_extraction_change(reference, field, value, reference.get(field), 'bibliography_components')
+    return reference
+
+
 def reconcile_reference_source(reference, *, layout_text=None):
     """Use explicit citation boundaries to repair fields and surface uncertainty.
 
@@ -262,7 +411,18 @@ def reconcile_reference_source(reference, *, layout_text=None):
     """
     provenance = reference['extraction_provenance']
     raw_text = provenance.get('source_text', '')
-    prefix, title, tail = _quoted_parts(raw_text)
+    parts = parse_citation_boundaries(raw_text)
+    provenance['source_spans'] = {
+        field: {'start': span.start, 'end': span.end}
+        for field, span in (
+            ('authors', parts.authors), ('title', parts.title),
+            ('publication_tail', parts.publication_tail),
+        ) if span is not None
+    }
+    prefix, title, tail = (span.text if span else '' for span in (
+        parts.authors, parts.title, parts.publication_tail,
+    ))
+    title = split_title_work_notes(title)[0]
     if not title:
         parsed_title = reference.get('title') or ''
         book_title, edition = split_title_edition(parsed_title)
@@ -273,14 +433,21 @@ def reconcile_reference_source(reference, *, layout_text=None):
         if layout_text and {'url', 'cited_url'}.intersection(provenance.get('review', {})):
             provenance['layout_text'] = layout_text
         _reconcile_citation_urls(reference, raw_text, layout_text or '')
-        _reconcile_publication_fields(reference, publication_tail(raw_text, parsed_title), parsed_title)
-        return reference
+        tail = publication_tail(raw_text, parsed_title)
+        _reconcile_identifiers(reference, raw_text, tail)
+        _reconcile_publication_fields(reference, tail, parsed_title)
+        return normalize_reference_components(reference)
     if _title_key(title) != _title_key(reference.get('title') or ''):
-        if prefix and provenance.get('entry_number') is not None:
+        parsed_title = reference.get('title') or ''
+        author_fragment = len(_title_key(parsed_title)) >= 12 and _title_key(parsed_title) in _title_key(prefix)
+        if parsed_title.casefold() in _MISSING_TITLE or _title_truncated(parsed_title, title) or author_fragment:
+            reference['title'] = _text(normalize_wrapped_hyphens(title))
+            record_extraction_change(reference, 'title', parsed_title, reference['title'], 'bibliography_title')
+            provenance.get('review', {}).pop('title', None)
+        else:
             _review_field(provenance, 'title', reference.get('title'), title)
-        return reference
 
-    parsed_title = reference['title']
+    parsed_title = reference.get('title') or ''
     source_title = _text(normalize_wrapped_hyphens(title))
     if _compact(source_title) == _compact(parsed_title) and len(source_title.split()) > len(parsed_title.split()):
         reference['title'] = source_title
@@ -298,14 +465,19 @@ def reconcile_reference_source(reference, *, layout_text=None):
             else:
                 _review_field(provenance, 'authors', before, layout_prefix)
 
-    authors = re.split(r'\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+', _text(author_source))
+    authors = _AUTHOR_SEPARATOR.split(_text(author_source))
     initialled = bool(author_source) and all(_INITIALLED_NAME.fullmatch(author) for author in authors)
     review = provenance.get('review', {})
+    same_names = [_compact(name).rstrip('.') for name in before] == [
+        _compact(name).rstrip('.') for name in authors
+    ]
+    same_printed_text = _compact(','.join(before)) == _compact(author_source)
     if initialled and 'authors' not in review:
         missing = not before or all(name.casefold() in _MISSING_AUTHOR for name in before)
-        same_names = [_compact(name) for name in before] == [_compact(name) for name in authors]
-        same_printed_text = _compact(','.join(before)) == _compact(author_source)
-        if missing or ((same_names or same_printed_text) and before != authors):
+        truncated = bool(before) and len(before) < len(authors) and (
+            [_compact(name) for name in before] == [_compact(name) for name in authors[:len(before)]]
+        )
+        if missing or truncated or ((same_names or same_printed_text) and before != authors):
             prior = reference.get('authors')
             reference['authors'] = authors
             record_extraction_change(reference, 'authors', prior, authors,
@@ -319,6 +491,10 @@ def reconcile_reference_source(reference, *, layout_text=None):
                 _review_field(provenance, 'authors', before, authors)
     elif _FUSED_INITIALS.search(prefix) and 'authors' not in review:
         _review_field(provenance, 'authors', before, prefix)
+    elif prefix and 'authors' not in review and not (same_names or same_printed_text):
+        # Full names, organizations, and literal accent commands can require a
+        # different author-list grammar. Keep the printed prefix available.
+        _review_field(provenance, 'authors', before, prefix)
 
     _, layout_title, layout_tail = _quoted_parts(layout_text or '')
     if _title_key(layout_title) != _title_key(title):
@@ -326,12 +502,13 @@ def reconcile_reference_source(reference, *, layout_text=None):
     if layout_tail and {'url', 'cited_url'}.intersection(provenance.get('review', {})):
         provenance['layout_text'] = layout_text
     _reconcile_citation_urls(reference, tail, layout_tail)
-    _reconcile_publication_fields(reference, tail, title)
-    return reference
+    _reconcile_identifiers(reference, raw_text, tail)
+    _reconcile_publication_fields(reference, tail, title, quoted=True)
+    return normalize_reference_components(reference)
 
 
 def attach_bibliography_sources(references, bibliography_text, parser):
-    """Attach source entries by unique citation label or quoted title."""
+    """Attach original entries using titles, exact text, or corroborated labels."""
     by_number = defaultdict(list)
     by_title = defaultdict(list)
     for number, raw in numbered_source_entries(bibliography_text):
@@ -345,24 +522,46 @@ def attach_bibliography_sources(references, bibliography_text, parser):
     for reference, title_key in zip(references, title_keys):
         provenance = reference.get('extraction_provenance') or {}
         if provenance.get('source_text'):
+            reconcile_reference_source(reference)
             continue
         raw = reference.get('raw_text') or ''
         label = _NUMBERED_ENTRY.match(raw)
         number = reference.get('entry_number') or (int(label[1]) if label else None)
+        if isinstance(number, str) and number.isdecimal():
+            number = int(number)
         entries = by_number.get(number, [])
         title_entries = by_title.get(title_key, [])
-        if len(entries) == 1 and (parser != 'llm' or raw == entries[0]):
+        source_parser = provenance.get('parser') or parser
+        candidates = []
+        if len(entries) == 1 and (source_parser in {'bib', 'bbl', 'grobid', 'regex'} or raw == entries[0]):
             source = entries[0]
         elif (len(title_entries) == 1 and parsed_title_counts[title_key] == 1
               and (number is None or number == title_entries[0][0])):
             number, source = title_entries[0]
+        elif source_parser in {'llm', 'unknown'}:
+            pool = [(number, text) for text in entries] if number is not None else [
+                (label, text) for label, texts in by_number.items() for text in texts
+            ]
+            candidates = [(label, text) for label, text in pool if _source_anchor(
+                reference, text, numbered=number is not None,
+            )]
+            if len(candidates) == 1 and len(by_number[candidates[0][0]]) == 1:
+                number, source = candidates[0]
+            else:
+                source = None
         elif parser in {'bib', 'bbl', 'grobid', 'regex'}:
             source = raw
         else:
             source = None
-        record_extraction_source(reference, parser, source_text=source,
-                                 entry_number=number if source else None)
+        evidence = record_extraction_source(reference, parser, source_text=source,
+                                            entry_number=number if source else None)
+        if not source and (candidates or len(entries) > 1 or len(title_entries) > 1):
+            _review_field(evidence, 'source', raw or reference.get('title'),
+                          [text for _, text in candidates] or entries or [text for _, text in title_entries])
+        elif not source and by_number and source_parser in {'llm', 'unknown'}:
+            _review_field(evidence, 'source', raw or reference.get('title'), None)
         if source:
+            evidence.get('review', {}).pop('source', None)
             reconcile_reference_source(reference)
     return references
 
@@ -400,6 +599,13 @@ def repair_pdf_citation_wraps(references, paper_text):
         }
         if not unhyphenated and not hyphenated:
             continue
+        for field in ('journal', 'venue', 'booktitle', 'publisher'):
+            value = reference.get(field)
+            if isinstance(value, str) and value:
+                repaired = align_supported_wraps(value, unhyphenated, hyphenated)
+                if repaired != value:
+                    reference[field] = repaired
+                    record_extraction_change(reference, field, value, repaired, 'pdf_layout')
         title = reference.get('title')
         if isinstance(title, str):
             repaired = align_supported_wraps(title, unhyphenated, hyphenated)

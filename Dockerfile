@@ -61,6 +61,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     # Health check
     curl \
+    # The acl-anthology library fetches the Anthology's metadata with git
+    git \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 

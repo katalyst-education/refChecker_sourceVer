@@ -19,10 +19,7 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from refchecker.utils.arxiv_utils import get_bibtex_content
-from refchecker.utils.book_editions import book_edition_identity, is_book_citation
-from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
-from refchecker.utils.publication_fields import journal_citation_locator
-from refchecker.utils.reference_metadata import cited_metadata_snapshot
+from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -64,49 +61,25 @@ def _safe_print_labeled(emoji: str, text: str) -> None:
         _safe_print(indent + line)
 
 
-def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[tuple]:
-    """Build a normalized cache key from a reference dict.
-
-    Returns title, first author, year, and optional journal identity, or None if
-    the reference doesn't have enough information to cache reliably.
-    """
+def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[str]:
+    """Read the shared citation fingerprint for cacheable references."""
     title = (reference.get('title') or '').strip().lower()
     if not title or len(title) < 15:
         return None
 
-    # Normalize: collapse whitespace, strip punctuation at edges
-    title = re.sub(r'\s+', ' ', title).strip(' .,;:')
-
-    authors = reference.get('authors') or []
-    first_author_last = ''
-    if authors and isinstance(authors, list) and authors[0]:
-        # Take last token of first author as surname proxy
-        parts = str(authors[0]).strip().split()
-        if parts:
-            first_author_last = parts[-1].lower().strip(' .,;:')
-
-    year = str(reference.get('year') or '').strip()
-
-    locator = journal_citation_locator(reference)
-    journal_identity = None
-    if locator:
-        doi = reference.get('doi') or extract_doi_from_url(reference.get('url') or reference.get('cited_url') or '')
-        cited_authors = tuple(name.casefold() for name in cited_metadata_snapshot(reference)['authors'])
-        journal_identity = (locator, normalize_doi(doi or ''), cited_authors)
-    edition_identity = book_edition_identity(reference) if is_book_citation(reference) else None
-    return (title, first_author_last, year, journal_identity, edition_identity)
+    return build_verification_cache_key(reference)
 
 
 class BulkVerificationCache:
     """Thread-safe cross-paper cache for reference verification results.
 
-    Keyed on normalized title, first author, year, and journal identity. Stores the full
+    Keyed on the shared complete cited snapshot and grounding assessment. Stores the full
     (errors, url, verified_data) tuple so subsequent papers citing the same
     reference skip the API calls entirely.
     """
 
     def __init__(self) -> None:
-        self._cache: Dict[tuple, Any] = {}
+        self._cache: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -1175,7 +1148,7 @@ def _set_reference_extraction_fatal(checker: Any, message: str) -> None:
 
 
 _SS_BATCH_URL = 'https://api.semanticscholar.org/graph/v1/paper/batch'
-_SS_BATCH_FIELDS = 'title,authors,year,externalIds,url,abstract,openAccessPdf,isOpenAccess,venue,publicationVenue,journal'
+_SS_BATCH_FIELDS = 'title,authors,year,externalIds,url,abstract,openAccessPdf,isOpenAccess,venue,publicationVenue,journal,publicationTypes'
 _SS_BATCH_MAX = 500  # API limit
 
 
@@ -1212,17 +1185,17 @@ def _batch_prefetch_ss_metadata(
     checker: Any,
     verification_cache: Optional[BulkVerificationCache],
 ) -> int:
-    """Resolve DOI / ArXiv ID references via the SS batch API.
+    """Pre-resolve complete DOI citations in Semantic-Scholar-only checks.
 
     For each reference with a known ID, fetches metadata in a single batch
-    call and runs the checker's comparison logic to produce the same
+    call and runs the shared verifier to produce the same
     (errors, url, verified_data) tuple that verify_reference would return.
     Results are injected into the verification_cache so the normal
     verification loop skips these references entirely.
 
-    When a local Semantic Scholar database is configured, the batch API is
-    skipped — the local DB is faster, offline, and produces results
-    consistent with the single-paper CLI and WebUI paths.
+    Multi-provider checks, version-sensitive citations and incomplete batch
+    metadata continue through ordinary verification. This preserves database
+    selection and all candidate, publication, contributor and date checks.
 
     Returns the number of references successfully pre-resolved.
     """
@@ -1235,14 +1208,25 @@ def _batch_prefetch_ss_metadata(
         logger.debug('Skipping SS batch prefetch — local DB is configured')
         return 0
 
+    # A batch result can replace a complete verification only when the same
+    # provider would be selected by the ordinary path. Multi-provider checks
+    # retain their shared discovery, precedence and reconciliation pipeline.
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    if not isinstance(hybrid, EnhancedHybridReferenceChecker) or set(hybrid._configured_database_names()) != {'semantic_scholar'}:
+        return 0
+
     # Collect batch-eligible references
     id_map: Dict[int, str] = {}  # index -> SS ID
     for index, ref in enumerate(bibliography):
         # Skip if already cached
         if verification_cache.get(ref) is not None:
             continue
+        from refchecker.utils.citation_structure import validate_citation_structure
+        if validate_citation_structure(ref):
+            continue
         ss_id = _extract_ss_id(ref)
-        if ss_id:
+        if ss_id and ss_id.startswith('DOI:') and not hybrid._candidate_identifiers(ref).get('arxiv'):
             id_map[index] = ss_id
 
     if not id_map:
@@ -1287,16 +1271,17 @@ def _batch_prefetch_ss_metadata(
                 ref = bibliography[idx]
                 # Run the checker's comparison logic against the batch result
                 try:
-                    errors = _compare_reference_with_ss_data(checker, ref, paper_data)
                     # Build paper URL from SS data
                     paper_url = None
-                    if paper_data.get('url'):
-                        paper_url = paper_data['url']
-                    elif paper_data.get('paperId'):
+                    if paper_data.get('paperId'):
                         from refchecker.utils.url_utils import construct_semantic_scholar_url
                         paper_url = construct_semantic_scholar_url(paper_data['paperId'])
+                    elif paper_data.get('url'):
+                        paper_url = paper_data['url']
 
-                    result_tuple = (errors if errors else None, paper_url, paper_data)
+                    result_tuple = _finalize_ss_batch_result(checker, ref, paper_data, paper_url)
+                    if result_tuple is None:
+                        continue
                     verification_cache.put(ref, result_tuple)
                     resolved += 1
                 except Exception as exc:
@@ -1309,6 +1294,41 @@ def _batch_prefetch_ss_metadata(
         logger.debug('SS batch prefetch resolved %d/%d references', resolved, len(id_map))
 
     return resolved
+
+
+def _finalize_ss_batch_result(checker, reference, paper_data, paper_url):
+    """Use the ordinary verifier for complete, unambiguous batch candidates."""
+    from copy import copy, deepcopy
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    from refchecker.utils.book_editions import is_book_citation
+    from refchecker.utils.reference_evidence import compare_reference_evidence
+
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    if (not isinstance(hybrid, EnhancedHybridReferenceChecker) or is_book_citation(reference)
+            or set(hybrid._configured_database_names()) != {'semantic_scholar'}):
+        return None
+    candidate, candidate_findings, identity = hybrid._admit_candidate(reference, paper_data, [])
+    cited_ids = hybrid._candidate_identifiers(reference)
+    actual_ids = hybrid._candidate_identifiers(candidate)
+    if (not candidate or candidate_findings or identity['status'] != 'same_work'
+            or not cited_ids.get('doi') or cited_ids['doi'] != actual_ids.get('doi')
+            or actual_ids.get('arxiv') or not compare_reference_evidence(reference, candidate)['confirmed']):
+        return None
+    if _compare_reference_with_ss_data(checker, reference, paper_data):
+        return None
+
+    class PrefetchedProvider:
+        database_label = 'Semantic Scholar'
+
+        def verify_reference(self, _reference):
+            return deepcopy(paper_data), [], paper_url
+
+    seeded = copy(hybrid)
+    seeded.semantic_scholar = PrefetchedProvider()
+    data, errors, url = seeded.verify_reference(deepcopy(reference))
+    if data is None or errors:
+        return None
+    return errors or None, url, data
 
 
 def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
@@ -1324,6 +1344,9 @@ def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], pap
         titles_align_with_subtitle_tolerance,
     )
     from refchecker.utils.error_utils import validate_year
+    from refchecker.utils.contributors import assess_contributors, normalize_contributor_record
+
+    paper_data = normalize_contributor_record(paper_data)
 
     errors: List[Dict[str, Any]] = []
 
@@ -1392,6 +1415,7 @@ def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], pap
             'ref_url_correct': arxiv_url,
         })
 
+    _, errors = assess_contributors(reference, paper_data, errors)
     return errors if errors else None
 
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { logger } from '../utils/logger'
-import { countLabel } from '../utils/formatters'
+import { countLabel, getCorrectionCandidate } from '../utils/formatters'
+import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 import { useHistoryStore } from './useHistoryStore'
 import { referenceMatchesIdentity, referenceRowIdentity } from '../utils/referenceIdentity'
 import { healthProviders } from '../utils/databaseHealth'
@@ -278,12 +279,7 @@ export const useCheckStore = create((set, get) => ({
     }))
   },
 
-  // Optimistically flip a reference to verified + clear errors/warnings
-  // in the live checkStore. Mirrors useHistoryStore.optimisticApplyCorrection
-  // but on the per-check feed, which is what displayRefs renders from
-  // while a check is current — without this, Apply Fix only moves the
-  // HealthBadge after the network roundtrip lands (and only for
-  // historical-view checks).
+  // Preview the accepted values while the server determines their verdict.
   applyCorrectionInStore: (refId) => {
     set(state => {
       const list = state.references || []
@@ -292,27 +288,7 @@ export const useCheckStore = create((set, get) => ({
         const matches = referenceMatchesIdentity(r, i, refId)
         if (!matches) return r
         touched = true
-        const corrected = r.corrected_reference || {}
-        const merged = { ...r }
-        // Snapshot the pre-correction state ONCE so revertCorrectionInStore can
-        // roll the badge back (the badge reads this store; without a snapshot
-        // "Restore"/"Reset" could not move it back).
-        if (!merged._pre_correction) {
-          merged._pre_correction = {
-            status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-            title: r.title, authors: r.authors, year: r.year,
-            venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-          }
-        }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-            merged[k] = corrected[k]
-          }
-        }
-        merged.status = 'verified'
-        merged.errors = []
-        merged.warnings = []
-        return merged
+        return previewCorrection(r, getCorrectionCandidate(r))
       })
       return touched ? { references: next } : {}
     })
@@ -329,17 +305,7 @@ export const useCheckStore = create((set, get) => ({
         const matches = referenceMatchesIdentity(r, i, refId)
         if (!matches || !r?._pre_correction) return r
         touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-          else delete restored[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
+        return revertCorrectionPreview(r)
       })
       return touched ? { references: next } : {}
     })
@@ -354,17 +320,7 @@ export const useCheckStore = create((set, get) => ({
       const next = list.map(r => {
         if (!r?._pre_correction) return r
         touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-          else delete restored[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
+        return revertCorrectionPreview(r)
       })
       return touched ? { references: next } : {}
     })

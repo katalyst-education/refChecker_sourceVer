@@ -116,7 +116,7 @@ def test_stored_fields_override_issue_evidence_but_only_when_present():
     assert export._correction_lines(ref)[1] == "(2024). Verified title. Stored journal"
 
 
-def test_legacy_actual_text_year_but_not_partial_author_evidence():
+def test_legacy_supported_positional_author_and_year_corrections_are_shared():
     ref = {
         "title": "Legacy paper", "year": 2020, "authors": ["Alice Doe", "Bob Smith"],
         "warnings": [{"warning_type": "year", "warning_details": "Year mismatch:\n cited: 2020\n actual: 2024"}],
@@ -125,7 +125,7 @@ def test_legacy_actual_text_year_but_not_partial_author_evidence():
             "error_details": "Author 2 mismatch:\n cited: Bob Smith\n actual: Robert Smith",
         }],
     }
-    assert export._correction_lines(ref)[1] == "Alice Doe, Bob Smith. (2024). Legacy paper"
+    assert export._correction_lines(ref)[1] == "Alice Doe, Robert Smith. (2024). Legacy paper"
     ref["errors"][0]["ref_authors_correct"] = "Alice Doe and Robert Smith"
     assert "author = {Alice Doe and Robert Smith}" in export.serialize_reference_as_style(ref, "bibtex")
 

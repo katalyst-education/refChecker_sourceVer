@@ -262,10 +262,9 @@ def test_verification_cache_variant_lookups():
     result_a = ([{'error_type': 'year', 'error_details': 'off by one'}], 'https://arxiv.org/abs/1706.03762', {'title': 'Attention Is All You Need'})
     cache.put(ref_a, result_a)
 
-    # Same title from different paper (slightly different author format) still hits
-    # because last name 'Vaswani' normalizes the same way
+    # A changed citation snapshot gets its own author assessment and displayed names.
     ref_a_variant = {'title': 'Attention Is All You Need', 'authors': ['A. Vaswani'], 'year': '2017'}
-    assert cache.get(ref_a_variant) is result_a
+    assert cache.get(ref_a_variant) is None
 
     # Truly different first author last name is a miss
     ref_a_diff_author = {'title': 'Attention Is All You Need', 'authors': ['Noam Shazeer'], 'year': '2017'}

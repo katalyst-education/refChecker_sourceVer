@@ -16,24 +16,24 @@ from refchecker.utils.reference_metadata import recover_cited_book_fields
 
 
 CITATION = (
-    "[200] R. W. G. Wyckoff, Crystal Structures, 2nd ed. New York, New York:\n"
-    "Interscience Publishers, 1963, vol. 1, rocksalt structure."
+    "[200] R. W. G. Wbtdihk, Cjvbrah Structures, 2nd ed. New York, New York:\n"
+    "Interscience Publishers, 1963, vol. 1, rikgfugj structure."
 )
 WORK = {
-    "title": "Crystal Structures",
-    "author_name": ["Ralph W. G. Wyckoff"],
+    "title": "Cjvbrah Structures",
+    "author_name": ["Ralph W. G. Wbtdihk"],
     "first_publish_year": 1948,
     "key": "/works/OL6806991W",
 }
 FIRST = {
-    "title": "Crystal Structures, volume I",
+    "title": "Cjvbrah Structures, volume I",
     "edition_name": "1st edition",
     "publish_date": "1948",
     "publishers": ["Interscience Publishers"],
     "key": "/books/OL1M",
 }
 SECOND = {
-    "title": "Crystal Structures, volume I",
+    "title": "Cjvbrah Structures, volume I",
     "edition_name": "2d ed.",
     "publish_date": "c1963",
     "publishers": ["Interscience Publishers"],
@@ -47,13 +47,13 @@ def _printed_citation():
 
 def test_citation_parser_retains_printed_edition_metadata():
     citation = _printed_citation()
-    assert citation["title"] == "Crystal Structures"
+    assert citation["title"] == "Cjvbrah Structures"
     assert citation["edition"] == "2nd ed."
     assert citation["volume"] == "1"
     assert citation["publisher"] == "Interscience Publishers"
     assert int(citation["year"]) == 1963
 
-    saved = {"title": "Crystal Structures", "extraction_provenance": {"source_text": CITATION}}
+    saved = {"title": "Cjvbrah Structures", "extraction_provenance": {"source_text": CITATION}}
     recover_cited_book_fields(saved)
     assert {key: saved[key] for key in ("edition", "volume", "publisher")} == {
         key: citation[key] for key in ("edition", "volume", "publisher")
@@ -81,7 +81,7 @@ def test_book_edition_results_match_through_cli_bulk_web_and_search_all(monkeypa
     hybrid = EnhancedHybridReferenceChecker()
     hybrid.open_library = OpenLibraryReferenceChecker()
     monkeypatch.setattr(hybrid.open_library, "search_books", lambda *_: [WORK])
-    wrong_volume = {**SECOND, "title": "Crystal Structures, volume II", "key": "/books/OL3M"}
+    wrong_volume = {**SECOND, "title": "Cjvbrah Structures, volume II", "key": "/books/OL3M"}
     entries = [FIRST, wrong_volume, SECOND] if match_edition else [FIRST, wrong_volume]
     monkeypatch.setattr(hybrid.open_library, "_search_editions", lambda *_: entries)
     cli = ArxivReferenceChecker.__new__(ArxivReferenceChecker)

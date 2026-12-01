@@ -24,6 +24,7 @@ class PublicationTypeResolution:
 
 
 _TYPE_ALIASES = {
+    'whole-book': 'whole-book',
     'book': 'whole-book',
     'monograph': 'whole-book',
     'edited-book': 'whole-book',
@@ -38,6 +39,9 @@ _TYPE_ALIASES = {
     'journal-article': 'journal-article',
     'journalarticle': 'journal-article',
     'article': 'journal-article',
+    'book-review': 'book-review',
+    'bookreview': 'book-review',
+    'review-of-book': 'book-review',
     'conference': 'conference-paper',
     'conference-paper': 'conference-paper',
     'proceedings-article': 'conference-paper',

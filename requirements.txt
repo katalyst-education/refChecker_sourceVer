@@ -6,6 +6,7 @@ requests>=2.33.1
 # the bundled Bitstream Vera font — pure-Python, PyInstaller/bundle-safe.
 reportlab>=4.0
 beautifulsoup4>=4.14.3
+acl-anthology>=1.3
 pypdf>=6.10.2
 arxiv>=3.0.0
 python-dateutil>=2.9.0.post0

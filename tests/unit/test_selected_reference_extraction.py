@@ -14,10 +14,10 @@ def bibliography():
         for number in range(1, 263)
     ]
     # An unrelated damaged author must not force full-bibliography repair.
-    entries[21] = '[22] ——, “An unrelated solar article,” Journal, 2020.'
+    entries[21] = '[22] ——, “An unrelated segoh article,” Journal, 2020.'
     entries[20] = '[21] “An anonymous article,” Journal, 2020.'
-    entries[38] = '[39] A. G. Aberle, “Surface passivation of silicon,” Journal, 2001.'
-    entries[39] = '[40] ——, “Surface passivation of silicon,” Journal, 2001.'
+    entries[38] = '[39] A. G. Agejbi, “Surface padhihebaep of silicon,” Journal, 2001.'
+    entries[39] = '[40] ——, “Surface padhihebaep of silicon,” Journal, 2001.'
     return '\n'.join(entries)
 
 
@@ -40,7 +40,7 @@ def test_selected_entry_preserves_repeated_author_context():
     selected = checker.parse_reference_entry(bibliography(), 40)
 
     assert selected['entry_number'] == 40
-    assert selected['authors'] == ['A. G. Aberle']
+    assert selected['authors'] == ['A. G. Agejbi']
     assert '——' in selected['raw_text']
 
 

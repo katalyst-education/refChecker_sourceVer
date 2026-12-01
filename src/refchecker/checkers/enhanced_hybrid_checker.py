@@ -32,6 +32,7 @@ import hashlib
 import logging
 import os
 import random
+import re
 import requests
 import threading
 import time
@@ -40,10 +41,15 @@ from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
 
 from refchecker.utils.book_editions import assess_book_edition, is_book_citation, isbn_key
+from refchecker.utils.candidate_identity import (
+    assess_document_type_compatibility, assess_identifier_consistency, candidate_identity_findings,
+)
+from refchecker.utils.contributors import assess_contributors, author_names, normalize_contributor_record
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, normalize_doi
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
+from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +159,9 @@ class EnhancedHybridReferenceChecker:
             enable_acl_anthology: Whether to use ACL Anthology API
             debug_mode: Whether to enable debug logging
         """
+        # Every caller gets the configured address, not only those that pass it:
+        # Crossref and OpenAlex give identified clients a higher allowance.
+        contact_email = contact_email or os.environ.get("REFCHECKER_CONTACT_EMAIL") or None
         self.contact_email = contact_email
         self.debug_mode = debug_mode
         self.progress_callback = progress_callback
@@ -525,6 +534,7 @@ class EnhancedHybridReferenceChecker:
         """Attach the matched checker/database to the verified payload."""
         if not isinstance(verified_data, dict):
             return verified_data
+        verified_data = normalize_contributor_record(verified_data)
         local_label = getattr(api_instance, 'database_label', None)
         if not isinstance(local_label, str) or not local_label.strip():
             local_label = None
@@ -585,7 +595,7 @@ class EnhancedHybridReferenceChecker:
             if 'url' in str(field).lower() or 'link' in str(field).lower():
                 add_link_value(str(field), value)
 
-        raw_authors = data.get('authors') or data.get('author') or data.get('creators') or []
+        raw_authors = author_names(data)
         if isinstance(raw_authors, (str, dict)):
             raw_authors = [raw_authors]
         authors: List[str] = []
@@ -732,6 +742,8 @@ class EnhancedHybridReferenceChecker:
             )
             return (
                 0 if self._is_data_complete(data or {}, reference) else 1,
+                1 if (self._assess_candidate_identity(reference, data).get('status')
+                      in {'same_work_identifier_conflict', 'same_work_type_conflict'}) else 0,
                 1 if self._has_doi_mismatch(issues) else 0,
                 1 if self._has_major_author_discrepancy(issues) else 0,
                 self._book_edition_rank(data),
@@ -755,22 +767,7 @@ class EnhancedHybridReferenceChecker:
 
     @staticmethod
     def _candidate_author_names(data: Optional[Dict[str, Any]]) -> List[str]:
-        if not isinstance(data, dict):
-            return []
-        raw = data.get('authors') or []
-        if isinstance(raw, (str, dict)):
-            raw = [raw]
-        names: List[str] = []
-        for author in raw if isinstance(raw, (list, tuple)) else []:
-            if isinstance(author, str):
-                name = author
-            elif isinstance(author, dict):
-                name = author.get('name') or author.get('display_name') or ''
-            else:
-                name = str(author)
-            if str(name).strip():
-                names.append(str(name).strip())
-        return names
+        return author_names(data)
 
     @staticmethod
     def _normalize_identifier(kind: str, value: Any) -> str:
@@ -778,45 +775,79 @@ class EnhancedHybridReferenceChecker:
         if not text:
             return ''
         if kind == 'doi':
-            for prefix in ('https://doi.org/', 'http://doi.org/', 'doi:'):
-                if text.startswith(prefix):
-                    text = text[len(prefix):]
-                    break
-            return text.rstrip('.,;)')
+            return normalize_doi(text)
         if kind == 'isbn':
             return isbn_key(text)
         if kind == 'arxiv':
-            text = text.removeprefix('arxiv:')
-            if 'arxiv.org/' in text:
-                text = text.rsplit('/', 1)[-1]
+            from refchecker.utils.url_utils import extract_arxiv_id_from_url
+            extracted = extract_arxiv_id_from_url(text)
+            if extracted:
+                return extracted
+            text = text.removeprefix('arxiv:').strip()
             import re
-            return re.sub(r'v\d+$', '', text)
+            return re.sub(r'v\d+$', '', text.removesuffix('.pdf').split('?')[0].split('#')[0])
+        if kind == 'pmid':
+            import re
+            match = re.fullmatch(r'(?:https?://(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov/|ncbi\.nlm\.nih\.gov/pubmed/)|pmid\s*:\s*)?(\d+)/?(?:[?#].*)?', text)
+            if match:
+                return match[1]
         return ''.join(char for char in text if char.isalnum())
 
     @classmethod
-    def _candidate_identifiers(cls, data: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    def _candidate_identifier_values(cls, data: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+        """Keep all explicit aliases available to the shared identity assessment."""
         if not isinstance(data, dict):
             return {}
-        external = data.get('externalIds') or data.get('ids') or {}
-        if not isinstance(external, dict):
-            external = {}
-        values = {
-            'doi': data.get('doi') or data.get('DOI') or external.get('DOI') or external.get('doi'),
-            'isbn': data.get('isbn') or data.get('ISBN') or external.get('ISBN'),
-            'arxiv': data.get('arxiv_id') or external.get('ArXiv') or external.get('arxiv'),
-            'pmid': data.get('pmid') or external.get('PubMed') or external.get('PMID'),
-        }
-        if not values['arxiv']:
-            from refchecker.utils.url_utils import extract_arxiv_id_from_url
-            for field in ('url', 'venue'):
-                values['arxiv'] = extract_arxiv_id_from_url(data.get(field))
-                if values['arxiv']:
-                    break
-        normalized = {
-            kind: cls._normalize_identifier(kind, value)
-            for kind, value in values.items()
-        }
-        return {kind: value for kind, value in normalized.items() if value}
+        values = {}
+
+        def add(kind, value):
+            if isinstance(value, (list, tuple, set)):
+                for item in (sorted(value, key=str) if isinstance(value, set) else value):
+                    add(kind, item)
+                return
+            if not isinstance(value, (str, int)) or isinstance(value, bool):
+                return
+            normalized = cls._normalize_identifier(kind, value)
+            if normalized and normalized not in values.setdefault(kind, []):
+                values[kind].append(normalized)
+
+        aliases = {'doi': ('doi', 'DOI'), 'isbn': ('isbn', 'ISBN'),
+                   'arxiv': ('arxiv_id', 'arxiv', 'ArXiv'), 'pmid': ('pmid', 'PubMed', 'PMID', 'pubmed')}
+        for kind, keys in aliases.items():
+            for key in keys:
+                add(kind, data.get(key))
+        for field in ('externalIds', 'external_ids', 'ids'):
+            external = data.get(field)
+            if isinstance(external, dict):
+                for kind, keys in aliases.items():
+                    for key in keys:
+                        add(kind, external.get(key))
+        from refchecker.utils.doi_utils import extract_doi_from_url
+        for field in ('url', 'cited_url'):
+            url = data.get(field)
+            if isinstance(url, str):
+                add('doi', extract_doi_from_url(url.lower()))
+        if not values.get('doi'):
+            add('doi', extract_cited_doi(data))
+        from refchecker.utils.chapter_components import normalize_citation_components
+
+        if normalize_citation_components(data)['is_chapter']:
+            # Chapter records carry the containing book's ISBN. Chapter work
+            # identity is established by chapter identifiers and metadata.
+            values.pop('isbn', None)
+        from refchecker.utils.url_utils import extract_arxiv_id_from_url
+        for field in ('url', 'cited_url', 'raw_text', 'venue', 'journal', 'doi', 'DOI'):
+            add('arxiv', extract_arxiv_id_from_url(data.get(field)))
+        import re
+        eprint = data.get('eprint')
+        if isinstance(eprint, str) and re.fullmatch(r'(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?', eprint, re.I):
+            add('arxiv', eprint)
+        return {kind: value for kind, value in values.items() if value}
+
+    @classmethod
+    def _candidate_identifiers(cls, data: Optional[Dict[str, Any]]) -> Dict[str, str]:
+        """Expose the preferred identifier for provider routing and URLs."""
+        return {kind: values[0] for kind, values in cls._candidate_identifier_values(data).items()}
 
     @staticmethod
     def _independent_source_group(source: str) -> str:
@@ -840,15 +871,12 @@ class EnhancedHybridReferenceChecker:
         if not isinstance(data, dict):
             return {'status': 'uncertain', 'reason': 'candidate has no structured metadata'}
 
-        cited_ids = self._candidate_identifiers(reference)
-        candidate_ids = self._candidate_identifiers(data)
-        shared_id_kinds = set(cited_ids) & set(candidate_ids)
-        matching_ids = sorted(
-            kind for kind in shared_id_kinds if cited_ids[kind] == candidate_ids[kind]
-        )
-        conflicting_ids = sorted(
-            kind for kind in shared_id_kinds if cited_ids[kind] != candidate_ids[kind]
-        )
+        cited_ids = self._candidate_identifier_values(reference)
+        candidate_ids = self._candidate_identifier_values(data)
+        identifier_assessment = assess_identifier_consistency(cited_ids, candidate_ids)
+        matching_ids = identifier_assessment['matching']
+        conflicting_ids = identifier_assessment['conflicting']
+        type_assessment = assess_document_type_compatibility(reference, data)
 
         cited_title = self._coerce_text(reference.get('title')).strip()
         actual_title = self._coerce_text(data.get('title') or data.get('display_name')).strip()
@@ -901,14 +929,21 @@ class EnhancedHybridReferenceChecker:
 
         status = 'same_work'
         reason = 'title and metadata are compatible'
-        if strong_identifier_match:
+        if strong_identifier_match and hard_identifier_conflict:
+            status = 'same_work_identifier_conflict'
+            reason = (f"matching {', '.join(matching_ids)} with conflicting "
+                      f"{', '.join(identifier_assessment['authoritative_conflicts'])}")
+        elif strong_identifier_match:
             reason = f"matching {', '.join(matching_ids)}"
-        elif hard_identifier_conflict:
+        elif any(kind in {'doi', 'arxiv', 'pmid'}
+                 for kind in identifier_assessment['cross_record_conflicts']):
             status = 'wrong_match'
             reason = f"conflicting authoritative {', '.join(conflicting_ids)} identifier"
         elif conflicting_ids and weak_title:
             status = 'wrong_match'
             reason = f"conflicting {', '.join(conflicting_ids)} and weak title agreement"
+        elif self._supported_locator_recovery(reference, data):
+            reason = 'confirmed journal coordinates and a strongly matching title'
         elif weak_title:
             status = 'wrong_match'
             reason = f"title similarity is only {title_similarity:.2f}"
@@ -925,6 +960,23 @@ class EnhancedHybridReferenceChecker:
             status = 'uncertain'
             reason = 'insufficient title or identifier evidence'
 
+        if hard_identifier_conflict and not strong_identifier_match and status != 'wrong_match':
+            if (title_aligned and has_author_overlap is True) or self._supported_locator_recovery(reference, data):
+                status = 'same_work_identifier_conflict'
+                reason = 'matching work metadata with unresolved identifier aliases'
+            else:
+                status = 'uncertain'
+                reason = 'identifier aliases require independent work-identity evidence'
+
+        if type_assessment['status'] == 'incompatible':
+            if strong_identifier_match and status != 'wrong_match':
+                status = 'same_work_type_conflict'
+                reason += '; explicit publication types conflict'
+            else:
+                status = 'wrong_match'
+                reason = (f"incompatible publication types: {type_assessment['cited']} "
+                          f"and {type_assessment['actual']}")
+
         return {
             'status': status,
             'reason': reason,
@@ -933,7 +985,41 @@ class EnhancedHybridReferenceChecker:
             'conflicting_identifiers': conflicting_ids,
             'author_overlap': has_author_overlap,
             'year_gap': year_gap,
+            'identifier_assessment': identifier_assessment,
+            'type_assessment': type_assessment,
         }
+
+    def _admit_candidate(self, reference, data, findings, api_name=None):
+        """Apply the shared identity gate to every provider and fallback result."""
+        if isinstance(data, dict) and '_arxiv_verification_attempts' in data:
+            data = {key: value for key, value in data.items() if key != '_arxiv_verification_attempts'}
+        data, findings = assess_contributors(reference, data, findings or [])
+        identity = self._assess_candidate_identity(reference, data)
+        direct_source = isinstance(data, dict) and bool(data.get('web_metadata') or data.get('github_metadata'))
+        if direct_source and not (identity.get('identifier_assessment') or {}).get('authoritative_conflicts') and (
+            identity.get('type_assessment') or {}
+        ).get('status') != 'incompatible':
+            identity = dict(identity, bibliographic_status=identity['status'], status='direct_source',
+                            reason='the cited URL was assessed by its dedicated source checker')
+        incompatible_metadata = (isinstance(data, dict) and not direct_source
+                                 and self._is_wrong_paper_match(reference, data, findings, api_name or 'candidate'))
+        if incompatible_metadata and identity['status'] != 'wrong_match':
+            identity = dict(identity, status='wrong_match',
+                            reason='the author, year and venue evidence identifies a different work')
+        if isinstance(data, dict) and (identity['status'] == 'wrong_match' or incompatible_metadata):
+            if api_name:
+                self._emit_database_event(
+                    database=api_name, label=self._format_api_name(api_name),
+                    status='rejected_wrong_paper', reason=identity['reason'], identity=identity,
+                    candidate=self._database_trace_summary(data),
+                )
+            return None, [], identity
+        if isinstance(data, dict):
+            data = dict(data, _candidate_identity_assessment=identity)
+            findings = [finding for finding in findings if finding.get('metadata_classification')
+                        not in {'identifier_conflict', 'publication_type_conflict'}]
+            findings.extend(candidate_identity_findings(identity))
+        return data, findings, identity
 
     def _database_evidence(
         self,
@@ -1116,6 +1202,174 @@ class EnhancedHybridReferenceChecker:
         }
         return selected_data, reconciled
 
+    # The registries that can settle an early exit, in the order they are
+    # preferred. Catalogues and subject indexes never decide one: whether their
+    # answer has arrived yet depends on timing.
+    PRIMARY_SOURCES = ('crossref', 'openalex', 'semantic_scholar')
+    _ARTICLE_SOURCE_ORDER = (
+        'crossref', 'openalex', 'semantic_scholar', 'dnb', 'tib', 'open_library',
+        'econbiz', 'dblp', 'acl_anthology', 'openreview',
+    )
+    _BOOK_SOURCE_ORDER = (
+        'dnb', 'tib', 'open_library', 'crossref', 'openalex', 'semantic_scholar',
+        'econbiz', 'dblp', 'acl_anthology', 'openreview',
+    )
+
+    @classmethod
+    def _source_priority(cls, reference: Dict[str, Any]) -> Dict[str, int]:
+        """Fixed tie-break order between equally good records.
+
+        Registries of record come first for articles and library catalogues for
+        books, so the selected record never depends on which provider happened
+        to answer first.
+        """
+        try:
+            from refchecker.utils.book_editions import is_book_citation
+            from refchecker.utils.candidate_identity import cited_as_whole_book
+            # A reference read from a PDF carries no type; its publisher then
+            # stands where a journal would ("Prentice Hall, 2001").
+            book = bool(is_book_citation(reference) or cited_as_whole_book(reference))
+        except Exception:
+            book = False
+        order = cls._BOOK_SOURCE_ORDER if book else cls._ARTICLE_SOURCE_ORDER
+        return {name: position for position, name in enumerate(order)}
+
+    # Catalogues that are awaited too when a book is cited: a book's record of
+    # reference is its catalogue entry, while the registries often only hold a
+    # review or a chapter under the same title.
+    _BOOK_SETTLE_SOURCES = ('dnb', 'tib', 'open_library')
+
+    _NICHE_PROVIDERS = ('acl_anthology', 'econbiz', 'dblp')
+    _NICHE_RELEVANCE = {
+        'dblp': re.compile(
+            r'\b(?:ieee|acm|arxiv|lncs|comput\w*|neural|machine\s+learning|deep\s+learning|software|'
+            r'algorithm\w*|informat\w*|proceedings|proc\.|conference|symposium|workshop)\b', re.I),
+        'acl_anthology': re.compile(
+            r'\b(?:acl|emnlp|naacl|eacl|coling|linguist\w*|natural\s+language|nlp|translation|corpus|corpora)\b', re.I),
+        'econbiz': re.compile(
+            r'\b(?:econom\w*|financ\w*|business|market\w*|management|bank\w*|trade|monetar\w*|accounting)\b', re.I),
+    }
+    DOI_HINT_WAIT_SECONDS = 8.0
+
+    @classmethod
+    def _niche_provider_relevant(cls, name: str, reference: Dict[str, Any]) -> bool:
+        """Whether a subject database is worth asking in the first round."""
+        pattern = cls._NICHE_RELEVANCE.get(name)
+        if pattern is None:
+            return True
+        text = ' '.join(str(reference.get(field) or '') for field in (
+            'title', 'journal', 'venue', 'booktitle', 'publisher', 'url', 'cited_url'))
+        return bool(pattern.search(text))
+
+    def _try_crossref_with_doi_hint(self, api_instance, reference, hint):
+        """Ask Crossref by DOI when another registry has identified the work.
+
+        Waits briefly for Semantic Scholar or OpenAlex. A DOI from a decisive
+        title-and-author match replaces Crossref's two searches with one direct
+        lookup; when there is no such DOI, or the lookup does not confirm the
+        work, Crossref searches as before.
+        """
+        hint['event'].wait(timeout=self.DOI_HINT_WAIT_SECONDS)
+        doi = hint.get('doi')
+        if doi:
+            result = self._try_api('crossref', api_instance, dict(reference, doi=doi))
+            if result[3]:
+                logger.info(
+                    "[DATABASE_TRACE] stage=crossref_doi_followup title=%r doi=%r status=confirmed",
+                    reference.get('title'), doi,
+                )
+                data = dict(result[0], _doi_followup=True) if isinstance(result[0], dict) else result[0]
+                return (data, *result[1:])
+            logger.info(
+                "[DATABASE_TRACE] stage=crossref_doi_followup title=%r doi=%r status=not_confirmed",
+                reference.get('title'), doi,
+            )
+        return self._try_api('crossref', api_instance, reference)
+
+    # OpenAlex usually answers within a second; Semantic Scholar's own request
+    # waits in its queue for about that long anyway.
+    S2_DOI_HINT_WAIT_SECONDS = 4.0
+
+    def _try_semantic_scholar_guided(self, api_instance, reference, hint, settled):
+        """Ask Semantic Scholar with what the other registries already know.
+
+        Its limit is one request at a time, a second apart, so requests that
+        cannot change the result are not sent:
+
+        * when OpenAlex has identified the work, one lookup by DOI replaces the
+          search cascade (title match, relevance, author and raw-text search);
+        * once two other databases agree on the work (``settled``), the
+          follow-up searches after the title match are skipped.
+        """
+        state = getattr(api_instance, '_thread_state', None)
+        if state is not None:
+            state.settled_elsewhere = settled.is_set
+        try:
+            if hint is not None:
+                hint['event'].wait(timeout=self.S2_DOI_HINT_WAIT_SECONDS)
+                doi = hint.get('doi')
+                if doi:
+                    result = self._try_api('semantic_scholar', api_instance, dict(reference, doi=doi))
+                    logger.info(
+                        "[DATABASE_TRACE] stage=semantic_scholar_doi_followup title=%r doi=%r status=%s",
+                        reference.get('title'), doi, 'confirmed' if result[3] else 'not_confirmed',
+                    )
+                    if result[3]:
+                        data = dict(result[0], _doi_followup=True) if isinstance(result[0], dict) else result[0]
+                        return (data, *result[1:])
+            return self._try_api('semantic_scholar', api_instance, reference)
+        finally:
+            if state is not None:
+                state.settled_elsewhere = None
+
+    def _settle_primary_evidence(self, reference, futures):
+        """Choose the record for an early exit independently of arrival order.
+
+        An early exit used to return whichever answers had arrived, so two runs
+        over the same paper could select different databases and report
+        different findings. The deciding sources are fast, so their running
+        requests are awaited; their successful answers are then reconciled in a
+        fixed order. Returns None when none of them matched, which leaves the
+        caller to wait for the remaining providers as usual.
+        """
+        priority = self._source_priority(reference)
+        deciding = set(self.PRIMARY_SOURCES)
+        if priority.get('dnb', 99) < priority.get('crossref', 99):
+            deciding.update(self._BOOK_SETTLE_SOURCES)
+        evidence = {}
+        for future, name in list(futures.items()):
+            if name not in deciding:
+                continue
+            verified_data, errors, url, success, _failure_type, _failure_detail = future.result()
+            if success:
+                evidence[name] = self._database_evidence(name, (verified_data, errors, url))
+        ordered = [evidence[name] for name in sorted(evidence, key=lambda name: priority.get(name, 50))]
+        if not ordered:
+            return None
+        reconciled = self._reconcile_database_evidence(reference, ordered)
+        if reconciled is None or reconciled[0] is None:
+            return None
+        data, findings, url = reconciled
+        # One registry confirming the cited authors against one that lists them
+        # differently is noted, not warned about: the selected record supports
+        # the citation, and a warning here would depend on which registries
+        # happened to answer.
+        selected_has_author_issue = any(
+            self._finding_kind(finding).startswith('author') for finding in findings
+        )
+        if not selected_has_author_issue:
+            findings = [
+                {
+                    'info_type': 'metadata_conflict',
+                    'info_details': finding.get('warning_details'),
+                    'metadata_classification': 'catalogue_author_conflict_noted',
+                }
+                if finding.get('metadata_classification') == 'catalogue_author_conflict_unresolved'
+                else finding
+                for finding in findings
+            ]
+        return data, findings, url
+
     def _reconcile_database_evidence(
         self,
         reference: Dict[str, Any],
@@ -1129,7 +1383,9 @@ class EnhancedHybridReferenceChecker:
         excluded: List[Dict[str, Any]] = []
         for item in evidence:
             item = dict(item)
-            item['identity'] = self._assess_candidate_identity(reference, item.get('data'))
+            item['data'], item['findings'], item['identity'] = self._admit_candidate(
+                reference, item.get('data'), item.get('findings'),
+            )
             if item['identity']['status'] == 'wrong_match':
                 excluded.append(item)
                 self._emit_database_event(
@@ -1162,11 +1418,7 @@ class EnhancedHybridReferenceChecker:
                 matches = self._authors_support_citation(cited_authors, actual_authors)
                 (confirming if matches else conflicting).append(item)
 
-        source_priority = {
-            'crossref': 0, 'semantic_scholar': 1, 'openalex': 2,
-            'dnb': 3, 'tib': 4, 'open_library': 5, 'econbiz': 6,
-            'dblp': 7, 'acl_anthology': 8, 'openreview': 9,
-        }
+        source_priority = self._source_priority(reference)
 
         def rank(item: Dict[str, Any]) -> Tuple[Any, ...]:
             findings = item.get('findings') or []
@@ -1177,6 +1429,7 @@ class EnhancedHybridReferenceChecker:
             missing = sum(not data.get(field) for field in ('title', 'authors', 'year'))
             identity_rank = {
                 'same_work': 0, 'same_work_different_version': 1, 'uncertain': 2,
+                'same_work_identifier_conflict': 3, 'same_work_type_conflict': 3,
             }.get(item['identity']['status'], 3)
             return (
                 identity_rank, author_issues, self._book_edition_rank(data), hard_issues, warning_issues, missing,
@@ -1310,7 +1563,63 @@ class EnhancedHybridReferenceChecker:
         return fallback_details.get(failure_type, f'{api_label}: verification failed')
 
     @staticmethod
-    def _url_failure_message(subreason: str, web_url: str) -> str:
+    def _locator_title_conflict_finding(reference, search_finding):
+        """Name the work that actually sits at the cited journal coordinates.
+
+        When the cited journal, volume and first page are confirmed by exactly
+        one deposited record whose title is a different one, the citation does
+        not exist as printed. That is reported as a title error carrying the
+        deposited title, instead of leaving only "could not verify".
+        """
+        if search_finding.get('verification_reason') != 'locator_collision':
+            return None
+        recovery = search_finding.get('locator_recovery') or {}
+        confirmed = [
+            candidate for candidate in recovery.get('candidates') or []
+            if candidate.get('coordinate_status') == 'match' and candidate.get('title')
+        ]
+        if len(confirmed) != 1:
+            return None
+        candidate = confirmed[0]
+        cited_title = str(reference.get('title') or '').strip()
+        if not cited_title or candidate.get('strong_title'):
+            return None
+        finding = {
+            'error_type': 'title',
+            'error_details': (
+                'The cited journal, volume and page belong to a different title.\n'
+                f"cited:  {cited_title}\n"
+                f"actual: {candidate['title']}"
+            ),
+            'cited_value': cited_title,
+            'actual_value': candidate['title'],
+            'ref_title_correct': candidate['title'],
+            'verification_reason': 'locator_title_conflict',
+            'metadata_classification': 'locator_title_conflict',
+            'correction_supported': False,
+        }
+        if candidate.get('doi'):
+            finding['ref_doi_correct'] = candidate['doi']
+        return finding
+
+    @staticmethod
+    def _supported_locator_recovery(reference, data):
+        """Recheck the independent evidence behind a relaxed coordinate match."""
+        if not isinstance(data, dict) or (data.get('_locator_recovery') or {}).get('status') != 'supported_recovery':
+            return False
+        from refchecker.checkers.crossref import CrossRefReferenceChecker
+        from refchecker.utils.text_utils import compare_titles_with_latex_cleaning
+
+        title = reference.get('title') or ''
+        locator = journal_citation_locator(reference)
+        return bool(
+            locator and len(title.split()) >= 3 and sum(character.isalnum() for character in title) >= 15
+            and CrossRefReferenceChecker._compare_journal_locator(locator, data) is True
+            and compare_titles_with_latex_cleaning(title, data.get('title') or '') >= 0.9
+        )
+
+    @staticmethod
+    def _url_failure_message(subreason: str, web_url: str, access_failure_type=None) -> str:
         """Describe why a cited URL did not confirm the reference.
 
         The distinction matters: a page we were blocked from reading tells us
@@ -1318,6 +1627,8 @@ class EnhancedHybridReferenceChecker:
         conclusion that was never actually checked.
         """
         subreason = subreason or ''
+        if access_failure_type:
+            return f'{subreason} Cited URL: {web_url}'
         if 'non-existent' in subreason:
             return f'Non-existent web page: {web_url}'
         if 'could not be accessed' in subreason:
@@ -1359,6 +1670,43 @@ class EnhancedHybridReferenceChecker:
         return 'Paper not found by any checker'
     
     def _try_api(self, api_name: str, api_instance: Any, reference: Dict[str, Any], is_retry: bool = False) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str], bool, str, str]:
+        """Ask one database; within one verification an answer is asked for once."""
+        if not api_instance:
+            return None, [], None, False, 'none', ''
+        answers = self._answers_of_call(reference)
+        if answers is None:
+            return self._try_api_live(api_name, api_instance, reference, is_retry)
+        # One verification can run twice (see verify_reference). The second run
+        # reuses the first run's answers; a retry after a failure asks again.
+        key = (api_name, self._request_key(reference))
+        if not is_retry and key in answers:
+            return self._own_copy(answers[key])
+        public = {name: value for name, value in reference.items()
+                  if name not in (self._CALL_KEY, self._WITHOUT_S2_KEY)}
+        result = self._try_api_live(api_name, api_instance, public, is_retry)
+        answers[key] = self._own_copy(result)
+        return result
+
+    @staticmethod
+    def _own_copy(answer):
+        """A copy the caller may change; the answer itself when it cannot be copied."""
+        import copy
+        try:
+            return copy.deepcopy(answer)
+        except Exception:
+            return answer
+
+    _REQUEST_KEY_FIELDS = ('title', 'authors', 'year', 'journal', 'venue', 'booktitle', 'publisher', 'volume',
+                           'issue', 'pages', 'doi', 'DOI', 'url', 'cited_url', 'arxiv_id', 'isbn', 'edition')
+
+    @classmethod
+    def _request_key(cls, reference: Dict[str, Any]) -> str:
+        """Identity of what a database is asked for: the cited fields it can use."""
+        asked = {field: reference.get(field) for field in cls._REQUEST_KEY_FIELDS
+                 if reference.get(field) not in (None, '', [])}
+        return json.dumps(asked, sort_keys=True, ensure_ascii=False, default=str)
+
+    def _try_api_live(self, api_name: str, api_instance: Any, reference: Dict[str, Any], is_retry: bool = False) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str], bool, str, str]:
         """
         Try to verify reference with a specific API and track performance.
         
@@ -1407,9 +1755,35 @@ class EnhancedHybridReferenceChecker:
         
         try:
             self._raise_if_cancelled()
+            if api_name == 'arxiv_citation':
+                arxiv_id = self._candidate_identifiers(reference).get('arxiv')
+                attempts = reference.get('_arxiv_verification_attempts')
+                if arxiv_id and isinstance(attempts, list) and arxiv_id not in attempts:
+                    attempts.append(arxiv_id)
             verified_data, errors, url = api_instance.verify_reference(reference)
             self._raise_if_cancelled()
+            if api_name == 'arxiv_citation' and isinstance(verified_data, dict):
+                from refchecker.utils.url_utils import extract_arxiv_id_from_url
+                returned_id = extract_arxiv_id_from_url(url)
+                if returned_id:
+                    external = dict(verified_data.get('externalIds') or {})
+                    external.setdefault('ArXiv', returned_id)
+                    verified_data = dict(verified_data, externalIds=external)
             duration = time.time() - start_time
+
+            locator_findings = [finding for finding in errors or [] if
+                                str(finding.get('verification_reason') or '').startswith('locator_')]
+            if verified_data is None and locator_findings:
+                self._update_api_stats(api_name, False, duration)
+                finding = locator_findings[0]
+                reason = finding['verification_reason']
+                detail = finding.get('error_details') or 'Journal coordinates need review.'
+                self._emit_database_event(
+                    database=api_name, label=self._format_api_name(api_name),
+                    status=reason, reason=detail,
+                    duration_ms=round(duration * 1000),
+                )
+                return None, locator_findings, None, False, reason, detail
             
             # Separate unavailable providers from bibliographic findings.
             api_failure_errors = [err for err in errors if err.get('error_type') == 'api_failure']
@@ -1462,14 +1836,17 @@ class EnhancedHybridReferenceChecker:
                 # Apply the reconciliation identity gate before any early
                 # return or incomplete-result fallback can accept this candidate.
                 # Normal scans and search-all must reject the same wrong works.
-                identity = self._assess_candidate_identity(reference, verified_data)
-                if identity.get('status') == 'wrong_match' or self._is_wrong_paper_match(reference, verified_data, errors, api_name):
+                original_candidate = verified_data
+                verified_data, errors, identity = self._admit_candidate(
+                    reference, verified_data, errors,
+                )
+                if original_candidate is not None and verified_data is None:
                     logger.info(
                         "[DATABASE_TRACE] stage=result database=%s status=rejected_wrong_paper "
                         "duration_ms=%d candidate=%r errors=%r",
                         api_name,
                         round(duration * 1000),
-                        self._database_trace_summary(verified_data, url),
+                        self._database_trace_summary(original_candidate, url),
                         errors,
                     )
                     logger.debug(
@@ -1482,7 +1859,7 @@ class EnhancedHybridReferenceChecker:
                         duration_ms=round(duration * 1000),
                         reason=identity.get('reason') or 'year and author metadata identify a different work',
                         identity=identity,
-                        candidate=self._database_trace_summary(verified_data, url),
+                        candidate=self._database_trace_summary(original_candidate, url),
                     )
                     return None, [], None, False, 'not_found', ''
                 if isinstance(verified_data, dict):
@@ -1647,6 +2024,7 @@ class EnhancedHybridReferenceChecker:
             or not self._is_data_complete(data, reference)
             or is_book_citation(reference)
             or self._book_edition_rank(data) == 2
+            or self._assess_candidate_identity(reference, data).get('status') != 'same_work'
         ):
             return False
 
@@ -1715,7 +2093,7 @@ class EnhancedHybridReferenceChecker:
         """
         if not verified_data:
             return False
-        
+
         # If the reference has authors, the verified data should also have authors
         cited_authors = reference.get('authors', [])
         found_authors = verified_data.get('authors', [])
@@ -1768,6 +2146,9 @@ class EnhancedHybridReferenceChecker:
         error worth surfacing.
         """
         if not verified_data:
+            return False
+
+        if self._supported_locator_recovery(reference, verified_data):
             return False
 
         # DOI/ArXiv/PMID-anchored matches are authoritative; never reject.
@@ -2038,7 +2419,10 @@ class EnhancedHybridReferenceChecker:
                 self._append_attempted_api(attempted_apis, 'arxiv_citation')
                 futures['arxiv_citation'] = pool.submit(
                     self._try_api, 'arxiv_citation', self.arxiv_citation, reference)
-            if self.semantic_scholar:
+            call_answers = self._answers_of_call(reference)
+            if self.semantic_scholar and call_answers is not None and reference.get(self._WITHOUT_S2_KEY):
+                call_answers[self._S2_SUPPRESSED] = True
+            elif self.semantic_scholar:
                 self._append_attempted_api(attempted_apis, 'semantic_scholar')
                 futures['semantic_scholar'] = pool.submit(
                     self._try_api, 'semantic_scholar', self.semantic_scholar, reference)
@@ -2167,6 +2551,7 @@ class EnhancedHybridReferenceChecker:
                 and cited_doi == candidate_doi
                 and not self._has_doi_mismatch(errors)
                 and self._book_edition_rank(verified_data) < 2
+                and self._assess_candidate_identity(reference, verified_data).get('status') == 'same_work'
             )
 
         def is_decisive_title_author_match(
@@ -2219,6 +2604,7 @@ class EnhancedHybridReferenceChecker:
                     'instance': self.crossref,
                     'failure_type': failure_type,
                     'failure_detail': failure_detail,
+                    'findings': errors,
                     'active': True,
                 })
         
@@ -2228,7 +2614,15 @@ class EnhancedHybridReferenceChecker:
         if local_fallback is not None:
             return local_fallback, {}
 
-        if self.semantic_scholar and skip_ss:
+        call_answers = self._answers_of_call(reference)
+        s2_suppressed = bool(
+            self.semantic_scholar and not skip_ss and not force_all_databases
+            and call_answers is not None and reference.get(self._WITHOUT_S2_KEY)
+        )
+        if s2_suppressed:
+            call_answers[self._S2_SUPPRESSED] = True
+            skip_ss = True
+        elif self.semantic_scholar and skip_ss:
             logger.info(
                 "Skipping Semantic Scholar lookup due to local-S2 authoritative miss for title=%r doi=%r",
                 reference.get('title', ''),
@@ -2282,64 +2676,137 @@ class EnhancedHybridReferenceChecker:
             [name for name, _ in fallback_apis],
         )
 
-        if fallback_apis:
-            logger.debug(
-                "Enhanced Hybrid: launching %d remote metadata APIs in parallel",
-                len(fallback_apis),
+        # Niche databases are asked only when the general ones found nothing:
+        # a materials-science paper gains nothing from the ACL Anthology, and
+        # every reference used to cost three such requests.
+        deferred_apis = [] if force_all_databases else [
+            entry for entry in fallback_apis
+            if entry[0] in self._NICHE_PROVIDERS and not self._niche_provider_relevant(entry[0], reference)
+        ]
+        first_apis = [entry for entry in fallback_apis if entry not in deferred_apis]
+        if deferred_apis:
+            logger.info(
+                "[DATABASE_TRACE] stage=deferred_providers title=%r deferred=%s",
+                reference.get('title'), [name for name, _ in deferred_apis],
             )
-            futures = {}
-            pool = ThreadPoolExecutor(max_workers=len(fallback_apis), thread_name_prefix="HybridAPI")
-            try:
-                for api_name, api_instance in fallback_apis:
-                    self._append_attempted_api(attempted_apis, api_name)
-                    futures[pool.submit(
-                        self._try_api, api_name, api_instance, reference)
-                    ] = api_name
+        for fallback_apis in (first_apis, deferred_apis):
+            if fallback_apis is deferred_apis and successful_evidence:
+                break
+            if fallback_apis is deferred_apis and s2_suppressed:
+                # The subject databases come after Semantic Scholar, as before.
+                raise self._SemanticScholarNeeded()
+            if fallback_apis:
+                logger.debug(
+                    "Enhanced Hybrid: launching %d remote metadata APIs in parallel",
+                    len(fallback_apis),
+                )
+                futures = {}
+                pool = ThreadPoolExecutor(max_workers=len(fallback_apis), thread_name_prefix="HybridAPI")
+                try:
+                    # Crossref is asked by DOI once Semantic Scholar or
+                    # OpenAlex has identified the work: one cheap lookup
+                    # instead of two searches against its tightest limit.
+                    launched = {name for name, _ in fallback_apis}
+                    hint_sources = launched & {'semantic_scholar', 'openalex'}
+                    doi_hint = {'event': threading.Event(), 'doi': None, 'pending': len(hint_sources)}
+                    use_doi_hint = (
+                        'crossref' in launched and bool(hint_sources) and not force_all_databases
+                        and not (reference.get('doi') or reference.get('DOI'))
+                    )
 
-                for future in as_completed(futures):
-                    api_name = futures[future]
-                    verified_data, errors, url, success, failure_type, failure_detail = future.result()
-                    if not success and failure_type not in ('none', 'not_found'):
-                        api_inst = dict(fallback_apis)[api_name]
-                        failed_apis.append({
-                            'name': api_name,
-                            'instance': api_inst,
-                            'failure_type': failure_type,
-                            'failure_detail': failure_detail,
-                            'active': True,
-                        })
-                    if success:
-                        result = (verified_data, errors, url)
-                        successful_evidence.append(self._database_evidence(api_name, result))
-                        best_result = self._pick_preferred_result(best_result, result, reference)
-                        if not force_all_databases and is_exact_doi_match(verified_data, errors):
-                            logger.info(
-                                "[DATABASE_TRACE] stage=early_doi_match title=%r source=%s",
-                                reference.get('title'), api_name,
-                            )
-                            return result, {}
-                        if is_decisive_title_author_match(verified_data):
-                            decisive_title_author_results.setdefault(
-                                self._independent_source_group(api_name), result,
-                            )
-                            if not force_all_databases and len(decisive_title_author_results) >= 2:
-                                logger.info(
-                                    "[DATABASE_TRACE] stage=early_identity_consensus title=%r sources=%s",
-                                    reference.get('title'), sorted(decisive_title_author_results),
+                    def note_doi_hint(done_future, _hint=doi_hint):
+                        try:
+                            data, findings, _url, ok, _kind, _detail = done_future.result()
+                            if ok and not _hint['doi'] and is_decisive_title_author_match(data) and not any(
+                                finding.get('error_type') for finding in findings or []
+                            ):
+                                _hint['doi'] = self._candidate_identifiers(data).get('doi')
+                        except Exception:
+                            pass
+                        finally:
+                            _hint['pending'] -= 1
+                            if _hint['doi'] or _hint['pending'] <= 0:
+                                _hint['event'].set()
+
+                    # Semantic Scholar is guided the same way by OpenAlex, and
+                    # stops its follow-up searches once two others agree.
+                    settled_elsewhere = threading.Event()
+                    s2_hint = None
+                    if (
+                        'semantic_scholar' in launched and 'openalex' in launched and not force_all_databases
+                        and not (reference.get('doi') or reference.get('DOI'))
+                    ):
+                        s2_hint = {'event': threading.Event(), 'doi': None, 'pending': 1}
+
+                    for api_name, api_instance in fallback_apis:
+                        self._append_attempted_api(attempted_apis, api_name)
+                        if api_name == 'crossref' and use_doi_hint:
+                            future = pool.submit(self._try_crossref_with_doi_hint, api_instance, reference, doi_hint)
+                        elif api_name == 'semantic_scholar' and not force_all_databases:
+                            future = pool.submit(
+                                self._try_semantic_scholar_guided, api_instance, reference, s2_hint, settled_elsewhere)
+                        else:
+                            future = pool.submit(self._try_api, api_name, api_instance, reference)
+                        futures[future] = api_name
+                        if use_doi_hint and api_name in hint_sources:
+                            future.add_done_callback(note_doi_hint)
+                        if s2_hint is not None and api_name == 'openalex':
+                            future.add_done_callback(lambda done, _h=s2_hint: note_doi_hint(done, _h))
+
+                    for future in as_completed(futures):
+                        api_name = futures[future]
+                        verified_data, errors, url, success, failure_type, failure_detail = future.result()
+                        if not success and failure_type not in ('none', 'not_found'):
+                            api_inst = dict(fallback_apis)[api_name]
+                            failed_apis.append({
+                                'name': api_name,
+                                'instance': api_inst,
+                                'failure_type': failure_type,
+                                'failure_detail': failure_detail,
+                                'findings': errors,
+                                'active': True,
+                            })
+                        if success:
+                            result = (verified_data, errors, url)
+                            successful_evidence.append(self._database_evidence(api_name, result))
+                            best_result = self._pick_preferred_result(best_result, result, reference)
+                            if not force_all_databases and is_exact_doi_match(verified_data, errors):
+                                settled = self._settle_primary_evidence(reference, futures)
+                                if settled is not None:
+                                    logger.info(
+                                        "[DATABASE_TRACE] stage=early_doi_match title=%r source=%s selected=%r",
+                                        reference.get('title'), api_name,
+                                        (settled[0] or {}).get('_matched_database'),
+                                    )
+                                    return settled, {}
+                            if is_decisive_title_author_match(verified_data):
+                                decisive_title_author_results.setdefault(
+                                    self._independent_source_group(api_name), result,
                                 )
-                                return best_result, {}
-                        if api_name == 'crossref':
-                            last_crossref_result = result
-                        elif api_name == 'openalex':
-                            last_openalex_result = result
-                        if doi_first and self._has_doi_mismatch(errors):
-                            last_doi_mismatch_result = last_doi_mismatch_result or result
-            finally:
-                # Do not turn a fast two-source DOI consensus into a wait for
-                # every optional provider. Running calls cannot be interrupted
-                # safely, but queued calls are cancelled and this verifier can
-                # return immediately.
-                pool.shutdown(wait=False, cancel_futures=True)
+                                s2_group = self._independent_source_group('semantic_scholar')
+                                if len([g for g in decisive_title_author_results if g != s2_group]) >= 2:
+                                    settled_elsewhere.set()
+                                if not force_all_databases and len(decisive_title_author_results) >= 2:
+                                    settled = self._settle_primary_evidence(reference, futures)
+                                    if settled is not None:
+                                        logger.info(
+                                            "[DATABASE_TRACE] stage=early_identity_consensus title=%r sources=%s selected=%r",
+                                            reference.get('title'), sorted(decisive_title_author_results),
+                                            (settled[0] or {}).get('_matched_database'),
+                                        )
+                                        return settled, {}
+                            if api_name == 'crossref':
+                                last_crossref_result = result
+                            elif api_name == 'openalex':
+                                last_openalex_result = result
+                            if doi_first and self._has_doi_mismatch(errors):
+                                last_doi_mismatch_result = last_doi_mismatch_result or result
+                finally:
+                    # Do not turn a fast two-source DOI consensus into a wait for
+                    # every optional provider. Running calls cannot be interrupted
+                    # safely, but queued calls are cancelled and this verifier can
+                    # return immediately.
+                    pool.shutdown(wait=False, cancel_futures=True)
 
         # All catalogues above have already run concurrently. Reconcile their
         # responses before returning so a fast but incomplete authority record
@@ -2358,6 +2825,11 @@ class EnhancedHybridReferenceChecker:
                 ):
                     return reconciled, {}
                 best_result = reconciled
+
+        if s2_suppressed:
+            # No fallback (arXiv title search, Google Books, the cited web page)
+            # runs before Semantic Scholar has been asked.
+            raise self._SemanticScholarNeeded()
 
         arxiv_title_result = self._try_arxiv_title_search(reference, attempted_apis)
         if arxiv_title_result is not None:
@@ -2640,10 +3112,15 @@ class EnhancedHybridReferenceChecker:
         arxiv_id = self._extract_verified_arxiv_id(reference, verified_data, url)
         if not arxiv_id:
             return verified_data, errors, url
+        if self._normalize_identifier('arxiv', arxiv_id) in reference.get('_arxiv_verification_attempts', []):
+            return verified_data, errors, url
 
         try:
             arxiv_ref = dict(reference)
             arxiv_ref['url'] = f'https://arxiv.org/abs/{arxiv_id}'
+            attempts = reference.get('_arxiv_verification_attempts')
+            if isinstance(attempts, list):
+                attempts.append(self._normalize_identifier('arxiv', arxiv_id))
             arxiv_data, arxiv_errors, arxiv_url = self.arxiv_citation.verify_reference(arxiv_ref)
         except Exception as exc:
             logger.debug("Enhanced Hybrid: shared ArXiv version check failed: %s", exc)
@@ -2681,18 +3158,24 @@ class EnhancedHybridReferenceChecker:
         from refchecker.utils.url_utils import extract_arxiv_id_from_url
         from refchecker.utils.text_utils import calculate_title_similarity, compare_authors
 
-        ref_arxiv_id = None
-        if reference.get('url') and 'arxiv.org/abs/' in reference['url']:
-            ref_arxiv_id = extract_arxiv_id_from_url(reference['url'])
-        if not ref_arxiv_id and reference.get('venue'):
-            ref_arxiv_id = extract_arxiv_id_from_url(reference['venue'])
+        ref_arxiv_id = self._candidate_identifiers(reference).get('arxiv')
         if not ref_arxiv_id:
+            return []
+
+        correct_id = self._candidate_identifiers(verified_data).get('arxiv')
+        if correct_id and ref_arxiv_id != correct_id:
+            return [{'error_type': 'arxiv_id',
+                     'error_details': f"Incorrect ArXiv ID: ArXiv ID {ref_arxiv_id} should be {correct_id}"}]
+        if ref_arxiv_id in reference.get('_arxiv_verification_attempts', []):
             return []
 
         # Look up what the ArXiv ID actually points to
         actual_paper = None
         if self.arxiv_citation:
             try:
+                attempts = reference.get('_arxiv_verification_attempts')
+                if isinstance(attempts, list):
+                    attempts.append(ref_arxiv_id)
                 actual_data, _, _ = self.arxiv_citation.verify_reference(
                     {'url': f'https://arxiv.org/abs/{ref_arxiv_id}',
                      'title': '', 'authors': [], 'raw_text': ''}
@@ -2750,6 +3233,9 @@ class EnhancedHybridReferenceChecker:
         Triggers when there's an author error with ≤10% overlap (catastrophic
         mismatch). Returns (errors, url, verified_data) on success, or None.
         """
+        cited_arxiv_id = self._candidate_identifiers(reference).get('arxiv')
+        if cited_arxiv_id and cited_arxiv_id in reference.get('_arxiv_verification_attempts', []):
+            return None
         author_err = next(
             (e for e in errors if (e.get('error_type') or '').lower() == 'author'),
             None,
@@ -2828,16 +3314,20 @@ class EnhancedHybridReferenceChecker:
         if not self.arxiv_citation:
             return None
 
-        arxiv_id = None
-        try:
-            arxiv_id, _ = self.arxiv_citation.extract_arxiv_id(reference)
-        except Exception:
-            pass
+        arxiv_id = cited_arxiv_id
+        if not arxiv_id:
+            try:
+                arxiv_id, _ = self.arxiv_citation.extract_arxiv_id(reference)
+            except Exception:
+                pass
         if not arxiv_id and verified_data:
             ext = verified_data.get('externalIds') or {}
             arxiv_id = ext.get('ArXiv') or ext.get('arxiv') or None
 
         if not arxiv_id:
+            return None
+        arxiv_id = self._normalize_identifier('arxiv', arxiv_id)
+        if arxiv_id in reference.get('_arxiv_verification_attempts', []):
             return None
 
         try:
@@ -2845,6 +3335,9 @@ class EnhancedHybridReferenceChecker:
             re_ref = dict(reference)
             if not re_ref.get('url') or 'arxiv.org' not in re_ref.get('url', ''):
                 re_ref['url'] = f'https://arxiv.org/abs/{arxiv_id}'
+            attempts = reference.get('_arxiv_verification_attempts')
+            if isinstance(attempts, list):
+                attempts.append(arxiv_id)
             arxiv_data, arxiv_errors, arxiv_url = self.arxiv_citation.verify_reference(re_ref)
             if arxiv_data is not None:
                 arxiv_data = self._annotate_match_source(
@@ -2875,6 +3368,12 @@ class EnhancedHybridReferenceChecker:
         Called at the end of verify_reference() so CLI, WebUI, and bulk
         all get identical results.
         """
+        verified_data, errors = assess_contributors(reference, verified_data, errors)
+        if isinstance(verified_data, dict):
+            from refchecker.utils.corporate_authorship import resolve_institutional_authorship
+            institutional_record = resolve_institutional_authorship(reference, verified_data)
+            if institutional_record is not verified_data:
+                verified_data, errors = assess_contributors(reference, institutional_record, errors)
         if verified_data and verified_data.get('_verification_basis') == 'arxiv_preprint_fallback':
             return verified_data, errors, url
 
@@ -2918,7 +3417,7 @@ class EnhancedHybridReferenceChecker:
         # source, keep the reference verified and surface the disagreement as an
         # informational item instead of a warning/error.  This lives here (the
         # shared verifier entry point) so CLI, bulk, and WebUI remain identical.
-        if isinstance(verified_data, dict) and not verified_data.get('_book_edition_assessment'):
+        if isinstance(verified_data, dict):
             verified_data, errors = assess_book_edition(reference, verified_data, errors or [])
         if (
             errors and verified_data is not None
@@ -2928,9 +3427,11 @@ class EnhancedHybridReferenceChecker:
         ):
             try:
                 from refchecker.utils.publication_years import reconcile_publication_year
-                verified_data, errors = reconcile_publication_year(
-                    reference, verified_data, errors,
-                )
+                from refchecker.utils.semantic_scholar_rate_limiter import key_of_checker, use_semantic_scholar_key
+                with use_semantic_scholar_key(key_of_checker(self)):
+                    verified_data, errors = reconcile_publication_year(
+                        reference, verified_data, errors,
+                    )
             except Exception as exc:
                 # Cross-source metadata is supplementary evidence. A provider
                 # outage must never break or erase the primary verification.
@@ -2947,9 +3448,100 @@ class EnhancedHybridReferenceChecker:
                     key: value for key, value in verified_data['externalIds'].items()
                     if key.casefold() not in {'doi', 'isbn'}
                 }
+        verified_data, errors = assess_contributors(reference, verified_data, errors)
         return verified_data, errors or [], url
 
+    # Private per-call entries of the reference dict. Databases never see them.
+    _CALL_KEY = '_verification_call'            # names this call's reusable answers
+    _WITHOUT_S2_KEY = '_without_semantic_scholar'
+    _S2_SUPPRESSED = ('', 'semantic_scholar_suppressed')
+    S2_SKIP_MIN_CONFIRMING_DATABASES = 2
+    _call_answers: Dict[str, Dict[Any, Any]] = {}
+    _call_counter = 0
+    _call_lock = threading.Lock()
+
+    class _SemanticScholarNeeded(BaseException):
+        """The databases asked without Semantic Scholar did not settle the reference."""
+
+    def _answers_of_call(self, reference) -> Optional[Dict[Any, Any]]:
+        token = reference.get(self._CALL_KEY) if isinstance(reference, dict) else None
+        return self._call_answers.get(token) if token else None
+
     def verify_reference(
+        self,
+        reference: Dict[str, Any],
+        force_all_databases: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
+        """Verify a reference, asking Semantic Scholar only when it is needed.
+
+        Semantic Scholar answered HTTP 429 to most requests of a 262-reference
+        check. The databases are therefore asked without it first. When the
+        resulting verification has no error or warning and at least two of
+        them matched, it stands and Semantic Scholar is not asked. In every
+        other case the reference is verified with Semantic Scholar taking part
+        exactly as before; the other databases' answers are reused, not
+        requested again, and no fallback runs before Semantic Scholar was asked.
+        """
+        if (
+            force_all_databases
+            or not isinstance(reference, dict)
+            or not getattr(self, 'semantic_scholar', None)
+            or self._CALL_KEY in reference
+        ):
+            return self._verify_reference_once(reference, force_all_databases)
+        cls = type(self)
+        with cls._call_lock:
+            cls._call_counter += 1
+            token = f'call-{cls._call_counter}'
+            answers = cls._call_answers[token] = {}
+        reference[self._CALL_KEY] = token
+        reference[self._WITHOUT_S2_KEY] = True
+        try:
+            try:
+                result = self._verify_reference_once(reference)
+                if self._S2_SUPPRESSED not in answers:
+                    return result  # Semantic Scholar had no part in this reference
+                reason = self._semantic_scholar_needed(result, answers)
+            except self._SemanticScholarNeeded:
+                reason = 'no_match'
+            if reason is None:
+                logger.info(
+                    "[DATABASE_TRACE] stage=semantic_scholar_not_needed title=%r confirmed_by=%s",
+                    reference.get('title'), self._confirming_databases(answers),
+                )
+                return result
+            logger.info(
+                "[DATABASE_TRACE] stage=semantic_scholar_needed title=%r reason=%s",
+                reference.get('title'), reason,
+            )
+            reference.pop(self._WITHOUT_S2_KEY, None)
+            return self._verify_reference_once(reference)
+        finally:
+            reference.pop(self._CALL_KEY, None)
+            reference.pop(self._WITHOUT_S2_KEY, None)
+            cls._call_answers.pop(token, None)
+
+    @classmethod
+    def _confirming_databases(cls, answers: Dict[Any, Any]) -> List[str]:
+        """Databases other than Semantic Scholar that matched in this call."""
+        return sorted({
+            key[0] for key, answer in answers.items()
+            if key != cls._S2_SUPPRESSED and key[0] != 'semantic_scholar' and answer[3]
+        })
+
+    def _semantic_scholar_needed(self, result, answers) -> Optional[str]:
+        """Why the result without Semantic Scholar cannot stand, or None."""
+        data, findings, _url = result
+        if not isinstance(data, dict):
+            return 'no_match'
+        if any(not finding.get('info_type') or finding.get('error_type') or finding.get('warning_type')
+               for finding in findings or []):
+            return 'findings'
+        if len(self._confirming_databases(answers)) < self.S2_SKIP_MIN_CONFIRMING_DATABASES:
+            return 'fewer_than_two_databases'
+        return None
+
+    def _verify_reference_once(
         self,
         reference: Dict[str, Any],
         force_all_databases: bool = False,
@@ -2964,6 +3556,13 @@ class EnhancedHybridReferenceChecker:
         # used by CLI, WebUI, and bulk paths, and the fixup is idempotent.
         fixup_reference_fields(reference)
         recover_cited_book_fields(reference)
+        from refchecker.utils.reference_metadata import normalize_reference_components
+        normalize_reference_components(reference)
+        from refchecker.utils.citation_structure import assess_citation_structure, validate_citation_structure
+        structure = validate_citation_structure(reference)
+        # Per-call attempts stay separate from the stored citation and from
+        # concurrent checks using this checker instance.
+        reference = dict(reference, _arxiv_verification_attempts=[])
 
         # Configuration tracing is diagnostic only.  Keep it from preventing
         # the verification entry point from reaching its core logic when a
@@ -2998,6 +3597,28 @@ class EnhancedHybridReferenceChecker:
         verified_data, errors, url = self._postprocess_verification(
             verified_data, errors, url, reference,
         )
+        if isinstance(verified_data, dict) and verified_data.get('_verification_basis') != 'arxiv_preprint_fallback':
+            verified_data, errors, final_identity = self._admit_candidate(reference, verified_data, errors)
+            if verified_data is None:
+                errors = [{
+                    'error_type': 'unverified',
+                    'error_details': f"The returned candidate requires a different source: {final_identity['reason']}.",
+                    'metadata_classification': 'candidate_identity_unverified',
+                    'correction_supported': False,
+                }]
+                url = None
+        if isinstance(verified_data, dict) and not (
+            verified_data.get('_book_edition_assessment') and verified_data.get('_publication_field_assessment')
+        ):
+            publication = compare_publication_fields(reference, verified_data)
+            existing = {self._finding_kind(finding) for finding in errors or []}
+            errors = list(errors or []) + [finding for finding in publication['findings']
+                                          if finding.get('warning_type') and finding['warning_type'] not in existing]
+            verified_data = dict(verified_data, _publication_field_assessment=publication['fields'])
+            if publication.get('host_book_assessment') is not None:
+                from refchecker.utils.chapter_components import normalize_citation_components
+                verified_data['_host_book_assessment'] = publication['host_book_assessment']
+                verified_data['_citation_components'] = normalize_citation_components(verified_data, chapter_context=True)
         self._raise_if_cancelled()
 
         # Cross-attribution: after a primary match lands, ask the
@@ -3013,6 +3634,8 @@ class EnhancedHybridReferenceChecker:
             except Exception as e:
                 logger.debug("Cross-attribution skipped: %s", e)
 
+        errors = self._require_author_corroboration(reference, verified_data, errors)
+        verified_data, errors = assess_citation_structure(reference, verified_data, errors, assessment=structure)
         logger.info(
             "[DATABASE_TRACE] stage=verification_final title=%r status=%s "
             "matched_database=%r matched_checker=%r candidate=%r error_count=%d url=%r",
@@ -3027,6 +3650,86 @@ class EnhancedHybridReferenceChecker:
 
         return verified_data, errors, url
 
+    @staticmethod
+    def _author_surname(name: Any) -> str:
+        """Family name of "Given Family" or "Family, Given", without accents."""
+        import unicodedata
+        text = ' '.join(str(name or '').split())
+        text = text.split(',')[0] if ',' in text else (text.split(' ')[-1] if text else '')
+        text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii')
+        return re.sub(r'[^a-z]', '', text.casefold())
+
+    def _require_author_corroboration(self, reference, data, findings):
+        """A lone database's different spelling of a name is a note, not an error.
+
+        One database writing an author's given name differently ("Thomas M.
+        Baumann" for the cited "J. Baumann") or in another script, while every
+        family name agrees, is usually that database's own record and not a
+        mistake in the citation. Such a finding becomes a note unless Crossref,
+        the registry of record, is the matched record or a second independent
+        database disagrees with the citation too. A different set of people
+        stays an error: in the reviewed 262-reference run those were nearly
+        always real citation errors, even when only one database held the work.
+        """
+        findings = list(findings or [])
+        if not isinstance(data, dict) or not any(
+            str(finding.get('error_type') or '').startswith('author') for finding in findings
+        ):
+            return findings
+        matched = str(data.get('_matched_database') or data.get('_matched_checker') or '')
+        trace = data.get('_evidence_reconciliation') or {}
+        disagreeing = {
+            re.sub(r'[^a-z]', '', str(label).casefold())
+            for label in [matched, *(trace.get('conflicting_sources') or [])]
+        } - {''}
+        if 'crossref' in re.sub(r'[^a-z]', '', matched.casefold()) or len(disagreeing) >= 2:
+            return findings
+
+        all_cited = self._candidate_author_names(reference)
+        cited = [name for name in all_cited if not re.fullmatch(r'\s*et\.?\s*al\.?\s*', str(name), re.I)]
+        cited_surnames = [self._author_surname(name) for name in cited]
+        actual_surnames = [self._author_surname(name) for name in self._candidate_author_names(data)]
+        if not cited_surnames or not all(cited_surnames) or not actual_surnames:
+            return findings
+        if len(cited) != len(all_cited):  # "et al.": compare the names that were printed
+            actual_surnames = actual_surnames[:len(cited_surnames)]
+        # A name the database holds in another script has no Latin family name
+        # to compare; it may stand for exactly one otherwise unmatched cited name.
+        other_script = sum(1 for surname in actual_surnames if not surname)
+        unmatched = list(cited_surnames)
+        for surname in actual_surnames:
+            if surname and surname in unmatched:
+                unmatched.remove(surname)
+            elif surname:
+                return findings  # a different person: keep the error
+        if len(cited_surnames) != len(actual_surnames) or len(unmatched) != other_script:
+            return findings
+
+        source = matched or 'one database'
+        reason = (
+            f"{source} lists an author in another script; the remaining family names agree."
+            if other_script else
+            f"{source} writes an author's given name differently; the family names agree."
+        )
+        result = []
+        for finding in findings:
+            if not str(finding.get('error_type') or '').startswith('author'):
+                result.append(finding)
+                continue
+            carried = {key: value for key, value in finding.items() if key not in ('error_type', 'error_details')}
+            result.append({
+                **carried,
+                'info_type': 'author_name_variant',
+                'info_details': f"{reason} {str(finding.get('error_details') or '').rstrip()}",
+                'metadata_classification': 'author_name_variant_single_source',
+                'correction_supported': False,
+            })
+        logger.info(
+            "[DATABASE_TRACE] stage=author_corroboration title=%r source=%r decision=name_variant_note",
+            reference.get('title'), source,
+        )
+        return result
+
     def _cross_verify_secondary(self, verified_data: Dict[str, Any], reference: Dict[str, Any]) -> None:
         """Ask Paperclip + Wikidata whether they also confirm the matched paper.
 
@@ -3040,6 +3743,11 @@ class EnhancedHybridReferenceChecker:
         primary = verified_data.get('_matched_database') or verified_data.get('_matched_checker') or 'verified'
         confirmations = list(verified_data.get('_verified_by') or [])
         confirmations.insert(0, primary)
+        assessments = []
+        primary_identity = self._assess_candidate_identity(reference, verified_data)
+        disputed_primary = primary_identity.get('status') in {
+            'wrong_match', 'same_work_identifier_conflict', 'same_work_type_conflict',
+        }
 
         # Canonical DOI for cross-source lookup: prefer the primary
         # verifier's DOI, fall back to the cited DOI.
@@ -3064,8 +3772,13 @@ class EnhancedHybridReferenceChecker:
                 pc_ref = dict(reference)
                 if doi:
                     pc_ref['doi'] = doi
-                pc_data, _pc_errors, _pc_url = self.paperclip.verify_reference(pc_ref)
-                if pc_data:
+                pc_data, pc_errors, _pc_url = self.paperclip.verify_reference(pc_ref)
+                assessment = self._assess_source_confirmation(verified_data, pc_data, pc_errors)
+                assessment['source'] = 'Paperclip'
+                if disputed_primary and assessment['status'] == 'confirmed_same_work':
+                    assessment['status'] = 'primary_identity_disputed'
+                assessments.append(assessment)
+                if assessment['status'] == 'confirmed_same_work':
                     confirmations.append('Paperclip')
             except Exception as e:
                 logger.debug("Paperclip cross-check failed: %s", e)
@@ -3094,7 +3807,11 @@ class EnhancedHybridReferenceChecker:
                 if resp.status_code == 200:
                     bindings = (resp.json().get('results') or {}).get('bindings') or []
                     if bindings:
-                        confirmations.append('Wikidata')
+                        assessments.append({
+                            'source': 'Wikidata', 'status': 'identifier_present',
+                            'verification_scope': 'identifier_presence',
+                            'identifiers': {'doi': doi},
+                        })
             except Exception as e:
                 logger.debug("Wikidata cross-check failed: %s", e)
 
@@ -3110,6 +3827,34 @@ class EnhancedHybridReferenceChecker:
             seen.add(key)
             deduped.append(s)
         verified_data['_verified_by'] = deduped
+        verified_data['_source_confirmation_assessments'] = assessments
+
+    def _assess_source_confirmation(self, primary, candidate, findings):
+        """Separate same-work support from discovery and conflicting metadata."""
+        identity = self._assess_candidate_identity(primary, candidate)
+        blocking = [item for item in findings or [] if
+                    (item.get('error_type') or item.get('warning_type'))
+                    and not item.get('is_info') and not item.get('info_type')]
+        if not isinstance(candidate, dict):
+            status = 'not_found'
+        elif candidate.get('web_metadata'):
+            status = 'unconfirmed_metadata'
+        elif identity['status'] != 'same_work':
+            status = 'metadata_conflict' if identity['status'] != 'uncertain' else 'unconfirmed_metadata'
+        elif blocking:
+            status = 'metadata_conflict'
+        elif identity.get('matching_identifiers') or (
+            (identity.get('title_similarity') or 0) >= 0.9 and identity.get('author_overlap') is True
+        ):
+            status = 'confirmed_same_work'
+        else:
+            status = 'unconfirmed_metadata'
+        return {
+            'status': status, 'verification_scope': 'work_identity', 'identity': identity,
+            'provided_fields': [field for field in ('title', 'authors', 'year', 'doi', 'isbn', 'venue')
+                                if isinstance(candidate, dict) and candidate.get(field)],
+            'conflicts': blocking,
+        }
 
     def _verify_reference_core(
         self,
@@ -3189,7 +3934,9 @@ class EnhancedHybridReferenceChecker:
             if not arxiv_id:
                 return result
             # Compare the known copy, not the publication's DOI or year.
-            preprint_ref = dict(reference, arxiv_id=arxiv_id, doi=None, DOI=None, year=None)
+            preprint_url = f'https://arxiv.org/abs/{arxiv_id}'
+            preprint_ref = dict(reference, arxiv_id=arxiv_id, doi=None, DOI=None, year=None,
+                                url=preprint_url, cited_url=preprint_url)
             self._append_attempted_api(attempted_apis, 'arxiv_citation')
             data, issues, url, success, failure, detail = self._try_api('arxiv_citation', self.arxiv_citation, preprint_ref)
             if failure not in ('none', 'not_found'):
@@ -3448,10 +4195,17 @@ class EnhancedHybridReferenceChecker:
             return fallback_result
 
         # If all APIs failed, return unverified with source tracking metadata
-        active_failures = [api for api in failed_apis if api.get('active', True)]
+        locator_outcomes = [api for api in failed_apis if api.get('active', True)
+                            and str(api.get('failure_type', '')).startswith('locator_')]
+        active_failures = [api for api in failed_apis if api.get('active', True)
+                           and not str(api.get('failure_type', '')).startswith('locator_')]
         failed_count = len(active_failures)
         failed_api_names = {api['name'] for api in active_failures}
-        failure_reason = self._build_unverified_error_details(attempted_apis, active_failures)
+        unresolved_locator_sources = {item['name'] for item in locator_outcomes
+                                      if item['failure_type'] != 'locator_no_match'}
+        failure_reason = self._build_unverified_error_details(
+            [name for name in attempted_apis if name not in unresolved_locator_sources], active_failures,
+        )
         skipped_names = {api['name'] for api in active_failures if api.get('failure_type') == 'provider_paused'}
         sources_checked = sum(api_name not in skipped_names for api_name in attempted_apis)
         sources_negative = len([api_name for api_name in attempted_apis if api_name not in failed_api_names])
@@ -3462,6 +4216,22 @@ class EnhancedHybridReferenceChecker:
             'sources_checked': sources_checked,
             'sources_negative': sources_negative,
         }
+        if locator_outcomes:
+            outcome = min(locator_outcomes, key=lambda item: {
+                'locator_collision': 0, 'locator_ambiguous': 1, 'locator_no_match': 2,
+            }.get(item['failure_type'], 3))
+            diagnostics = outcome.get('findings') or []
+            diagnostic = diagnostics[0] if diagnostics else {}
+            search_finding['verification_reason'] = outcome['failure_type']
+            if diagnostic.get('locator_recovery'):
+                search_finding['locator_recovery'] = diagnostic['locator_recovery']
+            if outcome.get('failure_detail'):
+                search_finding['error_details'] = outcome['failure_detail'] + ' ' + failure_reason
+            unresolved = {item['name'] for item in locator_outcomes
+                          if item['failure_type'] != 'locator_no_match'}
+            search_finding['sources_negative'] = sum(
+                name not in failed_api_names and name not in unresolved for name in attempted_apis
+            )
         
         if failed_count > 0:
             logger.debug("Enhanced Hybrid: %d unavailable sources after %d checker lookups", failed_count, sources_checked)
@@ -3493,8 +4263,10 @@ class EnhancedHybridReferenceChecker:
                 if web_finding.get('requires_authentication'):
                     return None, wp_errors, wp_url
                 if web_finding.get('verification_reason') == 'url_access_failed':
-                    details = self._url_failure_message(web_finding['error_details'], web_url)
-                    if web_finding.get('http_status') is not None:
+                    details = self._url_failure_message(
+                        web_finding['error_details'], web_url, web_finding.get('access_failure_type'),
+                    )
+                    if not web_finding.get('access_failure_type') and web_finding.get('http_status') is not None:
                         details += f" (HTTP {web_finding['http_status']})"
                     return None, [{
                         **search_finding,
@@ -3511,6 +4283,9 @@ class EnhancedHybridReferenceChecker:
             except Exception as exc:
                 logger.debug(f"Enhanced Hybrid: Web page verification failed: {exc}")
 
+        conflict = self._locator_title_conflict_finding(reference, search_finding)
+        if conflict:
+            return None, [search_finding, conflict], None
         return None, [search_finding], None
     
     def _try_openreview_search(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str], bool, str, str]:
@@ -3535,6 +4310,13 @@ class EnhancedHybridReferenceChecker:
             self._update_api_stats('openreview', success, duration)
             
             if success:
+                original_candidate = verified_data
+                verified_data, errors, identity = self._admit_candidate(
+                    reference, verified_data, errors, 'openreview',
+                )
+                if original_candidate is not None and verified_data is None:
+                    return None, [], None, False, 'not_found', ''
+                verified_data = self._annotate_match_source(verified_data, 'openreview', self.openreview)
                 logger.debug(f"Enhanced Hybrid: OpenReview search successful in {duration:.2f}s, URL: {url}")
                 return verified_data, errors, url, True, 'none', ''
             else:

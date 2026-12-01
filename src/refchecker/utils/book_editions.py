@@ -1,15 +1,21 @@
 """Edition-specific evidence for book citations and catalogue records."""
 
 import re
+import unicodedata
 
 from refchecker.utils.error_utils import format_year_mismatch
 
 
 _ORDINALS = ('first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
              'eighth', 'ninth', 'tenth')
+_NUMBERED_EDITION = r'(?:\d+(?:st|nd|rd|th|d)?|' + '|'.join(_ORDINALS) + r')'
+_EDITION_MODIFIER = r'(?:revised|rev\.?|updated|expanded|enlarged)'
 EDITION_LABEL = (
-    r'(?:(?:\d+(?:st|nd|rd|th|d)?|revised|updated|' + '|'.join(_ORDINALS)
-    + r')\s+(?:edition\b|ed\b\.?)|\d+\.\s*(?:auflage\b|aufl\.))'
+    r'(?:' + _NUMBERED_EDITION
+    + r'(?:\s*,?\s+(?:(?:and|&)\s+)?' + _EDITION_MODIFIER + r')*\s+(?:edition\b|ed\b\.?)'
+    + r'|' + _EDITION_MODIFIER + r'\s+(?:edition\b|ed\b\.?)'
+    + r'|\d+\.\s*,?\s*(?:(?:überarbeitete|überarb\.?|erweiterte|aktualisierte|vollständig|und)\s+)*'
+    + r'(?:auflage\b|aufl\.))'
 )
 _EDITION = re.compile(rf'(?<!\w){EDITION_LABEL}', re.IGNORECASE)
 _EDITION_SUFFIX = re.compile(rf'[,;]\s*({_EDITION.pattern})[.\s]*$', re.IGNORECASE)
@@ -32,14 +38,69 @@ def edition_label(value):
 
 
 def edition_key(value):
-    value = str(value or '').strip().casefold()
+    value = unicodedata.normalize('NFKC', str(value or '')).strip().casefold()
     if not value:
         return ''
     match = re.match(r'\d+', value)
     if match:
         return str(int(match[0]))
-    first_word = value.split()[0]
-    return str(_ORDINALS.index(first_word) + 1) if first_word in _ORDINALS else first_word
+    words = re.findall(r'\w+', value)
+    german = {'erste': '1', 'erster': '1', 'zweite': '2', 'zweiter': '2',
+              'dritte': '3', 'dritter': '3', 'vierte': '4', 'fünfte': '5'}
+    for word in words:
+        if re.fullmatch(r'\d{1,2}(?:st|nd|rd|th|d)?', word):
+            return str(int(re.match(r'\d+', word)[0]))
+        if word in _ORDINALS:
+            return str(_ORDINALS.index(word) + 1)
+        if word in german:
+            return german[word]
+    first_word = words[0] if words else ''
+    if first_word in {'rev', 'revised', 'überarbeitet', 'überarbeitete'}:
+        return 'revised'
+    if first_word in {'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'}:
+        return _volume_key(first_word)
+    return first_word
+
+
+def edition_qualifiers(value):
+    words = set(re.findall(r'\w+', unicodedata.normalize('NFKC', str(value or '')).casefold()))
+    return {label for label, variants in (
+        ('revised', {'rev', 'revised', 'überarbeitet', 'überarbeitete', 'überarb'}),
+        ('expanded', {'expanded', 'enlarged', 'erweitert', 'erweiterte', 'erw'}),
+        ('updated', {'updated', 'aktualisiert', 'aktualisierte'}),
+    ) if words & variants}
+
+
+def edition_evidence_key(value):
+    base = edition_key(value)
+    qualifiers = sorted(edition_qualifiers(value))
+    return ':'.join([base, *qualifiers]) if base else ''
+
+
+def editions_agree(cited, actual):
+    left, right = edition_key(cited), edition_key(actual)
+    if not left or not right:
+        return None
+    if left.isdecimal() and right.isdecimal():
+        if left != right:
+            return False
+        return True if edition_qualifiers(cited) <= edition_qualifiers(actual) else None
+    if left.isdecimal():
+        return None
+    qualifiers = edition_qualifiers(cited)
+    if qualifiers:
+        return True if qualifiers <= edition_qualifiers(actual) else None
+    return True if left == right else None
+
+
+def bibliographic_text_values(value):
+    """Read explicit text names while preserving multiple catalogue values."""
+    if isinstance(value, dict):
+        value = next((value[key] for key in ('name', 'title', 'display_name', 'value', 'text') if value.get(key)), None)
+    if isinstance(value, (list, tuple, set)):
+        return list(dict.fromkeys(text for item in value for text in bibliographic_text_values(item)))
+    text = ' '.join(str(value).split()) if value is not None else ''
+    return [text] if text else []
 
 
 def book_volume(text):
@@ -92,10 +153,56 @@ def is_book_citation(reference):
 
 
 def _publisher_key(value):
-    words = re.findall(r'\w+', str(value or '').casefold())
-    if words and words[-1] in {'publishers', 'publishing', 'press', 'verlag'}:
+    values = bibliographic_text_values(value)
+    value = values[0] if values else ''
+    words = re.findall(r'\w+', unicodedata.normalize('NFKC', str(value or '')).casefold())
+    legal = {'inc', 'incorporated', 'ltd', 'limited', 'llc', 'llp', 'plc', 'gmbh',
+             'ag', 'co', 'company', 'corp', 'corporation', 'kg', 'sa', 'sarl', 'bv', 'nv'}
+    while words and words[-1] in legal:
+        words.pop()
+    if words and words[-1] in {'publisher', 'publishers', 'publishing', 'press', 'verlag'}:
         words.pop()
     return ''.join(words)
+
+
+def publisher_key(value):
+    return _publisher_key(value)
+
+
+def series_key(value):
+    text = unicodedata.normalize('NFKC', str(value or '')).casefold().replace('&', ' and ')
+    text = re.sub(r'^\s*(?:series|reihe|schriftenreihe)\s*:\s*', '', text)
+    return ''.join(re.findall(r'\w+', text))
+
+
+def book_identifiers_agree(reference, record):
+    from refchecker.utils.doi_utils import normalize_doi
+
+    if book_identifiers_conflict(reference, record):
+        return False
+    cited_isbn = isbn_key(reference.get('isbn') or reference.get('ISBN'))
+    actual_isbns = bibliographic_text_values(record.get('isbn_values')) + bibliographic_text_values(
+        record.get('isbn') or record.get('ISBN')
+    )
+    if cited_isbn and cited_isbn in {isbn_key(value) for value in actual_isbns}:
+        return True
+    cited_doi = normalize_doi(next(iter(bibliographic_text_values(reference.get('doi') or reference.get('DOI'))), ''))
+    actual_doi = normalize_doi(next(iter(bibliographic_text_values(record.get('doi') or record.get('DOI'))), ''))
+    return bool(cited_doi and cited_doi == actual_doi)
+
+
+def book_identifiers_conflict(reference, record):
+    from refchecker.utils.doi_utils import normalize_doi
+
+    cited_isbn = isbn_key(reference.get('isbn') or reference.get('ISBN'))
+    actual_isbns = {isbn_key(value) for value in bibliographic_text_values(record.get('isbn_values'))
+                    + bibliographic_text_values(record.get('isbn') or record.get('ISBN'))}
+    actual_isbns.discard('')
+    cited_doi = normalize_doi(next(iter(bibliographic_text_values(reference.get('doi') or reference.get('DOI'))), ''))
+    actual_doi = normalize_doi(next(iter(bibliographic_text_values(record.get('doi') or record.get('DOI'))), ''))
+    return bool(cited_isbn and actual_isbns and cited_isbn not in actual_isbns) or bool(
+        cited_doi and actual_doi and cited_doi != actual_doi
+    )
 
 
 def _year(value):
@@ -117,12 +224,28 @@ def book_publication_dates(record):
     return {label: year for label, date in dates.items() if (year := _year(date))}
 
 
+def _year_near(year, candidates, tolerance=1):
+    """True when a catalogue year lies within ``tolerance`` years of the cited one."""
+    return any(abs(int(year) - int(candidate)) <= tolerance for candidate in candidates if candidate)
+
+
+def _alternative_years(record):
+    """Years named in a work-level record's list of catalogued editions."""
+    years = []
+    for label in record.get('book_edition_alternatives') or []:
+        years.extend(int(value) for value in re.findall(r'(?<!\d)(?:1[5-9]|20)\d{2}(?!\d)', str(label)))
+    return years
+
+
 def book_edition_status(reference, record):
     """Return matched, unverified, or None when edition verification is unnecessary."""
     from refchecker.utils.venue_utils import resolve_publication_type
 
-    cited_kind = resolve_publication_type(reference).publication_type
+    cited_resolution = resolve_publication_type(reference)
+    cited_kind = cited_resolution.publication_type
     actual_kind = resolve_publication_type({}, record).publication_type
+    if cited_resolution.source == 'citation.publisher' and actual_kind not in {'unknown', 'whole-book'}:
+        return None
     if cited_kind not in {'unknown', 'whole-book'}:
         return None
     if actual_kind != 'whole-book' and not is_book_citation(reference):
@@ -134,7 +257,9 @@ def book_edition_status(reference, record):
     first_year = _year(record.get('first_publish_year'))
     needs_edition = cited_edition or cited_isbn or cited_volume
     if record.get('_book_work_level'):
-        if needs_edition or (cited_year and cited_year != first_year):
+        if needs_edition:
+            return 'unverified'
+        if cited_year and cited_year != first_year and not _year_near(cited_year, _alternative_years(record)):
             return 'unverified'
         return None
     if not needs_edition and (not cited_year or not dates):
@@ -143,25 +268,39 @@ def book_edition_status(reference, record):
         return 'unverified'
 
     actual_edition, actual_isbn, actual_volume, actual_publisher = book_edition_identity(record)
-    record_isbns = {isbn_key(isbn) for isbn in record.get('isbn_values', [])} | {actual_isbn}
+    if book_identifiers_conflict(reference, record):
+        return 'unverified'
+    record_isbns = {isbn_key(isbn) for isbn in bibliographic_text_values(record.get('isbn_values'))
+                    + bibliographic_text_values(record.get('ISBN'))} | {actual_isbn}
     record_isbns.discard('')
     same_isbn = bool(cited_isbn and cited_isbn in record_isbns)
     from refchecker.utils.doi_utils import normalize_doi
 
-    cited_doi = normalize_doi(reference.get('doi') or reference.get('DOI') or '')
-    actual_doi = normalize_doi(record.get('doi') or record.get('DOI') or '')
+    cited_doi = normalize_doi(next(iter(bibliographic_text_values(reference.get('doi') or reference.get('DOI'))), ''))
+    actual_doi = normalize_doi(next(iter(bibliographic_text_values(record.get('doi') or record.get('DOI'))), ''))
     same_identifier = same_isbn or bool(cited_doi and cited_doi == actual_doi)
     coordinates = ((cited_edition, actual_edition), (cited_volume, actual_volume))
-    if any(cited and actual and cited != actual for cited, actual in coordinates):
+    edition_agreement = editions_agree(
+        reference.get('edition') or reference.get('edition-number'),
+        record.get('edition') or record.get('edition-number'),
+    ) if cited_edition else True
+    if edition_agreement is False or (cited_volume and actual_volume and cited_volume != actual_volume):
         return 'unverified'
     if same_identifier:
         return 'matched'
-    if cited_isbn or any(cited and cited != actual for cited, actual in coordinates):
+    if cited_isbn or (cited_edition and edition_agreement is not True) or (cited_volume and cited_volume != actual_volume):
         return 'unverified'
-    if cited_publisher and actual_publisher and cited_publisher != actual_publisher:
+    publisher_values = bibliographic_text_values(record.get('publisher_values'))
+    publishers = {_publisher_key(value) for value in publisher_values} | {actual_publisher}
+    if cited_publisher and actual_publisher and cited_publisher not in publishers:
         return 'unverified'
-    if cited_year and cited_year not in dates.values():
+    # A copyright year and the catalogued print year routinely differ by one.
+    if cited_year and not _year_near(cited_year, dates.values()):
         return 'unverified'
+    # Nothing edition-specific was cited and the catalogue confirms the year:
+    # there is no edition left to verify, whatever type the record carries.
+    if not needs_edition and cited_year and _year_near(cited_year, dates.values()):
+        return None
     # A matching edition or volume label or the publication date ties the record
     # to the citation. Scholarly search results without a book type need that label.
     return 'matched' if actual_kind == 'whole-book' or any(cited for cited, _ in coordinates) else 'unverified'
@@ -170,6 +309,16 @@ def book_edition_status(reference, record):
 def assess_book_edition(reference, record, findings):
     status = book_edition_status(reference, record)
     if status is None:
+        if record.get('_book_edition_assessment'):
+            record = dict(record)
+            record.pop('_book_edition_assessment', None)
+            record.pop('_publication_field_assessment', None)
+            findings = [finding for finding in findings if (
+                (finding.get('warning_type') or finding.get('info_type'))
+                not in {'edition_unverified', 'book_publication_dates'}
+                and finding.get('metadata_classification')
+                not in {'book_edition_date_mismatch', 'publication_field_mismatch'}
+            )]
         return record, findings
 
     record = dict(record)
@@ -180,6 +329,7 @@ def assess_book_edition(reference, record, findings):
     findings = [finding for finding in findings if (
         (finding.get('error_type') or finding.get('warning_type') or finding.get('info_type'))
         not in _YEAR_FINDINGS | {'edition_unverified', 'book_publication_dates'}
+        and finding.get('metadata_classification') != 'publication_field_mismatch'
     )]
     if status == 'unverified':
         volume = reference.get('volume')
@@ -229,4 +379,11 @@ def assess_book_edition(reference, record, findings):
                     f'{label} {year}' for label, year in dates.items()
                 ) + '.',
         })
+    from refchecker.utils.publication_fields import compare_publication_fields
+
+    publication = compare_publication_fields(reference, record)
+    record['_publication_field_assessment'] = publication['fields']
+    existing = {finding.get('warning_type') or finding.get('error_type') for finding in findings}
+    findings.extend(finding for finding in publication['findings']
+                    if finding.get('warning_type') and finding['warning_type'] not in existing)
     return record, findings

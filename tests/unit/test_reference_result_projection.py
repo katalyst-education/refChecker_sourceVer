@@ -120,14 +120,14 @@ def test_author_position_correction_preserves_other_cited_authors():
     }
     findings = [{
         "warning_type": "author",
-        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kumar S",
-        "actual_value": "Pavan Kumar S",
+        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kizev S",
+        "actual_value": "Pavan Kizev S",
     }]
 
     correction = derive_corrected_reference(reference, findings)
 
     assert correction == {
-        "authors": ["A. Sinha", "Pavan Kumar S", "R. Balaji", "N. Bhatt"],
+        "authors": ["A. Sinha", "Pavan Kizev S", "R. Balaji", "N. Bhatt"],
     }
 
 
@@ -138,21 +138,21 @@ def test_projection_exposes_author_position_correction_for_apply_fix():
     }
     finding = {
         "warning_type": "author",
-        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kumar S",
-        "actual_value": "Pavan Kumar S",
+        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kizev S",
+        "actual_value": "Pavan Kizev S",
     }
 
     result = project_verification_result(reference, {}, [finding], None, enrich_enabled=False)
 
     assert result["corrected_reference"] == {
-        "authors": ["A. Sinha", "Pavan Kumar S", "R. Balaji", "N. Bhatt"],
+        "authors": ["A. Sinha", "Pavan Kizev S", "R. Balaji", "N. Bhatt"],
     }
 
 
 def test_handbook_membership_warning_preserves_the_cited_contributors():
-    authors = ["J. W. Fleming", "M. J. Weber", "G. W. Day", "et al."]
-    reference = {"title": "Handbook of optical materials", "authors": authors}
-    verified = {"title": reference["title"], "authors": ["Marvin J. Weber"]}
+    authors = ["J. W. Fjicazh", "M. J. Wawit", "G. W. Day", "et al."]
+    reference = {"title": "Handbook of ondatah materials", "authors": authors}
+    verified = {"title": reference["title"], "authors": ["Marvin J. Wawit"]}
     matches, details = compare_authors(authors, verified["authors"])
     assert not matches
     finding = {"warning_type": "author", "warning_details": details}
@@ -161,27 +161,29 @@ def test_handbook_membership_warning_preserves_the_cited_contributors():
     assert result["status"] == "warning"
     assert result["warnings"][0]["error_details"] == details
     assert result["authors"] == result["cited_metadata"]["authors"] == authors
-    assert result["verified_authors"] == ["Marvin J. Weber"]
+    assert result["verified_authors"] == ["Marvin J. Wawit"]
     assert result["corrected_reference"] is None
     assert derive_corrected_reference(reference, [finding]) is None
     assert ", ".join(authors) in format_corrected_reference(reference, verified, finding)
 
-    errors, warnings = _diff_cited_vs_truth(reference, {"authors": "Marvin J. Weber"})
+    errors, warnings = _diff_cited_vs_truth(reference, {"authors": "Marvin J. Wawit"})
     assert errors == []
-    assert warnings[0]["warning_details"] == details
+    assert warnings[0]['author_list_diff']['status'] == 'uncertain'
+    assert warnings[0]['metadata_classification'] == 'author_list_unverified'
+    assert {item['name'] for item in warnings[0]['author_list_diff']['unconfirmed_cited']} == {'J. W. Fjicazh', 'G. W. Day'}
     assert derive_corrected_reference(reference, warnings) is None
 
     [loaded] = _sanitize_loaded_reference_results([{
         **result,
-        "corrected_reference": {"authors": ["Marvin J. Weber", *authors[1:]], "year": 2018},
+        "corrected_reference": {"authors": ["Marvin J. Wawit", *authors[1:]], "year": 2018},
     }])
     assert loaded["corrected_reference"] == {"year": 2018}
     assert loaded["cited_metadata"]["authors"] == authors
 
 
 def test_truncated_database_author_list_is_also_review_only():
-    authors = ["J. W. Fleming", "G. W. Day"]
-    matches, details = compare_authors(authors, ["Marvin J. Weber", "et al."])
+    authors = ["J. W. Fjicazh", "G. W. Day"]
+    matches, details = compare_authors(authors, ["Marvin J. Wawit", "et al."])
     assert not matches
     assert derive_corrected_reference(
         {"authors": authors}, [{"error_type": "author", "error_details": details}]
@@ -192,18 +194,18 @@ def test_truncated_database_author_list_is_also_review_only():
 async def test_apply_fix_cannot_use_a_saved_membership_warning_as_an_author_replacement(monkeypatch):
     from backend import main
 
-    authors = ["J. W. Fleming", "M. J. Weber", "et al."]
-    verified = ["Marvin J. Weber"]
+    authors = ["J. W. Fjicazh", "M. J. Wawit", "et al."]
+    verified = ["Marvin J. Wawit"]
     _, details = compare_authors(authors, verified)
     reference = {
         "index": 84,
         "ref_uid": "ref-handbook",
-        "title": "Handbook of optical materials",
+        "title": "Handbook of ondatah materials",
         "authors": authors,
         "warnings": [{"error_type": "author", "error_details": details}],
         "status": "warning",
         "verified_authors": verified,
-        "corrected_reference": {"authors": ["Marvin J. Weber", "M. J. Weber", "et al."]},
+        "corrected_reference": {"authors": ["Marvin J. Wawit", "M. J. Wawit", "et al."]},
     }
     monkeypatch.setattr(main.db, "get_check_references", AsyncMock(return_value=[reference]))
     monkeypatch.setattr(main.db, "lookup_verified_reference", AsyncMock(return_value={"result": reference}))

@@ -82,7 +82,7 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
 
     database = Database(str(tmp_path / 'history.db'))
     mismatch = {'error_type': 'author', 'error_details': 'no matching authors'}
-    match = {'title': 'A study of thin films', '_matched_database': 'DNB Catalogue'}
+    match = {'title': 'A study of thin fukgd', '_matched_database': 'DNB Catalogue'}
 
     class Checker:
         findings = [mismatch]
@@ -92,7 +92,7 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
 
         def verify_reference(self, reference, force_all_databases=False):
             assert force_all_databases
-            return match, self.findings, None
+            return {**match, 'title': reference['title']}, self.findings, None
 
     checker = Checker()
     monkeypatch.setattr(main, 'db', database)
@@ -103,11 +103,11 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
     async def check():
         await database.init_db()
         citations = [
-            {'index': 139, 'title': match['title'], 'authors': ['M. Hassan']},
-            {'index': 140, 'title': 'A study of optical coatings', 'authors': ['A. Example']},
+            {'index': 139, 'title': match['title'], 'authors': ['M. Hugtes']},
+            {'index': 140, 'title': 'A study of ondatah cuiramhw', 'authors': ['A. Example']},
         ]
         scanned = [
-            project_verification_result(citation, match, findings, None, enrich_enabled=False)
+            project_verification_result(citation, {**match, 'title': citation['title']}, findings, None, enrich_enabled=False)
             for citation, findings in zip(citations, ([mismatch], []))
         ]
         check_id = await database.save_check('Test paper', '', 'file', 2, 1, 0, 0, 0, 1, 0, 1, scanned)

@@ -9,6 +9,9 @@ from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
 from refchecker.utils.text_utils import strip_latex_commands
+from refchecker.utils.web_access_errors import (
+    http_access_failure, request_access_failure, url_access_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +275,7 @@ class WebPageChecker:
         return any(domain in parsed.netloc for domain in doc_domains)
     
     def _respectful_request(self, url: str, timeout: int = 15) -> Optional[requests.Response]:
-        """Make a respectful HTTP request with rate limiting"""
+        """Make a rate-limited request; preserve transport exceptions for callers."""
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -297,23 +300,26 @@ class WebPageChecker:
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
                 response = self.session.get(url, timeout=timeout, allow_redirects=True)
-            self.last_request_time = time.time()
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
         except requests.exceptions.RequestException as e:
             logger.debug(f"Request failed for {url}: {type(e).__name__}: {e}")
-            return None
+            raise
+        finally:
+            self.last_request_time = time.time()
     
-    @staticmethod
-    def _url_access_failure(details, status_code=None):
-        finding = {
-            'error_type': 'unverified',
-            'error_details': details,
-            'verification_reason': 'url_access_failed',
-        }
-        if status_code is not None:
-            finding['http_status'] = status_code
-        return finding
+    _url_access_failure = staticmethod(url_access_failure)
+
+    def _request_page(self, url):
+        """Return request-local diagnostics for every webpage verification route."""
+        try:
+            response = self._respectful_request(url)
+        except requests.exceptions.RequestException as exc:
+            return None, request_access_failure(exc)
+        if response is None:
+            return None, url_access_failure('Could not fetch the web page: no response was received.',
+                                            failure_type='request_error')
+        return response, None
 
     @staticmethod
     def _authentication_finding(reason, web_url):
@@ -331,6 +337,10 @@ class WebPageChecker:
         status = response.status_code
         if status not in (200, 401, 403):
             return None, None
+        if status == 401:
+            finding = self._authentication_finding('The website requires authentication (HTTP 401).', web_url)
+            finding.update(http_status=401, access_failure_type='authentication_required')
+            return None, finding
         payload = getattr(response, 'content', None)
         if not isinstance(payload, (str, bytes)) or _is_pdf_response(response):
             return None, None
@@ -342,6 +352,7 @@ class WebPageChecker:
             return soup, self._url_access_failure(
                 'The source returned an access restriction page.',
                 status if status != 200 else None,
+                'access_blocked',
             )
         return soup, None
 
@@ -367,23 +378,23 @@ class WebPageChecker:
             return None, [], None
         
         # Fetch the web page
-        response = self._respectful_request(web_url)
-        if response is None:
-            return None, [self._url_access_failure('Could not fetch web page')], web_url
+        response, request_failure = self._request_page(web_url)
+        if request_failure:
+            return None, [request_failure], web_url
         soup, access_finding = self._inspect_access_response(response, web_url)
         if access_finding:
             return None, [access_finding], web_url
         
         if response.status_code == 404:
-            return None, [{"error_type": "unverified", "error_details": "Web page not found (404)"}], web_url
+            return None, [http_access_failure(404)], web_url
         elif response.status_code == 403:
             if self.is_scholarly_source_url(web_url):
-                return None, [self._url_access_failure('Access blocked by site (403)', 403)], web_url
+                return None, [http_access_failure(403)], web_url
             # For 403, assume the resource exists but blocks automated access
             # This is common for PDFs and some corporate sites
             return self._handle_blocked_resource(reference, web_url)
         elif response.status_code != 200:
-            return None, [self._url_access_failure(f'HTTP error {response.status_code}', response.status_code)], web_url
+            return None, [http_access_failure(response.status_code)], web_url
         
         try:
             # Handle PDF content differently
@@ -946,13 +957,17 @@ class WebPageChecker:
         if not is_trusted:
             errors.append({
                 "warning_type": "access",
-                "warning_details": f"Access blocked by site (403) and domain not in trusted list: {domain}"
+                "warning_details": f"Access blocked by site (403) and domain not in trusted list: {domain}",
+                "http_status": 403,
+                "access_failure_type": "access_blocked",
             })
         else:
             # For trusted domains that block access, we assume the resource exists
             errors.append({
                 "warning_type": "access",
-                "warning_details": "Access blocked by site but domain is trusted (likely bot protection)"
+                "warning_details": "Access blocked by site but domain is trusted (likely bot protection)",
+                "http_status": 403,
+                "access_failure_type": "access_blocked",
             })
         
         return verified_data, errors, web_url
@@ -978,9 +993,9 @@ class WebPageChecker:
             return "paper not found and URL doesn't reference it"  # No URL to check
         
         # Make request to check if page exists
-        response = self._respectful_request(web_url)
-        if response is None:
-            return "paper not verified; cited URL could not be accessed"
+        response, request_failure = self._request_page(web_url)
+        if request_failure:
+            return request_failure['error_details']
         soup, access_finding = self._inspect_access_response(response, web_url)
         if access_finding:
             if access_finding.get('requires_authentication'):
@@ -988,11 +1003,11 @@ class WebPageChecker:
             return "paper not verified; cited URL could not be accessed"
         
         if response.status_code == 404:
-            return "non-existent web page"
+            return http_access_failure(404)['error_details']
         elif response.status_code == 403:
-            return "paper not verified; cited URL could not be accessed"
+            return http_access_failure(403)['error_details']
         elif response.status_code != 200:
-            return "paper not verified; cited URL could not be accessed"
+            return http_access_failure(response.status_code)['error_details']
         
         try:
             # Parse HTML content to search for title
@@ -1069,21 +1084,20 @@ class WebPageChecker:
             return None, [{"error_type": "unverified", "error_details": "paper not found and URL doesn't reference it"}], None
         
         # Make request to check if page exists
-        response = self._respectful_request(web_url)
-        access_details = 'paper not verified; cited URL could not be accessed'
-        if response is None:
-            return None, [self._url_access_failure(access_details)], web_url
+        response, request_failure = self._request_page(web_url)
+        if request_failure:
+            return None, [request_failure], web_url
         final_url = getattr(response, 'url', None) or web_url
         soup, access_finding = self._inspect_access_response(response, web_url)
         if access_finding:
             return None, [access_finding], web_url
         
         if response.status_code == 404:
-            return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
+            return None, [http_access_failure(404)], web_url
         elif response.status_code == 403:
             # A blocked scholarly landing page cannot confirm the cited work.
             if self.is_scholarly_source_url(web_url):
-                return None, [self._url_access_failure(access_details, response.status_code)], web_url
+                return None, [http_access_failure(403)], web_url
             # For blocked resources, we can't check content but assume page exists
             venue_field = reference.get('journal') or reference.get('venue') or reference.get('booktitle')
             if not venue_field or self._is_web_content_venue(venue_field, web_url):
@@ -1103,9 +1117,9 @@ class WebPageChecker:
                 }
                 return verified_data, [], web_url
             else:
-                return None, [self._url_access_failure(access_details, response.status_code)], web_url
+                return None, [http_access_failure(403)], web_url
         elif response.status_code != 200:
-            return None, [self._url_access_failure(access_details, response.status_code)], web_url
+            return None, [http_access_failure(response.status_code)], web_url
         
         try:
             # Parse HTML content to search for title
