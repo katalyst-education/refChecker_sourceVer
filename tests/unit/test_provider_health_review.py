@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -81,6 +82,37 @@ def test_acl_probe_uses_scan_index_and_checks_record_identity(monkeypatch, paper
         SimpleNamespace(acl_anthology=ACLAnthologyReferenceChecker()), timeout=2, force=True,
     )
     assert results[0]['status'] == expected
+
+
+def test_acl_cold_start_caches_completed_lookup_not_caller_timeout(monkeypatch):
+    from refchecker.utils.acl_anthology_index import AnthologyIndex
+
+    index = AnthologyIndex([[
+        'P02-1040', 'Bleu: a Method for Automatic Evaluation of Machine Translation',
+        ['Kishore Papineni'], 2002, 'ACL', 'https://aclanthology.org/P02-1040/',
+        '10.3115/1073083.1073135',
+    ]])
+    release = Event()
+    finished = Event()
+
+    def load_index():
+        assert release.wait(5)
+        return index
+
+    monkeypatch.setattr(AnthologyIndex, 'get', load_index)
+    checker = ACLAnthologyReferenceChecker()
+    hybrid = SimpleNamespace(acl_anthology=checker)
+    try:
+        row, = provider_health.check_providers(hybrid, timeout=0.02)
+        assert row['status'] == 'timeout'
+        scope = provider_health._scope_key('acl_anthology', checker)
+        provider_health._IN_FLIGHT[scope].add_done_callback(lambda _: finished.set())
+    finally:
+        release.set()
+    assert finished.wait(5)
+    row, = provider_health.check_providers(hybrid, timeout=1)
+    assert row['status'] == 'ok'
+    assert row['cached']
 
 
 def test_sru_diagnostic_document_is_a_failed_functional_lookup(monkeypatch):

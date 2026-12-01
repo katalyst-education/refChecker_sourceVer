@@ -431,7 +431,7 @@ def _probe(name: str, instance: Any, reference: dict, deadline: float) -> Dict[s
             records = instance._search(reference['title'])
         except AnthologyUnavailable:
             return _base_result('failed', 'The ACL Anthology index could not be loaded.', reason='index_unavailable')
-        _remaining(deadline)
+        # Callers bound their own wait; a completed lookup is still cacheable.
         found = any(_matches(name, row, reference) for row in records)
         return _base_result('ok' if found else 'no_match',
                             'Test reference found.' if found else 'The index answered; the expected test reference was missing.',
