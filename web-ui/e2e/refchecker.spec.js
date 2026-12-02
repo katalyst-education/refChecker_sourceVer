@@ -458,9 +458,11 @@ test.describe('RefChecker Web UI', () => {
     // so Ref 3 (which has an error AND a warning) is an error reference, leaving
     // exactly 1 warning-only reference (Ref 2). 1 error ref, 1 warning-only ref,
     // 1 suggestion-only ref.
-    await expect(page.getByRole('button', { name: '1 Errors', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '1 Warnings', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '1 Suggestions', exact: true })).toBeVisible();
+    // The chips show only the number; their tooltip says what is counted.
+    await expect(page.getByTitle('2 references fully verified', { exact: true })).toHaveText('2');
+    await expect(page.getByTitle('1 reference with an error', { exact: true })).toHaveText('1');
+    await expect(page.getByTitle('1 reference with a warning only', { exact: true })).toHaveText('1');
+    await expect(page.getByTitle('1 reference with a suggestion only', { exact: true })).toHaveText('1');
     
     // Verify suggestion is displayed as "Suggestion:" not "Error:"
     await expect(page.getByText('Suggestion Ref', { exact: true })).toBeVisible();

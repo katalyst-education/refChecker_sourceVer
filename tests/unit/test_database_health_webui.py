@@ -184,7 +184,7 @@ def test_wrapper_emits_shared_probe_and_tolerates_probe_failure(monkeypatch):
     assert run(checker._collect_provider_health()) == []
 
 
-def test_zero_reference_scan_waits_for_and_returns_health_snapshot(monkeypatch, tmp_path):
+def test_scan_does_not_start_a_health_check(monkeypatch, tmp_path):
     from backend import refchecker_wrapper as wrapper
 
     checker = wrapper.ProgressRefChecker.__new__(wrapper.ProgressRefChecker)
@@ -199,17 +199,21 @@ def test_zero_reference_scan_waits_for_and_returns_health_snapshot(monkeypatch, 
     monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *args: SimpleNamespace(parse_references=lambda text: []))
     monkeypatch.setattr(wrapper, "cached_bibliography", lambda *args: [])
 
+    asked = []
+
     def check(hybrid):
-        time.sleep(0.03)
+        asked.append(hybrid)
         return snapshot()
 
     monkeypatch.setattr(provider_health, "check_providers", check)
     result = run(checker.check_paper("A short paper without a bibliography.", "text"))
     assert result["references"] == []
-    assert result["provider_health"] == snapshot()
+    assert result["provider_health"] == []
     assert result["summary"]["total_refs"] == 0
+    assert asked == []
     events = [call.args[0] for call in checker.emit_progress.call_args_list]
-    assert events.index("provider_health") < events.index("completed")
+    assert "provider_health" not in events
+    assert "completed" in events
 
 
 @pytest.mark.parametrize("fail_first_write", [False, True])

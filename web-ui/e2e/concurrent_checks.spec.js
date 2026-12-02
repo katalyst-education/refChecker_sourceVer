@@ -9,6 +9,10 @@ import { test, expect } from '@playwright/test';
  * 4. Each check maintains its own state and results
  */
 test.describe('Concurrent Paper Checks @backend', () => {
+  // These tests run real scans: they fetch papers and query the literature
+  // databases. The test backend is offline unless E2E_LIVE=1 is set.
+  test.skip(process.env.E2E_LIVE !== '1', 'Runs real scans against live services; start with E2E_LIVE=1');
+  test.setTimeout(180 * 1000);
   
   test.beforeEach(async ({ page }) => {
     // Enable console logging for debugging
@@ -18,7 +22,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
       }
     });
 
-    await page.goto('http://localhost:5173');
+    await page.goto('/');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(1000);
   });

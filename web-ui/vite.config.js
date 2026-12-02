@@ -7,6 +7,8 @@ const devServerHost = process.env.VITE_HOST || '0.0.0.0'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  // The end-to-end tests run two dev servers side by side and give each its own cache.
+  cacheDir: process.env.VITE_CACHE_DIR || 'node_modules/.vite',
   server: {
     host: devServerHost,
     port: 5173,

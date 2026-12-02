@@ -125,3 +125,24 @@ def test_bibliography_year_bounds_follow_the_current_year():
     assert not plausible_bibliography_year(date.today().year + 6)
     assert not plausible_bibliography_year(True)
     assert not plausible_bibliography_year('2026')
+
+
+def test_name_glued_to_the_title_leaves_the_boundary_unresolved():
+    """"Author.Title" (space lost after the author list) is not a book title."""
+    from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
+    from refchecker.utils.biblatex_parser import parse_biblatex_references
+
+    glued = "J. L. D'Amato, M. O'Brien, Sarah Smith.Complex Title With Multiple Issues Here. 2023."
+    assert parse_unquoted_book_boundaries(glued).title is None
+    reference = parse_biblatex_references('[42] ' + glued)[0]
+    assert reference['title'] == 'Complex Title With Multiple Issues Here'
+    assert len(reference['authors']) == 3
+
+
+def test_full_stop_inside_a_title_word_is_still_a_title():
+    from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
+
+    parts = parse_unquoted_book_boundaries('M. Cantelon, Node.js in Action. Manning, 2014.')
+    assert parts.title.text == 'Node.js in Action'
+    parts = parse_unquoted_book_boundaries('A. Freeman, Pro ASP.NET Core. Apress, 2020.')
+    assert parts.title.text == 'Pro ASP.NET Core'

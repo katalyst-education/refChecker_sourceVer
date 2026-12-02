@@ -63,6 +63,13 @@ async function openApiKeysPanel(page) {
   await page.waitForTimeout(300);
 }
 
+/** The Semantic Scholar row of the API Keys tab (other rows have Set/Save buttons too). */
+function semanticScholarRow(page) {
+  return page
+    .getByText('Semantic Scholar API Key', { exact: true })
+    .locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " py-3 ")][1]');
+}
+
 test.describe('Semantic Scholar API Key Validation', () => {
 
   test('should show validation state when saving a key', async ({ page }) => {
@@ -76,30 +83,30 @@ test.describe('Semantic Scholar API Key Validation', () => {
 
     await openApiKeysPanel(page);
 
-    // SS row should show "Set" (not "Edit") because mock returns has_key: false
-    // The API Keys tab now hosts two blocks (Semantic Scholar then
-    // Paperclip). SS is rendered first; .first() targets its Set
-    // button. Use exact text-match so the sidebar's "Settings" button
-    // (substring "Set") doesn't beat the row-action "Set" button.
-    const setButton = page.getByRole('button', { name: 'Set', exact: true }).first();
+    // SS row should show "Set" (not "Edit") because mock returns has_key: false.
+    // The API Keys tab hosts several rows with the same buttons (contact
+    // e-mail, Semantic Scholar, Google Books, ...), so everything is looked up
+    // inside the Semantic Scholar row.
+    const row = semanticScholarRow(page);
+    const setButton = row.getByRole('button', { name: 'Set', exact: true });
     await expect(setButton).toBeVisible({ timeout: 5000 });
     await setButton.click();
 
     // Fill in the API key
-    const input = page.locator('input[type="password"]').first();
+    const input = row.locator('input[type="password"]');
     await expect(input).toBeVisible();
     await input.fill('test_api_key_12345');
 
     // Click Save — button text changes from "Save" to the ellipsis while validating
-    const saveButton = page.locator('button:has-text("Save")').first();
+    const saveButton = row.getByRole('button', { name: 'Save', exact: true });
     await expect(saveButton).toBeVisible();
     await saveButton.click();
 
     // The Save button should change to the ellipsis indicator
-    await expect(page.locator('button').filter({ hasText: '\u2026' })).toBeVisible({ timeout: 3000 });
+    await expect(row.locator('button').filter({ hasText: '\u2026' })).toBeVisible({ timeout: 3000 });
 
     // After validation + save complete, editing closes and SS shows "Edit"
-    await expect(page.locator('button:has-text("Edit")')).toBeVisible({ timeout: 10000 });
+    await expect(row.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({ timeout: 10000 });
   });
 
   test('should show error for invalid API key', async ({ page }) => {
@@ -112,19 +119,16 @@ test.describe('Semantic Scholar API Key Validation', () => {
 
     await openApiKeysPanel(page);
 
-    // The API Keys tab now hosts two blocks (Semantic Scholar then
-    // Paperclip). SS is rendered first; .first() targets its Set
-    // button. Use exact text-match so the sidebar's "Settings" button
-    // (substring "Set") doesn't beat the row-action "Set" button.
-    const setButton = page.getByRole('button', { name: 'Set', exact: true }).first();
+    const row = semanticScholarRow(page);
+    const setButton = row.getByRole('button', { name: 'Set', exact: true });
     await expect(setButton).toBeVisible({ timeout: 5000 });
     await setButton.click();
 
-    const input = page.locator('input[type="password"]').first();
+    const input = row.locator('input[type="password"]');
     await expect(input).toBeVisible();
     await input.fill('invalid_key');
 
-    const saveButton = page.locator('button:has-text("Save")').first();
+    const saveButton = row.getByRole('button', { name: 'Save', exact: true });
     await saveButton.click();
 
     // Error message appears after validation fails

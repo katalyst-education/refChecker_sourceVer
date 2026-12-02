@@ -120,11 +120,30 @@ def _author_prefix(value):
     return bool(names) and all(_personal_name(name) for name in names)
 
 
+def _starts_with_glued_name(text):
+    """True for "Sarah Smith.Title ...": a name run into the title without a space.
+
+    The full stop then ends the author list, not a sentence of the title, so
+    the title boundary is uncertain and is left to the targeted repair.
+    """
+    glued = re.match(r"([^.,;:]{3,60})\.(?=[^\W\d_]{2})", text)
+    # The title then starts like a sentence ("Complex ..."); "ASP.NET" does not.
+    if not glued or not (text[glued.end()].isupper() and text[glued.end() + 1].islower()):
+        return False
+    words = glued[1].split()
+    # Given and family names: capitalised words, not acronyms.
+    return 2 <= len(words) <= 4 and all(
+        word[0].isupper() and not word.isupper()
+        and re.fullmatch(r"[^\W\d_][^\W\d_'’\-]*", word) for word in words
+    )
+
+
 def _plausible_title(value):
     text = ' '.join(value.split()).strip(' ,.;')
     return len(text) >= 4 and any(character.isalpha() for character in text) and not (
         re.match(r'^(?:and|et\s+al|vol\.|pp?\.|https?://)\b', text, re.I)
         or _TITLE_STARTS_INITIALS.match(text) or _personal_name(text)
+        or _starts_with_glued_name(text)
     )
 
 

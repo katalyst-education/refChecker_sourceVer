@@ -30,11 +30,10 @@ export function useDatabaseHealth() {
       useDatabaseHealthStore.getState().invalidate()
       useDatabaseHealthStore.getState().refresh({ force: true })
     }
-    const onFocus = () => {
-      const state = useAuthStore.getState()
-      if (!state.isLoading && (!state.authRequired || state.user)) useDatabaseHealthStore.getState().refresh()
-      setNow(Date.now())
-    }
+    // Returning to the window only updates the displayed age. A new check is
+    // started by hand ("Check again"), so that switching windows does not use
+    // up the databases' request quotas.
+    const onFocus = () => setNow(Date.now())
     window.addEventListener('refchecker:api-keys-updated', refresh)
     window.addEventListener('focus', onFocus)
     const clock = window.setInterval(() => setNow(Date.now()), 15000)

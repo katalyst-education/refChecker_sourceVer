@@ -1817,9 +1817,8 @@ class ProgressRefChecker:
                 "message": "Starting reference check...",
                 "source": paper_source
             })
-            # Ask every database one known question while the references are
-            # being extracted, so an unavailable database is reported up front.
-            provider_health_task = asyncio.create_task(self._collect_provider_health())
+            # A scan does not start a database health check of its own: the
+            # check costs one request per database and is started by hand.
 
             paper_title = "Unknown Paper"
             paper_text = ""
@@ -2471,10 +2470,11 @@ class ProgressRefChecker:
                 logger.debug("LLM citation-context fallback skipped: %s", e)
 
 
-            try:
-                await asyncio.wait_for(provider_health_task, timeout=30)
-            except Exception:
-                logger.warning("Database health check did not finish", exc_info=True)
+            if provider_health_task is not None:
+                try:
+                    await asyncio.wait_for(provider_health_task, timeout=30)
+                except Exception:
+                    logger.warning("Database health check did not finish", exc_info=True)
 
             if not references:
                 # Diagnostic: log every signal that helps explain why

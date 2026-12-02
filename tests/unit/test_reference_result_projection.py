@@ -190,7 +190,7 @@ def test_truncated_database_author_list_is_also_review_only():
     ) is None
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_apply_fix_cannot_use_a_saved_membership_warning_as_an_author_replacement(monkeypatch):
     from backend import main
 

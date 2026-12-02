@@ -18,7 +18,7 @@ import { useKeyStore } from './useKeyStore'
  * Login helpers redirect the browser to the OAuth provider URL.
  * After OAuth completes, the server sets the cookie and redirects to /.
  */
-export const useAuthStore = create((set, _get) => {
+export const useAuthStore = create((set, get) => {
   // Listen for 401 events dispatched by the api response interceptor
   if (typeof window !== 'undefined') {
     window.addEventListener('auth:unauthorized', () => {
@@ -40,16 +40,22 @@ export const useAuthStore = create((set, _get) => {
 
     init: async () => {
       logger.info('AuthStore', 'Initialising auth...')
-      set({ isLoading: true, error: null })
+      set({ isLoading: true })
 
       // Check for OAuth error in URL
       const urlParams = new URLSearchParams(window.location.search)
       const callbackError = urlParams.get('auth_error')
+      // A failed login is reported on the login page. Initialisation goes on,
+      // because that page is only shown once the configured providers are known.
+      // The message is kept across a second init() (React StrictMode runs the
+      // start-up effect twice in development, and the first run has already
+      // removed auth_error from the address); it is cleared once a user is
+      // signed in.
+      const error = callbackError ? `Login failed: ${callbackError}` : get().error
+      if (error) set({ error })
       if (callbackError) {
         logger.warn('AuthStore', `OAuth error: ${callbackError}`)
         window.history.replaceState({}, '', window.location.pathname)
-        set({ isLoading: false, error: `Login failed: ${callbackError}` })
-        return
       }
 
       try {
@@ -61,23 +67,23 @@ export const useAuthStore = create((set, _get) => {
         // No OAuth providers configured → single-user mode, skip auth
         if (providers.length === 0) {
           logger.info('AuthStore', 'No providers configured — single-user mode')
-          set({ providers: [], authRequired: false, multiuser, user: null, isLoading: false })
+          set({ providers: [], authRequired: false, multiuser, user: null, isLoading: false, error })
           return
         }
 
         try {
           const meResp = await api.getAuthMe()
           const user = meResp.data.user || null
-          set({ providers, authRequired: true, multiuser, user, isLoading: false })
+          set({ providers, authRequired: true, multiuser, user, isLoading: false, error: user ? null : error })
           if (user) logger.info('AuthStore', `Authenticated as ${user.email || user.name}`)
         } catch (_) {
           // 401 means not logged in — that's fine
-          set({ providers, authRequired: true, multiuser, user: null, isLoading: false })
+          set({ providers, authRequired: true, multiuser, user: null, isLoading: false, error })
         }
       } catch (err) {
         // If providers endpoint fails (500, network error, etc.) → assume single-user mode
         logger.warn('AuthStore', 'Providers fetch failed — falling back to single-user mode', err)
-        set({ providers: [], authRequired: false, multiuser: false, user: null, isLoading: false })
+        set({ providers: [], authRequired: false, multiuser: false, user: null, isLoading: false, error })
       }
     },
 

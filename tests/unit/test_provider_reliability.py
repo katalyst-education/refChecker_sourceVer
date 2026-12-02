@@ -75,6 +75,8 @@ def test_crossref_searches_run_one_at_a_time_without_a_contact_email(monkeypatch
     import threading
     from refchecker.checkers import crossref as module
     monkeypatch.setattr(module.CrossRefReferenceChecker, '_select_rejected', False)
+    # The checker reads the address from the environment; a developer's .env must not count.
+    monkeypatch.delenv('REFCHECKER_CONTACT_EMAIL', raising=False)
     running, peak, lock = [0], [0], threading.Lock()
 
     class Ok:

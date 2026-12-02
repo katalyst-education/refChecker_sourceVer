@@ -154,7 +154,7 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
     run(check())
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 @pytest.mark.parametrize("found", [True, False])
 async def test_review_lists_persist_by_row_and_return_through_a_successful_search(tmp_path, monkeypatch, found):
     from backend import main
@@ -269,7 +269,7 @@ async def test_review_lists_persist_by_row_and_return_through_a_successful_searc
     assert "review_revision" not in cached["result"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_custom_lists_are_scoped_to_a_check_and_preserve_citations_on_delete(tmp_path, monkeypatch):
     from backend import main
 

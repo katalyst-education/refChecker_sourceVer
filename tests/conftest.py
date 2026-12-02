@@ -284,3 +284,9 @@ def clean_environment(monkeypatch):
     
     for var in env_vars_to_clean:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
+def anyio_backend():
+    """Async tests run on asyncio only, also where trio happens to be installed."""
+    return 'asyncio'
