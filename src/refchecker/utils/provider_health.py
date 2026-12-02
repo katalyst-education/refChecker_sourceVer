@@ -393,6 +393,42 @@ def _http_failure(response: requests.Response, *, has_credentials: bool = True,
     return result
 
 
+def _paperclip_record_found(payload: Any, arxiv_id: str) -> bool:
+    raw = getattr(payload, 'raw', None)
+    tool_result = raw.get('result') if isinstance(raw, Mapping) else None
+    if getattr(payload, 'exit_code', 0) or (isinstance(tool_result, Mapping) and tool_result.get('isError')):
+        raise ValueError('Paperclip lookup reported an error')
+
+    rows = payload if isinstance(payload, list) else getattr(payload, 'papers', getattr(payload, 'results', None))
+    if rows:
+        for row in rows:
+            record = row if isinstance(row, Mapping) else row.model_dump()
+            for key in ('id', 'paper_id', 'arxiv_id'):
+                value = str(record.get(key) or '').removeprefix('arx_')
+                if re.fullmatch(re.escape(arxiv_id) + r'(?:v\d+)?', value):
+                    return True
+        return False
+
+    # API-key lookups can return the provider's formatted output without
+    # structured rows. Require a positive result count and an exact corpus ID.
+    output = re.sub(r'\x1b\[[0-9;]*m', '', str(getattr(payload, 'output', '') or ''))
+    count = re.search(r'(?im)^\s*Found\s+(\d+)\s+papers?\b', output)
+    if count:
+        if int(count.group(1)) == 0:
+            return False
+        ids = re.findall(r'(?<![\w.])arx_(\d{4}\.\d{4,5})(?:v\d+)?(?![\w.])', output[count.end():])
+        if ids:
+            return arxiv_id in ids
+    if re.search(r'(?im)^\s*No (?:matching )?papers found[.!]?\s*$', output):
+        return False
+    structured = getattr(payload, 'result_data', None)
+    if isinstance(payload, list) or (isinstance(structured, Mapping) and any(
+        isinstance(structured.get(key), list) for key in ('papers', 'results')
+    )):
+        return False
+    raise ValueError('Paperclip lookup did not expose a result')
+
+
 def _probe(name: str, instance: Any, reference: dict, deadline: float) -> Dict[str, Any]:
     _remaining(deadline)
     # Injected adapters retain the original simple test/custom integration
@@ -417,12 +453,12 @@ def _probe(name: str, instance: Any, reference: dict, deadline: float) -> Dict[s
             value.kind == inspect.Parameter.VAR_KEYWORD for value in signature.parameters.values()
         ):
             return _base_result('failed', 'The installed Paperclip client requires an update for bounded availability checks.', reason='unsupported_client')
-        payload = instance.client.lookup('title', reference['title'], limit=3,
+        payload = instance.client.lookup('arxiv', reference['arxiv_id'], limit=1,
                                          timeout=min(REQUEST_TIMEOUT_SECONDS, _remaining(deadline)))
-        rows = payload.papers if hasattr(payload, 'papers') else payload.results if hasattr(payload, 'results') else payload
-        records = [dict(row) if isinstance(row, Mapping) else row.model_dump() for row in rows or []]
-        found = any(_matches(name, row, reference) for row in records)
-        return _base_result('ok' if found else 'no_match', 'Test reference found.' if found else 'The database answered; the test reference was missing.')
+        found = _paperclip_record_found(payload, reference['arxiv_id'])
+        return _base_result('ok' if found else 'no_match',
+                            'Test reference found.' if found else 'The database answered; the test reference was missing.',
+                            probe_found=found)
     if name == 'acl_anthology':
         from refchecker.utils.acl_anthology_index import AnthologyUnavailable
 

@@ -254,14 +254,30 @@ def paperclip_client(lookup, *, fingerprint='first'):
 def test_paperclip_timeout_and_cache_scope_follow_credentials(monkeypatch):
     calls = []
     def lookup(field, value, *, limit, timeout):
-        calls.append((field, value, timeout))
-        return SimpleNamespace(papers=[{'title': fixture('paperclip')['title']}])
+        calls.append((field, value, limit, timeout))
+        return SimpleNamespace(papers=[{'id': 'arx_1706.03762v7'}])
     first = health.check_providers(one_provider(paperclip_client(lookup), 'paperclip'))[0]
     second = health.check_providers(one_provider(paperclip_client(lookup), 'paperclip'))[0]
     assert first['status'] == second['status'] == 'ok'
-    assert len(calls) == 1 and 0 < calls[0][2] <= 5
+    assert len(calls) == 1 and 0 < calls[0][3] <= 5
+    assert calls[0][:3] == ('arxiv', '1706.03762', 1)
     health.check_providers(one_provider(paperclip_client(lookup, fingerprint='second'), 'paperclip'))
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize('output,tool_error,expected', [
+    ('Found 1 paper:\n1. Attention Is All You Need\n   [arx_1706.03762v7]', False, 'ok'),
+    ('Found 1 paper:\n1. Different paper\n   [arx_1706.03763]', False, 'no_match'),
+    ('Found 0 papers', False, 'no_match'),
+    ('Lookup details unavailable', False, 'failed'),
+    ('Found 1 paper:\n[arx_1706.03762]', True, 'failed'),
+])
+def test_paperclip_api_key_lookup_uses_exact_formatted_record(output, tool_error, expected):
+    def lookup(*args, timeout=None, **kwargs):
+        return SimpleNamespace(papers=[], output=output, raw={'result': {'isError': tool_error}})
+
+    row = health.check_providers(one_provider(paperclip_client(lookup), 'paperclip'))[0]
+    assert row['status'] == expected
 
 
 @pytest.mark.parametrize('error_name,expected', [('AuthError','credentials'),('RateLimitError','rate_limited'),('RequestTimeoutError','timeout')])
