@@ -92,8 +92,9 @@ History:
         databases do not verify a reference cleanly with at least two matches.
    37 - accept a cited venue that differs from the record only by a
         volume/issue tail, a proceedings wrapper, edition year or acronym, a
-        'Vol. N CCIS/LNCS' series label or a publisher name; replay cached
-        matches with the same venue comparison as fresh checks; and keep a
+        'Vol. N CCIS/LNCS' series label, an LNAI/LNBI subseries of LNCS or a
+        named publishing house; replay cached matches with the same strict
+        venue comparison as the fresh Crossref check; and keep a
         parsed title instead of a volume fragment after an organisation name
         inside a venue was read as part of the author list.
 """

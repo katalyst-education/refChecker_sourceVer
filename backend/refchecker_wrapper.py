@@ -387,8 +387,7 @@ def _diff_cited_vs_truth(reference, truth):
             (warnings if finding.get('warning_type') else errors).append(finding)
 
     # ── Venue ─────────────────────────────────────────────────────────
-    from refchecker.utils.text_utils import are_venues_substantially_different
-    from refchecker.utils.venue_abbreviations import container_title_candidate
+    from refchecker.utils.venue_abbreviations import container_title_candidate, venues_core_match
     cited_venue = reference.get("venue") or ""
     truth_venue = truth.get("venue") or ""
     if not cited_venue and truth_venue:
@@ -406,11 +405,15 @@ def _diff_cited_vs_truth(reference, truth):
             "cited_value": cited_venue,
             "actual_value": "",
         })
-    # Same venue comparison as the fresh checkers; a publisher-only cited
-    # venue names no container the cached record could contradict.
+    # Same strict check as the fresh Crossref venue check (crossref.py,
+    # venues_core_match), on top of the diacritics-tolerant equality. The
+    # lenient are_venues_substantially_different would hide real mismatches
+    # ('Nature' vs 'Nature Communications'). A cited venue that names only a
+    # publishing house ('Springer International Publishing, Cham') names no
+    # container the cached record could contradict.
     elif (cited_venue and truth_venue and _norm(cited_venue) != _norm(truth_venue)
           and container_title_candidate(cited_venue)
-          and are_venues_substantially_different(cited_venue, truth_venue, paper_title=reference.get('title'))):
+          and not venues_core_match(cited_venue, truth_venue)):
         warnings.append({
             "warning_type": "venue",
             "warning_details": f"Venue mismatch: cited '{cited_venue}', verified '{truth_venue}'",
