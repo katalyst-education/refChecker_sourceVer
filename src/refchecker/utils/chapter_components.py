@@ -139,6 +139,8 @@ def normalize_citation_components(record, *, chapter_context=False):
         if container:
             container = _IN_PREFIX.sub('', container)
             container = _HOST_END.split(container, maxsplit=1)[0].strip(' ,;.')
+        from refchecker.utils.venue_abbreviations import container_title_candidate
+        container = container_title_candidate(container) or None
     chapter = deepcopy(explicit_chapter) if identified_chapter else {}
     chapter.update({field: deepcopy(record[field]) for field in (
         'title', 'authors', 'author', 'pages', 'page', 'pagination', 'doi', 'DOI', 'year',
@@ -284,12 +286,18 @@ def compare_host_book_fields(reference, evidence):
     from refchecker.utils.author_lists import diff_author_lists
     from refchecker.utils.text_utils import titles_align_with_subtitle_tolerance
 
+    from refchecker.utils.venue_abbreviations import container_title_candidate
+
+    def host_titles_match(left, right):
+        return titles_align_with_subtitle_tolerance(
+            container_title_candidate(left), container_title_candidate(right))
+
     cited, actual = _components(reference, evidence)
     if not (cited['is_chapter'] or actual['is_chapter']):
         return {'fields': [], 'findings': [], 'assessment': None}
     left, right = cited['host_book'], actual['host_book']
     work_supported = bool(cited['is_chapter'] and actual['is_chapter'] and _chapter_supported(cited, actual))
-    titles_agree = bool(left.get('title') and right.get('title') and titles_align_with_subtitle_tolerance(
+    titles_agree = bool(left.get('title') and right.get('title') and host_titles_match(
         _text(left['title']) or '', _text(right['title']) or ''))
     host_identity = titles_agree or book_identifiers_agree(left, right)
     edition_status = book_edition_status(left, right) if host_identity else 'unverified'
@@ -308,7 +316,7 @@ def compare_host_book_fields(reference, evidence):
             status = 'unknown'
         else:
             if name == 'title':
-                matches = [titles_align_with_subtitle_tolerance(_text(original) or '', choice) for choice in choices]
+                matches = [host_titles_match(_text(original) or '', choice) for choice in choices]
             elif name == 'editors':
                 diff = diff_author_lists({'authors': _editor_names(original)}, {'authors': _editor_names(deposited)})
                 matches = [True] if diff['status'] == 'confirmed' else [False] if diff['status'] == 'different' else [None]

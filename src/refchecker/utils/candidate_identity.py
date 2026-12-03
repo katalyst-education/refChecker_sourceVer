@@ -47,14 +47,17 @@ _PUBLISHER_ONLY = re.compile(
     r"""^(?:[A-Z][\w.\- ]{2,25}:\s*)?          # optional place of publication
     (?:
         (?:John\s+)?Wiley(?:[-\s]VCH)?(?:\s*(?:&|and)\s*Sons)?(?:\s+Online\s+Library)?
-      | Springer(?:[-\s](?:Verlag|Spektrum|Vieweg|Nature))? | Elsevier | Prentice[-\s]Hall | McGraw[-\s]?Hill
+      | Springer\s+Science\s*(?:\+|and)\s*Business\s+Media(?:\s+Deutschland)?
+      | Springer(?:[-\s](?:Verlag|Spektrum|Vieweg|Nature))?(?:\s+(?:Switzerland|International\s+Publishing))? | Elsevier | Prentice[-\s]Hall | McGraw[-\s]?Hill
       | Addison[-\s]Wesley | Pearson | Routledge | De\s+Gruyter | IGI\s+Global | Noyes | Interscience
       | Kluwer | Pergamon | North[-\s]Holland | Teubner | Hanser | Vieweg | Dover | Oldenbourg | Birkh(?:ä|ae)user
       | World\s+Scientific | Taylor\s*(?:&|and)\s*Francis | Artech\s+House | Cengage | Butterworth[-\s]Heinemann
       | Morgan\s+Kaufmann | ASM\s+International | Royal\s+Society\s+of\s+Chemistry
       | .{2,60}?\b(?:Press|Verlag|Publishers?|Publishing|Publications|Books)
     )
-    (?:,?\s+(?:Inc|Ltd|LLC|GmbH|Co|Company|Group|International)\.?)*\s*$""",
+    (?:,?\s+(?:Inc|Ltd|LLC|GmbH|Co|Company|Group|International)\.?)*
+    (?:,\s*[A-Z][\w.\- ]{2,25})?                # optional trailing place ('…, Cham')
+    \s*$""",
     re.I | re.X,
 )
 _JOURNAL_LOCATOR_FIELDS = ('pages', 'issue', 'number', 'page')
