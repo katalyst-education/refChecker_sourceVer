@@ -550,7 +550,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const exportChangedList = () => {
     if (acceptedRefs.length === 0) return
     const { ext, mime } = STYLE_EXT[format] || STYLE_EXT.plaintext
-    const filename = `refchecker-corrections-applied-${new Date().toISOString().slice(0,10)}.${ext}`
+    const filename = `sourceverifier-corrections-applied-${new Date().toISOString().slice(0,10)}.${ext}`
     downloadAsFile(acceptedText, filename, mime)
   }
 

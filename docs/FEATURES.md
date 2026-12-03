@@ -1,6 +1,6 @@
-# RefChecker features
+# SourceVerifier features
 
-RefChecker extracts bibliographic references and verifies them against scholarly sources. It reports evidence-backed matches, metadata discrepancies, and explicit abstentions.
+SourceVerifier extracts bibliographic references and verifies them against scholarly sources. It reports evidence-backed matches, metadata discrepancies, and explicit abstentions.
 
 ## Result model
 
@@ -43,7 +43,7 @@ All execution paths call the same modules in `src/refchecker`. Configuration, pr
 
 ## Verification sources
 
-Depending on the reference type and local configuration, RefChecker can query Semantic Scholar, OpenAlex, Crossref, DBLP, ACL Anthology, arXiv, PubMed, Google Books, and local database snapshots.
+Depending on the reference type and local configuration, SourceVerifier can query Semantic Scholar, OpenAlex, Crossref, DBLP, ACL Anthology, arXiv, PubMed, Google Books, and local database snapshots.
 
 ## Evidence and enrichment
 

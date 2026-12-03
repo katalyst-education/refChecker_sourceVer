@@ -1,6 +1,6 @@
 """Admin analytics over the check history.
 
-RefChecker records every run in ``check_history`` (one row per paper checked,
+SourceVerifier records every run in ``check_history`` (one row per paper checked,
 with per-reference detail in ``results_json``) but nothing ever surfaced that
 data in aggregate. ``/api/admin/activity`` returns a flat, anonymised dump of
 recent rows, which answers "what happened lately" but not "how many people use

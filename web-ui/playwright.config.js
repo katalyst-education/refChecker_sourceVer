@@ -6,10 +6,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 /**
- * Playwright configuration for RefChecker Web UI E2E tests
+ * Playwright configuration for SourceVerifier Web UI E2E tests
  * @see https://playwright.dev/docs/test-configuration
  *
- * The tests never talk to the RefChecker instance you work with. Each run
+ * The tests never talk to the SourceVerifier instance you work with. Each run
  * starts its own servers on separate ports, and those servers keep their
  * database, settings and logs in a temporary folder that is deleted when the
  * run ends:

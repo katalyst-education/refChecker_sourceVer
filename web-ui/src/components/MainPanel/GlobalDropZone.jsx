@@ -9,7 +9,7 @@ import { isTauri } from '../../utils/tauriBridge'
  *     window (not just over the dedicated FileDropZone).
  *   - Also listens to Tauri's `refchecker://open-files` event, which the
  *     Rust side fires when the OS hands us a file via "Open With →
- *     RefChecker" or via launch argv. For those, the payload is a list
+ *     SourceVerifier" or via launch argv. For those, the payload is a list
  *     of absolute paths; we read each one through the fs plugin and
  *     turn it into a real File so the rest of the pipeline doesn't
  *     care which path it came in on.

@@ -26,9 +26,9 @@ describe('LoginPage', () => {
   it('shows the expanded hosted-mode description and GitHub repo link', () => {
     render(<LoginPage />)
 
-    expect(screen.getByRole('heading', { name: 'RefChecker' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'SourceVerifier' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Verify citations against real sources' })).toBeTruthy()
-    expect(screen.getByText(/RefChecker helps researchers inspect paper references/i)).toBeTruthy()
+    expect(screen.getByText(/SourceVerifier helps researchers inspect paper references/i)).toBeTruthy()
     expect(screen.getByText(/It supports URL, arXiv, file, and pasted-text workflows/i)).toBeTruthy()
 
     const repoLink = screen.getByRole('link', { name: /View the project on GitHub/i })

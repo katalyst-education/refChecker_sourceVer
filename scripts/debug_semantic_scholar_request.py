@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the exact Semantic Scholar request flow used by RefChecker for one reference."""
+"""Run the exact Semantic Scholar request flow used by SourceVerifier for one reference."""
 
 import argparse
 import os

@@ -1046,7 +1046,7 @@ DEFAULT_MAX_CONCURRENT_CHECKS = 6
 
 class ProgressRefChecker:
     """
-    RefChecker wrapper with progress callbacks for real-time updates
+    SourceVerifier wrapper with progress callbacks for real-time updates
     """
 
     def __init__(self,
@@ -2022,7 +2022,7 @@ class ProgressRefChecker:
                                 _req_cr.get,
                                 f"https://api.crossref.org/works/{extracted_doi}",
                                 **{
-                                    "headers": {"User-Agent": "RefChecker/0.7.54 (mailto:moniriario@gmail.com)"},
+                                    "headers": {"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                                     "timeout": 15,
                                 },
                             )
@@ -2112,7 +2112,7 @@ class ProgressRefChecker:
                                         "User-Agent": (
                                             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
                                             "AppleWebKit/605.1.15 (KHTML, like Gecko) "
-                                            "Version/17.0 Safari/605.1.15 RefChecker/0.7.54"
+                                            "Version/17.0 Safari/605.1.15 SourceVerifier/0.1.0"
                                         ),
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
@@ -2657,7 +2657,7 @@ class ProgressRefChecker:
                         "User-Agent": (
                             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
                             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-                            "Safari/605.1.15 RefChecker/0.7 (mailto:moniriario@gmail.com)"
+                            "Safari/605.1.15 SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"
                         ),
                         "Accept": "application/pdf,*/*",
                     },
@@ -2694,7 +2694,7 @@ class ProgressRefChecker:
                 cr = await asyncio.to_thread(
                     _req.get,
                     f"https://api.crossref.org/works/{doi}",
-                    headers={"User-Agent": "RefChecker/0.7 (mailto:moniriario@gmail.com)"},
+                    headers={"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                     timeout=15,
                 )
                 if cr.status_code == 200:

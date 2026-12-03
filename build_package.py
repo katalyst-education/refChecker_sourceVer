@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-RefChecker Package Builder
+SourceVerifier Package Builder
 
-This script builds and optionally publishes the RefChecker package to PyPI.
+This script builds and optionally publishes the SourceVerifier package to PyPI.
 It handles all the necessary steps for packaging, including cleaning old builds,
 building the package, and optionally uploading to PyPI or TestPyPI.
 
@@ -206,7 +206,7 @@ class PackageBuilder:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build and publish RefChecker package",
+        description="Build and publish SourceVerifier package",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:

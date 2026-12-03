@@ -1,8 +1,8 @@
 {
   "name": "refchecker-desktop",
-  "version": "0.9.22",
+  "version": "0.1.0",
   "private": true,
-  "description": "Desktop wrapper for RefChecker built with Tauri",
+  "description": "Desktop wrapper for SourceVerifier built with Tauri",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

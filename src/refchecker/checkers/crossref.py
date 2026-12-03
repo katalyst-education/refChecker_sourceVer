@@ -102,7 +102,7 @@ class CrossRefReferenceChecker:
         self.base_url = "https://api.crossref.org"
         self.headers = {
             "Accept": "application/json",
-            "User-Agent": "RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)"
+            "User-Agent": "SourceVerifier/0.1.0 (https://github.com/markrussinovich/refchecker)"
         }
         
         # Add email to headers for polite pool access. Checkers created without

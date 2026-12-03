@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 /**
  * Field-specific guidance shown on the input screen. Static, factual guidance
- * about which identifiers/sources matter per discipline and how RefChecker
+ * about which identifiers/sources matter per discipline and how SourceVerifier
  * treats them — NOT generated or example data. Dismissible per-browser.
  */
 const DISMISS_KEY = 'refchecker.fieldguide.dismissed.v1'

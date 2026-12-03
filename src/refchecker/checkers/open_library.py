@@ -51,10 +51,10 @@ class OpenLibraryReferenceChecker:
         self.headers = {"Accept": "application/json"}
         if self.email:
             # Open Library grants identified clients its documented 3 req/s limit.
-            self.headers["User-Agent"] = f"RefChecker/1.0 (contact: {self.email})"
+            self.headers["User-Agent"] = f"SourceVerifier/0.1.0 (contact: {self.email})"
             self.request_delay = 1 / 3
         else:
-            self.headers["User-Agent"] = "RefChecker/1.0"
+            self.headers["User-Agent"] = "SourceVerifier/0.1.0"
             self.request_delay = 1.0
         try:
             configured_delay = float(os.environ.get("REFCHECKER_OPEN_LIBRARY_RATE_LIMIT_DELAY", ""))

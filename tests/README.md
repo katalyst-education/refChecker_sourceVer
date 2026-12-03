@@ -1,4 +1,4 @@
-# RefChecker Test Suite
+# SourceVerifier Test Suite
 
 Canonical test documentation now lives in [docs/testing.md](../docs/testing.md).
 

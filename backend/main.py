@@ -1,5 +1,5 @@
 """
-FastAPI application for RefChecker Web UI
+FastAPI application for SourceVerifier Web UI
 """
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -37,6 +37,7 @@ if _SOURCE_ROOT.is_dir():
     sys.path.insert(0, _source_root_text)
 
 from refchecker.__version__ import __version__
+from refchecker.checkers.dblp import DBLPReferenceChecker
 from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed
 from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
 from refchecker.utils.verification_cache import cached_verification_matches
@@ -1692,7 +1693,7 @@ async def lifespan(app: FastAPI):
             logger.debug("Authenticated browser shutdown skipped: %s", e)
 
 
-app = FastAPI(title="RefChecker Web UI API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="SourceVerifier Web UI API", version=__version__, lifespan=lifespan)
 
 # Static files directory for bundled frontend
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1903,7 +1904,7 @@ async def root():
             headers={"Cache-Control": "no-cache"},
         )
     # Otherwise return API health check
-    return {"status": "ok", "message": "RefChecker Web UI API"}
+    return {"status": "ok", "message": "SourceVerifier Web UI API"}
 
 
 @app.get("/api/health")
@@ -2072,7 +2073,7 @@ async def set_auth_config(payload: _AuthConfigRequest, current_user: UserInfo = 
         raise HTTPException(status_code=400, detail="Enabling accounts needs at least one provider's client id + secret")
 
     lines = [
-        "# RefChecker multi-user / OAuth config — written by Settings -> Enable accounts & Teams.",
+        "# SourceVerifier multi-user / OAuth config — written by Settings -> Enable accounts & Teams.",
         "# Loaded by the app's backend at startup. Delete this file to revert to single-user.",
         "",
     ] + [f"{k}={v}" for k, v in existing.items()]
@@ -2465,7 +2466,7 @@ async def begin_authenticated_source_session(
     return {
         "active": True,
         "domain": (urlparse(safe_url).hostname or "").lower(),
-        "message": "Complete sign-in in the browser window, then return to RefChecker.",
+        "message": "Complete sign-in in the browser window, then return to SourceVerifier.",
     }
 
 
@@ -3369,7 +3370,7 @@ async def _render_check_html(check_id: int, current_user: UserInfo, *,
     html_str, _, _ = render_export(
         check, "html", corrections=corrections,
         include=include, summary=summary, statuses=statuses, review_lists=review_lists)
-    title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
+    title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
     return title, html_str
 
 
@@ -3379,7 +3380,7 @@ async def export_check_html(check_id: int, download: bool = True,
     """Self-contained HTML export of a check's results (references and verdicts). The default download path drives 'Share → Download'."""
     try:
         title, html_str = await _render_check_html(check_id, current_user)
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"refchecker-{check_id}"
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{safe}.html"'
@@ -3873,7 +3874,7 @@ async def get_check_badge(check_id: int, current_user: UserInfo = Depends(requir
 
 
 def _export_filename(title: str, check_id: int, ext: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"refchecker-{check_id}"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"sourceverifier-{check_id}"
     return f"{safe}.{ext}"
 
 
@@ -3925,7 +3926,7 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                 summary=canonical_summary, statuses=statuses, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
-        title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
+        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
@@ -4005,7 +4006,7 @@ async def publish_check(check_id: int, req: _PublishRequest,
     except Exception as e:
         logger.error(f"publish_check render failed for {check_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not render this check for sharing.")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"refchecker-{check_id}"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
     import httpx
 
     # Quick link: zero-config anonymous host (no domain, no token). The host
@@ -4047,7 +4048,7 @@ async def publish_check(check_id: int, req: _PublishRequest,
     if not req.token:
         raise HTTPException(status_code=400, detail="A GitHub token (gist scope) is required.")
     payload = {
-        "description": f"RefChecker report — {title}",
+        "description": f"SourceVerifier report — {title}",
         "public": bool(req.public),
         "files": {f"{safe}.html": {"content": html_str}},
     }
@@ -4599,7 +4600,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
                 if corrected and note_pt is not None:
                     try:
                         annot = page.add_text_annot(note_pt, f"Should be: {corrected}")
-                        annot.set_info(title="RefChecker correction")
+                        annot.set_info(title="SourceVerifier correction")
                         annot.update()
                     except Exception:
                         pass
@@ -4623,7 +4624,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
                         page.add_strikeout_annot(rect)
                         annot = page.add_text_annot(
                             fitz.Point(rect.x1, rect.y0), f"Renumber: {old_m} -> {new_m}")
-                        annot.set_info(title="RefChecker renumber")
+                        annot.set_info(title="SourceVerifier renumber")
                         annot.update()
                         added += 1
                     except Exception:
@@ -4684,7 +4685,7 @@ async def get_corrections_annotated_pdf(
     if not out_path or not os.path.exists(out_path):
         # Nothing could be located on the page -> honest 404, not a 500.
         raise HTTPException(status_code=404, detail="No corrections could be located in the PDF")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"refchecker-{check_id}"))[:80].strip("-")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"sourceverifier-{check_id}"))[:80].strip("-")
     return FileResponse(out_path, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{safe}-corrections.pdf"'})
 
@@ -6474,7 +6475,7 @@ async def validate_semantic_scholar_key(
                     "fine, so it is most likely not active: newly issued keys can take up "
                     "to a day to start working, and S2 revokes keys that go unused or that "
                     "have been regenerated. Verify the current key on your S2 account page, "
-                    "or request a new one at semanticscholar.org/product/api. RefChecker "
+                    "or request a new one at semanticscholar.org/product/api. SourceVerifier "
                     "works without this key — it just runs slower."
                 ),
             )
@@ -6521,7 +6522,7 @@ async def get_semantic_scholar_key_status(current_user: UserInfo = Depends(requi
     return {
         "has_key": has_key,
         "storage": "database",
-        "message": "Semantic Scholar API keys are encrypted in the local RefChecker database",
+        "message": "Semantic Scholar API keys are encrypted in the local SourceVerifier database",
     }
 
 
@@ -6543,7 +6544,7 @@ async def set_semantic_scholar_key(
     return {
         "has_key": True,
         "storage": "database",
-        "message": "Semantic Scholar API key saved encrypted in the local RefChecker database",
+        "message": "Semantic Scholar API key saved encrypted in the local SourceVerifier database",
     }
 
 
@@ -6559,7 +6560,7 @@ async def delete_semantic_scholar_key(current_user: UserInfo = Depends(require_u
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Semantic Scholar API key removed from the local RefChecker database",
+        "message": "Semantic Scholar API key removed from the local SourceVerifier database",
     }
 
 
@@ -6639,7 +6640,7 @@ async def get_google_books_key_status(current_user: UserInfo = Depends(require_u
     return {
         "has_key": await db.has_setting("google_books_api_key"),
         "storage": "database",
-        "message": "Google Books API keys are encrypted in the local RefChecker database",
+        "message": "Google Books API keys are encrypted in the local SourceVerifier database",
     }
 
 
@@ -6679,7 +6680,7 @@ async def delete_google_books_key(current_user: UserInfo = Depends(require_user)
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Google Books API key removed from the local RefChecker database",
+        "message": "Google Books API key removed from the local SourceVerifier database",
     }
 
 
@@ -6795,7 +6796,7 @@ async def get_springer_nature_key_status(current_user: UserInfo = Depends(requir
     return {
         "has_key": await db.has_setting("springer_nature_api_key"),
         "storage": "database",
-        "message": "Springer Nature API key is encrypted in the local RefChecker database",
+        "message": "Springer Nature API key is encrypted in the local SourceVerifier database",
     }
 
 
@@ -6835,7 +6836,7 @@ async def delete_springer_nature_key(current_user: UserInfo = Depends(require_us
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Springer Nature API key removed from the local RefChecker database",
+        "message": "Springer Nature API key removed from the local SourceVerifier database",
     }
 
 
@@ -6859,7 +6860,7 @@ def _validate_contact_email(value: str) -> str:
 
 @app.get("/api/settings/contact-email")
 async def get_contact_email(current_user: UserInfo = Depends(require_user)):
-    """Return the public contact address used to identify RefChecker requests."""
+    """Return the public contact address used to identify SourceVerifier requests."""
     env_email = os.getenv("REFCHECKER_CONTACT_EMAIL")
     if is_multiuser_mode():
         return {
@@ -6872,7 +6873,7 @@ async def get_contact_email(current_user: UserInfo = Depends(require_user)):
     return {
         "contact_email": email,
         "storage": storage,
-        "message": "Identifies RefChecker to Crossref, OpenAlex, Open Library and other public metadata APIs",
+        "message": "Identifies SourceVerifier to Crossref, OpenAlex, Open Library and other public metadata APIs",
     }
 
 
@@ -6935,7 +6936,7 @@ async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user
         "has_key": has_key,
         "storage": "database",
         "message": (
-            "Paperclip API key saved encrypted in the local RefChecker database. "
+            "Paperclip API key saved encrypted in the local SourceVerifier database. "
             "The next check automatically enables the Paperclip secondary tier."
         ),
     }
@@ -7097,7 +7098,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": 1.0,
                 "type": "number",
                 "label": "Open Library Rate Limit (seconds)",
-                "description": "Minimum delay between Open Library API requests. Set at least 0.34 s when an API contact email is configured; otherwise RefChecker enforces 1.0 s.",
+                "description": "Minimum delay between Open Library API requests. Set at least 0.34 s when an API contact email is configured; otherwise SourceVerifier enforces 1.0 s.",
                 "section": "API Keys",
                 "min": 0.34,
                 "max": 10.0,
@@ -7115,14 +7116,15 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "step": 0.1,
             },
             "dblp_rate_limit_delay": {
-                "value": float(await db.get_setting("dblp_rate_limit_delay") or 0.5),
-                "default": 0.5,
+                "value": min(DBLPReferenceChecker.MAX_REQUEST_INTERVAL, max(DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
+                    float(await db.get_setting("dblp_rate_limit_delay") or DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL))),
+                "default": DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
                 "type": "number",
                 "label": "DBLP Rate Limit (seconds)",
-                "description": "Minimum delay between DBLP requests, shared by all checks. DBLP publishes no fixed rate; it answers too many requests with HTTP 429.",
+                "description": "Minimum delay between DBLP requests, shared by all checks. The public SPARQL service requires at least 10 seconds.",
                 "section": "API Keys",
-                "min": 0.0,
-                "max": 10.0,
+                "min": DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
+                "max": DBLPReferenceChecker.MAX_REQUEST_INTERVAL,
                 "step": 0.1,
             },
             "google_books_include_magazines": {
@@ -7255,10 +7257,10 @@ async def update_setting(
                 delay = float(update.value)
             except ValueError:
                 raise HTTPException(status_code=400, detail="dblp_rate_limit_delay must be a number")
-            if delay < 0.0 or delay > 10.0:
+            if not DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL <= delay <= DBLPReferenceChecker.MAX_REQUEST_INTERVAL:
                 raise HTTPException(
                     status_code=400,
-                    detail="dblp_rate_limit_delay must be between 0 and 10 seconds",
+                    detail="dblp_rate_limit_delay must be between 10 and 60 seconds",
                 )
             await db.set_setting("dblp_rate_limit_delay", str(delay))
             os.environ["REFCHECKER_DBLP_RATE_LIMIT_DELAY"] = str(delay)
@@ -7911,7 +7913,7 @@ async def _resolve_doi_via_crossref(doi: str) -> Optional[Dict[str, Any]]:
                 headers={
                     # Polite-pool: identify ourselves so CrossRef can throttle
                     # us by user rather than IP.
-                    "User-Agent": "RefChecker/desktop (https://github.com/ArioMoniri/refchecker)",
+                    "User-Agent": "SourceVerifier/desktop (https://github.com/ArioMoniri/refchecker)",
                 },
             )
             r.raise_for_status()
@@ -8033,7 +8035,7 @@ async def lookup_oclc(
     headers = {
         'Accept': 'application/sparql-results+json',
         'User-Agent': (
-            'RefChecker/1.0 '
+            'SourceVerifier/0.1.0 '
             '(https://github.com/ariomoniri/refchecker; moniriario@gmail.com)'
         ),
     }
@@ -11790,7 +11792,7 @@ async def list_seen_references(
 ):
     """Page through the global identity-keyed reference cache.
 
-    Powers the 'Seen References' tab: every reference RefChecker has ever
+    Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
     title/authors/doi when supplied."""

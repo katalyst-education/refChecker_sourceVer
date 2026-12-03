@@ -120,13 +120,13 @@ async function setupApiMock(page, serverState) {
   });
 }
 
-test.describe('RefChecker Web UI', () => {
+test.describe('SourceVerifier Web UI', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
 
   test('should load the homepage', async ({ page }) => {
-    await expect(page.locator('h1')).toContainText('RefChecker');
+    await expect(page.locator('h1')).toContainText('SourceVerifier');
     // Check main panel is visible
     await expect(page.getByText('Check Paper References')).toBeVisible();
   });
@@ -244,7 +244,7 @@ test.describe('RefChecker Web UI', () => {
     await expect(sidebar.getByText(/\d+\/\d+|Extracting/)).toBeVisible({ timeout: 10000 });
 
     // Start second check while first is in progress
-    await page.getByRole('button', { name: 'New refcheck' }).click();
+    await page.getByRole('button', { name: 'New SourceVerify' }).click();
     await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://paper-two.example');
     await page.getByRole('button', { name: 'Check References' }).click();
 

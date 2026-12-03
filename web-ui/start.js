@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * RefChecker Web UI Launch Script
+ * SourceVerifier Web UI Launch Script
  * 
  * Cross-platform script to start backend and frontend servers.
  * 
@@ -460,7 +460,7 @@ async function waitForFrontend(maxRetries = 30, delayMs = 500) {
 
 // Main
 async function main() {
-  logSection('RefChecker Web UI');
+  logSection('SourceVerifier Web UI');
   
   const backendPort = 8000;
   const frontendPort = 5173;

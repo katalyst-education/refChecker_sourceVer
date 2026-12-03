@@ -1,7 +1,7 @@
 """
-RefChecker Test Suite
+SourceVerifier Test Suite
 
-This package contains comprehensive tests for the RefChecker academic reference validation tool.
+This package contains comprehensive tests for the SourceVerifier academic reference validation tool.
 
 Test Structure:
 - unit/: Unit tests for individual components

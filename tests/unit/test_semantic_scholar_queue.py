@@ -396,22 +396,24 @@ def test_parallel_dblp_checkers_share_one_queue(monkeypatch):
     checkers = [dblp.DBLPReferenceChecker(wait=clock.sleep) for _ in range(3)]
     for checker in checkers:
         monkeypatch.setattr(checker.session, 'get', lambda *_a, **_k: (
-            starts.append(round(clock.now, 3)) or _Response(200, {'result': {'hits': {'hit': []}}})))
+            starts.append(round(clock.now, 3)) or _Response(200, {'results': {'bindings': []}})))
     for checker in checkers:  # three checkers, as three references checked at once
         checker._search_uncached('attention is all you need')
-    assert [round(b - a, 3) for a, b in zip(starts, starts[1:])] == [0.5, 0.5]
+    assert [round(b - a, 3) for a, b in zip(starts, starts[1:])] == [10.0, 10.0]
 
 
 def test_dblp_delay_follows_the_setting_at_once(monkeypatch):
-    """Default 0.5 s; a change in the settings applies to the next request, also of a running check."""
+    """The service's ten-second floor applies to existing settings immediately."""
     from refchecker.checkers.dblp import DBLPReferenceChecker
     checker = DBLPReferenceChecker()
     monkeypatch.delenv(DBLPReferenceChecker.DELAY_ENV, raising=False)
-    assert checker.MIN_REQUEST_INTERVAL == 0.5
-    monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, '2')
-    assert checker.MIN_REQUEST_INTERVAL == 2.0
-    monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, '99')
     assert checker.MIN_REQUEST_INTERVAL == 10.0
+    monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, '0.5')
+    assert checker.MIN_REQUEST_INTERVAL == 10.0
+    monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, '20')
+    assert checker.MIN_REQUEST_INTERVAL == 20.0
+    monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, '99')
+    assert checker.MIN_REQUEST_INTERVAL == 60.0
     monkeypatch.setenv(DBLPReferenceChecker.DELAY_ENV, 'fast')
-    assert checker.MIN_REQUEST_INTERVAL == 0.5
+    assert checker.MIN_REQUEST_INTERVAL == 10.0
 

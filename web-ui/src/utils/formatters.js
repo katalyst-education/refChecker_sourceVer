@@ -1024,7 +1024,7 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
   const lines = []
   
   // Header
-  lines.push(`# RefChecker Report`)
+  lines.push(`# SourceVerifier Report`)
   lines.push('')
   lines.push(`**Paper:** ${paperTitle || 'Unknown'}`)
   if (paperSource) {
@@ -1233,7 +1233,7 @@ export async function copyToClipboard(text) {
 export function exportResultsAsPlainText({ paperTitle, paperSource, stats, references, isCheckComplete = true }) {
   const lines = []
   
-  lines.push('REFCHECKER REPORT')
+  lines.push('SOURCEVERIFIER REPORT')
   lines.push('='.repeat(50))
   lines.push('')
   lines.push(`Paper: ${paperTitle || 'Unknown'}`)
@@ -1583,7 +1583,7 @@ export function exportReferenceAsPlainText(ref) {
  * Pick the URL that actually belongs in a published citation.
  *
  * Verifier-internal URLs (Semantic Scholar paper pages, OpenAlex API
- * endpoints) match RefChecker's lookup record but they're not what an
+ * endpoints) match SourceVerifier's lookup record but they're not what an
  * author would put in a bibliography. Prefer, in order:
  *   1. DOI URL              — canonical, used by every modern style
  *   2. ArXiv URL            — when the work is a preprint
@@ -1618,7 +1618,7 @@ function _preferredCitationUrl(corrected) {
  * Approximate, not pedantic. Goal: produce a string the user can paste into
  * their bibliography and tidy up by hand. Each style operates on the
  * corrected metadata (post-verification) so the output already incorporates
- * RefChecker's fixes.
+ * SourceVerifier's fixes.
  * -----------------------------------------------------------------------*/
 
 function _splitAuthorName(rawName, literalAuthors = []) {

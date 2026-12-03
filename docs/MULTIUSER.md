@@ -1,6 +1,6 @@
 # Multi-User & Teams Setup
 
-RefChecker runs **single-user/local by default** — no login, no team, no presence,
+SourceVerifier runs **single-user/local by default** — no login, no team, no presence,
 every request runs as a built-in local admin. Multi-user mode is **opt-in**: it
 turns on only when you set `REFCHECKER_MULTIUSER=true` **and** configure at least
 one OAuth provider's client ID + secret (Google, GitHub, or Microsoft). Setting the

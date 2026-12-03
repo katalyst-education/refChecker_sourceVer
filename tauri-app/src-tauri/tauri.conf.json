@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "RefChecker",
+  "productName": "SourceVerifier",
   "version": "../package.json",
   "identifier": "com.ariomoniri.refchecker",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "RefChecker",
+        "title": "SourceVerifier",
         "label": "main",
         "width": 1280,
         "height": 820,
@@ -46,7 +46,7 @@
     "category": "Productivity",
     "copyright": "Copyright (c) 2026 Ario Moniri. Based on RefChecker by Mark Russinovich (MIT).",
     "shortDescription": "Validate academic paper references",
-    "longDescription": "Desktop wrapper around RefChecker. Validates citations against Semantic Scholar, OpenAlex, CrossRef, DBLP, and ACL Anthology, and uses LLM-powered search to detect likely fabricated references.",
+    "longDescription": "Desktop wrapper around SourceVerifier. Validates citations against Semantic Scholar, OpenAlex, CrossRef, DBLP, and ACL Anthology, and uses LLM-powered search to detect likely fabricated references.",
     "externalBin": [
       "binaries/refchecker-server"
     ],
@@ -55,55 +55,55 @@
       {
         "ext": ["pdf"],
         "name": "PDF Document",
-        "description": "Open this PDF in RefChecker to validate its citations",
+        "description": "Open this PDF in SourceVerifier to validate its citations",
         "role": "Viewer"
       },
       {
         "ext": ["bib", "bbl"],
         "name": "BibTeX Bibliography",
-        "description": "Open this bibliography in RefChecker to verify each entry",
+        "description": "Open this bibliography in SourceVerifier to verify each entry",
         "role": "Viewer"
       },
       {
         "ext": ["tex", "latex"],
         "name": "LaTeX Source",
-        "description": "Open this LaTeX file in RefChecker to validate its references",
+        "description": "Open this LaTeX file in SourceVerifier to validate its references",
         "role": "Viewer"
       },
       {
         "ext": ["docx"],
         "name": "Word Document",
-        "description": "Open this Word document in RefChecker to validate its references",
+        "description": "Open this Word document in SourceVerifier to validate its references",
         "role": "Viewer"
       },
       {
         "ext": ["odt"],
         "name": "OpenDocument Text",
-        "description": "Open this ODT document in RefChecker to validate its references",
+        "description": "Open this ODT document in SourceVerifier to validate its references",
         "role": "Viewer"
       },
       {
         "ext": ["rtf"],
         "name": "Rich Text",
-        "description": "Open this RTF document in RefChecker to validate its references",
+        "description": "Open this RTF document in SourceVerifier to validate its references",
         "role": "Viewer"
       },
       {
         "ext": ["md", "markdown"],
         "name": "Markdown",
-        "description": "Open this Markdown file in RefChecker",
+        "description": "Open this Markdown file in SourceVerifier",
         "role": "Viewer"
       },
       {
         "ext": ["html", "htm"],
         "name": "HTML",
-        "description": "Open this HTML file in RefChecker",
+        "description": "Open this HTML file in SourceVerifier",
         "role": "Viewer"
       },
       {
         "ext": ["txt"],
         "name": "Plain Text",
-        "description": "Open this text file in RefChecker",
+        "description": "Open this text file in SourceVerifier",
         "role": "Viewer"
       }
     ],

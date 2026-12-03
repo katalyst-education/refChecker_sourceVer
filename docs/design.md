@@ -1,4 +1,4 @@
-# RefChecker design system
+# SourceVerifier design system
 
 The interface is evidence-first: status, source, and suggested correction should be understandable without interpreting model internals.
 

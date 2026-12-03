@@ -56,7 +56,10 @@ def provider_response(name):
     if name == 'semantic_scholar':
         return response({'paperId': 'known', 'title': title, 'externalIds': {'ArXiv': reference['arxiv_id']}})
     if name == 'dblp':
-        return response({'result': {'hits': {'hit': [{'info': {'key': reference['dblp_key'], 'title': title+'.'}}]}}})
+        return response({'results': {'bindings': [{
+            'publ': {'type': 'uri', 'value': 'https://dblp.org/rec/'+reference['dblp_key']},
+            'title': {'type': 'literal', 'value': title+'.'},
+        }]}})
     if name == 'springer_nature':
         return response({'records': [{'title': title, 'doi': reference['doi']}]})
     if name in {'dnb', 'tib', 'zdb'}:
@@ -100,6 +103,9 @@ def test_default_config_probes_every_enabled_source_and_lists_optional_sources(m
         'paperclip', 'google_books', 'springer_nature', 'acl_anthology',
     }
     assert all(row['probe']['identifier'] for row in online.values())
+    assert next((url, params) for name, url, params in calls if name == 'openreview') == (
+        'https://api2.openreview.net/notes/search', {'ids': [fixture('openreview')['openreview_id']], 'limit': 1},
+    )
     assert all(row['checked_at'] and row['expires_at'] for row in online.values())
 
 
@@ -124,6 +130,65 @@ def test_http_outcomes_are_distinct_and_response_bodies_stay_private(monkeypatch
     if status == 429:
         assert row['retry_after_seconds'] == 120
         assert row['retry_at']
+
+
+@pytest.mark.parametrize('provider', ['springer_nature', 'dblp', 'openreview', 'google_books', 'open_library', 'econbiz', 'dnb', 'tib', 'zdb'])
+def test_search_endpoint_404_is_a_failure(provider):
+    row = health._http_failure(response(status=404), provider=provider)
+    assert row['status'] == 'failed'
+    assert row['reason'] == 'endpoint_unavailable'
+
+
+@pytest.mark.parametrize('reason,expected', [
+    ('API_KEY_INVALID', 'invalid_api_key'),
+    ('API_KEY_EXPIRED', 'invalid_api_key'),
+    ('SERVICE_DISABLED', 'api_disabled'),
+    ('API_KEY_SERVICE_BLOCKED', 'key_restrictions'),
+])
+def test_google_books_configuration_errors_are_safe_and_actionable(monkeypatch, reason, expected):
+    from refchecker.checkers.google_books import GoogleBooksReferenceChecker
+    payload = {'error': {'message': 'SECRET user@example.org', 'details': [
+        {'reason': reason, 'metadata': {'key': 'SECRET'}},
+    ]}}
+    monkeypatch.setattr(health, '_request', lambda *args: response(payload, status=400))
+    row = health.check_providers(one_provider(GoogleBooksReferenceChecker(api_key='SECRET'), 'google_books'))[0]
+    assert row['status'] == 'credentials'
+    assert row['reason'] == expected
+    assert row['http_status'] == 400
+    assert 'SECRET' not in json.dumps(row)
+    assert 'user@example.org' not in json.dumps(row)
+
+
+@pytest.mark.parametrize('payload', [None, [], {'error': None}, {'error': {'details': None}},
+                                     {'error': {'details': [{'reason': 'SECRET'}]}}])
+def test_google_books_unknown_errors_keep_http_classification(payload):
+    row = health._http_failure(response(payload, status=400), provider='google_books')
+    assert row['status'] == 'failed'
+    assert row['reason'] == 'request_error'
+    assert 'SECRET' not in json.dumps(row)
+
+
+@pytest.mark.parametrize('oversized', [False, True])
+def test_google_books_transport_bounds_error_body_and_closes_response(monkeypatch, oversized):
+    result = response(status=400)
+    body = json.dumps({'error': {'details': [{'reason': 'API_KEY_INVALID'}]}}).encode()
+    result._content = False
+    result._content_consumed = False
+    result.iter_content = lambda chunk_size: iter([b'x' * 65537] if oversized else [body])
+    closed = []
+    result.close = lambda: closed.append('response')
+    class Transport:
+        def __init__(self):
+            self.headers = {}
+        def get(self, *args, **kwargs):
+            return result
+        def close(self):
+            closed.append('session')
+    monkeypatch.setattr(health.requests, 'Session', Transport)
+    health._request(SimpleNamespace(), 'google_books', 'https://example.test', None, time.monotonic()+10)
+    row = health._http_failure(result, provider='google_books')
+    assert row['status'] == ('failed' if oversized else 'credentials')
+    assert closed == ['response', 'session']
 
 
 def test_refresh_reuses_cooldown_and_ordinary_checks_reuse_fresh_observation(monkeypatch):
@@ -278,6 +343,17 @@ def test_paperclip_api_key_lookup_uses_exact_formatted_record(output, tool_error
 
     row = health.check_providers(one_provider(paperclip_client(lookup), 'paperclip'))[0]
     assert row['status'] == expected
+
+
+def test_paperclip_failed_execution_cannot_be_a_positive_health_result():
+    def lookup(*args, timeout=None, **kwargs):
+        return SimpleNamespace(
+            exit_code=1, papers=[{'id': '1706.03762', 'title': 'Attention Is All You Need'}],
+            output='SECRET', raw={},
+        )
+    row = health.check_providers(one_provider(paperclip_client(lookup), 'paperclip'))[0]
+    assert row['status'] == 'failed'
+    assert 'SECRET' not in json.dumps(row)
 
 
 @pytest.mark.parametrize('error_name,expected', [('AuthError','credentials'),('RateLimitError','rate_limited'),('RequestTimeoutError','timeout')])

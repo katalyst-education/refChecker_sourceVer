@@ -3799,7 +3799,7 @@ class EnhancedHybridReferenceChecker:
                     'https://query.wikidata.org/sparql',
                     params={'query': sparql, 'format': 'json'},
                     headers={
-                        'User-Agent': 'RefChecker/0.7 (https://github.com/ArioMoniri/refchecker)',
+                        'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/ArioMoniri/refchecker)',
                         'Accept': 'application/sparql-results+json',
                     },
                     timeout=4.0,

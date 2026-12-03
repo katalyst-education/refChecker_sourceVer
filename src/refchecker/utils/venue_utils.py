@@ -150,7 +150,7 @@ def get_semantic_scholar_venue(paper_data: Dict[str, Any]) -> Optional[str]:
 def get_crossref_venue(work_data: Dict[str, Any]) -> Optional[str]:
     """Extract the citation field comparable to ``venue`` from CrossRef.
 
-    For a whole book, the citation field stored as ``venue`` by RefChecker is
+    For a whole book, the citation field stored as ``venue`` by SourceVerifier is
     normally the publisher.  CrossRef's ``container-title`` is instead often
     the series containing that book, so preferring it produces a false venue
     correction.  Chapters still use their containing book title.

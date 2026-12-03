@@ -245,7 +245,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `refchecker-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    a.download = `sourceverifier-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -1718,7 +1718,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           {multiuser
             ? 'Multi-user web UI keys are retrieved from this encrypted browser cache for the local web interface and are not stored in the local database or on the server.'
-            : 'Local web UI keys are encrypted in the local RefChecker database.'}
+            : 'Local web UI keys are encrypted in the local SourceVerifier database.'}
         </div>
       </div>
     </div>
@@ -1731,7 +1731,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div>
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>API Contact Email</div>
             <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              Sent with every request to Crossref, OpenAlex, Open Library, DBLP, ACL Anthology, EconBiz and the DNB, TIB and ZDB catalogues, so they can identify RefChecker. Crossref, OpenAlex and Open Library give identified clients a higher request allowance.
+              Sent with every request to Crossref, OpenAlex, Open Library, DBLP, ACL Anthology, EconBiz and the DNB, TIB and ZDB catalogues, so they can identify SourceVerifier. Crossref, OpenAlex and Open Library give identified clients a higher request allowance.
               {multiuser && ' Configured by the server in multi-user mode.'}
             </div>
           </div>
@@ -1984,11 +1984,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div>
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>DBLP Request Delay</div>
             <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              Minimum delay between DBLP requests, shared by all checks. DBLP publishes no fixed rate; raise this if it answers with "too many requests". Default: 0.5 s.
+              Minimum delay between DBLP requests, shared by all checks. The public SPARQL service requires at least 10 seconds. Default: 10 s.
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" min="0" max="10" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 0.5} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0 && value <= 10) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" min="10" max="60" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 10} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 10 && value <= 60) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>

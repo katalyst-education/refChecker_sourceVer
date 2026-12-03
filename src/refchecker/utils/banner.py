@@ -1,6 +1,6 @@
-"""Modern CLI banner for RefChecker.
+"""Modern CLI banner for SourceVerifier.
 
-A block-pixel ``REFCHECKER`` wordmark with a cyan→green vertical gradient,
+A block-pixel ``SOURCEVERIFIER`` wordmark with a cyan→green vertical gradient,
 followed by grouped, colour-coded command / environment / help panels — in the
 spirit of the Hermes / ChangeX CLI banners. Colour is truecolor ANSI,
 auto-disabled when stdout is not a TTY or ``NO_COLOR`` is set, so piped output
@@ -18,6 +18,11 @@ import shutil
 # scatter of thin blocks under the gradient — much more legible at a glance.
 _B = "█"
 _GLYPHS = {
+    "S": [" █████", "██    ", " ████ ", "    ██", "█████ "],
+    "O": [" ████ ", "██  ██", "██  ██", "██  ██", " ████ "],
+    "U": ["██  ██", "██  ██", "██  ██", "██  ██", " ████ "],
+    "V": ["██  ██", "██  ██", "██  ██", " ████ ", "  ██  "],
+    "I": ["██████", "  ██  ", "  ██  ", "  ██  ", "██████"],
     "R": ["█████ ", "██  ██", "█████ ", "██ ██ ", "██  ██"],
     "E": ["██████", "██    ", "█████ ", "██    ", "██████"],
     "F": ["██████", "██    ", "█████ ", "██    ", "██    "],
@@ -25,11 +30,10 @@ _GLYPHS = {
     "H": ["██  ██", "██  ██", "██████", "██  ██", "██  ██"],
     "K": ["██  ██", "██ ██ ", "████  ", "██ ██ ", "██  ██"],
 }
-_WORD = "REFCHECKER"
+_WORD = "SOURCEVERIFIER"
 
 # Plain (no-ANSI) wordmark for embedding in docs/README. One space between the
-# now-bold glyphs is enough separation while keeping the wordmark within an
-# 80-column terminal.
+# bold glyphs keeps the wordmark legible in wide terminals.
 PLAIN_LOGO = "\n".join(
     " ".join(_GLYPHS[ch][row] for ch in _WORD) for row in range(5)
 )
@@ -127,13 +131,13 @@ def render_banner(version: str, stream=None) -> str:
     lines = []
 
     # ── Wordmark (block-pixel + gradient), or a compact title on narrow TTYs ──
-    # The full bold wordmark is ~69 cols wide; fall back to a compact title below.
-    if width >= 72:
+    # Include the left padding when deciding whether the full wordmark fits.
+    if width >= len(_WORD) * 7 + 1:
         for row in range(5):
             line = " ".join(_GLYPHS[ch][row] for ch in _WORD)
             lines.append("  " + c.rgb(_GRADIENT[row], line))
     else:
-        lines.append("  " + c.bold(c.cyan("RefChecker")))
+        lines.append("  " + c.bold(c.cyan("SourceVerifier")))
     lines.append("")
     lines.append(
         f"  {c.dim('academic reference verification')}   {c.green('v' + str(version))}"
@@ -185,6 +189,6 @@ def print_banner(version: str, stream=None) -> None:
     except Exception:  # noqa: BLE001
         # Never let a cosmetic banner break the CLI.
         try:
-            print(f"RefChecker v{version} - academic reference verification", file=out)
+            print(f"SourceVerifier v{version} - academic reference verification", file=out)
         except Exception:  # noqa: BLE001
             pass

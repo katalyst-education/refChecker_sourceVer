@@ -342,7 +342,7 @@ export const useHistoryStore = create((set, get) => ({
 
         const placeholder = {
           id: -1,
-          paper_title: 'New refcheck',
+          paper_title: 'New SourceVerify',
           paper_source: '',
           custom_label: null,
           timestamp: null,
@@ -386,7 +386,7 @@ export const useHistoryStore = create((set, get) => ({
 
     const placeholder = {
       id: -1,
-      paper_title: 'New refcheck',
+      paper_title: 'New SourceVerify',
       paper_source: '',
       custom_label: null,
       timestamp: null,
@@ -991,7 +991,7 @@ export const useHistoryStore = create((set, get) => ({
     set(state => ({
       // Remove placeholder when a real check is added
       history: [check, ...state.history.filter(h => h.id !== -1 && h.id !== check.id)],
-      // Keep placeholderAdded true so placeholder doesn't auto-appear; user must click "New refcheck" button
+      // Keep placeholderAdded true so placeholder doesn't auto-appear; user must click "New SourceVerify" button
     }))
   },
 
@@ -1001,7 +1001,7 @@ export const useHistoryStore = create((set, get) => ({
       if (exists) return { ...state, placeholderAdded: true, scrollTrigger: state.scrollTrigger + 1 }
       const placeholder = {
         id: -1,
-        paper_title: 'New refcheck',
+        paper_title: 'New SourceVerify',
         paper_source: '',
         custom_label: null,
         timestamp: null,

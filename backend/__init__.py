@@ -1,8 +1,8 @@
-# Backend package for RefChecker Web UI
+# Backend package for SourceVerifier Web UI
 """
-RefChecker Web UI Backend
+SourceVerifier Web UI Backend
 
-This package provides the FastAPI backend for the RefChecker Web UI,
+This package provides the FastAPI backend for the SourceVerifier Web UI,
 including WebSocket support for real-time progress updates.
 
 Usage:

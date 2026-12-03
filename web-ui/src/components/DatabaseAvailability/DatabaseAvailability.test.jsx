@@ -73,7 +73,7 @@ describe('database availability views', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('uses the header indicator for an opened document and leaves New Refcheck to the input panel', () => {
+  it('uses the header indicator for an opened document and leaves New SourceVerify to the input panel', () => {
     const { rerender } = render(<DatabaseAvailabilityHeader />)
     expect(screen.queryByRole('button', { name: /Database availability:/ })).not.toBeInTheDocument()
     act(() => useHistoryStore.setState({ selectedCheckId: 7, selectedCheck: { id: 7, status: 'completed' } }))

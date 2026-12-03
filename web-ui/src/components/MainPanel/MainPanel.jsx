@@ -171,7 +171,7 @@ export default function MainPanel() {
   }, [])
 
   // Determine what to display:
-  // - selectedCheckId === -1: "New refcheck" placeholder -> show input form
+  // - selectedCheckId === -1: "New SourceVerify" placeholder -> show input form
   // - selectedCheckId is set: show that check's data from selectedCheck
   // - No selection but check running: show input (shouldn't happen normally)
   const isNewRefcheckSelected = selectedCheckId === -1
@@ -186,7 +186,7 @@ export default function MainPanel() {
     clearStatusFilter()
   }, [selectedCheckId, clearStatusFilter])
 
-  // Show input when "New refcheck" is selected OR no check and idle
+  // Show input when "New SourceVerify" is selected OR no check and idle
   const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
   
   // Show content when viewing any check
@@ -368,7 +368,7 @@ export default function MainPanel() {
       style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
-          Tauri's 'Open With → RefChecker' file-open events. */}
+          Tauri's 'Open With → SourceVerifier' file-open events. */}
       <GlobalDropZone />
 
       <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
@@ -382,7 +382,7 @@ export default function MainPanel() {
           <ViewToggleButton
             active={globalView === 'seen'}
             onClick={() => setGlobalView('seen')}
-            title="Every reference RefChecker has ever verified, across all checks"
+            title="Every reference SourceVerifier has ever verified, across all checks"
           >Seen References (library)</ViewToggleButton>
         </div>
 
@@ -640,7 +640,7 @@ export default function MainPanel() {
                 paperSource={displayPaperSource}
                 checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
                 onCheckPaper={(source) => {
-                  // Switch UI to "New refcheck" so the input panel is visible,
+                  // Switch UI to "New SourceVerify" so the input panel is visible,
                   // then dispatch the URL to InputSection which auto-submits.
                   useHistoryStore.getState().selectCheck?.(-1)
                   const url = String(source || '').match(/^https?:\/\//)

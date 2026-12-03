@@ -57,11 +57,11 @@ describe('OnboardingBanner', () => {
     mocks.getPaperclipKeyStatus.mockResolvedValue({ data: { has_key: false } })
   })
 
-  it('uses a neutral RefChecker heading in single-user mode', () => {
+  it('uses a neutral SourceVerifier heading in single-user mode', () => {
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
-    expect(screen.queryByText(/RefChecker Desktop/)).not.toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
+    expect(screen.queryByText(/SourceVerifier Desktop/)).not.toBeInTheDocument()
     expect(screen.getByText(/Download the offline database pack/)).toBeInTheDocument()
   })
 
@@ -70,7 +70,7 @@ describe('OnboardingBanner', () => {
 
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
     expect(screen.queryByText(/Download the offline database pack/)).not.toBeInTheDocument()
     expect(screen.queryByText(/local vLLM server/)).not.toBeInTheDocument()
     expect(screen.getByText(/OpenAI, Anthropic, Google, or Azure are supported/)).toBeInTheDocument()
@@ -87,7 +87,7 @@ describe('OnboardingBanner', () => {
 
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
   })
 
   it('hides only when explicitly dismissed via localStorage', () => {

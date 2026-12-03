@@ -1,4 +1,4 @@
-# RefChecker Web UI and API
+# SourceVerifier Web UI and API
 
 ## Overview
 
@@ -29,7 +29,7 @@ The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plai
 
 ## Extraction
 
-If an extraction LLM is configured, it can parse complex bibliographies. Otherwise RefChecker uses deterministic parsers and available fallbacks such as GROBID. Extraction configuration is shared with the CLI and bulk paths.
+If an extraction LLM is configured, it can parse complex bibliographies. Otherwise SourceVerifier uses deterministic parsers and available fallbacks such as GROBID. Extraction configuration is shared with the CLI and bulk paths.
 
 Open **Source bibliography** on a reference to view the source entry, extraction
 repairs, and any fields that need review. PDF references link to the original
@@ -42,9 +42,9 @@ damaged text. A recovered entry must agree with its source text or the
 surrounding bibliography entries before it is included in verification.
 Clean bibliographies take the normal extraction path.
 
-RefChecker normalizes presentation ligatures, soft hyphens, accent artifacts,
+SourceVerifier normalizes presentation ligatures, soft hyphens, accent artifacts,
 and spacing around author initials for matching. When the PDF contains an
-intact spelling that resolves an ambiguous line wrap in a citation, RefChecker
+intact spelling that resolves an ambiguous line wrap in a citation, SourceVerifier
 uses that spelling and records the repair alongside the original entry.
 
 ## Verification

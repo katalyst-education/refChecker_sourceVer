@@ -92,7 +92,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
           <div className="font-semibold mb-1" style={{ color: 'var(--color-text-primary)' }}>
-            Welcome to RefChecker
+            Welcome to SourceVerifier
           </div>
           <p className="text-sm mb-3" style={{ color: 'var(--color-text-secondary)' }}>
             {multiuser

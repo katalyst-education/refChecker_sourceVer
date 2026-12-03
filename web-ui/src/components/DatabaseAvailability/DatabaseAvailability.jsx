@@ -5,7 +5,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import {
-  DATABASE_HEALTH_STALE_MS, healthAgeLabel, healthProviders, providerStatus, summarizeHealth,
+  availabilityTone, DATABASE_HEALTH_STALE_MS, healthAgeLabel, healthProviders, providerStatus, summarizeHealth,
 } from '../../utils/databaseHealth'
 import './DatabaseAvailability.css'
 
@@ -62,6 +62,8 @@ function AvailabilityContent({ health, compact = false, closeButton = null }) {
   const summary = health.loading ? 'Checking databases…' : health.error ? 'Availability refresh failed'
     : stale ? 'Availability observation expired'
       : active.length ? `${available} of ${active.length} available` : 'Availability unchecked'
+  const summaryTone = health.loading || stale || !active.length ? 'muted'
+    : health.error ? 'warning' : availabilityTone(available, active.length)
   const rows = compact || expanded ? [...issues, ...active.filter(row => !issues.includes(row))] : issues
 
   return (
@@ -69,7 +71,7 @@ function AvailabilityContent({ health, compact = false, closeButton = null }) {
       <div className="database-availability-heading">
         <h3 id={titleId}>Database availability</h3>
         {closeButton}
-        <span className={`database-availability-summary database-availability-${health.error || issues.length ? 'warning' : active.length && !stale ? 'success' : 'muted'}`} role="status">{summary}</span>
+        <span className={`database-availability-summary database-availability-${summaryTone}`} role="status">{summary}</span>
       </div>
       {health.error ? (
         <p className="database-availability-description" role="status">{health.error}</p>
@@ -120,11 +122,11 @@ export function DatabaseAvailabilityIndicator() {
   const triggerRef = useRef(null)
   const closeRef = useRef(null)
   const popupId = useId()
-  const { active, issues } = summarizeHealth(health.providers)
+  const { active, available, issues } = summarizeHealth(health.providers)
   const stale = health.checkedAt && health.now - health.checkedAt > DATABASE_HEALTH_STALE_MS
   const label = health.loading ? 'Checking…' : health.error ? 'Check failed' : stale ? 'Stale'
     : issues.length ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : active.length ? 'Available' : 'Unchecked'
-  const tone = health.error || issues.length ? 'warning' : stale || !active.length ? 'muted' : 'success'
+  const tone = health.loading || stale || !active.length ? 'muted' : health.error ? 'warning' : availabilityTone(available, active.length)
 
   useEffect(() => {
     if (!open) return

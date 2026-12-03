@@ -1,6 +1,6 @@
-# RefChecker Desktop (Tauri)
+# SourceVerifier Desktop (Tauri)
 
-A native desktop wrapper around the [RefChecker](https://github.com/ArioMoniri/refchecker) web UI for macOS, Windows, and Linux. Built with [Tauri 2.x](https://tauri.app).
+A native desktop wrapper around the [SourceVerifier](https://github.com/ArioMoniri/refchecker) web UI for macOS, Windows, and Linux. Built with [Tauri 2.x](https://tauri.app).
 
 The Python FastAPI backend is bundled as a [PyInstaller](https://pyinstaller.org/) sidecar binary so end users don't need Python installed. The Tauri shell spawns the sidecar on an OS-assigned port, waits for `/api/health`, and loads the served SPA in the app window.
 
@@ -77,8 +77,8 @@ npm run tauri build
 
 Outputs:
 
-- macOS: `src-tauri/target/release/bundle/dmg/RefChecker_*.dmg` and `.app`
-- Windows: `src-tauri/target/release/bundle/msi/RefChecker_*.msi`
+- macOS: `src-tauri/target/release/bundle/dmg/SourceVerifier_*.dmg` and `.app`
+- Windows: `src-tauri/target/release/bundle/msi/SourceVerifier_*.msi`
 - Linux: `src-tauri/target/release/bundle/{deb,appimage}/`
 
 ## Signing & notarization

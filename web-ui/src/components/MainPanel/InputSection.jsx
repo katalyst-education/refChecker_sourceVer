@@ -68,7 +68,7 @@ export default function InputSection() {
   
   const fileUpload = useFileUpload()
 
-  // Drag-drop on the whole window + "Open With → RefChecker" from the OS
+  // Drag-drop on the whole window + "Open With → SourceVerifier" from the OS
   // both push the file in via this DOM event so we don't duplicate the
   // submit pipeline.
   useEffect(() => {
@@ -369,11 +369,11 @@ export default function InputSection() {
     fetchHistory()
   }
 
-  // Get selectedCheckId to determine if we're on the "New refcheck" placeholder
+  // Get selectedCheckId to determine if we're on the "New SourceVerify" placeholder
   const { selectedCheckId } = useHistoryStore.getState()
   const isNewRefcheckMode = selectedCheckId === -1
   
-  // Only consider it "checking" if we're not in "new refcheck" mode
+  // Only consider it "checking" if we're not in "new SourceVerify" mode
   // This allows starting a new check while another is running
   const isChecking = status === 'checking' && !isNewRefcheckMode
   const isComplete = (status === 'completed' || status === 'cancelled' || status === 'error') && !isNewRefcheckMode

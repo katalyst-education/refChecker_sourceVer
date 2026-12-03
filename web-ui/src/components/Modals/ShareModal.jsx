@@ -15,7 +15,7 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
 
-const safeName = (t) => (t || 'refchecker-report').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'refchecker-report'
+const safeName = (t) => (t || 'sourceverifier-report').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'sourceverifier-report'
 
 const FORMATS = [
   { id: 'html', label: 'HTML', ext: 'html', hint: 'Self-contained webpage' },

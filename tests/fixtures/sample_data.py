@@ -1,5 +1,5 @@
 """
-Sample data for testing RefChecker functionality.
+Sample data for testing SourceVerifier functionality.
 """
 
 # Sample paper content for testing

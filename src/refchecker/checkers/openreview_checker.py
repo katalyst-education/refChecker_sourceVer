@@ -32,6 +32,7 @@ import json
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import urlparse, parse_qs
 from bs4 import BeautifulSoup
+from refchecker.checkers.provider_retry import ProviderUnavailable
 from refchecker.utils.text_utils import (
     normalize_text, clean_title_basic, is_name_match, 
     calculate_title_similarity, compare_authors, 
@@ -107,9 +108,8 @@ class OpenReviewReferenceChecker:
         # Session for connection pooling
         self.session = requests.Session()
         self.session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
-            'Accept': 'application/json, text/html',
-            'Accept-Language': 'en-US,en;q=0.9'
+            'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/markrussinovich/refchecker)',
+            'Accept': 'application/json',
         })
 
     @staticmethod
@@ -266,6 +266,7 @@ class OpenReviewReferenceChecker:
         """Make a respectful HTTP request with rate limiting"""
         max_attempts = kwargs.pop('max_attempts', 4)
         timeout = kwargs.pop('timeout', 15)
+        method = kwargs.pop('method', 'get')
 
         for attempt in range(max_attempts):
             current_time = time.time()
@@ -276,11 +277,11 @@ class OpenReviewReferenceChecker:
 
             try:
                 logger.debug(f"Making request to: {url}")
-                response = self.session.get(url, timeout=timeout, **kwargs)
+                response = getattr(self.session, method)(url, timeout=timeout, **kwargs)
                 self.last_request_time = time.time()
                 logger.debug(f"Request successful: {response.status_code}")
 
-                if response.status_code not in (429, 403):
+                if self.requires_browser_verification(response) or response.status_code not in (429, 403):
                     return response
 
                 if attempt == max_attempts - 1:
@@ -316,6 +317,10 @@ class OpenReviewReferenceChecker:
 
     def _fetch_notes_page(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Fetch a single page of notes from the OpenReview API."""
+        response = self._respectful_request(f'{self.api_v2_url}/notes/search', method='post', json=params,
+                                            allow_redirects=False)
+        if response is not None and response.status_code == 200:
+            return self.parse_notes_response(response)
         for api_base in (self.api_v2_url, self.api_url):
             response = self._respectful_request(f"{api_base}/notes", params=params)
             if not response or response.status_code != 200:
@@ -508,28 +513,76 @@ class OpenReviewReferenceChecker:
         return result
 
     def _get_paper_metadata_uncached(self, paper_id: str) -> Optional[Dict[str, Any]]:
+        # The documented v2 search API supports exact IDs as a read-only POST.
+        # It also reads records whose /notes GET route requires a challenge.
+        url, payload = self.metadata_request(paper_id)
+        response = self._respectful_request(url, method='post', json=payload, allow_redirects=False)
+        responses = [response] if response is not None else []
+        if response is not None and response.status_code == 200:
+            try:
+                notes = self.parse_notes_response(response)
+            except ValueError:
+                notes = []
+            for note in notes:
+                if note.get('id') == paper_id:
+                    return self._parse_api_response(note)
+
         # Try API endpoints (v2 first, then v1)
         for api_base in (self.api_v2_url, self.api_url):
             api_url = f"{api_base}/notes?id={paper_id}"
-            response = self._respectful_request(api_url)
+            response = self._respectful_request(api_url, allow_redirects=False)
+            if response is not None:
+                responses.append(response)
             
             if response and response.status_code == 200:
                 try:
                     data = response.json()
-                    if 'notes' in data and data['notes']:
-                        note = data['notes'][0]
-                        return self._parse_api_response(note)
+                    for note in data.get('notes', []):
+                        if isinstance(note, dict) and note.get('id') == paper_id:
+                            return self._parse_api_response(note)
                 except (json.JSONDecodeError, KeyError) as e:
                     logger.debug(f"Failed to parse API response from {api_base}: {e}")
         
         # Fall back to web scraping
         forum_url = f"{self.base_url}/forum?id={paper_id}"
-        response = self._respectful_request(forum_url)
-        
-        if not response or response.status_code != 200:
-            return None
-        
-        return self._parse_web_page(response.text, forum_url)
+        response = self._respectful_request(forum_url, allow_redirects=False)
+        if response is not None:
+            responses.append(response)
+
+        if response is not None and response.status_code == 200:
+            metadata = self._parse_web_page(response.text, forum_url)
+            if metadata.get('title'):
+                return metadata
+
+        if any(self.requires_browser_verification(item) for item in responses):
+            raise ProviderUnavailable('OpenReview requires browser verification for this connection.', http_status=403)
+        return None
+
+    def metadata_request(self, paper_id: str) -> Tuple[str, Dict[str, Any]]:
+        """Shared exact-ID request used by the regular and health lookups."""
+        return f'{self.api_v2_url}/notes/search', {'ids': [paper_id], 'limit': 1}
+
+    @staticmethod
+    def requires_browser_verification(response: requests.Response) -> bool:
+        if 300 <= response.status_code < 400:
+            return urlparse(response.headers.get('Location', '')).path.startswith('/challenge')
+        if response.status_code == 403:
+            if not isinstance(getattr(response, '_content', None), bytes):
+                return False
+            try:
+                payload = response.json()
+                return isinstance(payload, dict) and payload.get('name') == 'ChallengeRequiredError'
+            except ValueError:
+                pass
+        return False
+
+    @staticmethod
+    def parse_notes_response(response: requests.Response) -> List[Dict[str, Any]]:
+        payload = response.json()
+        notes = payload.get('notes') if isinstance(payload, dict) else None
+        if not isinstance(notes, list) or any(not isinstance(note, dict) for note in notes):
+            raise ValueError('Invalid OpenReview notes response')
+        return notes
     
     def _parse_api_response(self, note: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -762,7 +815,10 @@ class OpenReviewReferenceChecker:
             return None, [{"error_type": "unverified", "error_details": "Could not extract paper ID from OpenReview URL"}], openreview_url
         
         # Get paper metadata
-        paper_data = self.get_paper_metadata(paper_id)
+        try:
+            paper_data = self.get_paper_metadata(paper_id)
+        except ProviderUnavailable as error:
+            return None, [error.finding()], openreview_url
         if not paper_data:
             return None, [{"error_type": "unverified", "error_details": "Paper not found on OpenReview"}], openreview_url
         
@@ -829,7 +885,7 @@ class OpenReviewReferenceChecker:
         
         # Check venue if provided in reference
         cited_venue = reference.get('venue', '').strip()
-        paper_venue = paper_data.get('venue', '').strip()
+        paper_venue = (paper_data.get('venue') or '').strip()
         
         if cited_venue and paper_venue:
             if are_venues_substantially_different(cited_venue, paper_venue):
@@ -1044,87 +1100,9 @@ class OpenReviewReferenceChecker:
         return self._search_via_web(search_title, authors, year)
     
     def _search_via_api(self, title: str, authors: List[str] = None, year: int = None) -> List[Dict[str, Any]]:
-        """
-        Search using OpenReview API
-        
-        Args:
-            title: Clean title to search for
-            authors: List of author names (optional)
-            year: Publication year (optional)
-            
-        Returns:
-            List of matching paper dictionaries
-        """
-        try:
-            # The OpenReview API requires specific parameters
-            # We'll search by content.title or content.venue (for venue-based search)
-            search_params = {
-                'limit': 20,  # Limit results to avoid overwhelming the API
-                'details': 'directReplies'  # Get basic details
-            }
-            
-            # Try searching by venue first if year suggests recent conferences
-            if year and year >= 2017:  # OpenReview started around 2017
-                venues_by_year = {
-                    2025: ['ICLR 2025'],
-                    2024: ['ICLR 2024', 'NeurIPS 2024', 'ICML 2024'],
-                    2023: ['ICLR 2023', 'NeurIPS 2023', 'ICML 2023'],
-                    2022: ['ICLR 2022', 'NeurIPS 2022', 'ICML 2022'],
-                    2021: ['ICLR 2021', 'NeurIPS 2021', 'ICML 2021'],
-                    2020: ['ICLR 2020', 'NeurIPS 2020', 'ICML 2020'],
-                    2019: ['ICLR 2019', 'NeurIPS 2019', 'ICML 2019'],
-                    2018: ['ICLR 2018', 'NeurIPS 2018', 'ICML 2018'],
-                    2017: ['ICLR 2017']
-                }
-                
-                possible_venues = venues_by_year.get(year, [])
-                
-                results = []
-                for venue in possible_venues:
-                    # Search by venue and then filter by title
-                    venue_params = search_params.copy()
-                    venue_params['content.venue'] = venue
-                    
-                    api_url = f"{self.api_url}/notes"
-                    response = self._respectful_request(api_url, params=venue_params)
-                    
-                    if response and response.status_code == 200:
-                        try:
-                            data = response.json()
-                            if 'notes' in data and data['notes']:
-                                for note in data['notes']:
-                                    try:
-                                        metadata = self._parse_api_response(note)
-                                        if metadata and self._is_good_match(metadata, title, authors, year):
-                                            results.append(metadata)
-                                            if len(results) >= 5:  # Limit results
-                                                break
-                                    except Exception as e:
-                                        logger.debug(f"Error parsing note: {e}")
-                                        continue
-                                
-                                if results:
-                                    break  # Found results, no need to search other venues
-                                    
-                        except (json.JSONDecodeError, KeyError) as e:
-                            logger.debug(f"Failed to parse venue search response: {e}")
-                            continue
-                    else:
-                        logger.debug(f"Venue search failed for {venue}: {response.status_code if response else 'No response'}")
-                
-                if results:
-                    logger.debug(f"OpenReview API search found {len(results)} matches via venue search")
-                    return results
-            
-            # If venue search didn't work, try other approaches
-            # OpenReview API is quite restrictive, so we might need to fall back to web scraping
-            logger.debug("OpenReview API venue search returned no results, trying web search")
-            return []
-            
-        except Exception as e:
-            logger.debug(f"OpenReview API search error: {e}")
-            return []
-    
+        return [paper for paper in self.search_by_title(title, max_results=20)
+                if self._is_good_match(paper, title, authors, year)][:5]
+
     def _search_via_web(self, title: str, authors: List[str] = None, year: int = None) -> List[Dict[str, Any]]:
         """
         Search using OpenReview web interface (fallback)
@@ -1238,7 +1216,8 @@ class OpenReviewReferenceChecker:
                 'limit': max_results
             }
             
-            response = self._respectful_request(f"{self.api_url}/notes/search", params=params)
+            params['content'] = 'title'
+            response = self._respectful_request(f"{self.api_v2_url}/notes/search", params=params)
             if not response or response.status_code != 200:
                 logger.debug(f"OpenReview search API failed with status {response.status_code if response else 'None'}")
                 return []
@@ -1248,7 +1227,7 @@ class OpenReviewReferenceChecker:
             
             for note in data.get('notes', []):
                 # Filter to exact or close title matches
-                note_title = note.get('content', {}).get('title', '')
+                note_title = self._extract_content_value(note.get('content', {}).get('title'), '')
                 if self._is_title_match(title, note_title):
                     paper_data = self._parse_api_response(note)
                     if paper_data:

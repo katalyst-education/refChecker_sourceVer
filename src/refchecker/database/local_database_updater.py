@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and refresh local checker databases used by RefChecker."""
+"""Build and refresh local checker databases used by SourceVerifier."""
 
 from __future__ import annotations
 
@@ -657,7 +657,7 @@ def update_acl_database(
     session = requests.Session()
     session.headers.update({
         'Accept': 'application/vnd.github+json',
-        'User-Agent': 'RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)',
+        'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/markrussinovich/refchecker)',
     })
 
     latest_commit_sha = None
@@ -736,7 +736,7 @@ def update_dblp_database(db_path: str, source_file: Optional[str] = None) -> Dat
 
     session = requests.Session()
     session.headers.update({
-        'User-Agent': 'RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)',
+        'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/markrussinovich/refchecker)',
     })
 
     headers = {}
@@ -1062,7 +1062,7 @@ def update_openalex_database(
 
     session = requests.Session()
     session.headers.update({
-        'User-Agent': 'RefChecker/1.0.0 (https://github.com/markrussinovich/refchecker)',
+        'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/markrussinovich/refchecker)',
     })
 
     partitions = list_openalex_date_partitions(session)
@@ -1347,7 +1347,7 @@ def update_local_database(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     _configure_logging()
 
-    parser = argparse.ArgumentParser(description='Build or refresh a local RefChecker database')
+    parser = argparse.ArgumentParser(description='Build or refresh a local SourceVerifier database')
     parser.add_argument('--database', required=True, choices=sorted(DATABASE_LABELS))
     parser.add_argument('--db-path', required=True, help='SQLite database path to build or refresh')
     parser.add_argument(

@@ -28,6 +28,9 @@ const FAILURE_LABELS = {
   access_restricted: 'Access restricted',
   invalid_response: 'Invalid response',
   unexpected_status: 'Unexpected response',
+  endpoint_unavailable: 'Endpoint unavailable',
+  request_error: 'Request rejected',
+  service_error: 'Service error',
   schema: 'Invalid snapshot',
   missing_file: 'Missing snapshot',
   local_read: 'Snapshot unreadable',
@@ -54,6 +57,16 @@ export function summarizeHealth(providers) {
     issues: providers.filter(isHealthIssue),
     inactive: providers.filter(provider => !active.includes(provider)),
   }
+}
+
+// Colour for the "X of Y available" text: green at 75 % or more,
+// yellow from 45 % up to 75 %, red below 45 %.
+export function availabilityTone(available, total) {
+  if (!total) return 'muted'
+  const ratio = available / total
+  if (ratio >= 0.75) return 'success'
+  if (ratio >= 0.45) return 'warning'
+  return 'error'
 }
 
 export function observationTime(value) {

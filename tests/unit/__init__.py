@@ -1,3 +1,3 @@
 """
-Unit tests for RefChecker components.
+Unit tests for SourceVerifier components.
 """

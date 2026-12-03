@@ -6,7 +6,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 const GraphLibraryView = lazy(() => import('./GraphLibraryView'))
 
 /**
- * "Seen References" — a single global view of every reference RefChecker
+ * "Seen References" — a single global view of every reference SourceVerifier
  * has ever verified, deduped by DOI / arXiv ID / normalized title. Each
  * row carries a times_seen counter so the user can spot frequently-cited
  * sources at a glance and act as a personal "is this paper real?" cache.

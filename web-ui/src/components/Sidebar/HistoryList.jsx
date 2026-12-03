@@ -73,7 +73,7 @@ export default function HistoryList() {
     )
   }
   
-  // Scroll to top when scrollTrigger changes (New Refcheck button clicked)
+  // Scroll to top when scrollTrigger changes (New SourceVerify button clicked)
   useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0

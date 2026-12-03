@@ -116,8 +116,8 @@ class DnbSruReferenceChecker:
         self.headers = {
             "Accept": "application/xml",
             "User-Agent": (
-                f"RefChecker/1.0 (contact: {self.email})"
-                if self.email else "RefChecker/1.0"
+                f"SourceVerifier/0.1.0 (contact: {self.email})"
+                if self.email else "SourceVerifier/0.1.0"
             ),
         }
         try:

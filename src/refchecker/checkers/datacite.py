@@ -50,7 +50,7 @@ class DataCiteChecker:
         self.timeout = timeout
         self.session = requests.Session()
         self.session.headers.update({
-            'User-Agent': 'RefChecker/1.0 (https://github.com/katalyst-education/refChecker_sourceVer)',
+            'User-Agent': 'SourceVerifier/0.1.0 (https://github.com/katalyst-education/refChecker_sourceVer)',
             'Accept': 'application/vnd.api+json',
         })
 

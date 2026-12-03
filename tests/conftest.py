@@ -1,5 +1,5 @@
 """
-pytest configuration and shared fixtures for RefChecker tests.
+pytest configuration and shared fixtures for SourceVerifier tests.
 """
 
 import pytest
@@ -204,7 +204,7 @@ def sample_web_page_html():
     <html>
     <head>
         <title>Test Documentation Page</title>
-        <meta name="description" content="This is a test documentation page for RefChecker.">
+        <meta name="description" content="This is a test documentation page for SourceVerifier.">
     </head>
     <body>
         <h1>Test Documentation</h1>

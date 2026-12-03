@@ -1,6 +1,6 @@
 """Local, user-controlled browser sessions for authenticated source checks.
 
-Credentials are entered directly into a visible browser window.  RefChecker
+Credentials are entered directly into a visible browser window.  SourceVerifier
 never receives passwords or MFA values; Selenium only exposes the rendered
 page after the user has completed the site's normal login flow.  Browser
 cookies remain in Chrome's dedicated on-disk profile and are never copied into

@@ -1,5 +1,5 @@
 """
-PyInstaller entrypoint for the RefChecker desktop sidecar.
+PyInstaller entrypoint for the SourceVerifier desktop sidecar.
 
 Bundles backend.main:app + the prebuilt SPA in backend/static/ into a
 single executable that the Tauri shell launches on a chosen port.
@@ -28,12 +28,12 @@ def _resolve_data_dir() -> Path:
         return Path(override).expanduser()
 
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "RefChecker"
+        return Path.home() / "Library" / "Application Support" / "SourceVerifier"
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(base) / "RefChecker"
+        return Path(base) / "SourceVerifier"
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "RefChecker"
+    return Path(base) / "SourceVerifier"
 
 
 def main() -> int:

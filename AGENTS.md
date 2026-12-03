@@ -1,10 +1,10 @@
-# Agent Instructions for RefChecker
+# Agent Instructions for SourceVerifier
 
 This file provides guidance for AI coding agents working in this repository.
 
 ## Core Project Requirement: Path Parity
 
-RefChecker exposes three primary execution paths for checking references:
+SourceVerifier exposes three primary execution paths for checking references:
 
 1. **Bulk path** — batch processing (e.g. `openreview.sh` / scripted multi-paper runs).
 2. **CLI path** — single-paper command-line invocation (e.g. `run_refchecker.py`).

@@ -66,14 +66,14 @@ class SpringerNatureReferenceChecker:
         )
         self.headers = {
             "Accept": "application/json",
-            "User-Agent": "RefChecker/1.0 (https://github.com/ArioMoniri/refchecker)",
+            "User-Agent": "SourceVerifier/0.1.0 (https://github.com/ArioMoniri/refchecker)",
         }
         self.request_delay = self._float_setting(
             "REFCHECKER_SPRINGER_NATURE_RATE_LIMIT_DELAY",
             float(api_config.get("rate_limit_delay", 1.0)),
             minimum=0.75,
         )
-        # The free plan currently permits 500/day and 100/minute.  RefChecker
+        # The free plan currently permits 500/day and 100/minute.  SourceVerifier
         # deliberately keeps a 10% safety margin for portal tests and calls
         # made by other applications using the same key.
         self.daily_request_limit = self._int_setting(

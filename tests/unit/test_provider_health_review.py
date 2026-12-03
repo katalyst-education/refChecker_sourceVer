@@ -56,9 +56,10 @@ def test_open_library_probe_uses_canonical_work_after_catalogue_merge(monkeypatc
 
 
 def test_dblp_probe_rejects_a_different_record_with_the_same_title(monkeypatch):
-    payload = {'result': {'hits': {'hit': [{'info': {
-        'key': 'journals/example/different-work', 'title': 'Attention Is All You Need',
-    }}]}}}
+    payload = {'results': {'bindings': [{
+        'publ': {'value': 'https://dblp.org/rec/journals/example/different-work'},
+        'title': {'value': 'Attention Is All You Need'},
+    }]}}
     result = _check(monkeypatch, 'dblp', DBLPReferenceChecker(), _response(payload))
     assert result['status'] == 'no_match'
 

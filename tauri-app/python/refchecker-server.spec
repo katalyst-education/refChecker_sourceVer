@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for the RefChecker desktop sidecar.
+PyInstaller spec for the SourceVerifier desktop sidecar.
 
 Run from the repo root (so that `src/refchecker` and `backend/` resolve):
 

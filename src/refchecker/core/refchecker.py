@@ -7729,7 +7729,7 @@ def main():
     parser = argparse.ArgumentParser(
         prog="academic-refchecker",
         description=(
-            "RefChecker — verify the references in an academic paper against "
+            "SourceVerifier — verify the references in an academic paper against "
             "Semantic Scholar / OpenAlex / Crossref / DBLP / ACL / arXiv / "
             "OpenReview, and produce structured verification reports."
         ),

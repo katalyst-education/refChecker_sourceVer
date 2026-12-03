@@ -589,8 +589,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
                 : hasReusableProviderKey && !editConfig
                   ? hasServerEnvironmentKey
                     ? 'Defaults to the server environment key. Enter a key here to store a local encrypted override.'
-                    : 'Defaults to the existing encrypted provider key in the local RefChecker database.'
-                  : 'Stored encrypted in the local RefChecker database and never shown again.'}
+                    : 'Defaults to the existing encrypted provider key in the local SourceVerifier database.'
+                  : 'Stored encrypted in the local SourceVerifier database and never shown again.'}
             </p>
           </div>
         )}
@@ -788,7 +788,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               <option value="default">LM Studio model default</option>
             </select>
             <p className="mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-              Disabled is fastest for extraction. If another level consumes the output budget without producing reference JSON, RefChecker retries once with reasoning disabled.
+              Disabled is fastest for extraction. If another level consumes the output budget without producing reference JSON, SourceVerifier retries once with reasoning disabled.
             </p>
           </div>
         )}

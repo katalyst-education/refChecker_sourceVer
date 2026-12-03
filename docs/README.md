@@ -1,6 +1,6 @@
-# RefChecker documentation
+# SourceVerifier documentation
 
-RefChecker exposes one shared verification engine through the Web UI, desktop app, CLI, and HTTP API.
+SourceVerifier exposes one shared verification engine through the Web UI, desktop app, CLI, and HTTP API.
 
 - [Feature overview](FEATURES.md)
 - [Web UI and API guide](web-ui.md)

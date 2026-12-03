@@ -1,4 +1,4 @@
-"""Which contact e-mail identifies RefChecker to Crossref, OpenAlex and others.
+"""Which contact e-mail identifies SourceVerifier to Crossref, OpenAlex and others.
 
 The address can come from the environment (``.env``) or from the settings
 page. A value saved in the settings wins, because it is the later, explicit

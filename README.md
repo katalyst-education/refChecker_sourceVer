@@ -1,6 +1,6 @@
-# Academic RefChecker
+# SourceVerifier
 
-Academic RefChecker is an open-source tool for extracting bibliographic references from scholarly documents and verifying their metadata against independent academic sources.
+SourceVerifier is an open-source tool for extracting bibliographic references from scholarly documents and verifying their metadata against independent academic sources.
 
 It supports three equivalent execution paths:
 
@@ -12,7 +12,7 @@ All paths use the same extraction, verification, scoring, and reporting logic.
 
 ## What it checks
 
-RefChecker extracts references and compares the cited metadata with records from sources such as Semantic Scholar, OpenAlex, Crossref, DBLP, ACL Anthology, arXiv, PubMed, and Google Books where applicable.
+SourceVerifier extracts references and compares the cited metadata with records from sources such as Semantic Scholar, OpenAlex, Crossref, DBLP, ACL Anthology, arXiv, PubMed, and Google Books where applicable.
 
 Results use four primary outcomes:
 
@@ -87,7 +87,7 @@ python run_refchecker.py --paper ./paper.pdf
 
 Run `refchecker-webui check --help` for the authoritative option list.
 
-Database availability appears above **Check References** on a new refcheck and
+Database availability appears above **Check References** on a new SourceVerify and
 in the header indicator while a document is open. Expand a provider to see its
 test reference, result, response time, and any cooldown. **Check again** requests
 a fresh observation while respecting provider rate limits. Healthy checks
@@ -102,7 +102,7 @@ availability observations alongside the reference results.
 
 ## Configuration
 
-LLM configuration is optional. Without an extraction model, RefChecker uses deterministic extraction and available parsing fallbacks. Supported provider integrations are configured through environment variables or the Web UI.
+LLM configuration is optional. Without an extraction model, SourceVerifier uses deterministic extraction and available parsing fallbacks. Supported provider integrations are configured through environment variables or the Web UI.
 
 Useful optional keys include:
 

@@ -198,13 +198,27 @@ def _request(instance: Any, name: str, url: str, params: Optional[dict], deadlin
     response = None
     try:
         remaining = _remaining(deadline)
-        response = session.get(
-            url, params=params, timeout=(min(3.05, remaining), min(REQUEST_TIMEOUT_SECONDS, remaining)),
-            stream=True, allow_redirects=False,
-        )
-        # Error bodies can contain request URLs and credentials. Classification
-        # requires only status and safe rate-limit headers.
+        transport = session.post if name == 'openreview' else session.get
+        arguments = {'json': params} if name == 'openreview' else {'params': params}
+        read_timeout = instance.REQUEST_TIMEOUT if name == 'dblp' else REQUEST_TIMEOUT_SECONDS
+        response = transport(url, **arguments,
+                             timeout=(min(3.05, remaining), min(read_timeout, remaining)),
+                             stream=True, allow_redirects=False)
+        # Google and OpenReview expose configuration/challenge failures through
+        # structured codes. Read bounded error bodies and emit fixed messages.
         if response.status_code != 200:
+            if ((name == 'google_books' and response.status_code in {400, 403, 429})
+                    or (name == 'openreview' and response.status_code == 403)):
+                chunks, size = [], 0
+                for chunk in response.iter_content(chunk_size=8192):
+                    _remaining(deadline)
+                    size += len(chunk)
+                    if size > 65536:
+                        break
+                    chunks.append(chunk)
+                else:
+                    response._content = b''.join(chunks)
+                    response._content_consumed = True
             return response
         chunks, size = [], 0
         for chunk in response.iter_content(chunk_size=8192):
@@ -233,7 +247,7 @@ def _request_plan(name: str, instance: Any, reference: dict) -> tuple[str, Optio
     if name == 'semantic_scholar':
         return f'{base}/paper/ARXIV:{reference["arxiv_id"]}', {'fields': 'title,externalIds,paperId'}
     if name == 'dblp':
-        return instance.BASE_URL, {'q': reference['title'], 'format': 'json', 'h': 3}
+        return instance.search_request(reference['title'], max_hits=3)
     if name == 'springer_nature':
         return base, {'api_key': instance.api_key, 'q': instance._query_for_reference(reference), 's': 1, 'p': 1}
     if name in {'dnb', 'tib', 'zdb'}:
@@ -249,7 +263,7 @@ def _request_plan(name: str, instance: Any, reference: dict) -> tuple[str, Optio
     if name == 'google_books':
         return base, {'q': f'isbn:{reference["isbn"]}', 'maxResults': 1, 'printType': 'books', 'projection': 'full'}
     if name == 'openreview':
-        return f'{instance.api_v2_url}/notes', {'id': reference['openreview_id']}
+        return instance.metadata_request(reference['openreview_id'])
     if name == 'datacite':
         from refchecker.checkers.datacite import API_BASE
         return f'{API_BASE}/{quote(doi, safe="/")}', None
@@ -280,9 +294,7 @@ def _records(name: str, instance: Any, response: requests.Response) -> List[dict
     elif name == 'semantic_scholar':
         records = [payload] if 'paperId' in payload else None
     elif name == 'dblp':
-        result = payload.get('result')
-        hits = result.get('hits') if isinstance(result, dict) else None
-        records = [row.get('info', {}) for row in hits.get('hit', []) if isinstance(row, dict)] if isinstance(hits, dict) else None
+        records = [row['info'] for row in instance.parse_search_response(response)]
     elif name == 'springer_nature':
         records = payload.get('records')
     elif name == 'open_library':
@@ -297,9 +309,8 @@ def _records(name: str, instance: Any, response: requests.Response) -> List[dict
         if isinstance(records, list):
             records = [row.get('volumeInfo', {}) for row in records if isinstance(row, dict)]
     elif name == 'openreview':
-        notes = payload.get('notes')
         records = [dict(instance._parse_api_response(row), _health_note_id=row.get('id'))
-                   for row in notes if isinstance(row, dict)] if isinstance(notes, list) else None
+                   for row in instance.parse_notes_response(response)]
     elif name == 'datacite':
         data = payload.get('data')
         records = [data['attributes']] if isinstance(data, dict) and isinstance(data.get('attributes'), dict) else None
@@ -367,9 +378,35 @@ def _has_credentials(instance: Any) -> bool:
 def _http_failure(response: requests.Response, *, has_credentials: bool = True,
                   provider: Optional[str] = None) -> Dict[str, Any]:
     status = response.status_code
-    location = response.headers.get('Location', '')
-    if ((provider == 'openreview' and 300 <= status < 400 and urlsplit(location).path.startswith('/challenge'))
-            or (provider == 'dblp' and status == 202 and 'text/html' in response.headers.get('Content-Type', '').casefold())):
+    if provider == 'openreview':
+        from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
+        if OpenReviewReferenceChecker.requires_browser_verification(response):
+            return _base_result('failed', 'The provider requires browser verification for this connection.',
+                                http_status=status, reason='access_restricted')
+    if provider == 'google_books' and status in {400, 403, 429}:
+        # Only interpret allowlisted reason codes. Provider messages, URLs and
+        # metadata can echo secrets and must never enter the health snapshot.
+        content = getattr(response, '_content', None)
+        try:
+            payload = json.loads(content) if isinstance(content, bytes) and len(content) <= 65536 else {}
+            error = payload.get('error', {}) if isinstance(payload, dict) else {}
+            reasons = {
+                row.get('reason') for field in ('errors', 'details')
+                for row in (error.get(field, []) if isinstance(error, dict) else [])
+                if isinstance(row, dict) and isinstance(row.get('reason'), str)
+            }
+        except (ValueError, TypeError):
+            reasons = set()
+        if reasons & {'API_KEY_INVALID', 'keyInvalid', 'API_KEY_EXPIRED'}:
+            return _base_result('credentials', 'Google Books rejected the API key. Replace the configured key.',
+                                http_status=status, reason='invalid_api_key')
+        if reasons & {'SERVICE_DISABLED', 'accessNotConfigured'}:
+            return _base_result('credentials', 'Enable the Books API in the Google Cloud project associated with this key.',
+                                http_status=status, reason='api_disabled')
+        if reasons & {'API_KEY_SERVICE_BLOCKED', 'API_KEY_HTTP_REFERRER_BLOCKED', 'API_KEY_IP_ADDRESS_BLOCKED'}:
+            return _base_result('credentials', 'The API key restrictions prevent this server from using Google Books. Check the key permissions.',
+                                http_status=status, reason='key_restrictions')
+    if provider == 'dblp' and status == 202 and 'text/html' in response.headers.get('Content-Type', '').casefold():
         return _base_result('failed', 'The provider requires browser verification for this connection.',
                             http_status=status, reason='access_restricted')
     if status == 429:
@@ -384,7 +421,14 @@ def _http_failure(response: requests.Response, *, has_credentials: bool = True,
             return _base_result('credentials', 'The provider restricted access to this lookup (HTTP 403). Check credentials and access permissions.', http_status=status)
         return _base_result('failed', 'The provider restricted access from this connection (HTTP 403).', http_status=status, reason='access_restricted')
     if status == 404:
+        if provider in {'springer_nature', 'dblp', 'openreview', 'google_books', 'open_library',
+                        'econbiz', 'dnb', 'tib', 'zdb'}:
+            return _base_result('failed', 'The provider lookup endpoint returned HTTP 404. Check the configured API endpoint and service availability.',
+                                http_status=status, reason='endpoint_unavailable')
         return _base_result('no_match', 'The database answered; the test reference was missing (HTTP 404).', http_status=status)
+    if status == 400:
+        return _base_result('failed', 'The provider rejected the test lookup (HTTP 400). Check the API configuration and request parameters.',
+                            http_status=status, reason='request_error')
     result = _base_result('failed', f'The provider returned HTTP {status}.', http_status=status,
                           reason='unexpected_status' if status < 400 else 'service_error' if status >= 500 else 'request_error')
     if status >= 500 and response.headers.get('Retry-After'):

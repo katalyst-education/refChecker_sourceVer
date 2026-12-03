@@ -52,7 +52,7 @@ function graphToCanvasPoint(transform, x, y) {
 /**
  * Obsidian-style citation graph view.
  *
- * Nodes: every reference RefChecker pulled out of the paper. Sized by the
+ * Nodes: every reference SourceVerifier pulled out of the paper. Sized by the
  *   ref's Semantic Scholar citationCount (real measure of influence —
  *   not an author-overlap proxy), colored by verification status. Plus a
  *   centre node for the source paper.

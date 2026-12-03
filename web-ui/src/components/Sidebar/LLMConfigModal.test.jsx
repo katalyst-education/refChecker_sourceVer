@@ -60,7 +60,7 @@ describe('LLMConfigModal', () => {
     mocks.multiuser = false
     render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
 
-    expect(screen.getByText('Stored encrypted in the local RefChecker database and never shown again.')).toBeTruthy()
+    expect(screen.getByText('Stored encrypted in the local SourceVerifier database and never shown again.')).toBeTruthy()
     expect(screen.queryByText(/never saved on the server/)).toBeNull()
   })
 
@@ -69,7 +69,7 @@ describe('LLMConfigModal', () => {
     render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
 
     expect(screen.getByText('Retrieved from this encrypted browser cache for the local web interface and not stored in the local database or on the server.')).toBeTruthy()
-    expect(screen.queryByText('Stored encrypted in the local RefChecker database and never shown again.')).toBeNull()
+    expect(screen.queryByText('Stored encrypted in the local SourceVerifier database and never shown again.')).toBeNull()
   })
 
   it('allows server environment keys to satisfy validation in multiuser mode', async () => {

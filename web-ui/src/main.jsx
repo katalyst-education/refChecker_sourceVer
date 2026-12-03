@@ -7,7 +7,7 @@ import { logger } from './utils/logger'
 import { installLinkHandler, isTauri } from './utils/tauriBridge'
 import { installDiagnosticsRecorder } from './utils/diagnostics'
 
-logger.info('App', `RefChecker Web UI starting (tauri=${isTauri()})...`)
+logger.info('App', `SourceVerifier Web UI starting (tauri=${isTauri()})...`)
 
 // Intercept external link clicks so they open in the system browser when
 // running inside the Tauri desktop app (the WebView ignores target=_blank).

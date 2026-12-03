@@ -1,5 +1,5 @@
 """
-Test fixtures and sample data for RefChecker tests.
+Test fixtures and sample data for SourceVerifier tests.
 """
 
 from .sample_data import (

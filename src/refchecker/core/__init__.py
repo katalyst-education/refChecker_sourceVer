@@ -1,5 +1,5 @@
 """
-Core functionality for RefChecker
+Core functionality for SourceVerifier
 """
 
 from .refchecker import ArxivReferenceChecker, setup_logging

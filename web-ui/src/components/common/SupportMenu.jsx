@@ -8,7 +8,7 @@ const SUPPORT_EMAILS = ['ariorad.moniri@live.acibadem.edu.tr', 'mark.russinovich
 // choke on a bare comma-joined recipient list). Rendered as a real <a href> so
 // the OS / global link handler opens the mail client — a JS handler can no-op.
 const [SUPPORT_TO, ...SUPPORT_CC] = SUPPORT_EMAILS
-const MAILTO_URL = `mailto:${SUPPORT_TO}?cc=${encodeURIComponent(SUPPORT_CC.join(','))}&subject=${encodeURIComponent('RefChecker support')}`
+const MAILTO_URL = `mailto:${SUPPORT_TO}?cc=${encodeURIComponent(SUPPORT_CC.join(','))}&subject=${encodeURIComponent('SourceVerifier support')}`
 
 /**
  * Help & support menu in the header: open a GitHub issue or email the

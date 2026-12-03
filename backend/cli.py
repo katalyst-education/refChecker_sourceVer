@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CLI entry point for the RefChecker backend.
+CLI entry point for the SourceVerifier backend.
 
 Two subcommands:
 
@@ -38,7 +38,7 @@ from pathlib import Path
 def build_serve_parser(subparsers=None):
     """Build the ``serve`` argument parser (standalone or as a subparser)."""
     kwargs = dict(
-        description="Start the RefChecker Web UI / API server",
+        description="Start the SourceVerifier Web UI / API server",
     )
     if subparsers is None:
         parser = argparse.ArgumentParser(**kwargs)
@@ -111,7 +111,7 @@ def run_serve(args):
     static_dir = Path(__file__).parent / "static"
     has_frontend = static_dir.exists() and (static_dir / "index.html").exists()
 
-    print(f"Starting RefChecker Web UI on http://{args.host}:{args.port}")
+    print(f"Starting SourceVerifier Web UI on http://{args.host}:{args.port}")
     if has_frontend:
         print(f"Open http://localhost:{args.port} in your browser")
     else:
@@ -475,7 +475,7 @@ def run_check(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="refchecker-webui",
-        description="RefChecker backend: serve the Web UI/API, or check a paper from the CLI.",
+        description="SourceVerifier backend: serve the Web UI/API, or check a paper from the CLI.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command")

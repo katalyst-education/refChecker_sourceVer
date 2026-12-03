@@ -5,7 +5,7 @@ Zenodo/Figshare/OSF/Dryad DOIs are registered through DataCite rather
 than CrossRef, and CrossRef/OpenAlex/Semantic Scholar only
 inconsistently index them. The "Detecting Hallucinated and Suspicious
 Citations" study (arXiv:2607.22693) found this was the largest source
-of RefChecker false positives — genuine, resolvable Zenodo-DOI
+of SourceVerifier false positives — genuine, resolvable Zenodo-DOI
 citations (e.g. an OpenCitations snapshot archived on Zenodo) were
 flagged as unverified because no bibliographic database the tool
 queried had indexed the record.

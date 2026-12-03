@@ -1,7 +1,7 @@
 [package]
 name = "refchecker-desktop"
 version = "0.1.0"
-description = "RefChecker Desktop"
+description = "SourceVerifier Desktop"
 authors = ["Ario Moniri <moniriario@gmail.com>"]
 edition = "2021"
 rust-version = "1.77"

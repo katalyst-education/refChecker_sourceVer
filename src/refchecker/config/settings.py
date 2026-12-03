@@ -1,5 +1,5 @@
 """
-Configuration settings for RefChecker
+Configuration settings for SourceVerifier
 """
 
 import os

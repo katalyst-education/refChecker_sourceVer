@@ -60,7 +60,7 @@ test.describe('Login page UX (unauthenticated) @backend', () => {
 
   test('shows a centered login card with logo, title, and subtitle', async ({ page }) => {
     await page.goto(APP);
-    await expect(page.getByRole('heading', { name: 'RefChecker' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'SourceVerifier' })).toBeVisible();
     await expect(page.getByText('Sign in to check paper references')).toBeVisible();
     // Logo SVG is present
     await expect(page.locator('svg').first()).toBeVisible();
@@ -145,8 +145,8 @@ test.describe('Authenticated UX @backend', () => {
     await page.goto(APP);
     // Should NOT see the login page
     await expect(page.getByText('Sign in to check paper references')).not.toBeVisible();
-    // Should see the main app header with RefChecker title
-    await expect(page.locator('header').getByText('RefChecker')).toBeVisible();
+    // Should see the main app header with SourceVerifier title
+    await expect(page.locator('header').getByText('SourceVerifier')).toBeVisible();
   });
 
   test('header shows the user menu button', async ({ page }) => {

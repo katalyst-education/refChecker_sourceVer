@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="200" viewBox="0 0 860 200" role="img" aria-label="RefChecker — animated banner">
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="200" viewBox="0 0 860 200" role="img" aria-label="SourceVerifier — animated banner">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1020"/>
@@ -34,7 +34,7 @@
     </rect>
 
     <!-- wordmark -->
-    <text x="48" y="96" font-family="ui-sans-serif,Segoe UI,Helvetica,Arial,sans-serif" font-size="52" font-weight="800" fill="url(#word)">RefChecker</text>
+    <text x="48" y="96" font-family="ui-sans-serif,Segoe UI,Helvetica,Arial,sans-serif" font-size="52" font-weight="800" fill="url(#word)">SourceVerifier</text>
     <text x="50" y="128" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="15" fill="#94a3b8">evidence-based academic reference verification</text>
 
     <!-- animated reference rows being verified -->

@@ -53,7 +53,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     // ---- Layout — every element is placed relative to a fixed padding and the
     // real canvas height, so nothing overlaps or clips regardless of `height`.
     const PAD = 22
-    const headerY = PAD + 6          // "RefChecker" brand baseline
+    const headerY = PAD + 6          // "SourceVerifier" brand baseline
     const titleY = headerY + 28      // document title baseline
     // The content band sits below the title and is vertically centred.
     const bandTop = titleY + 14
@@ -98,7 +98,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       // Brand mark
       ctx.fillStyle = C.accent; ctx.textAlign = 'left'
       ctx.font = '700 17px -apple-system,Segoe UI,Roboto,sans-serif'
-      ctx.fillText('RefChecker', PAD, headerY)
+      ctx.fillText('SourceVerifier', PAD, headerY)
 
       // Document title (clipped to the canvas width so it never overruns)
       const s1 = ease(Math.min(1, t / 0.16))
