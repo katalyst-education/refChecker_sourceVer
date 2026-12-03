@@ -2,7 +2,8 @@
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor, bind_context
 from dataclasses import dataclass
 from queue import Queue
 from threading import Lock, Thread
@@ -72,7 +73,7 @@ class ParallelReferenceProcessor:
         for _ in range(self.max_workers):
             self.work_queue.put(None)
 
-        printer_thread = Thread(target=self._ordered_result_printer, args=(result_callback,), daemon=True)
+        printer_thread = Thread(target=bind_context(self._ordered_result_printer), args=(result_callback,), daemon=True)
         printer_thread.start()
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="RefWorker") as executor:
             futures = [executor.submit(self._worker_loop, worker_id) for worker_id in range(self.max_workers)]

@@ -6,7 +6,8 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor
 import time
 
 logger = logging.getLogger(__name__)

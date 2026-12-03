@@ -4,10 +4,16 @@ When ``REFCHECKER_DEBUG_DIR`` is set, every Web UI check run gets its own
 folder below that directory::
 
     <REFCHECKER_DEBUG_DIR>/<YYYYMMDD-HHMMSS>_check-<id>_<source-slug>/
-        backend.log     all log records emitted while the run was active
-        document.<ext>  copy of the checked document (source.txt for URLs)
-        ui.html         standalone HTML report (same renderer as the export)
-        meta.json       check id, source, timestamps, final status, versions
+        backend.log      log records of this run (lines of other concurrent
+                         checks are dropped; unattributable lines are tagged -)
+        document.<ext>   copy of the checked document (source.txt for URLs)
+        ui.html          standalone HTML report (same renderer as the export)
+        result.json      the stored check: every reference with all fields
+        feedback.json    blank per-reference template to record the right verdict
+        llm.jsonl        every LLM call: prompt, answer, reasoning, finish reason
+        databases.jsonl  every database attempt and provider answer (cache or live)
+        meta.json        check id, source, timestamps, status, versions, git
+                         commit, run options, input hashes, evidence counts
 
 Without ``REFCHECKER_DEBUG_DIR`` no run folders are created; the backend log of
 each scan is still written to ``get_logs_dir()/scan-logs`` (the former TEMPORARY
@@ -21,16 +27,18 @@ the scan carries on.  Nothing in here may raise into ``run_check``.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Awaitable, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -46,7 +54,11 @@ RUN_DIR_PATTERN = re.compile(
     r"^\d{8}-\d{6}_check-\d+_[A-Za-z0-9._-]{1,%d}$" % (SLUG_MAX_LEN + 4)
 )
 
-_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+_LOG_FORMAT = "%(asctime)s - [check %(run_id)s] - %(name)s - %(levelname)s - %(message)s"
+GIT_SHA_ENV = "REFCHECKER_GIT_SHA"
+# Environment settings worth knowing when replaying a run; secrets are masked.
+_ENV_PREFIXES = ("REFCHECKER_", "LLM_", "VLLM_", "SEMANTIC_SCHOLAR", "OPENAI_", "ANTHROPIC_", "GOOGLE_", "AZURE_")
+_SECRET_NAME = re.compile(r"(?i)(key|token|secret|password|passwd|credential|auth)")
 _UPLOAD_PREFIX = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_"
 )
@@ -54,6 +66,7 @@ _DIR_CREATE_LOCK = threading.Lock()
 _ACTIVE_RUN_DIRS: set = set()  # never pruned while their run is still going
 
 HtmlRenderer = Callable[[], Awaitable[str]]
+CheckLoader = Callable[[], Awaitable[Optional[Dict[str, Any]]]]
 
 
 def resolve_debug_dir(env: Optional[Mapping[str, str]] = None) -> Optional[Path]:
@@ -182,6 +195,84 @@ def _versions() -> dict:
     return info
 
 
+_GIT_SHA_CACHE: list = []
+
+
+def git_commit(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Commit of the running code: REFCHECKER_GIT_SHA (Docker builds) or git."""
+    env = os.environ if env is None else env
+    configured = (env.get(GIT_SHA_ENV) or "").strip()
+    if configured:
+        return configured
+    if not _GIT_SHA_CACHE:
+        sha = None
+        try:
+            repo = Path(__file__).resolve().parent.parent
+            done = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True, timeout=5)
+            if done.returncode == 0:
+                sha = done.stdout.strip() or None
+                dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+                                       capture_output=True, text=True, timeout=5)
+                if sha and dirty.returncode == 0 and dirty.stdout.strip():
+                    sha += "-dirty"
+        except (OSError, subprocess.SubprocessError):
+            sha = None
+        _GIT_SHA_CACHE.append(sha)
+    return _GIT_SHA_CACHE[0]
+
+
+def env_snapshot(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """Relevant environment settings; values of secret-looking names are masked."""
+    env = os.environ if env is None else env
+    snapshot = {}
+    for name in sorted(env):
+        if not name.upper().startswith(_ENV_PREFIXES):
+            continue
+        value = env.get(name) or ""
+        snapshot[name] = ("<set>" if value else "<empty>") if _SECRET_NAME.search(name) else value
+    return snapshot
+
+
+def file_sha256(path: Path) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def feedback_template(references: list) -> Dict[str, Any]:
+    """Blank sheet for recording what each verdict should have been."""
+    rows = []
+    for index, ref in enumerate(references or [], start=1):
+        if not isinstance(ref, dict):
+            continue
+        rows.append({
+            "index": ref.get("index", index),
+            "title": ref.get("title") or ref.get("cited_title") or "",
+            "tool_status": ref.get("status"),
+            "verdict_correct": None,
+            "expected_status": None,
+            "missed_issue": None,
+            "note": "",
+        })
+    return {
+        "instructions": (
+            "Fill in after reviewing the run. verdict_correct: true/false. "
+            "expected_status: verified | warning | error | unverified. "
+            "missed_issue: a problem the tool should have reported (e.g. 'author list incomplete'). "
+            "overall_note: anything about extraction or the run as a whole."
+        ),
+        "reviewer": "",
+        "overall_note": "",
+        "references": rows,
+    }
+
+
 def _default_logs_dir() -> Path:
     from .database import get_logs_dir
     return get_logs_dir()
@@ -204,6 +295,10 @@ class ScanRun:
         self.log_path: Optional[Path] = None
         self._handler: Optional[logging.Handler] = None
         self._warned = False
+        self.config: Dict[str, Any] = {}
+        self.recorder = None
+        self._recorder_token = None
+        self._input_hashes: Dict[str, Optional[str]] = {}
 
     @classmethod
     def start(cls, check_id: int, paper_source: str, source_type: str, *,
@@ -219,6 +314,7 @@ class ScanRun:
                 run.log_path = run.run_dir / "backend.log"
             else:
                 run.log_path = run._scan_log_path(logs_dir or _default_logs_dir)
+            run._activate_recorder()
             if run.log_path is not None:
                 run._attach_handler()
             if run.run_dir is not None:
@@ -227,16 +323,30 @@ class ScanRun:
             run._warn("Could not set up scan diagnostics")
         return run
 
+    def set_config(self, **config: Any) -> None:
+        """Run options worth recording in meta.json (never pass secrets)."""
+        try:
+            self.config.update(config)
+        except Exception:
+            pass
+
     async def finish(self, status: str, *,
                      render_html: Optional[HtmlRenderer] = None,
-                     cache_dir: Optional[str] = None) -> None:
+                     cache_dir: Optional[str] = None,
+                     load_check: Optional[CheckLoader] = None) -> None:
         """Write end-of-run artifacts, then detach the log handler."""
         cancelled = False
         try:
             if self.run_dir is not None:
                 if self.source_type == "url":
                     self._copy_cached_download(cache_dir)
-                if render_html is not None:
+                if load_check is not None:
+                    try:
+                        await self._write_result(load_check)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                        self._warn("result.json not written: run cancelled while loading it")
+                if render_html is not None and not cancelled:
                     try:
                         await self._write_html(render_html)
                     except asyncio.CancelledError:
@@ -250,6 +360,7 @@ class ScanRun:
             if self.run_dir is not None:
                 _ACTIVE_RUN_DIRS.discard(self.run_dir)
             self._detach_handler()
+            self._deactivate_recorder()
         if cancelled:
             raise asyncio.CancelledError()
 
@@ -278,6 +389,27 @@ class ScanRun:
                 return
         self._warn(f"No free debug run folder name for {base}")
 
+    # -- evidence ----------------------------------------------------------
+    def _activate_recorder(self) -> None:
+        try:
+            from refchecker.utils import run_context
+            self.recorder = run_context.RunRecorder(str(self.check_id), self.run_dir)
+            self._recorder_token = run_context.activate(self.recorder)
+        except Exception:
+            self.recorder = None
+            self._warn("Could not start evidence recording")
+
+    def _deactivate_recorder(self) -> None:
+        recorder, self.recorder = self.recorder, None
+        if recorder is None:
+            return
+        try:
+            from refchecker.utils import run_context
+            recorder.close()
+            run_context.deactivate(self._recorder_token)
+        except Exception:
+            logger.debug("Could not stop evidence recording", exc_info=True)
+
     def _scan_log_path(self, logs_dir: Callable[[], Path]) -> Optional[Path]:
         try:
             directory = Path(logs_dir()) / "scan-logs"
@@ -296,7 +428,12 @@ class ScanRun:
             self._warn(f"Could not open scan log {self.log_path}")
             self.log_path = None
             return
-        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        try:
+            from refchecker.utils.run_context import RunLogFilter
+            handler.addFilter(RunLogFilter(str(self.check_id)))
+            handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        except Exception:
+            handler.setFormatter(logging.Formatter(_LOG_FORMAT.replace("[check %(run_id)s] - ", "")))
         logging.getLogger().addHandler(handler)
         self._handler = handler
         try:
@@ -306,7 +443,8 @@ class ScanRun:
             pass
         logger.info("Saving backend logs for check %s to %s", self.check_id, self.log_path)
         logger.info("Scan source (%s): %s", self.source_type, self.source_name)
-        logger.info("Capturing backend logs during this scan; concurrent scans may appear here.")
+        logger.info("Capturing backend logs of check %s; lines of other concurrent checks are left out, "
+                    "lines that cannot be attributed to a check are tagged [check -].", self.check_id)
 
     def _detach_handler(self) -> None:
         handler, self._handler = self._handler, None
@@ -339,8 +477,11 @@ class ScanRun:
             if original is not None and original.suffix and original.is_file():
                 shutil.copyfile(original, self.run_dir / f"document{original.suffix.lower()}")
                 shutil.copyfile(source, self.run_dir / "document.extracted.txt")
+                self._input_hashes = {"original_sha256": file_sha256(original),
+                                      "checked_sha256": file_sha256(source)}
             elif source.is_file():
                 shutil.copyfile(source, self.run_dir / f"document{source.suffix.lower() or '.bin'}")
+                self._input_hashes = {"checked_sha256": file_sha256(source)}
             elif self.source_type == "text":
                 # Some callers hand over the text itself instead of a file path.
                 self._write_source_txt(self.paper_source)
@@ -363,6 +504,30 @@ class ScanRun:
         except Exception:
             self._warn("Could not copy the downloaded document")
 
+    async def _write_result(self, load_check: CheckLoader) -> None:
+        try:
+            check = await load_check()
+        except Exception:
+            self._warn("Could not load the check for result.json")
+            return
+        if not check:
+            return
+        try:
+            (self.run_dir / "result.json").write_text(
+                json.dumps(check, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+            references = check.get("results") if isinstance(check, dict) else None
+            if isinstance(references, str):
+                try:
+                    references = json.loads(references)
+                except ValueError:
+                    references = None
+            if isinstance(references, list):
+                (self.run_dir / "feedback.json").write_text(
+                    json.dumps(feedback_template(references), indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+        except (OSError, TypeError, ValueError):
+            self._warn("Could not write result.json")
+
     async def _write_html(self, render_html: HtmlRenderer) -> None:
         try:
             html = await render_html()
@@ -383,6 +548,12 @@ class ScanRun:
             "finished_at": _utc_iso(datetime.now(timezone.utc)),
             "status": status,
             **_versions(),
+            "git_commit": git_commit(),
+            "execution_path": "webui",
+            "input": self._input_hashes,
+            "config": self.config,
+            "environment": env_snapshot(),
+            "evidence_counts": dict(self.recorder.counts) if self.recorder is not None else {},
         }
         try:
             (self.run_dir / "meta.json").write_text(

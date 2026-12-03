@@ -3097,6 +3097,28 @@ async def run_check(
             extraction_mode=extraction_mode,
         )
 
+        scan_run.set_config(
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            llm_endpoint=_redact_debug_url(endpoint),
+            llm_temperature=getattr(getattr(checker, "llm", None), "temperature", None),
+            use_llm=use_llm,
+            reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
+            context_length=context_length,
+            timeout_seconds=timeout_seconds,
+            extraction_mode=extraction_mode,
+            cache_enabled=bool(cache_dir),
+            local_databases=sorted(name for name, path in (db_paths or {}).items() if path),
+            api_keys_present={
+                "llm": bool(api_key),
+                "semantic_scholar": bool(semantic_scholar_api_key),
+                "google_books": bool(google_books_api_key),
+                "paperclip": bool(paperclip_api_key),
+                "springer_nature": bool(springer_nature_api_key),
+            },
+        )
+
         # Run the check
         result = await checker.check_paper(paper_source, source_type)
         if "provider_health" in result:
@@ -3284,7 +3306,13 @@ async def run_check(
                 run_status,
                 render_html=lambda: _render_debug_html(check_id),
                 cache_dir=cache_dir,
+                load_check=lambda: db.get_check_by_id(check_id),
             )
+
+
+def _redact_debug_url(value: Optional[str]) -> Optional[str]:
+    from .debug_artifacts import redact_url
+    return redact_url(value) if value else value
 
 
 async def _render_debug_html(check_id: int) -> str:

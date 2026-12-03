@@ -95,6 +95,11 @@ ENV PYTHONPATH="/app/src:/app" \
     REFCHECKER_DATA_DIR="/app/data" \
     UVICORN_LIMIT_MAX_REQUESTS=5000
 
+# Commit the image was built from; recorded in debug run metadata (meta.json).
+# Declared late so a new commit only invalidates this cheap layer.
+ARG REFCHECKER_GIT_SHA=""
+ENV REFCHECKER_GIT_SHA=${REFCHECKER_GIT_SHA}
+
 # Switch to non-root user
 USER refchecker
 

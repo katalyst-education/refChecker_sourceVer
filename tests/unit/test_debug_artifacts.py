@@ -23,6 +23,15 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def no_leaked_run_context():
+    """ScanRun.start runs in the test's own context here (in run_check it is the
+    task's context), so clear the active run after each test."""
+    from refchecker.utils import run_context
+    yield
+    run_context._RECORDER.set(None)
+
+
 @pytest.fixture
 def root_logger_info():
     root = logging.getLogger()
@@ -398,6 +407,8 @@ def stub_run_check(tmp_path, monkeypatch, root_logger_info):
     monkeypatch.setattr(main.db, "get_setting", AsyncMock(return_value=None))
     monkeypatch.setattr(main.db, "update_check_status", AsyncMock())
     monkeypatch.setattr(main.db, "update_check_results", AsyncMock())
+    monkeypatch.setattr(main.db, "get_check_by_id", AsyncMock(return_value={
+        "id": 0, "status": "completed", "results": [{"index": 1, "title": "R", "status": "verified"}]}))
     monkeypatch.setattr(main, "_render_debug_html", AsyncMock(return_value="<html>ok</html>"))
     behaviour = {}
 
@@ -458,8 +469,14 @@ def test_run_check_completed_status(tmp_path, monkeypatch, stub_run_check):
     _run(main.run_check("s", 78, str(_check_doc(tmp_path)), "file", "anthropic", None, None, None,
                         False, asyncio.Event()))
     (run_dir,) = list(debug.iterdir())
-    assert json.loads((run_dir / "meta.json").read_text())["status"] == "completed"
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["status"] == "completed"
+    assert meta["config"]["llm_provider"] == "anthropic" and meta["config"]["use_llm"] is False
+    assert meta["execution_path"] == "webui" and "git_commit" in meta
     assert (run_dir / "ui.html").is_file()
+    assert json.loads((run_dir / "result.json").read_text())["results"][0]["title"] == "R"
+    assert json.loads((run_dir / "feedback.json").read_text())["references"][0]["tool_status"] == "verified"
+    assert "[check 78] - refchecker.core - INFO - checker ran for file" in (run_dir / "backend.log").read_text()
 
 
 def test_run_check_cancelled_status(tmp_path, monkeypatch, stub_run_check):
@@ -494,3 +511,64 @@ def test_run_check_unset_writes_only_scan_log(tmp_path, monkeypatch, stub_run_ch
     (log,) = list((tmp_path / "logs" / "scan-logs").iterdir())
     assert "checker ran for file" in log.read_text()
     main._render_debug_html.assert_not_awaited()
+
+
+# -- evidence, result, feedback, meta --------------------------------------
+
+def test_bundle_has_evidence_result_feedback_and_rich_meta(tmp_path, logs_dir, root_logger_info, monkeypatch):
+    from refchecker.utils import run_context
+    monkeypatch.setenv("REFCHECKER_GIT_SHA", "abc123")
+    monkeypatch.setenv("REFCHECKER_EXTRACTION_MODE", "cascade")
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "secret-value")
+    run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(tmp_path / "d")}, logs_dir)
+    run.set_config(llm_provider="vllm", llm_model="ds41", max_tokens=4000)
+    run_context.record("llm", "call", origin="live", prompt="chunk", response="", finish_reason="stop")
+    run_context.record("databases", "attempt", database="dblp", success=False, failure_type="not_found")
+
+    check = {"id": 7, "status": "completed", "results": [
+        {"index": 1, "title": "A", "status": "verified"},
+        {"index": 2, "title": "B", "status": "unverified"},
+    ]}
+
+    async def load():
+        return check
+
+    _run(run.finish("completed", load_check=load))
+    files = {p.name for p in run.run_dir.iterdir()}
+    assert {"llm.jsonl", "databases.jsonl", "result.json", "feedback.json"} <= files
+    assert json.loads((run.run_dir / "result.json").read_text()) == check
+    feedback = json.loads((run.run_dir / "feedback.json").read_text())
+    assert [r["tool_status"] for r in feedback["references"]] == ["verified", "unverified"]
+    assert all(r["verdict_correct"] is None for r in feedback["references"])
+    meta = json.loads((run.run_dir / "meta.json").read_text())
+    assert meta["git_commit"] == "abc123" and meta["execution_path"] == "webui"
+    assert meta["config"] == {"llm_provider": "vllm", "llm_model": "ds41", "max_tokens": 4000}
+    assert meta["input"]["checked_sha256"] and len(meta["input"]["checked_sha256"]) == 64
+    assert meta["environment"]["REFCHECKER_EXTRACTION_MODE"] == "cascade"
+    assert meta["environment"]["SEMANTIC_SCHOLAR_API_KEY"] == "<set>"
+    assert "secret-value" not in (run.run_dir / "meta.json").read_text()
+    assert meta["evidence_counts"] == {"llm.call": 1, "databases.attempt": 1}
+    assert run.recorder is None and run_context.current().closed  # stopped at finish
+
+
+def test_log_keeps_own_and_unattributed_lines_but_drops_other_checks(tmp_path, logs_dir, root_logger_info):
+    from refchecker.utils import run_context
+    run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(tmp_path / "d")}, logs_dir, check_id=7)
+    log = logging.getLogger("refchecker.core")
+    log.info("own line")
+
+    def other_check():
+        token = run_context.activate(run_context.RunRecorder("8", None))
+        try:
+            log.info("line of check 8")
+        finally:
+            run_context.deactivate(token)
+
+    import contextvars
+    contextvars.Context().run(other_check)          # another check's task
+    contextvars.Context().run(log.info, "shared pool line")  # no run attached
+    _run(run.finish("completed"))
+    text = (run.run_dir / "backend.log").read_text()
+    assert "[check 7] - refchecker.core - INFO - own line" in text
+    assert "[check -] - refchecker.core - INFO - shared pool line" in text
+    assert "line of check 8" not in text

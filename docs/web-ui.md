@@ -103,21 +103,54 @@ Each run gets one folder:
 ```text
 debug-runs/
 └── 20261203-141502_check-42_My-Paper-final.pdf/
-    ├── backend.log      # every backend log record emitted during the run
+    ├── backend.log      # log records of this check, tagged [check 42]
     ├── document.pdf     # copy of the upload (original extension)
     ├── ui.html          # the HTML report, same renderer as Share → Download
-    └── meta.json        # check id, source, start/end, status, versions
+    ├── result.json      # the stored check: every reference with all fields
+    ├── feedback.json    # blank sheet to record the correct verdict per reference
+    ├── llm.jsonl        # every LLM call: prompts, answer, reasoning, finish reason
+    ├── databases.jsonl  # every database attempt and provider answer
+    └── meta.json        # ids, status, versions, git commit, options, hashes
 ```
 
 - Uploaded files are copied as `document.<ext>`. Converted Office/markup uploads
   also get `document.extracted.txt`. Pasted text is stored as `document.txt`.
 - URL and arXiv sources store `source.txt` with the URL (without credentials or
   query string) and `document.pdf` when the PDF is in the local cache.
-- `ui.html` and `meta.json` are also written for failed and cancelled runs where
-  possible.
+- `result.json` is the check as stored in the database, so it can be compared
+  across runs and with the CLI and bulk output. `feedback.json` lists every
+  reference with the tool's status and empty `verdict_correct`,
+  `expected_status` and `missed_issue` fields. Filling it in after a review turns
+  the run folder into a labelled test case.
+- `llm.jsonl` has one line per LLM call: system prompt, prompt, answer,
+  reasoning text, finish reason, model, temperature, `max_tokens`, duration and
+  `origin` (`live`, or `cache` with its cache key). An empty answer with
+  `finish_reason=length` or long reasoning text shows why extraction produced
+  nothing.
+- `databases.jsonl` has three kinds of lines. `attempt` lines give each database
+  attempt with the cited fields, the outcome, the failure detail and the full
+  candidate. `rejected_candidate` lines give a candidate refused as a different
+  work, with the reason. `api_response` lines give the raw provider answer for a
+  lookup that goes through the API cache: `origin` `live` or `cache`, the cache
+  key and, for cache hits, the entry's age. Use them to tell a gap in a catalogue
+  from a matching bug, or to replay a run after the cache has changed. ACL
+  Anthology, DataCite, Google Books and paperclip do not use the API cache, so
+  only their `attempt` lines are recorded.
+- `meta.json` adds the git commit (`REFCHECKER_GIT_SHA`, set when the Docker
+  image is built, otherwise `git rev-parse HEAD` with `-dirty` for uncommitted
+  changes), the execution path, the run options (LLM provider, model, endpoint
+  without credentials, temperature, token limits, extraction mode, cache,
+  whether each API key is present), SHA-256 hashes of the uploaded and checked
+  files, the relevant environment variables (values of names that look like
+  secrets are replaced by `<set>`) and the number of evidence records.
+- `ui.html`, `result.json` and `meta.json` are also written for failed and
+  cancelled runs where possible.
 - Problems writing artifacts produce one warning; the check itself continues.
-- The server log captures all backend records while the run is active. With
-  concurrent checks, records of other checks can appear in the same log.
+- Log lines of other checks running at the same time are left out of
+  `backend.log`. Lines that cannot be attributed to a check, such as lines
+  from shared background pools, are kept and tagged `[check -]`.
+- Evidence files hold at most 20,000 records per file, and each text field at
+  most 200,000 characters.
 
 Without `REFCHECKER_DEBUG_DIR`, each Web UI check still writes its backend log
 to `<log dir>/scan-logs/` (`REFCHECKER_LOG_DIR`, or `<data dir>/logs`).
@@ -128,6 +161,12 @@ folder on the data volume:
 ```text
 REFCHECKER_DEBUG_DIR=/app/data/debug-runs
 REFCHECKER_DEBUG_KEEP=50
+```
+
+Release images record their commit. For a local build pass it explicitly:
+
+```text
+REFCHECKER_GIT_SHA=$(git rev-parse HEAD) docker compose build
 ```
 
 The folders contain private documents and complete logs and can grow quickly.
