@@ -46,9 +46,9 @@ def test_broken_needle_yields_full_sentence_union_span(tmp_path):
     doc = fitz.open(str(pdf))
     page = doc.load_page(0)
     try:
-        # Precondition: the contiguous full needle does NOT match (soft break),
-        # so without token-anchoring we'd fall to a 5-word fragment.
-        assert page.search_for(NEEDLE) == [], "needle should be unmatchable contiguously"
+        # The fixture's soft break defeats a contiguous search_for(NEEDLE) on
+        # PyMuPDF 1.x; 2.x joins hyphenated words and finds it. The anchored
+        # path is called directly below, so it is exercised either way.
 
         anchored = _token_anchored_span_on_page(page, NEEDLE)
         # The sentence wrapped onto two lines → at least two unioned line rects.
@@ -139,8 +139,8 @@ def test_end_anchor_stops_at_real_sentence_when_tail_word_repeats(tmp_path):
     doc = fitz.open(str(pdf))
     page = doc.load_page(0)
     try:
-        # Precondition: contiguous needle does not match (soft break) → anchored path.
-        assert page.search_for(needle) == [], "needle should be unmatchable contiguously"
+        # The soft break defeats a contiguous search on PyMuPDF 1.x only (2.x
+        # joins hyphenated words); the anchored path is called directly below.
 
         anchored = _token_anchored_span_on_page(page, needle)
         assert anchored, "expected an anchored span"

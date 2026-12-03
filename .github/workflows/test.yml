@@ -57,6 +57,19 @@ jobs:
     - name: Run unit tests
       run: npx vitest run
 
+    # The Playwright web servers start the Python backend (run_webui.py).
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+
+    - name: Install backend dependencies
+      working-directory: .
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+        pip install -e ".[webui]"
+
     - name: Install Playwright browsers
       run: npx playwright install --with-deps chromium
 
