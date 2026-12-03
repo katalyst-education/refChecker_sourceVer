@@ -88,6 +88,51 @@ refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
 
 Run `refchecker-webui check --help` for the current options. The same input and configuration should produce matching underlying results through CLI, bulk, and WebUI paths.
 
+## Debug artifacts
+
+Set `REFCHECKER_DEBUG_DIR` to keep the full evidence of each Web UI check run.
+It is off by default; when unset or empty no run folders are written.
+
+| Variable | Meaning |
+| --- | --- |
+| `REFCHECKER_DEBUG_DIR` | Parent folder for run folders. Relative paths resolve against the server's working directory. Created on first use. |
+| `REFCHECKER_DEBUG_KEEP` | Number of run folders to keep. At the start of a run the oldest are deleted. Unset or `0` keeps all. Only folders matching the run-folder name pattern are ever removed. |
+
+Each run gets one folder:
+
+```text
+debug-runs/
+└── 20261203-141502_check-42_My-Paper-final.pdf/
+    ├── backend.log      # every backend log record emitted during the run
+    ├── document.pdf     # copy of the upload (original extension)
+    ├── ui.html          # the HTML report, same renderer as Share → Download
+    └── meta.json        # check id, source, start/end, status, versions
+```
+
+- Uploaded files are copied as `document.<ext>`. Converted Office/markup uploads
+  also get `document.extracted.txt`. Pasted text is stored as `document.txt`.
+- URL and arXiv sources store `source.txt` with the URL (without credentials or
+  query string) and `document.pdf` when the PDF is in the local cache.
+- `ui.html` and `meta.json` are also written for failed and cancelled runs where
+  possible.
+- Problems writing artifacts produce one warning; the check itself continues.
+- The server log captures all backend records while the run is active. With
+  concurrent checks, records of other checks can appear in the same log.
+
+Without `REFCHECKER_DEBUG_DIR`, each Web UI check still writes its backend log
+to `<log dir>/scan-logs/` (`REFCHECKER_LOG_DIR`, or `<data dir>/logs`).
+
+In Docker the app runs as UID 10001 and only `/app/data` is writable. Use a
+folder on the data volume:
+
+```text
+REFCHECKER_DEBUG_DIR=/app/data/debug-runs
+REFCHECKER_DEBUG_KEEP=50
+```
+
+The folders contain private documents and complete logs and can grow quickly.
+Enable them only for debugging, restrict access and set `REFCHECKER_DEBUG_KEEP`.
+
 ## Troubleshooting
 
 - If extraction returns no references, inspect the input format and extraction configuration.

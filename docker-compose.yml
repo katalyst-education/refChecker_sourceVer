@@ -30,6 +30,9 @@ services:
       - PAPERCLIP_API_KEY=${PAPERCLIP_API_KEY:-}
       # Data directory (inside container)
       - REFCHECKER_DATA_DIR=/app/data
+      # Optional per-run debug artifacts (keep on the data volume, e.g. /app/data/debug-runs)
+      - REFCHECKER_DEBUG_DIR=${REFCHECKER_DEBUG_DIR:-}
+      - REFCHECKER_DEBUG_KEEP=${REFCHECKER_DEBUG_KEEP:-}
       # GROBID server (uses the grobid service below)
       - GROBID_URL=http://grobid:8070
       # Multi-user auth

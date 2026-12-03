@@ -71,7 +71,7 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .scan_logging import start_scan_log, finish_scan_log  # TEMPORARY scan diagnostics
+from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from .reference_result import (
@@ -2966,8 +2966,11 @@ async def run_check(
     provider = user_row.get("provider") if user_row else None
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
-    # TEMPORARY: preserve large scans' backend output beyond terminal scrollback.
-    scan_log_handler = start_scan_log(check_id, paper_source, source_type)
+    # Preserve the scan's backend output (and, with REFCHECKER_DEBUG_DIR, the
+    # document, UI report and metadata) beyond terminal scrollback.
+    scan_run = ScanRun.start(check_id, paper_source, source_type)
+    run_status = "error"
+    cache_dir = None
     try:
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
@@ -3202,8 +3205,10 @@ async def run_check(
                 logger.warning(f"Failed to generate thumbnail for check {check_id}: {thumb_error}")
             
             # Note: We keep uploaded files for later access via /api/file/{check_id}
+        run_status = "completed"
 
     except asyncio.CancelledError:
+        run_status = "cancelled"
         logger.info(f"Check cancelled: {session_id}")
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
@@ -3275,7 +3280,23 @@ async def run_check(
         try:
             await _release_user_check_slot(user_id)
         finally:
-            finish_scan_log(scan_log_handler)  # TEMPORARY scan diagnostics
+            await scan_run.finish(
+                run_status,
+                render_html=lambda: _render_debug_html(check_id),
+                cache_dir=cache_dir,
+            )
+
+
+async def _render_debug_html(check_id: int) -> str:
+    """Render the stored check like /api/export/{id}/html for debug artifacts.
+
+    Internal use only (no request user): the run's own check is read unscoped."""
+    check = await db.get_check_by_id(check_id)
+    if not check:
+        raise LookupError(f"check {check_id} not found")
+    from backend.export import render_export
+    html_str, _, _ = render_export(check, "html")
+    return html_str
 
 
 @app.get("/api/history")

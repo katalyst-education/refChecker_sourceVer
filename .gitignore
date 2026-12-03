@@ -108,6 +108,7 @@ dmypy.json
 # Project specific
 logs/
 /backend-logs/
+/debug-runs/
 debug/
 output/
 _workspace/
