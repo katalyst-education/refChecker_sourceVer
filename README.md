@@ -117,6 +117,11 @@ AZURE_OPENAI_API_KEY=
 
 Never commit real credentials. Use a local `.env` file or the settings interface.
 
+To debug a Web UI check, set `REFCHECKER_DEBUG_DIR` (and optionally
+`REFCHECKER_DEBUG_KEEP`); every run then stores its backend log, the checked
+document, the HTML report and run metadata in its own folder. See
+[Debug artifacts](docs/web-ui.md#debug-artifacts).
+
 ## Reproducible use
 
 For an evaluation or technical paper:
