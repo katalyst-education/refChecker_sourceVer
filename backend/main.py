@@ -3295,7 +3295,8 @@ async def _render_debug_html(check_id: int) -> str:
     if not check:
         raise LookupError(f"check {check_id} not found")
     from backend.export import render_export
-    html_str, _, _ = render_export(check, "html")
+    # Off the event loop: large reports must not stall other checks' traffic.
+    html_str, _, _ = await asyncio.to_thread(render_export, check, "html")
     return html_str
 
 

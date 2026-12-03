@@ -20,6 +20,7 @@ the scan carries on.  Nothing in here may raise into ``run_check``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -50,6 +51,7 @@ _UPLOAD_PREFIX = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_"
 )
 _DIR_CREATE_LOCK = threading.Lock()
+_ACTIVE_RUN_DIRS: set = set()  # never pruned while their run is still going
 
 HtmlRenderer = Callable[[], Awaitable[str]]
 
@@ -67,7 +69,8 @@ def resolve_debug_dir(env: Optional[Mapping[str, str]] = None) -> Optional[Path]
     return Path(raw).expanduser().resolve()
 
 
-def resolve_keep(env: Optional[Mapping[str, str]] = None) -> int:
+def resolve_keep(env: Optional[Mapping[str, str]] = None,
+                 warn: Optional[Callable[[str], None]] = None) -> int:
     """Number of run folders to keep; 0 (unset/invalid) keeps all."""
     env = os.environ if env is None else env
     raw = (env.get(DEBUG_KEEP_ENV) or "").strip()
@@ -76,22 +79,26 @@ def resolve_keep(env: Optional[Mapping[str, str]] = None) -> int:
     try:
         return max(0, int(raw))
     except ValueError:
-        logger.warning("Ignoring invalid %s=%r (expected an integer)", DEBUG_KEEP_ENV, raw)
+        (warn or logger.warning)(f"Ignoring invalid {DEBUG_KEEP_ENV}={raw!r} (expected an integer)")
         return 0
 
 
 def redact_url(value: str) -> str:
-    """Drop credentials (user:pass@), query and fragment from a URL."""
+    """Drop credentials (user:pass@), query and fragment from a URL.
+
+    Also handles scheme-less input such as "user@host/p.pdf?token=x"."""
+    value = (value or "").strip()
     try:
         parts = urlsplit(value)
-        if not parts.scheme or not parts.netloc:
-            return value
-        host = parts.hostname or ""
-        if parts.port:
-            host = f"{host}:{parts.port}"
+        if parts.scheme and parts.netloc:
+            host = parts.hostname or ""
+            if parts.port:
+                host = f"{host}:{parts.port}"
+            return urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
-        return value
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+        pass
+    value = re.split(r"[?#]", value, maxsplit=1)[0]
+    return re.sub(r"^[^/@]*@", "", value)
 
 
 def display_source_name(paper_source: str, source_type: str) -> str:
@@ -117,31 +124,42 @@ def run_dir_name(check_id: int, source_name: str, started: datetime) -> str:
     return f"{started.strftime('%Y%m%d-%H%M%S')}_check-{int(check_id)}_{source_slug(source_name)}"
 
 
-def prune_run_dirs(debug_dir: Path, keep: int) -> list:
-    """Delete the oldest run folders so at most keep-1 remain.
+def prune_run_dirs(debug_dir: Path, keep: int,
+                   warn: Optional[Callable[[str], None]] = None) -> list:
+    """Delete the oldest finished run folders so at most keep-1 remain.
 
     Called right before a new run folder is created, so ``keep`` folders exist
     afterwards. Only direct child directories (no symlinks) whose name matches
-    RUN_DIR_PATTERN are considered.
+    RUN_DIR_PATTERN are considered; folders of runs still active in this
+    process are kept (they count towards the limit).
     """
     if keep <= 0:
         return []
+    warn = warn or (lambda message: logger.warning(message, exc_info=True))
     try:
         candidates = [
             p for p in debug_dir.iterdir()
             if RUN_DIR_PATTERN.match(p.name) and not p.is_symlink() and p.is_dir()
         ]
     except OSError:
-        logger.warning("Could not list debug run folders in %s", debug_dir, exc_info=True)
+        warn(f"Could not list debug run folders in {debug_dir}")
         return []
     candidates.sort(key=lambda p: p.name)  # names start with the timestamp
-    removed = []
-    for path in candidates[:max(0, len(candidates) - (keep - 1))]:
+    excess = len(candidates) - (keep - 1)
+    removed, failed = [], []
+    for path in candidates:
+        if excess <= 0:
+            break
+        if path in _ACTIVE_RUN_DIRS:
+            continue
         try:
             shutil.rmtree(path)
             removed.append(path)
         except OSError:
-            logger.warning("Could not remove old debug run folder %s", path, exc_info=True)
+            failed.append(path.name)
+        excess -= 1
+    if failed:
+        warn(f"Could not remove {len(failed)} old debug run folder(s): {', '.join(failed[:3])}")
     return removed
 
 
@@ -196,7 +214,7 @@ class ScanRun:
         try:
             debug_dir = resolve_debug_dir(env)
             if debug_dir is not None:
-                run._create_run_dir(debug_dir, resolve_keep(env))
+                run._create_run_dir(debug_dir, resolve_keep(env, warn=run._warn))
             if run.run_dir is not None:
                 run.log_path = run.run_dir / "backend.log"
             else:
@@ -213,38 +231,50 @@ class ScanRun:
                      render_html: Optional[HtmlRenderer] = None,
                      cache_dir: Optional[str] = None) -> None:
         """Write end-of-run artifacts, then detach the log handler."""
+        cancelled = False
         try:
             if self.run_dir is not None:
                 if self.source_type == "url":
                     self._copy_cached_download(cache_dir)
                 if render_html is not None:
-                    await self._write_html(render_html)
-                self._write_meta(status)
+                    try:
+                        await self._write_html(render_html)
+                    except asyncio.CancelledError:
+                        # Cancelled again while rendering: still record the run.
+                        cancelled = True
+                        self._warn("ui.html not written: run cancelled during rendering")
+                self._write_meta("cancelled" if cancelled else status)
         except Exception:
             self._warn("Could not write debug artifacts")
         finally:
+            if self.run_dir is not None:
+                _ACTIVE_RUN_DIRS.discard(self.run_dir)
             self._detach_handler()
+        if cancelled:
+            raise asyncio.CancelledError()
 
     # -- folders -----------------------------------------------------------
     def _create_run_dir(self, debug_dir: Path, keep: int) -> None:
         try:
-            debug_dir.mkdir(parents=True, exist_ok=True)
+            # Run folders hold private documents and full logs: owner-only.
+            debug_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError:
             self._warn(f"Could not create debug directory {debug_dir}; debug artifacts disabled for this run")
             return
         base = run_dir_name(self.check_id, self.source_name, self.started)
         with _DIR_CREATE_LOCK:
-            prune_run_dirs(debug_dir, keep)
+            prune_run_dirs(debug_dir, keep, warn=self._warn)
             for attempt in range(1, 100):
                 candidate = debug_dir / (base if attempt == 1 else f"{base}-{attempt}")
                 try:
-                    candidate.mkdir()
+                    candidate.mkdir(mode=0o700)
                 except FileExistsError:
                     continue
                 except OSError:
                     self._warn(f"Could not create a debug run folder in {debug_dir}; debug artifacts disabled for this run")
                     return
                 self.run_dir = candidate
+                _ACTIVE_RUN_DIRS.add(candidate)
                 return
         self._warn(f"No free debug run folder name for {base}")
 

@@ -196,6 +196,17 @@ def test_url_run_copies_cached_download(tmp_path, logs_dir, root_logger_info):
     assert (run.run_dir / "document.pdf").read_bytes() == b"%PDF cached"
 
 
+@pytest.mark.parametrize("raw, expected", [
+    ("example.org/p.pdf?token=abc#frag", "example.org/p.pdf"),
+    ("user:pw@example.org/p.pdf", "example.org/p.pdf"),
+    ("https://user:pw@example.org:8443/p.pdf?k=v", "https://example.org:8443/p.pdf"),
+    ("2303.18223", "2303.18223"),
+    ("arXiv:2303.18223", "arXiv:2303.18223"),
+])
+def test_redact_url(raw, expected):
+    assert da.redact_url(raw) == expected
+
+
 def test_text_run_without_file_stores_text(tmp_path, logs_dir, root_logger_info):
     run = ScanRun.start(9, "Smith 2020. A title.", "text",
                         env={"REFCHECKER_DEBUG_DIR": str(tmp_path / "d")}, now=NOW, logs_dir=logs_dir)
@@ -275,6 +286,48 @@ def test_keep_prunes_only_matching_folders(tmp_path, logs_dir, root_logger_info)
     assert link.is_symlink() and outside.is_dir()
 
 
+def test_keep_never_prunes_active_runs(tmp_path, logs_dir, root_logger_info):
+    env = {"REFCHECKER_DEBUG_DIR": str(tmp_path / "d"), "REFCHECKER_DEBUG_KEEP": "1"}
+    first = ScanRun.start(1, "https://example.com/a.pdf", "url", env=env, now=NOW, logs_dir=logs_dir)
+    second = ScanRun.start(2, "https://example.com/b.pdf", "url", env=env, now=NOW, logs_dir=logs_dir)
+    assert first.run_dir.is_dir() and second.run_dir.is_dir()
+    _run(first.finish("completed"))
+    _run(second.finish("completed"))
+    assert (first.run_dir / "meta.json").is_file()
+    third = ScanRun.start(3, "https://example.com/c.pdf", "url", env=env, now=NOW, logs_dir=logs_dir)
+    _run(third.finish("completed"))
+    assert sorted(p.name for p in (tmp_path / "d").iterdir()) == [third.run_dir.name]
+
+
+def test_prune_failures_and_invalid_keep_give_one_warning(tmp_path, logs_dir, root_logger_info, caplog, monkeypatch):
+    debug = tmp_path / "d"
+    debug.mkdir()
+    for i in range(3):
+        (debug / f"2026010{i + 1}-120000_check-{i}_p").mkdir()
+
+    def refuse(path, *a, **k):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(da.shutil, "rmtree", refuse)
+    run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(debug), "REFCHECKER_DEBUG_KEEP": "1"}, logs_dir)
+    _run(run.finish("completed"))
+    run2 = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(debug), "REFCHECKER_DEBUG_KEEP": "many"}, logs_dir,
+                  check_id=8)
+    _run(run2.finish("completed"))
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == da.__name__]
+    assert len(warnings) == 2  # one per run
+    assert run.run_dir.is_dir() and run2.run_dir.is_dir()
+
+
+def test_folder_is_owner_only(tmp_path, logs_dir, root_logger_info):
+    if os.name == "nt":
+        pytest.skip("POSIX permissions")
+    run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(tmp_path / "d")}, logs_dir)
+    _run(run.finish("completed"))
+    assert (run.run_dir.stat().st_mode & 0o077) == 0
+    assert ((tmp_path / "d").stat().st_mode & 0o077) == 0
+
+
 def test_keep_zero_keeps_all(tmp_path):
     for i in range(3):
         (tmp_path / f"2026010{i + 1}-120000_check-{i}_p").mkdir()
@@ -323,15 +376,15 @@ def test_render_debug_html_uses_export_renderer(monkeypatch):
     main.db.get_check_by_id.assert_awaited_once_with(5)
 
 
-def test_run_check_writes_debug_artifacts(tmp_path, monkeypatch, root_logger_info):
-    """run_check hooks: folder, log, document, ui.html via render_export, meta."""
+@pytest.fixture
+def stub_run_check(tmp_path, monkeypatch, root_logger_info):
+    """backend.main with run_check's collaborators stubbed; returns (main, set_behaviour)."""
     pytest.importorskip("fastapi")
     from unittest.mock import AsyncMock
     import backend.main as main
 
-    debug = tmp_path / "debug"
-    monkeypatch.setenv("REFCHECKER_DEBUG_DIR", str(debug))
     monkeypatch.delenv("REFCHECKER_DEBUG_KEEP", raising=False)
+    monkeypatch.setenv("REFCHECKER_LOG_DIR", str(tmp_path / "logs"))
     for name in ("_resolve_semantic_scholar_api_key", "_resolve_google_books_api_key",
                  "_resolve_paperclip_api_key", "_resolve_springer_nature_api_key"):
         monkeypatch.setattr(main, name, AsyncMock(return_value=None))
@@ -344,7 +397,9 @@ def test_run_check_writes_debug_artifacts(tmp_path, monkeypatch, root_logger_inf
     monkeypatch.setattr(main.manager, "send_message", AsyncMock())
     monkeypatch.setattr(main.db, "get_setting", AsyncMock(return_value=None))
     monkeypatch.setattr(main.db, "update_check_status", AsyncMock())
+    monkeypatch.setattr(main.db, "update_check_results", AsyncMock())
     monkeypatch.setattr(main, "_render_debug_html", AsyncMock(return_value="<html>ok</html>"))
+    behaviour = {}
 
     class Checker:
         def __init__(self, **kwargs):
@@ -352,12 +407,31 @@ def test_run_check_writes_debug_artifacts(tmp_path, monkeypatch, root_logger_inf
 
         async def check_paper(self, source, source_type):
             logging.getLogger("refchecker.core").info("checker ran for %s", source_type)
-            raise RuntimeError("extraction failed")
+            return await behaviour["check_paper"]()
 
         def close(self):
             pass
 
     monkeypatch.setattr(main, "ProgressRefChecker", Checker)
+    return main, behaviour
+
+
+def _check_doc(tmp_path):
+    doc = tmp_path / "a.bib"
+    doc.write_text("@article{x}")
+    return doc
+
+
+def test_run_check_writes_debug_artifacts_on_error(tmp_path, monkeypatch, stub_run_check):
+    """run_check hooks: folder, log, document, ui.html, meta (error path)."""
+    main, behaviour = stub_run_check
+    debug = tmp_path / "debug"
+    monkeypatch.setenv("REFCHECKER_DEBUG_DIR", str(debug))
+
+    async def fail():
+        raise RuntimeError("extraction failed")
+
+    behaviour["check_paper"] = fail
     doc = tmp_path / "a.bib"
     doc.write_text("@article{x}")
     _run(main.run_check("s", 77, str(doc), "file", "anthropic", None, None, None, False, asyncio.Event()))
@@ -368,3 +442,55 @@ def test_run_check_writes_debug_artifacts(tmp_path, monkeypatch, root_logger_inf
     assert (run_dir / "document.bib").read_text() == "@article{x}"
     assert (run_dir / "ui.html").read_text() == "<html>ok</html>"
     assert json.loads((run_dir / "meta.json").read_text())["status"] == "error"
+
+
+def test_run_check_completed_status(tmp_path, monkeypatch, stub_run_check):
+    main, behaviour = stub_run_check
+    debug = tmp_path / "debug"
+    monkeypatch.setenv("REFCHECKER_DEBUG_DIR", str(debug))
+    monkeypatch.setattr(main, "generate_pdf_thumbnail_async", lambda *a, **k: None, raising=False)
+
+    async def ok():
+        return {"paper_title": "T", "references": [], "extraction_method": "bib",
+                "summary": {"total_refs": 0, "errors_count": 0, "warnings_count": 0, "unverified_count": 0}}
+
+    behaviour["check_paper"] = ok
+    _run(main.run_check("s", 78, str(_check_doc(tmp_path)), "file", "anthropic", None, None, None,
+                        False, asyncio.Event()))
+    (run_dir,) = list(debug.iterdir())
+    assert json.loads((run_dir / "meta.json").read_text())["status"] == "completed"
+    assert (run_dir / "ui.html").is_file()
+
+
+def test_run_check_cancelled_status(tmp_path, monkeypatch, stub_run_check):
+    main, behaviour = stub_run_check
+    debug = tmp_path / "debug"
+    monkeypatch.setenv("REFCHECKER_DEBUG_DIR", str(debug))
+
+    async def cancelled():
+        raise asyncio.CancelledError()
+
+    behaviour["check_paper"] = cancelled
+    _run(main.run_check("s", 79, str(_check_doc(tmp_path)), "file", "anthropic", None, None, None,
+                        False, asyncio.Event()))
+    (run_dir,) = list(debug.iterdir())
+    assert json.loads((run_dir / "meta.json").read_text())["status"] == "cancelled"
+    assert (run_dir / "ui.html").is_file()
+
+
+def test_run_check_unset_writes_only_scan_log(tmp_path, monkeypatch, stub_run_check):
+    main, behaviour = stub_run_check
+    monkeypatch.delenv("REFCHECKER_DEBUG_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    async def fail():
+        raise RuntimeError("x")
+
+    behaviour["check_paper"] = fail
+    doc = _check_doc(tmp_path)
+    before = set(tmp_path.iterdir())
+    _run(main.run_check("s", 80, str(doc), "file", "anthropic", None, None, None, False, asyncio.Event()))
+    assert set(tmp_path.iterdir()) - before == {tmp_path / "logs"}
+    (log,) = list((tmp_path / "logs" / "scan-logs").iterdir())
+    assert "checker ran for file" in log.read_text()
+    main._render_debug_html.assert_not_awaited()
