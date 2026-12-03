@@ -43,7 +43,7 @@ from refchecker.utils.publication_fields import (
     journal_citation_locator, publication_value_key,
 )
 from refchecker.utils.locator_recovery import LocatorRecovery
-from refchecker.utils.venue_abbreviations import venues_core_match
+from refchecker.utils.venue_abbreviations import container_title_candidate, venues_core_match
 from refchecker.utils.provider_diagnostics import note_exception, note_response
 from refchecker.config.settings import get_config
 
@@ -987,7 +987,10 @@ class CrossRefReferenceChecker:
         work_data = dict(work_data, _publication_field_assessment=publication['fields'])
         cited_venue = reference.get('venue') or reference.get('journal')
         venues = [work_data[key] for key in ('container-title', 'short-container-title') if work_data.get(key)]
-        if cited_venue and venues and not any(venues_core_match(cited_venue, actual) for actual in venues):
+        # A publisher-only cited venue ('Springer International Publishing,
+        # Cham') names no container that the record could contradict.
+        if (cited_venue and venues and container_title_candidate(cited_venue)
+                and not any(venues_core_match(cited_venue, actual) for actual in venues)):
             errors.append({
                 'warning_type': 'venue', 'warning_details': format_venue_mismatch(cited_venue, venues[0]),
                 'cited_value': cited_venue, 'actual_value': venues[0], 'ref_venue_correct': venues[0],

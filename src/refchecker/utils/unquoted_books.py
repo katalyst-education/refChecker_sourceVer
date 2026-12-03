@@ -113,6 +113,12 @@ def _personal_name(value):
 
 def _author_prefix(value):
     value = value.strip(' ,')
+    # A standalone year sentence ('H. Lim. 2024. Title ...') closes an ACM
+    # byline. A longer prefix spans the title and venue; organisation words
+    # in it ('... of the Association for Computational Linguistics') must not
+    # turn it into a corporate author.
+    if re.search(r'\.\s+(?:1\d{3}|2\d{3})[a-z]?\.(?:\s|$)', value):
+        return False
     if parse_corporate_author_list(value, lambda part: [part]) is not None:
         return True
     value = re.sub(r'\s+et\s+al\.?$', '', value, flags=re.I)
