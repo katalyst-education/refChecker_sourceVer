@@ -132,6 +132,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   const gbEnvKey = gbKeyStorage === 'environment'
   const snEnvKey = snKeyStorage === 'environment'
   const pcEnvKey = pcKeyStorage === 'environment'
+  // In single-user mode the server environment key wins over a key saved
+  // here, so saving or removing one would have no effect: hide those actions.
+  const ssEnvLocked = !multiuser && ssEnvKey
+  const gbEnvLocked = !multiuser && gbEnvKey
+  const pcEnvLocked = !multiuser && pcEnvKey
 
   // Local DB path state
   const [dbPathLocal, setDbPathLocal] = useState(settings.db_path?.value || '')
@@ -1772,8 +1777,13 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   : 'Encrypted in this browser cache for the local web interface and not saved on the server.'}
               </div>
             )}
+            {ssEnvLocked && (
+              <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+                A server-provided key is active (SEMANTIC_SCHOLAR_API_KEY).
+              </div>
+            )}
           </div>
-          {!ssIsEditing && (
+          {!ssIsEditing && !ssEnvLocked && (
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setSsIsEditing(true)}
@@ -1852,9 +1862,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               {multiuser && (gbEnvKey
                 ? ' A server-provided key is active; a browser key overrides it for your checks.'
                 : ' Stored in this browser only.')}
+              {gbEnvLocked ? ' A server-provided key is active (GOOGLE_BOOKS_API_KEY).' : ''}
             </div>
           </div>
-          {!gbIsEditing && (
+          {!gbIsEditing && !gbEnvLocked && (
             <div className="flex items-center gap-2">
               <button onClick={() => setGbIsEditing(true)} className="text-xs px-2 py-1 rounded cursor-pointer" style={{ color: 'var(--color-accent)' }}>
                 {gbHasKey ? 'Edit' : 'Set'}
@@ -2052,9 +2063,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               {multiuser && (pcEnvKey
                 ? ' A server-provided key is active for all users; a key you set here is stored in this browser only and overrides it for your checks.'
                 : ' Stored in this browser only.')}
+              {pcEnvLocked ? ' A server-provided key is active (PAPERCLIP_API_KEY).' : ''}
             </div>
           </div>
-          {!pcIsEditing && (
+          {!pcIsEditing && !pcEnvLocked && (
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setPcIsEditing(true)}

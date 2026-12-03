@@ -310,6 +310,26 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
       expect(screen.getAllByRole('button', { name: 'Remove' }).length).toBe(3)
     })
   })
+
+  it('shows environment keys as active without Set/Edit/Remove in single-user mode', async () => {
+    mocks.multiuser = false
+    const envStatus = { data: { has_key: true, storage: 'environment' } }
+    mocks.getSemanticScholarKeyStatus.mockResolvedValue(envStatus)
+    mocks.getGoogleBooksKeyStatus.mockResolvedValue(envStatus)
+    mocks.getSpringerNatureKeyStatus.mockResolvedValue(envStatus)
+    mocks.getPaperclipKeyStatus.mockResolvedValue(envStatus)
+
+    render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+
+    for (const title of ['Semantic Scholar API Key', 'Google Books API Key', 'Springer Nature API Key', 'Paperclip API Key']) {
+      const section = screen.getByText(title).closest('.py-3')
+      await waitFor(() => expect(section.textContent).toMatch(/server-provided key is active/i))
+      // A key saved here would be shadowed by the environment key, so the
+      // panel must not offer to set, edit or remove it.
+      expect(within(section).queryByRole('button', { name: /^(Set|Edit|Remove)$/ })).toBeNull()
+    }
+  })
 })
 
 describe('SettingsPanel local database status', () => {

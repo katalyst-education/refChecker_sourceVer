@@ -1617,8 +1617,7 @@ async def lifespan(app: FastAPI):
     if not is_multiuser_mode():
         try:
             stored_paperclip = await db.get_setting("paperclip_api_key")
-            if stored_paperclip and not os.environ.get("PAPERCLIP_API_KEY"):
-                os.environ["PAPERCLIP_API_KEY"] = stored_paperclip
+            if stored_paperclip and _mirror_provider_key_to_env("paperclip", stored_paperclip):
                 logger.info("Paperclip API key restored from settings; secondary tier active")
         except Exception as e:
             logger.debug(f"Could not hydrate Paperclip key: {e}")
@@ -1634,8 +1633,8 @@ async def lifespan(app: FastAPI):
             logger.debug(f"Could not hydrate Open Library settings: {e}")
         try:
             stored_google_books_key = await db.get_setting("google_books_api_key")
-            if stored_google_books_key and not os.environ.get("GOOGLE_BOOKS_API_KEY"):
-                os.environ["GOOGLE_BOOKS_API_KEY"] = stored_google_books_key
+            if stored_google_books_key:
+                _mirror_provider_key_to_env("google_books", stored_google_books_key)
             stored_google_books_delay = await db.get_setting("google_books_rate_limit_delay")
             if stored_google_books_delay:
                 os.environ["REFCHECKER_GOOGLE_BOOKS_RATE_LIMIT_DELAY"] = stored_google_books_delay
@@ -1652,8 +1651,8 @@ async def lifespan(app: FastAPI):
             logger.debug(f"Could not hydrate DBLP settings: {e}")
         try:
             stored_springer_key = await db.get_setting("springer_nature_api_key")
-            if stored_springer_key and not os.environ.get("SPRINGER_NATURE_API_KEY"):
-                os.environ["SPRINGER_NATURE_API_KEY"] = stored_springer_key
+            if stored_springer_key:
+                _mirror_provider_key_to_env("springer_nature", stored_springer_key)
         except Exception as e:
             logger.debug(f"Could not hydrate Springer Nature settings: {e}")
 
@@ -6369,58 +6368,151 @@ class SpringerNatureKeyValidate(BaseModel):
     api_key: str
 
 
-async def _resolve_semantic_scholar_api_key(api_key: Optional[str]) -> Optional[str]:
-    """Use per-request browser keys first, then env, then the single-user stored key.
+# Single source of truth for the metadata-provider API keys: which environment
+# variables supply them, where single-user mode stores them, and how their
+# status is described. The resolvers (used during checks) and the status
+# endpoints (used by Settings -> API Keys) both read this table, so the UI
+# always reports the key that a check would actually use.
+_PROVIDER_KEY_SPECS: Dict[str, Dict[str, Any]] = {
+    "semantic_scholar": {
+        "env_vars": ("SEMANTIC_SCHOLAR_API_KEY",),
+        "db_key": "semantic_scholar_api_key",
+        "env_message_multiuser": "Semantic Scholar API key provided by the server environment and used for all sessions",
+        "missing_storage_multiuser": "browser-only",
+        "missing_message_multiuser": "Semantic Scholar API keys are encrypted in the browser cache and are not stored on the server",
+        "env_message": "Semantic Scholar API key provided by the server environment",
+        "database_message": "Semantic Scholar API keys are encrypted in the local SourceVerifier database",
+    },
+    "google_books": {
+        "env_vars": ("GOOGLE_BOOKS_API_KEY",),
+        "db_key": "google_books_api_key",
+        "env_message_multiuser": "Google Books API key provided by the server environment and used for all sessions",
+        "missing_storage_multiuser": "browser-only",
+        "missing_message_multiuser": "Google Books API keys are encrypted in the browser cache and are not stored on the server",
+        "env_message": "Google Books API key provided by the server environment",
+        "database_message": "Google Books API keys are encrypted in the local SourceVerifier database",
+    },
+    "springer_nature": {
+        "env_vars": ("SPRINGER_NATURE_API_KEY", "SPRINGER_API_KEY"),
+        "db_key": "springer_nature_api_key",
+        "env_message_multiuser": "Springer Nature API key provided by the server environment",
+        "missing_storage_multiuser": "environment-only",
+        "missing_message_multiuser": "A server administrator must configure SPRINGER_NATURE_API_KEY",
+        "env_message": "Springer Nature API key provided by the server environment",
+        "database_message": "Springer Nature API key is encrypted in the local SourceVerifier database",
+    },
+    "paperclip": {
+        "env_vars": ("PAPERCLIP_API_KEY",),
+        "db_key": "paperclip_api_key",
+        "env_message_multiuser": "Paperclip API key provided by the server environment and used for all sessions",
+        "missing_storage_multiuser": "browser-only",
+        "missing_message_multiuser": "Paperclip API keys are stored in the browser cache only",
+        "env_message": "Paperclip API key provided by the server environment",
+        "database_message": (
+            "Paperclip API key saved encrypted in the local SourceVerifier database. "
+            "The next check automatically enables the Paperclip secondary tier."
+        ),
+    },
+}
 
-    Like the env-provided LLM keys, a SEMANTIC_SCHOLAR_API_KEY on the server
-    serves every session in multi-user mode."""
+
+# Env vars this process set itself to mirror a single-user database key (so
+# checkers that read os.environ pick it up). Maps env var -> mirrored value.
+# These are database keys, not deployment-provided environment keys.
+_MIRRORED_PROVIDER_ENV: Dict[str, str] = {}
+
+
+def _provider_env_api_key(provider: str) -> Optional[str]:
+    """Return the provider key from the process environment, if any."""
+    for env_var in _PROVIDER_KEY_SPECS[provider]["env_vars"]:
+        value = os.getenv(env_var)
+        if value:
+            return value
+    return None
+
+
+def _external_provider_env_api_key(provider: str) -> Optional[str]:
+    """Return the key the deployment put in the environment (env_file, shell),
+    ignoring values this process mirrored from the database."""
+    for env_var in _PROVIDER_KEY_SPECS[provider]["env_vars"]:
+        value = os.getenv(env_var)
+        if value and _MIRRORED_PROVIDER_ENV.get(env_var) != value:
+            return value
+    return None
+
+
+def _mirror_provider_key_to_env(provider: str, api_key: str) -> bool:
+    """Expose a single-user database key via os.environ for the checkers.
+
+    A deployment-provided environment key takes precedence (as in
+    :func:`_resolve_provider_api_key`) and is never overwritten."""
+    if _external_provider_env_api_key(provider):
+        return False
+    env_var = _PROVIDER_KEY_SPECS[provider]["env_vars"][0]
+    os.environ[env_var] = api_key
+    _MIRRORED_PROVIDER_ENV[env_var] = api_key
+    return True
+
+
+def _clear_mirrored_provider_key(provider: str) -> None:
+    """Undo :func:`_mirror_provider_key_to_env`, leaving deployment keys intact."""
+    env_var = _PROVIDER_KEY_SPECS[provider]["env_vars"][0]
+    mirrored = _MIRRORED_PROVIDER_ENV.pop(env_var, None)
+    if mirrored is not None and os.environ.get(env_var) == mirrored:
+        os.environ.pop(env_var, None)
+
+
+async def _resolve_provider_api_key(provider: str, api_key: Optional[str]) -> Optional[str]:
+    """Use a per-request browser key first, then env, then the single-user stored key.
+
+    Like the env-provided LLM keys, a server environment key serves every
+    session in multi-user mode; the database is only consulted in single-user mode."""
     if api_key:
         return api_key
-    env_api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
+    env_api_key = _provider_env_api_key(provider)
     if env_api_key:
         return env_api_key
     if is_multiuser_mode():
         return None
-    return await db.get_setting("semantic_scholar_api_key")
+    return await db.get_setting(_PROVIDER_KEY_SPECS[provider]["db_key"])
+
+
+async def _provider_key_status(provider: str) -> Dict[str, Any]:
+    """Describe the server-side key a check would use, mirroring
+    :func:`_resolve_provider_api_key` (env before database)."""
+    spec = _PROVIDER_KEY_SPECS[provider]
+    has_env_key = _external_provider_env_api_key(provider) is not None
+    if is_multiuser_mode():
+        if has_env_key:
+            return {"has_key": True, "storage": "environment", "message": spec["env_message_multiuser"]}
+        return {
+            "has_key": False,
+            "storage": spec["missing_storage_multiuser"],
+            "message": spec["missing_message_multiuser"],
+        }
+    if has_env_key:
+        return {"has_key": True, "storage": "environment", "message": spec["env_message"]}
+    return {
+        "has_key": await db.has_setting(spec["db_key"]),
+        "storage": "database",
+        "message": spec["database_message"],
+    }
+
+
+async def _resolve_semantic_scholar_api_key(api_key: Optional[str]) -> Optional[str]:
+    return await _resolve_provider_api_key("semantic_scholar", api_key)
 
 
 async def _resolve_google_books_api_key(api_key: Optional[str]) -> Optional[str]:
-    """Use a browser key first, then env, then the single-user stored key."""
-    if api_key:
-        return api_key
-    env_api_key = os.getenv("GOOGLE_BOOKS_API_KEY")
-    if env_api_key:
-        return env_api_key
-    if is_multiuser_mode():
-        return None
-    return await db.get_setting("google_books_api_key")
+    return await _resolve_provider_api_key("google_books", api_key)
 
 
 async def _resolve_paperclip_api_key(api_key: Optional[str]) -> Optional[str]:
-    """Use per-request browser keys first, then env, then the single-user stored key.
-
-    Like the env-provided LLM keys, a PAPERCLIP_API_KEY on the server serves
-    every session in multi-user mode."""
-    if api_key:
-        return api_key
-    env_api_key = os.getenv("PAPERCLIP_API_KEY")
-    if env_api_key:
-        return env_api_key
-    if is_multiuser_mode():
-        return None
-    return await db.get_setting("paperclip_api_key")
+    return await _resolve_provider_api_key("paperclip", api_key)
 
 
 async def _resolve_springer_nature_api_key(api_key: Optional[str]) -> Optional[str]:
-    """Use a browser key, server environment, or the single-user stored key."""
-    if api_key:
-        return api_key
-    env_api_key = os.getenv("SPRINGER_NATURE_API_KEY") or os.getenv("SPRINGER_API_KEY")
-    if env_api_key:
-        return env_api_key
-    if is_multiuser_mode():
-        return None
-    return await db.get_setting("springer_nature_api_key")
+    return await _resolve_provider_api_key("springer_nature", api_key)
 
 
 @app.post("/api/settings/semantic-scholar/validate")
@@ -6503,27 +6595,7 @@ async def validate_semantic_scholar_key(
 @app.get("/api/settings/semantic-scholar")
 async def get_semantic_scholar_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Semantic Scholar API key storage status for the current mode."""
-    if is_multiuser_mode():
-        # Like the env-provided LLM keys, a server SEMANTIC_SCHOLAR_API_KEY
-        # serves every session; browser keys still override per request.
-        if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
-            return {
-                "has_key": True,
-                "storage": "environment",
-                "message": "Semantic Scholar API key provided by the server environment and used for all sessions",
-            }
-        return {
-            "has_key": False,
-            "storage": "browser-only",
-            "message": "Semantic Scholar API keys are encrypted in the browser cache and are not stored on the server",
-        }
-
-    has_key = await db.has_setting("semantic_scholar_api_key")
-    return {
-        "has_key": has_key,
-        "storage": "database",
-        "message": "Semantic Scholar API keys are encrypted in the local SourceVerifier database",
-    }
+    return await _provider_key_status("semantic_scholar")
 
 
 @app.put("/api/settings/semantic-scholar")
@@ -6625,23 +6697,7 @@ async def validate_google_books_key(
 @app.get("/api/settings/google-books")
 async def get_google_books_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Google Books API key storage status for the current mode."""
-    if is_multiuser_mode():
-        if os.getenv("GOOGLE_BOOKS_API_KEY"):
-            return {
-                "has_key": True,
-                "storage": "environment",
-                "message": "Google Books API key provided by the server environment and used for all sessions",
-            }
-        return {
-            "has_key": False,
-            "storage": "browser-only",
-            "message": "Google Books API keys are encrypted in the browser cache and are not stored on the server",
-        }
-    return {
-        "has_key": await db.has_setting("google_books_api_key"),
-        "storage": "database",
-        "message": "Google Books API keys are encrypted in the local SourceVerifier database",
-    }
+    return await _provider_key_status("google_books")
 
 
 @app.put("/api/settings/google-books")
@@ -6659,7 +6715,7 @@ async def set_google_books_key(
     if not api_key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
     await db.set_setting("google_books_api_key", api_key)
-    os.environ["GOOGLE_BOOKS_API_KEY"] = api_key
+    _mirror_provider_key_to_env("google_books", api_key)
     return {
         "has_key": True,
         "storage": "database",
@@ -6676,7 +6732,7 @@ async def delete_google_books_key(current_user: UserInfo = Depends(require_user)
             detail="Google Books API keys are encrypted in the browser cache and are not stored on the server",
         )
     await db.delete_setting("google_books_api_key")
-    os.environ.pop("GOOGLE_BOOKS_API_KEY", None)
+    _clear_mirrored_provider_key("google_books")
     return {
         "has_key": False,
         "storage": "database",
@@ -6781,23 +6837,7 @@ async def validate_springer_nature_key(
 @app.get("/api/settings/springer-nature")
 async def get_springer_nature_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Springer Nature API key storage status."""
-    if is_multiuser_mode():
-        if os.getenv("SPRINGER_NATURE_API_KEY") or os.getenv("SPRINGER_API_KEY"):
-            return {
-                "has_key": True,
-                "storage": "environment",
-                "message": "Springer Nature API key provided by the server environment",
-            }
-        return {
-            "has_key": False,
-            "storage": "environment-only",
-            "message": "A server administrator must configure SPRINGER_NATURE_API_KEY",
-        }
-    return {
-        "has_key": await db.has_setting("springer_nature_api_key"),
-        "storage": "database",
-        "message": "Springer Nature API key is encrypted in the local SourceVerifier database",
-    }
+    return await _provider_key_status("springer_nature")
 
 
 @app.put("/api/settings/springer-nature")
@@ -6815,7 +6855,7 @@ async def set_springer_nature_key(
     if not api_key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
     await db.set_setting("springer_nature_api_key", api_key)
-    os.environ["SPRINGER_NATURE_API_KEY"] = api_key
+    _mirror_provider_key_to_env("springer_nature", api_key)
     return {
         "has_key": True,
         "storage": "database",
@@ -6832,7 +6872,7 @@ async def delete_springer_nature_key(current_user: UserInfo = Depends(require_us
             detail="Configure SPRINGER_NATURE_API_KEY in the server environment",
         )
     await db.delete_setting("springer_nature_api_key")
-    os.environ.pop("SPRINGER_NATURE_API_KEY", None)
+    _clear_mirrored_provider_key("springer_nature")
     return {
         "has_key": False,
         "storage": "database",
@@ -6917,29 +6957,7 @@ async def delete_contact_email(current_user: UserInfo = Depends(require_user)):
 @app.get("/api/settings/paperclip")
 async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Paperclip API key storage status."""
-    if is_multiuser_mode():
-        # Like the env-provided LLM keys, a server PAPERCLIP_API_KEY serves
-        # every session; browser keys still override per request.
-        if os.getenv("PAPERCLIP_API_KEY"):
-            return {
-                "has_key": True,
-                "storage": "environment",
-                "message": "Paperclip API key provided by the server environment and used for all sessions",
-            }
-        return {
-            "has_key": False,
-            "storage": "browser-only",
-            "message": "Paperclip API keys are stored in the browser cache only",
-        }
-    has_key = await db.has_setting("paperclip_api_key")
-    return {
-        "has_key": has_key,
-        "storage": "database",
-        "message": (
-            "Paperclip API key saved encrypted in the local SourceVerifier database. "
-            "The next check automatically enables the Paperclip secondary tier."
-        ),
-    }
+    return await _provider_key_status("paperclip")
 
 
 @app.put("/api/settings/paperclip")
@@ -6960,7 +6978,7 @@ async def set_paperclip_key(
     await db.set_setting("paperclip_api_key", api_key)
     # Propagate to the running process's env so the next check picks it
     # up without restarting the sidecar.
-    os.environ["PAPERCLIP_API_KEY"] = api_key
+    _mirror_provider_key_to_env("paperclip", api_key)
     return {
         "has_key": True,
         "storage": "database",
@@ -6977,7 +6995,7 @@ async def delete_paperclip_key(current_user: UserInfo = Depends(require_user)):
             detail="Paperclip API keys are stored in the browser cache only",
         )
     await db.delete_setting("paperclip_api_key")
-    os.environ.pop("PAPERCLIP_API_KEY", None)
+    _clear_mirrored_provider_key("paperclip")
     return {
         "has_key": False,
         "storage": "database",
