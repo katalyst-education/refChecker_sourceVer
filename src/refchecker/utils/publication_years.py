@@ -77,13 +77,16 @@ def _canonical_identifiers(
     return doi, (pmid_match.group(0) if pmid_match else None)
 
 
-def _get_json(url: str, *, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
+              headers: Optional[Dict[str, str]] = None, before_request=None) -> Dict[str, Any]:
     try:
+        if before_request is not None and not before_request():
+            return {}
         acquired = _LOOKUP_SEMAPHORE.acquire(timeout=_LOOKUP_TIMEOUT_SECONDS)
         if not acquired:
             return {}
         try:
-            response = requests.get(url, params=params, timeout=_LOOKUP_TIMEOUT_SECONDS)
+            response = requests.get(url, params=params, headers=headers, timeout=_LOOKUP_TIMEOUT_SECONDS)
         finally:
             _LOOKUP_SEMAPHORE.release()
         if response.status_code != 200:
@@ -116,10 +119,14 @@ def _openalex_year(doi: str) -> Optional[int]:
     return _coerce_year(payload.get("publication_year") or payload.get("publication_date"))
 
 
-def _semantic_scholar_year(doi: str) -> Optional[int]:
+def _semantic_scholar_year(doi: str, api_key: Optional[str] = None) -> Optional[int]:
+    """With the check's key and in the checker's queue (one request per second per key)."""
+    from refchecker.utils.semantic_scholar_rate_limiter import semantic_scholar_headers, semantic_scholar_turn
     payload = _get_json(
         f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='')}",
         params={"fields": "year,publicationDate"},
+        headers=semantic_scholar_headers(api_key),
+        before_request=semantic_scholar_turn,
     )
     return _coerce_year(payload.get("year") or payload.get("publicationDate"))
 
@@ -190,6 +197,9 @@ def fetch_publication_years(
     if not pmid and doi:
         pmid = _pubmed_id_for_doi(doi)
 
+    # Read here: the lookups below run in worker threads.
+    from refchecker.utils.semantic_scholar_rate_limiter import current_semantic_scholar_key
+    s2_api_key = current_semantic_scholar_key()
     jobs: List[Tuple[str, Callable[[], Optional[int]]]] = []
     if pmid:
         jobs.append(("PubMed/NCBI", lambda: _pubmed_year(pmid)))
@@ -197,7 +207,7 @@ def fetch_publication_years(
         jobs.extend((
             ("Crossref", lambda: _crossref_year(doi)),
             ("OpenAlex", lambda: _openalex_year(doi)),
-            ("Semantic Scholar", lambda: _semantic_scholar_year(doi)),
+            ("Semantic Scholar", lambda: _semantic_scholar_year(doi, s2_api_key)),
         ))
 
     evidence: List[Dict[str, Any]] = []

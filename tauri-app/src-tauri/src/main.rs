@@ -333,7 +333,7 @@ fn run() {
 
     tauri::Builder::default()
         // Single-instance: when the user double-clicks a PDF (or right-clicks
-        // → Open With → RefChecker) while the app is already running, the OS
+        // → Open With → SourceVerifier) while the app is already running, the OS
         // launches a second copy. This callback picks the file paths out of
         // the second copy's argv and forwards them to the running window
         // before the second copy exits.
@@ -409,12 +409,12 @@ fn run() {
                                 static TITLE_TOKEN: AtomicU64 = AtomicU64::new(0);
                                 let my_token = TITLE_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
                                 let tw = title_win.clone();
-                                let _ = tw.set_title(&format!("RefChecker — ✓ Got: {}", filename));
+                                let _ = tw.set_title(&format!("SourceVerifier — ✓ Got: {}", filename));
                                 let tw2 = tw.clone();
                                 std::thread::spawn(move || {
                                     std::thread::sleep(std::time::Duration::from_secs(4));
                                     if TITLE_TOKEN.load(Ordering::SeqCst) == my_token {
-                                        let _ = tw2.set_title("RefChecker");
+                                        let _ = tw2.set_title("SourceVerifier");
                                     }
                                 });
                                 // Also surface via DevTools console (in
@@ -436,7 +436,7 @@ fn run() {
                                     paths.len()
                                 );
                                 let tw = title_win.clone();
-                                let _ = tw.set_title("RefChecker — drag detected, release to drop");
+                                let _ = tw.set_title("SourceVerifier — drag detected, release to drop");
                                 let _ = eval_win.eval(format!(
                                     "console.info('[Rust drag-drop] ENTER', {});",
                                     paths.len()
@@ -448,7 +448,7 @@ fn run() {
                             }
                             tauri::DragDropEvent::Leave => {
                                 let tw = title_win.clone();
-                                let _ = tw.set_title("RefChecker");
+                                let _ = tw.set_title("SourceVerifier");
                                 let _ = eval_win.eval(
                                     "console.info('[Rust drag-drop] LEAVE');".to_string(),
                                 );
@@ -508,7 +508,7 @@ fn run() {
                                 "main",
                                 WebviewUrl::External(url.parse().unwrap()),
                             )
-                            .title("RefChecker")
+                            .title("SourceVerifier")
                             .inner_size(1280.0, 820.0)
                             .min_inner_size(960.0, 600.0)
                             .build();

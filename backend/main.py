@@ -1,8 +1,8 @@
 """
-FastAPI application for RefChecker Web UI
+FastAPI application for SourceVerifier Web UI
 """
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
 import time
 import uuid
@@ -37,6 +37,10 @@ if _SOURCE_ROOT.is_dir():
     sys.path.insert(0, _source_root_text)
 
 from refchecker.__version__ import __version__
+from refchecker.checkers.dblp import DBLPReferenceChecker
+from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed
+from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
+from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
 
 # Fix Windows encoding issues with Unicode characters (e.g., Greek letters in paper titles).
@@ -59,6 +63,7 @@ import aiosqlite
 from . import admin_insights
 from .database import (
     ReferenceSearchLimitReached,
+    cached_result_is_current,
     db,
     ensure_reference_uids,
     get_data_dir,
@@ -66,13 +71,23 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
+from .scan_logging import start_scan_log, finish_scan_log  # TEMPORARY scan diagnostics
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
-from .reference_result import merge_fresh_verification, project_verification_result
+from .reference_result import (
+    citation_verification_input,
+    derive_corrected_reference,
+    mark_reference_unverified,
+    merge_fresh_verification,
+    project_cited_evidence,
+    project_verification_result,
+    safe_correction_candidate,
+)
 from .reference_matching import find_reextracted_reference_index
 from .reference_editing import (
     EDITABLE_REFERENCE_FIELDS,
     apply_manual_reference_edit,
+    apply_reference_overrides,
     restore_extracted_reference_metadata,
 )
 from .models import CheckRequest, CheckHistoryItem
@@ -170,7 +185,6 @@ MAX_BATCH_UPLOAD_TOTAL_BYTES = int(os.environ.get("MAX_BATCH_UPLOAD_TOTAL_BYTES"
 MAX_BATCH_ARCHIVE_BYTES = int(os.environ.get("MAX_BATCH_ARCHIVE_BYTES", str(250 * 1024 * 1024)))
 MAX_BATCH_SIZE = int(os.environ.get("MAX_BATCH_SIZE", "1000"))
 LLMConfigId = Union[int, str]
-AIDetectionDevice = Literal["cpu", "cuda"]
 ENV_LLM_CONFIG_ID_PREFIX = "env:"
 
 
@@ -397,6 +411,26 @@ async def _get_configured_database_paths() -> Dict[str, str]:
                 path,
             )
     return filtered
+
+
+async def _get_database_health_paths() -> Dict[str, str]:
+    """Include explicitly configured missing files so their health remains visible."""
+    paths = await _get_configured_database_paths()
+    configured_s2 = os.environ.get("REFCHECKER_DB_PATH") or await db.get_setting("db_path")
+    if configured_s2:
+        candidate = _resolve_semantic_scholar_db_path(configured_s2)
+        if candidate is not None:
+            paths.setdefault("s2", str(candidate))
+    for name, variable in (
+        ("openalex", "REFCHECKER_OPENALEX_DB_PATH"),
+        ("crossref", "REFCHECKER_CROSSREF_DB_PATH"),
+        ("dblp", "REFCHECKER_DBLP_DB_PATH"),
+        ("acl", "REFCHECKER_ACL_DB_PATH"),
+    ):
+        configured = os.environ.get(variable)
+        if configured:
+            paths.setdefault(name, str(Path(configured).expanduser()))
+    return paths
 
 
 async def _get_planned_s2_bootstrap_path() -> Optional[Path]:
@@ -854,18 +888,6 @@ def _ensure_allowed_web_llm_provider(provider_name: Optional[str]) -> None:
         )
 
 
-def _ensure_hallucination_capable_provider(provider_name: Optional[str]) -> None:
-    """Reject providers that cannot perform hallucination checks."""
-    from refchecker.config.settings import HALLUCINATION_CAPABLE_PROVIDERS
-
-    normalized = (provider_name or "").strip().lower()
-    if normalized and normalized not in HALLUCINATION_CAPABLE_PROVIDERS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Provider '{provider_name}' is only available for extraction, not hallucination checks",
-        )
-
-
 def _normalize_llm_provider_name(provider_name: Optional[str]) -> str:
     normalized = (provider_name or "").strip().lower()
     return "google" if normalized == "gemini" else normalized
@@ -965,13 +987,12 @@ def _env_llm_config_from_id(config_id: LLMConfigId) -> Optional[Dict[str, Any]]:
 
 async def _resolve_llm_config_for_request(
     *,
-    user_id: int,
+    user_id: Optional[int],
     use_llm: bool,
     llm_config_id: Optional[LLMConfigId],
     llm_provider: Optional[str],
     llm_model: Optional[str],
     api_key: Optional[str],
-    require_hallucination_capable: bool = False,
 ) -> tuple[
     Optional[str],
     Optional[str],
@@ -994,6 +1015,23 @@ async def _resolve_llm_config_for_request(
     timeout_seconds = None
     provider = llm_provider
     model = llm_model
+
+    # Saved checks carry provider/model. Recover their matching saved settings
+    # so re-extraction uses the configured endpoint and generation limits.
+    if not llm_config_id and provider and model:
+        configs = await db.get_llm_configs(user_id=user_id)
+        matching_configs = [
+            config for config in configs
+            if _normalize_llm_provider_name(config.get('provider')) == _normalize_llm_provider_name(provider)
+            and config.get('model') == model
+        ]
+        if matching_configs:
+            # Use the user's matching default, then their latest saved entry.
+            selected_config = max(
+                matching_configs,
+                key=lambda config: (bool(config.get('is_default')), config['id']),
+            )
+            llm_config_id = selected_config['id']
 
     if llm_config_id:
         config = _env_llm_config_from_id(llm_config_id)
@@ -1028,8 +1066,6 @@ async def _resolve_llm_config_for_request(
             endpoint = resolve_endpoint(provider)
 
     _ensure_allowed_web_llm_provider(provider)
-    if require_hallucination_capable:
-        _ensure_hallucination_capable_provider(provider)
 
     return (
         provider,
@@ -1241,6 +1277,54 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         return None
 
 
+_TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
+_DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
+
+
+def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
+    """Return a readable text path for a source file, converting when needed.
+
+    Handles normal text-like files and recovery for legacy rows where
+    ``paper_source`` points to a missing converted sibling like ``.docx.txt``
+    while the original ``.docx`` file still exists.
+    """
+    if not paper_source:
+        return None
+
+    source_path = Path(paper_source)
+
+    def _existing_file(path: Path) -> bool:
+        return path.exists() and path.is_file()
+
+    def _convert_if_needed(path: Path) -> Optional[str]:
+        suffix = path.suffix.lower()
+        if suffix in _DIRECT_TEXT_SUFFIXES:
+            return str(path)
+        if suffix in _TEXT_CONVERTIBLE_SUFFIXES:
+            converted = _maybe_convert_to_text(path)
+            if converted is not None and _existing_file(converted):
+                return str(converted)
+            # Markdown/HTML remain readable as plain text even without conversion.
+            if suffix in {".md", ".markdown", ".html", ".htm"}:
+                return str(path)
+            return None
+        return str(path)
+
+    if _existing_file(source_path):
+        if source_path.suffix.lower() == ".pdf":
+            return None
+        return _convert_if_needed(source_path)
+
+    # Recovery path: missing converted sibling (e.g. `paper.docx.txt`) but
+    # original source still exists next to it.
+    if source_path.suffix.lower() == ".txt":
+        original = source_path.with_suffix("")
+        if _existing_file(original):
+            return _convert_if_needed(original)
+
+    return None
+
+
 def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int) -> list[dict[str, str]]:
     """Extract supported files from a ZIP archive with strict file-count and byte caps."""
     import zipfile
@@ -1375,25 +1459,21 @@ class BatchUrlsRequest(BaseModel):
     llm_config_id: Optional[LLMConfigId] = None
     llm_provider: str = "anthropic"
     llm_model: Optional[str] = None
-    hallucination_config_id: Optional[LLMConfigId] = None
-    hallucination_provider: Optional[str] = None
-    hallucination_model: Optional[str] = None
     use_llm: bool = True
     api_key: Optional[str] = None
-    hallucination_api_key: Optional[str] = None
     semantic_scholar_api_key: Optional[str] = None
     google_books_api_key: Optional[str] = None
     paperclip_api_key: Optional[str] = None
-    ai_detection_enabled: bool = False
-    ai_detection_backend: str = "local"
-    ai_detection_device: AIDetectionDevice = "cpu"
-    ai_detection_api_key: Optional[str] = None
-    ai_detection_consent: bool = False
-    ai_detection_service: str = "pangram"
-    # R61: the FE's chosen multi-detector run-set. >1 key routes through
-    # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
-    ai_detection_detectors: Optional[List[str]] = None
-    detection_mode: str = "both"
+    springer_nature_api_key: Optional[str] = None
+
+
+class DatabaseHealthRequest(BaseModel):
+    """Use the same per-request provider credentials as a reference check."""
+    force: bool = False
+    semantic_scholar_api_key: Optional[str] = None
+    google_books_api_key: Optional[str] = None
+    paperclip_api_key: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
 
 
 class TeamCreate(BaseModel):
@@ -1415,23 +1495,10 @@ class TeamMemberAdd(BaseModel):
     role: str = "member"
     llm_provider: str = "anthropic"
     llm_model: Optional[str] = None
-    hallucination_config_id: Optional[LLMConfigId] = None
-    hallucination_provider: Optional[str] = None
-    hallucination_model: Optional[str] = None
     use_llm: bool = True
     api_key: Optional[str] = None
-    hallucination_api_key: Optional[str] = None
     semantic_scholar_api_key: Optional[str] = None
     paperclip_api_key: Optional[str] = None
-    ai_detection_enabled: bool = False
-    ai_detection_backend: str = "local"
-    ai_detection_api_key: Optional[str] = None
-    ai_detection_consent: bool = False
-    ai_detection_service: str = "pangram"
-    # R61: the FE's chosen multi-detector run-set. >1 key routes through
-    # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
-    ai_detection_detectors: Optional[List[str]] = None
-    detection_mode: str = "both"
 
 
 # Create FastAPI app
@@ -1556,9 +1623,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.debug(f"Could not hydrate Paperclip key: {e}")
         try:
-            stored_contact_email = await db.get_setting("contact_email")
-            if stored_contact_email and not os.environ.get("REFCHECKER_CONTACT_EMAIL"):
-                os.environ["REFCHECKER_CONTACT_EMAIL"] = stored_contact_email
+            # An address saved in the settings wins over the one in .env, so a
+            # change made in the UI survives a restart.
+            from . import contact_email as _contact_email
+            _contact_email.apply(await db.get_setting("contact_email"))
             stored_open_library_delay = await db.get_setting("open_library_rate_limit_delay")
             if stored_open_library_delay:
                 os.environ["REFCHECKER_OPEN_LIBRARY_RATE_LIMIT_DELAY"] = stored_open_library_delay
@@ -1576,6 +1644,12 @@ async def lifespan(app: FastAPI):
                 os.environ["REFCHECKER_GOOGLE_BOOKS_INCLUDE_MAGAZINES"] = stored_google_books_magazines
         except Exception as e:
             logger.debug(f"Could not hydrate Google Books settings: {e}")
+        try:
+            stored_dblp_delay = await db.get_setting("dblp_rate_limit_delay")
+            if stored_dblp_delay:
+                os.environ["REFCHECKER_DBLP_RATE_LIMIT_DELAY"] = stored_dblp_delay
+        except Exception as e:
+            logger.debug(f"Could not hydrate DBLP settings: {e}")
         try:
             stored_springer_key = await db.get_setting("springer_nature_api_key")
             if stored_springer_key and not os.environ.get("SPRINGER_NATURE_API_KEY"):
@@ -1619,7 +1693,7 @@ async def lifespan(app: FastAPI):
             logger.debug("Authenticated browser shutdown skipped: %s", e)
 
 
-app = FastAPI(title="RefChecker Web UI API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="SourceVerifier Web UI API", version=__version__, lifespan=lifespan)
 
 # Static files directory for bundled frontend
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1634,7 +1708,6 @@ _cors_origins = [
 ]
 if _SITE_URL and _SITE_URL not in _cors_origins:
     _cors_origins.append(_SITE_URL)
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -1831,7 +1904,7 @@ async def root():
             headers={"Cache-Control": "no-cache"},
         )
     # Otherwise return API health check
-    return {"status": "ok", "message": "RefChecker Web UI API"}
+    return {"status": "ok", "message": "SourceVerifier Web UI API"}
 
 
 @app.get("/api/health")
@@ -1844,6 +1917,55 @@ async def health():
 async def version():
     """Return server/CLI version from refchecker package."""
     return {"version": __version__}
+
+
+@app.post("/api/databases/health")
+async def database_health(
+    data: DatabaseHealthRequest,
+    response: Response,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Check real provider lookups from the server with the effective scan configuration."""
+    from refchecker.utils.provider_health import (
+        DEFAULT_CACHE_TTL_SECONDS,
+        check_configured_providers,
+    )
+
+    configuration = {
+        "semantic_scholar_api_key": await _resolve_semantic_scholar_api_key(data.semantic_scholar_api_key),
+        "google_books_api_key": await _resolve_google_books_api_key(data.google_books_api_key),
+        "paperclip_api_key": await _resolve_paperclip_api_key(data.paperclip_api_key),
+        "springer_nature_api_key": await _resolve_springer_nature_api_key(data.springer_nature_api_key),
+        "contact_email": os.environ.get("REFCHECKER_CONTACT_EMAIL") or None,
+        "db_paths": await _get_database_health_paths(),
+        # Springer Nature stores its request budget under the checker cache path.
+        "cache_dir": await _get_configured_cache_dir(),
+    }
+    try:
+        providers = await asyncio.to_thread(
+            check_configured_providers, configuration, force=data.force,
+        )
+    except Exception:
+        logger.warning("Database availability check could not complete", exc_info=True)
+        raise HTTPException(status_code=503, detail="Database availability could not be checked. Try again shortly.")
+    observations = []
+    for provider in providers:
+        if provider.get("enabled") and provider.get("checked_at"):
+            try:
+                observed = datetime.fromisoformat(provider["checked_at"].replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    observed = observed.replace(tzinfo=timezone.utc)
+                observations.append(observed)
+            except (TypeError, ValueError):
+                pass
+    checked_at = min(observations) if observations else datetime.now(timezone.utc)
+    response.headers.update(_private_artifact_headers())
+    return {
+        "providers": providers,
+        "checked_at": checked_at.isoformat(),
+        "expires_at": (checked_at + timedelta(seconds=DEFAULT_CACHE_TTL_SECONDS)).isoformat(),
+        "cache_ttl_seconds": DEFAULT_CACHE_TTL_SECONDS,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1951,7 +2073,7 @@ async def set_auth_config(payload: _AuthConfigRequest, current_user: UserInfo = 
         raise HTTPException(status_code=400, detail="Enabling accounts needs at least one provider's client id + secret")
 
     lines = [
-        "# RefChecker multi-user / OAuth config — written by Settings -> Enable accounts & Teams.",
+        "# SourceVerifier multi-user / OAuth config — written by Settings -> Enable accounts & Teams.",
         "# Loaded by the app's backend at startup. Delete this file to revert to single-user.",
         "",
     ] + [f"{k}={v}" for k, v in existing.items()]
@@ -2344,7 +2466,7 @@ async def begin_authenticated_source_session(
     return {
         "active": True,
         "domain": (urlparse(safe_url).hostname or "").lower(),
-        "message": "Complete sign-in in the browser window, then return to RefChecker.",
+        "message": "Complete sign-in in the browser window, then return to SourceVerifier.",
     }
 
 
@@ -2554,25 +2676,12 @@ async def start_check(
     llm_config_id: Optional[LLMConfigId] = Form(None),
     llm_provider: str = Form("anthropic"),
     llm_model: Optional[str] = Form(None),
-    hallucination_config_id: Optional[LLMConfigId] = Form(None),
-    hallucination_provider: Optional[str] = Form(None),
-    hallucination_model: Optional[str] = Form(None),
     use_llm: bool = Form(True),
     api_key: Optional[str] = Form(None),
-    hallucination_api_key: Optional[str] = Form(None),
     semantic_scholar_api_key: Optional[str] = Form(None),
     google_books_api_key: Optional[str] = Form(None),
     paperclip_api_key: Optional[str] = Form(None),
-    ai_detection_enabled: bool = Form(False),
-    ai_detection_backend: str = Form("local"),
-    ai_detection_device: AIDetectionDevice = Form("cpu"),
-    ai_detection_api_key: Optional[str] = Form(None),
-    ai_detection_consent: bool = Form(False),
-    ai_detection_service: str = Form("pangram"),
-    # R61: repeated form field — one value per chosen detector key. FastAPI
-    # collects the repeats into a list; >1 routes through the compare path.
-    ai_detection_detectors: Optional[List[str]] = Form(None),
-    detection_mode: str = Form("both"),
+    springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
 ):
@@ -2601,26 +2710,16 @@ async def start_check(
         llm_config_id = _form_default_value(llm_config_id)
         llm_provider = _form_default_value(llm_provider)
         llm_model = _form_default_value(llm_model)
-        hallucination_config_id = _form_default_value(hallucination_config_id)
-        hallucination_provider = _form_default_value(hallucination_provider)
-        hallucination_model = _form_default_value(hallucination_model)
         use_llm = _form_default_value(use_llm)
         api_key = _form_default_value(api_key)
-        hallucination_api_key = _form_default_value(hallucination_api_key)
         paperclip_api_key = await _resolve_paperclip_api_key(
             _form_default_value(paperclip_api_key)
         )
-        ai_detection_enabled = _form_default_value(ai_detection_enabled)
-        ai_detection_backend = _form_default_value(ai_detection_backend)
-        ai_detection_device = _form_default_value(ai_detection_device)
-        ai_detection_api_key = _form_default_value(ai_detection_api_key)
-        ai_detection_consent = _form_default_value(ai_detection_consent)
-        ai_detection_service = _form_default_value(ai_detection_service)
-        detection_mode = _form_default_value(detection_mode)
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(
             _form_default_value(semantic_scholar_api_key)
         )
         google_books_api_key = _form_default_value(google_books_api_key)
+        springer_nature_api_key = _form_default_value(springer_nature_api_key)
 
         # Generate session ID
         session_id = str(uuid.uuid4())
@@ -2647,37 +2746,11 @@ async def start_check(
             llm_model=llm_model,
             api_key=api_key,
         )
-        resolved_hallucination_provider = hallucination_provider
-        resolved_hallucination_model = hallucination_model
-        resolved_hallucination_api_key = hallucination_api_key
-        resolved_hallucination_endpoint = None
-        if hallucination_config_id or hallucination_provider:
-            (
-                resolved_hallucination_provider,
-                resolved_hallucination_model,
-                resolved_hallucination_api_key,
-                resolved_hallucination_endpoint,
-                _resolved_hallucination_reasoning_effort,
-                _resolved_hallucination_max_tokens,
-                _resolved_hallucination_context_length,
-                _resolved_hallucination_timeout_seconds,
-            ) = await _resolve_llm_config_for_request(
-                user_id=user_id,
-                use_llm=use_llm,
-                llm_config_id=hallucination_config_id,
-                llm_provider=hallucination_provider,
-                llm_model=hallucination_model,
-                api_key=hallucination_api_key,
-                require_hallucination_capable=True,
-            )
         logger.info(
-            "Effective LLMs resolved: extraction=%s/%s key=%s; hallucination=%s/%s key=%s; SS=%s",
+            "Effective extraction LLM resolved: %s/%s key=%s; SS=%s",
             llm_provider,
             llm_model,
             'present' if effective_api_key else 'MISSING',
-            resolved_hallucination_provider,
-            resolved_hallucination_model,
-            'present' if resolved_hallucination_api_key else 'MISSING',
             'present' if semantic_scholar_api_key else 'MISSING',
         )
 
@@ -2782,8 +2855,6 @@ async def start_check(
             source_type=source_type,
             llm_provider=llm_provider if use_llm else None,
             llm_model=llm_model if use_llm else None,
-            hallucination_provider=resolved_hallucination_provider if use_llm else None,
-            hallucination_model=resolved_hallucination_model if use_llm else None,
             original_filename=original_filename,
             user_id=user_id,
             started_at=check_started_at,
@@ -2812,8 +2883,6 @@ async def start_check(
                 "use_llm": use_llm,
                 "llm_provider": llm_provider if use_llm else None,
                 "llm_model": llm_model if use_llm else None,
-                "hallucination_provider": resolved_hallucination_provider if use_llm else None,
-                "hallucination_model": resolved_hallucination_model if use_llm else None,
                 "input_bytes": input_bytes,
                 "semantic_scholar_key_present": bool(semantic_scholar_api_key),
                 "paperclip_key_present": bool(paperclip_api_key),
@@ -2830,23 +2899,12 @@ async def start_check(
                 use_llm, cancel_event, user_id,
                 semantic_scholar_api_key=semantic_scholar_api_key,
                 google_books_api_key=google_books_api_key,
-                hallucination_provider=resolved_hallucination_provider,
-                hallucination_model=resolved_hallucination_model,
-                hallucination_api_key=resolved_hallucination_api_key,
-                hallucination_endpoint=resolved_hallucination_endpoint,
                 reasoning_effort=llm_reasoning_effort,
                 max_tokens=llm_max_tokens,
                 context_length=llm_context_length,
                 timeout_seconds=llm_timeout_seconds,
-                ai_detection_enabled=ai_detection_enabled,
-                ai_detection_backend=ai_detection_backend,
-                ai_detection_device=ai_detection_device,
-                ai_detection_api_key=ai_detection_api_key,
-                ai_detection_consent=ai_detection_consent,
-                ai_detection_service=ai_detection_service,
-                ai_detection_detectors=ai_detection_detectors,
                 paperclip_api_key=paperclip_api_key,
-                detection_mode=detection_mode,
+                springer_nature_api_key=springer_nature_api_key,
             )
         )
         slot_acquired = False  # ownership transferred to run_check's finally block
@@ -2884,23 +2942,12 @@ async def run_check(
     user_id: int = 0,
     semantic_scholar_api_key: Optional[str] = None,
     google_books_api_key: Optional[str] = None,
-    hallucination_provider: Optional[str] = None,
-    hallucination_model: Optional[str] = None,
-    hallucination_api_key: Optional[str] = None,
-    hallucination_endpoint: Optional[str] = None,
-    ai_detection_enabled: bool = False,
-    ai_detection_backend: str = "local",
-    ai_detection_device: str = "cpu",
-    ai_detection_api_key: Optional[str] = None,
-    ai_detection_consent: bool = False,
-    ai_detection_service: str = "pangram",
-    ai_detection_detectors: Optional[List[str]] = None,
     paperclip_api_key: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     max_tokens: Optional[int] = None,
     context_length: Optional[int] = None,
     timeout_seconds: Optional[int] = None,
-    detection_mode: str = "both",
+    springer_nature_api_key: Optional[str] = None,
 ):
     """
     Run reference check in background and emit progress updates
@@ -2920,11 +2967,17 @@ async def run_check(
     provider = user_row.get("provider") if user_row else None
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
+    # TEMPORARY: preserve large scans' backend output beyond terminal scrollback.
+    scan_log_handler = start_scan_log(check_id, paper_source, source_type)
     try:
+        semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
+        paperclip_api_key = await _resolve_paperclip_api_key(paperclip_api_key)
+        springer_nature_api_key = await _resolve_springer_nature_api_key(springer_nature_api_key)
         # Resolve local checker database paths from environment/settings
         db_paths = await _get_configured_database_paths()
         db_path = db_paths.get("s2")
+        health_db_paths = await _get_database_health_paths()
 
         # Resolve cache directory from environment or settings
         cache_dir = await _get_configured_cache_dir()
@@ -2951,6 +3004,11 @@ async def run_check(
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
             nonlocal accumulated_results, last_save_count
+            if event_type == "provider_health":
+                try:
+                    await db.update_check_provider_health(check_id, data.get("providers") or [])
+                except Exception:
+                    logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
             # Assign the durable row identity before either transport or
             # persistence sees the reference. Doing this across the accumulated
             # list also disambiguates two otherwise identical citation rows.
@@ -2980,7 +3038,6 @@ async def run_check(
                             warnings_count=data.get("warnings_count", 0),
                             suggestions_count=data.get("suggestions_count", 0),
                             unverified_count=data.get("unverified_count", 0),
-                            hallucination_count=data.get("hallucination_count", 0),
                             refs_with_errors=data.get("refs_with_errors", 0),
                             refs_with_warnings_only=data.get("refs_with_warnings_only", 0),
                             refs_with_suggestions_only=data.get("refs_with_suggestions_only", 0),
@@ -3031,25 +3088,20 @@ async def run_check(
             google_books_api_key=google_books_api_key,
             db_path=db_path,
             db_paths=db_paths,
+            health_db_paths=health_db_paths,
             cache_dir=cache_dir,
-            hallucination_provider=hallucination_provider,
-            hallucination_model=hallucination_model,
-            hallucination_api_key=hallucination_api_key,
-            hallucination_endpoint=hallucination_endpoint,
-            ai_detection_enabled=ai_detection_enabled,
-            ai_detection_backend=ai_detection_backend,
-            ai_detection_device=ai_detection_device,
-            ai_detection_api_key=ai_detection_api_key,
-            ai_detection_consent=ai_detection_consent,
-            ai_detection_service=ai_detection_service,
-            ai_detection_detectors=ai_detection_detectors,
             paperclip_api_key=paperclip_api_key,
-            detection_mode=detection_mode,
+            springer_nature_api_key=springer_nature_api_key,
             extraction_mode=extraction_mode,
         )
 
         # Run the check
         result = await checker.check_paper(paper_source, source_type)
+        if "provider_health" in result:
+            try:
+                await db.update_check_provider_health(check_id, result["provider_health"])
+            except Exception:
+                logger.warning("Could not save final database availability for check %s", check_id, exc_info=True)
 
         # For file uploads, don't overwrite the original filename with "Unknown Paper"
         # The correct title was already set in the database when the check was created
@@ -3079,7 +3131,6 @@ async def run_check(
             warnings_count=result["summary"]["warnings_count"],
             suggestions_count=result["summary"].get("suggestions_count", 0),
             unverified_count=result["summary"]["unverified_count"],
-            hallucination_count=result["summary"].get("hallucination_count", 0),
             refs_with_errors=result["summary"].get("refs_with_errors", 0),
             refs_with_warnings_only=result["summary"].get("refs_with_warnings_only", 0),
             refs_with_suggestions_only=result["summary"].get("refs_with_suggestions_only", 0),
@@ -3095,7 +3146,6 @@ async def run_check(
             issue_type_counts=issue_type_counts,
             cache_hit=cache_hit,
             bibliography_source_kind=bibliography_source_kind,
-            ai_detection=result.get("ai_detection"),
         )
 
         await _log_usage_event_safe(
@@ -3118,9 +3168,6 @@ async def run_check(
                 "warnings_count": result["summary"]["warnings_count"],
                 "suggestions_count": result["summary"].get("suggestions_count", 0),
                 "unverified_count": result["summary"]["unverified_count"],
-                "hallucination_count": result["summary"].get("hallucination_count", 0),
-                "hallucination_provider": hallucination_provider,
-                "hallucination_model": hallucination_model,
                 "refs_with_errors": result["summary"].get("refs_with_errors", 0),
                 "refs_with_warnings_only": result["summary"].get("refs_with_warnings_only", 0),
                 "refs_verified": result["summary"].get("refs_verified", 0),
@@ -3215,7 +3262,6 @@ async def run_check(
             "check_id": check_id
         })
     finally:
-        # R54: release the per-request hallucination ThreadPoolExecutor (the
         # 8-worker pool added in R04) so each check does not leak daemon threads.
         # Best-effort + idempotent; runs after all progress/result emission, and
         # `checker` may be unbound if construction failed early, so look it up
@@ -3227,7 +3273,10 @@ async def run_check(
             except Exception:
                 pass
         active_checks.pop(session_id, None)
-        await _release_user_check_slot(user_id)
+        try:
+            await _release_user_check_slot(user_id)
+        finally:
+            finish_scan_log(scan_log_handler)  # TEMPORARY scan diagnostics
 
 
 @app.get("/api/history")
@@ -3305,7 +3354,9 @@ async def get_check_detail(
 async def _render_check_html(check_id: int, current_user: UserInfo, *,
                              include: Optional[str] = None,
                              corrections: bool = False,
-                             summary: Any = None) -> tuple[str, str]:
+                             summary: Any = None,
+                             statuses: Optional[str] = None,
+                             review_lists: Optional[str] = None) -> tuple[str, str]:
     """Resolve a check and render it to standalone HTML. Returns (title, html).
 
     Team-aware read (R26): a member of the team a check is shared with can export
@@ -3315,22 +3366,21 @@ async def _render_check_html(check_id: int, current_user: UserInfo, *,
     The report options are honoured here so a published link matches what the
     share dialog was configured to produce, exactly as the download does."""
     check = await _get_accessible_check_or_404(check_id, current_user)
-    from backend.export import serialize_check_to_html, parse_sections
-    html_str = serialize_check_to_html(
-        check, corrections=corrections,
-        sections=parse_sections(include), summary=summary)
-    title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
+    from backend.export import render_export
+    html_str, _, _ = render_export(
+        check, "html", corrections=corrections,
+        include=include, summary=summary, statuses=statuses, review_lists=review_lists)
+    title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
     return title, html_str
 
 
 @app.get("/api/export/{check_id}/html")
 async def export_check_html(check_id: int, download: bool = True,
                             current_user: UserInfo = Depends(require_user)):
-    """Self-contained HTML export of a check's results (references + verdicts +
-    AI-detection summary). The default download path drives 'Share → Download'."""
+    """Self-contained HTML export of a check's results (references and verdicts). The default download path drives 'Share → Download'."""
     try:
         title, html_str = await _render_check_html(check_id, current_user)
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"refchecker-{check_id}"
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{safe}.html"'
@@ -3352,6 +3402,8 @@ class _PublishRequest(BaseModel):
     include: Optional[str] = None
     corrections: bool = False
     summary: Optional[Dict[str, Any]] = None
+    statuses: Optional[str] = None
+    review_lists: Optional[str] = None
 
 
 @app.get("/api/check/{check_id}/health")
@@ -3422,25 +3474,21 @@ async def _extract_paper_text_for_check(
     paper_source = check.get("paper_source", "") or ""
     from backend.refchecker_wrapper import _extract_pdf_text_cli_style
     text = ""
-    if source_type == "file" and paper_source and os.path.exists(paper_source):
-        if paper_source.lower().endswith(".pdf"):
+    if source_type == "file" and paper_source:
+        if paper_source.lower().endswith(".pdf") and os.path.exists(paper_source):
             text = await asyncio.to_thread(_extract_pdf_text_cli_style, paper_source, None)
         else:
-            try:
-                with open(paper_source, "r", encoding="utf-8", errors="replace") as fh:
-                    text = fh.read()
-            except Exception:
-                text = ""
+            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if readable_path:
+                text = await asyncio.to_thread(_read_source_text_file, readable_path)
     if not (text or "").strip() and source_type == "text" and paper_source:
         if os.path.exists(paper_source):
             if paper_source.lower().endswith(".pdf"):
                 text = await asyncio.to_thread(_extract_pdf_text_cli_style, paper_source, None)
             else:
-                try:
-                    with open(paper_source, "r", encoding="utf-8", errors="replace") as fh:
-                        text = fh.read()
-                except Exception:
-                    text = ""
+                readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                if readable_path:
+                    text = await asyncio.to_thread(_read_source_text_file, readable_path)
         elif len(paper_source) > 200:
             # Short text sources are paths/identifiers; long values are the
             # originally pasted document body stored directly in the record.
@@ -3450,7 +3498,7 @@ async def _extract_paper_text_for_check(
             from refchecker.utils.cache_utils import get_cached_artifact_path
             cache_dir = await _get_configured_cache_dir()
             if cache_dir:
-                for artifact in ("ai_body.pdf", "paper.pdf"):
+                for artifact in ("paper_body.pdf", "paper.pdf"):
                     pp = get_cached_artifact_path(str(cache_dir), paper_source, artifact)
                     if pp and os.path.exists(pp) and os.path.getsize(pp) > 0:
                         text = await asyncio.to_thread(_extract_pdf_text_cli_style, pp, None)
@@ -3472,7 +3520,7 @@ async def _source_pdf_path_for_check(check: Dict[str, Any]) -> Optional[str]:
 
         cache_dir = await _get_configured_cache_dir()
         if cache_dir:
-            for artifact in ("paper.pdf", "ai_body.pdf"):
+            for artifact in ("paper.pdf", "paper_body.pdf"):
                 path = get_cached_artifact_path(str(cache_dir), paper_source, artifact)
                 if path and os.path.exists(path) and os.path.getsize(path) > 0:
                     return path
@@ -3826,7 +3874,7 @@ async def get_check_badge(check_id: int, current_user: UserInfo = Depends(requir
 
 
 def _export_filename(title: str, check_id: int, ext: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"refchecker-{check_id}"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"sourceverifier-{check_id}"
     return f"{safe}.{ext}"
 
 
@@ -3850,6 +3898,8 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
 async def export_check_file(check_id: int, fmt: str = "html", corrections: bool = False,
                             include: Optional[str] = None, download: bool = True,
                             summary: Optional[str] = None,
+                            statuses: Optional[str] = None,
+                            review_lists: Optional[str] = None,
                             current_user: UserInfo = Depends(require_user)):
     """Multi-format export of one check: html | md | pdf | docx.
 
@@ -3873,10 +3923,10 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
         try:
             content, media_type, ext = _export.render_export(
                 check, fmt, corrections=corrections, include=include,
-                summary=canonical_summary)
+                summary=canonical_summary, statuses=statuses, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
-        title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
+        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
@@ -3893,6 +3943,8 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
 @app.get("/api/export/batch/{batch_id}/file")
 async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool = False,
                             include: Optional[str] = None, download: bool = True,
+                            statuses: Optional[str] = None,
+                            review_lists: Optional[str] = None,
                             current_user: UserInfo = Depends(require_user)):
     """Multi-format batch report: one-page overview + each paper separately."""
     try:
@@ -3914,7 +3966,8 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
         from backend import export as _export
         try:
             content, media_type, ext = _export.render_batch_export(
-                checks, fmt, corrections=corrections, include=include, label=label)
+                checks, fmt, corrections=corrections, include=include, label=label,
+                statuses=statuses, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
@@ -3946,13 +3999,14 @@ async def publish_check(check_id: int, req: _PublishRequest,
     try:
         title, html_str = await _render_check_html(
             check_id, current_user, include=req.include,
-            corrections=req.corrections, summary=req.summary)
+            corrections=req.corrections, summary=req.summary, statuses=req.statuses,
+            review_lists=req.review_lists)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"publish_check render failed for {check_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not render this check for sharing.")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"refchecker-{check_id}"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
     import httpx
 
     # Quick link: zero-config anonymous host (no domain, no token). The host
@@ -3961,17 +4015,13 @@ async def publish_check(check_id: int, req: _PublishRequest,
     # ephemeral + public (surfaced as such in the UI). No credentials involved.
     if req.adapter == "quick_link":
         try:
-            user_id = get_user_id_filter(current_user)
-            check = await db.get_check_by_id(check_id, user_id=user_id)
-            if not check:
-                raise HTTPException(status_code=404, detail="Check not found")
+            check = await _get_accessible_check_or_404(check_id, current_user)
             from backend import export as _export
             try:
-                pdf_bytes = await asyncio.to_thread(
-                    _export.render_check_to_pdf, check,
-                    corrections=req.corrections,
-                    sections=_export.parse_sections(req.include),
-                    summary=req.summary)
+                pdf_bytes, _, _ = await asyncio.to_thread(
+                    _export.render_export, check, "pdf",
+                    corrections=req.corrections, include=req.include,
+                    summary=req.summary, statuses=req.statuses, review_lists=req.review_lists)
             except _export.PdfEngineUnavailableError as e:
                 # No PDF engine in this bundle: quick-link needs a PDF, so tell
                 # the user to use Publish-to-web or download HTML/MD instead.
@@ -3998,7 +4048,7 @@ async def publish_check(check_id: int, req: _PublishRequest,
     if not req.token:
         raise HTTPException(status_code=400, detail="A GitHub token (gist scope) is required.")
     payload = {
-        "description": f"RefChecker report — {title}",
+        "description": f"SourceVerifier report — {title}",
         "public": bool(req.public),
         "files": {f"{safe}.html": {"content": html_str}},
     }
@@ -4151,12 +4201,13 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'file':
             # For non-PDF file uploads, generate thumbnail with file content
             logger.info(f"Generating text content thumbnail for uploaded file check {check_id}")
-            if os.path.exists(paper_source):
+            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if readable_path and os.path.exists(readable_path):
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     "",
-                    paper_source,
-                    source_identifier=paper_source,
+                    readable_path,
+                    source_identifier=readable_path,
                     cache_dir=cache_dir,
                 )
             else:
@@ -4169,10 +4220,10 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'text':
             # Generate thumbnail with actual text content for pasted text
             logger.info(f"Generating text content thumbnail for check {check_id}")
-            # paper_source is now a file path for text sources
+            text_preview = paper_source if (paper_source and not os.path.exists(paper_source) and len(paper_source) > 200) else ""
             thumbnail_path = await get_text_thumbnail_async(
                 check_id,
-                "",
+                text_preview,
                 paper_source,
                 source_identifier=paper_source,
                 cache_dir=cache_dir,
@@ -4292,9 +4343,10 @@ async def get_preview(check_id: int, current_user: UserInfo = Depends(require_us
         # For text sources, generate a high-resolution text preview for overlay display
         if source_type == 'text':
             logger.info(f"Generating text preview for check {check_id}")
+            text_preview = paper_source if (paper_source and not os.path.exists(paper_source) and len(paper_source) > 200) else ""
             preview_path = await get_text_preview_async(
                 check_id,
-                "",
+                text_preview,
                 paper_source,
                 source_identifier=paper_source,
                 cache_dir=cache_dir,
@@ -4309,12 +4361,13 @@ async def get_preview(check_id: int, current_user: UserInfo = Depends(require_us
         # For non-PDF file uploads, also generate a text preview
         if source_type == 'file' and not paper_source.lower().endswith('.pdf'):
             logger.info(f"Generating text preview for uploaded file check {check_id}")
-            if os.path.exists(paper_source):
+            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if readable_path and os.path.exists(readable_path):
                 preview_path = await get_text_preview_async(
                     check_id,
                     "",
-                    paper_source,
-                    source_identifier=paper_source,
+                    readable_path,
+                    source_identifier=readable_path,
                     cache_dir=cache_dir,
                 )
             else:
@@ -4443,7 +4496,7 @@ async def get_preview_page(
 class _LocateTarget(BaseModel):
     text: str
     span_index: Optional[int] = None
-    span_type: Optional[str] = "ai"   # 'ai' | 'citation'
+    span_type: Optional[str] = "citation"
     band: Optional[str] = None
     reason: Optional[str] = None
     model_score: Optional[float] = None
@@ -4459,7 +4512,7 @@ async def locate_preview_spans(
     req: _LocateRequest,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Locate target texts (AI-flagged passages / citation-context sentences)
+    """Locate citation-context sentences
     inside this check's source PDF and return their page + normalized rects so
     the frontend can highlight them ON the native page image. Returns
     found=False per target that can't be located (never a fabricated position)."""
@@ -4476,90 +4529,17 @@ async def locate_preview_spans(
     return {"available": True, "results": results}
 
 
-@app.get("/api/preview/{check_id}/annotated-pdf")
-async def get_annotated_pdf(
-    check_id: int,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Return the source PDF with the AI-flagged passages highlighted as real
-    PDF annotations (PyMuPDF) — a downloadable native-highlighted artifact."""
-    check = await _get_owned_check_or_404(check_id, current_user)
-    cache_dir = await _get_configured_cache_dir()
-    pdf_path = await _resolve_pdf_path_for_check(check, cache_dir)
-    if not pdf_path:
-        raise HTTPException(status_code=404, detail="No PDF source for this check")
-    ai = check.get("ai_detection") or {}
-    spans = ai.get("spans") if isinstance(ai, dict) else None
-    targets = [
-        {"text": s.get("quote") or "", "band": ai.get("band"), "model_score": s.get("model_score")}
-        for s in (spans or []) if isinstance(s, dict) and s.get("quote")
-    ]
-    if not targets:
-        raise HTTPException(status_code=404, detail="No flagged passages to annotate")
-    out_path = await asyncio.to_thread(_annotate_pdf_highlights, pdf_path, targets, str(cache_dir or ""), check_id)
-    if not out_path or not os.path.exists(out_path):
-        raise HTTPException(status_code=500, detail="Could not annotate PDF")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"refchecker-{check_id}"))[:80].strip("-")
-    return FileResponse(out_path, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{safe}-highlighted.pdf"'})
-
-
-def _annotate_pdf_highlights(pdf_path, targets, cache_dir, check_id):
-    """Add real PyMuPDF highlight annotations on the located target rects."""
-    try:
-        import fitz
-        from backend.thumbnail import locate_text_spans_in_pdf
-        located = locate_text_spans_in_pdf(pdf_path, targets)
-        doc = fitz.open(pdf_path)
-        band_rgb = {"high": (0.96, 0.45, 0.45), "medium": (0.98, 0.75, 0.18), "low": (0.55, 0.86, 0.6)}
-        added = 0
-        for r in located:
-            if not r.get("found"):
-                continue
-            page = doc.load_page(r["page"])
-            pw, ph = float(page.rect.width), float(page.rect.height)
-            color = band_rgb.get((r.get("band") or "").lower(), (0.98, 0.75, 0.18))
-            for nx0, ny0, nx1, ny1 in r["rects"]:
-                rect = fitz.Rect(nx0 * pw, ny0 * ph, nx1 * pw, ny1 * ph)
-                annot = page.add_highlight_annot(rect)
-                try:
-                    annot.set_colors(stroke=color)
-                    annot.update()
-                except Exception:
-                    pass
-                added += 1
-        if not added:
-            doc.close()
-            return None
-        out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
-        os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, f"{check_id}-highlighted.pdf")
-        doc.save(out_path, garbage=3, deflate=True)
-        doc.close()
-        return out_path
-    except Exception as e:
-        logger.warning("PDF annotation failed: %s", e)
-        return None
-
-
 def _correction_targets_for_check(check: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Per flagged reference that carries a verified ``corrected_reference``, build
-    a locate target whose ``text`` is the ORIGINAL cited line (so it can be found
-    in the PDF) and whose ``corrected`` is the verified should-be line.
-
-    Honesty contract: a target is produced ONLY when a real ``corrected_reference``
-    exists AND it actually differs from the cited line — never a fabricated
-    correction, never a no-op strikeout. Returns [] when nothing should change."""
+    """Locate the original source for supported, visibly changed correction patches."""
     from backend import export as _export
     refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
     targets: List[Dict[str, Any]] = []
     for ref in refs:
-        if not isinstance(ref, dict) or not isinstance(ref.get("corrected_reference"), dict):
+        if not isinstance(ref, dict):
             continue
-        corrected = _export._corrected_str(ref)
+        cited, corrected = _export._correction_lines(ref)
         if not corrected:
             continue
-        cited = _export._cited_str(ref)
         if not cited or cited.strip() == corrected.strip():
             # No baseline to strike, or an identical "correction" — skip (no
             # fabricated annotation).
@@ -4620,7 +4600,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
                 if corrected and note_pt is not None:
                     try:
                         annot = page.add_text_annot(note_pt, f"Should be: {corrected}")
-                        annot.set_info(title="RefChecker correction")
+                        annot.set_info(title="SourceVerifier correction")
                         annot.update()
                     except Exception:
                         pass
@@ -4644,7 +4624,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
                         page.add_strikeout_annot(rect)
                         annot = page.add_text_annot(
                             fitz.Point(rect.x1, rect.y0), f"Renumber: {old_m} -> {new_m}")
-                        annot.set_info(title="RefChecker renumber")
+                        annot.set_info(title="SourceVerifier renumber")
                         annot.update()
                         added += 1
                     except Exception:
@@ -4662,7 +4642,6 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
     except Exception as e:
         logger.warning("PDF correction annotation failed: %s", e)
         return None
-
 
 @app.get("/api/preview/{check_id}/corrections-annotated-pdf")
 async def get_corrections_annotated_pdf(
@@ -4706,7 +4685,7 @@ async def get_corrections_annotated_pdf(
     if not out_path or not os.path.exists(out_path):
         # Nothing could be located on the page -> honest 404, not a 500.
         raise HTTPException(status_code=404, detail="No corrections could be located in the PDF")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"refchecker-{check_id}"))[:80].strip("-")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"sourceverifier-{check_id}"))[:80].strip("-")
     return FileResponse(out_path, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{safe}-corrections.pdf"'})
 
@@ -4806,6 +4785,15 @@ def _read_cached_paper_text(path: str) -> str:
         return ""
 
 
+def _read_source_text_file(path: str) -> str:
+    """Read local source text with lossy UTF-8 fallback for mixed encodings."""
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            return fh.read()
+    except Exception:
+        return ""
+
+
 def _write_cached_paper_text(path: str, text: str) -> None:
     """Atomically persist extracted paper text (blocking; call via to_thread)."""
     try:
@@ -4844,7 +4832,7 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
             from refchecker.utils.cache_utils import get_cached_artifact_path
             cache_dir = await _get_configured_cache_dir()
             if cache_dir:
-                for artifact in ("ai_body.pdf", "paper.pdf"):
+                for artifact in ("paper_body.pdf", "paper.pdf"):
                     p = get_cached_artifact_path(str(cache_dir), paper_source, artifact)
                     if p and os.path.exists(p) and os.path.getsize(p) > 0:
                         pdf_path = p
@@ -4913,7 +4901,7 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
     """Return the extracted body text of a check's source document.
 
     Powers the "view in document" highlighter: the frontend renders this text
-    and marks the AI-detection flagged passages / citation contexts in place.
+    and marks requested citation contexts in place.
     Works for uploaded PDFs/text files AND URL/DOI inputs (via the PDF cached
     during the check). Never throws on a missing source — returns available=False.
     """
@@ -4951,22 +4939,17 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
         except Exception as _e:
             logger.debug("paper-text cache read skipped: %s", _e)
 
-        def _read_textfile(path):
-            try:
-                with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-                    return fh.read()
-            except Exception:
-                return ""
-
         from backend.refchecker_wrapper import _extract_pdf_text_cli_style
 
         # 1) Uploaded local file (pdf / txt / bib / tex).
-        if source_type == 'file' and paper_source and os.path.exists(paper_source):
-            if paper_source.lower().endswith('.pdf'):
+        if source_type == 'file' and paper_source:
+            if paper_source.lower().endswith('.pdf') and os.path.exists(paper_source):
                 text = await asyncio.to_thread(_extract_pdf_text_cli_style, paper_source, None)
                 fmt = "pdf"
             else:
-                text = _read_textfile(paper_source)
+                readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                if readable_path:
+                    text = await asyncio.to_thread(_read_source_text_file, readable_path)
 
         # 1b) Pasted text / .bib / .bbl / .tex (source_type == 'text'). The body
         #     is saved to a temp file (read it) — or, for an inline paste, IS the
@@ -4979,7 +4962,9 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
                     text = await asyncio.to_thread(_extract_pdf_text_cli_style, paper_source, None)
                     fmt = "pdf"
                 else:
-                    text = _read_textfile(paper_source)
+                    readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                    if readable_path:
+                        text = await asyncio.to_thread(_read_source_text_file, readable_path)
             elif len(paper_source) > 200:
                 # The pasted content was stored inline rather than as a file path.
                 text = paper_source
@@ -4990,7 +4975,7 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
                 from refchecker.utils.cache_utils import get_cached_artifact_path
                 cache_dir = await _get_configured_cache_dir()
                 if cache_dir:
-                    for artifact in ("ai_body.pdf", "paper.pdf"):
+                    for artifact in ("paper_body.pdf", "paper.pdf"):
                         p = get_cached_artifact_path(str(cache_dir), paper_source, artifact)
                         if p and os.path.exists(p) and os.path.getsize(p) > 0:
                             text = await asyncio.to_thread(_extract_pdf_text_cli_style, p, None)
@@ -5169,12 +5154,7 @@ async def recheck(
                 True,
                 cancel_event,
                 user_id,
-                # AI-generated-text detection is intentionally NOT replayed on
-                # recheck: it is a live client-side preference (useAiDetectionStore),
-                # never persisted per-check, so there is nothing to restore. A
-                # recheck re-verifies citations only; run a fresh check to get a
-                # new AI-detection result.
-            )
+                            )
         )
         slot_acquired = False
         active_checks[session_id] = {"task": task, "cancel_event": cancel_event, "check_id": new_check_id, "user_id": user_id}
@@ -5277,30 +5257,6 @@ async def start_batch_check(
             llm_model=request.llm_model,
             api_key=request.api_key,
         )
-        resolved_hallucination_provider = request.hallucination_provider
-        resolved_hallucination_model = request.hallucination_model
-        resolved_hallucination_api_key = request.hallucination_api_key
-        resolved_hallucination_endpoint = None
-        if request.hallucination_config_id or request.hallucination_provider:
-            (
-                resolved_hallucination_provider,
-                resolved_hallucination_model,
-                resolved_hallucination_api_key,
-                resolved_hallucination_endpoint,
-                _resolved_hallucination_reasoning_effort,
-                _resolved_hallucination_max_tokens,
-                _resolved_hallucination_context_length,
-                _resolved_hallucination_timeout_seconds,
-            ) = await _resolve_llm_config_for_request(
-                user_id=user_id,
-                use_llm=request.use_llm,
-                llm_config_id=request.hallucination_config_id,
-                llm_provider=request.hallucination_provider,
-                llm_model=request.hallucination_model,
-                api_key=request.hallucination_api_key,
-                require_hallucination_capable=True,
-            )
-
         valid_urls = [u.strip() for u in request.urls if u.strip()]
 
         # Pre-acquire one slot per URL to enforce per-user rate limit atomically
@@ -5360,8 +5316,6 @@ async def start_batch_check(
                 source_type='url',
                 llm_provider=llm_provider if request.use_llm else None,
                 llm_model=llm_model if request.use_llm else None,
-                hallucination_provider=resolved_hallucination_provider if request.use_llm else None,
-                hallucination_model=resolved_hallucination_model if request.use_llm else None,
                 batch_id=batch_id,
                 batch_label=batch_label,
                 user_id=user_id,
@@ -5404,22 +5358,11 @@ async def start_batch_check(
                     request.use_llm, cancel_event, user_id,
                     semantic_scholar_api_key=semantic_scholar_api_key,
                     google_books_api_key=request.google_books_api_key,
-                    hallucination_provider=resolved_hallucination_provider,
-                    hallucination_model=resolved_hallucination_model,
-                    hallucination_api_key=resolved_hallucination_api_key,
-                    hallucination_endpoint=resolved_hallucination_endpoint,
+                    springer_nature_api_key=request.springer_nature_api_key,
                     reasoning_effort=llm_reasoning_effort,
                     max_tokens=llm_max_tokens,
                     context_length=llm_context_length,
                     timeout_seconds=llm_timeout_seconds,
-                    ai_detection_enabled=request.ai_detection_enabled,
-                    ai_detection_backend=request.ai_detection_backend,
-                    ai_detection_device=request.ai_detection_device,
-                    ai_detection_api_key=request.ai_detection_api_key,
-                    ai_detection_consent=request.ai_detection_consent,
-                    ai_detection_service=request.ai_detection_service,
-                    ai_detection_detectors=getattr(request, 'ai_detection_detectors', None),
-                    detection_mode=getattr(request, 'detection_mode', 'both'),
                     paperclip_api_key=paperclip_api_key,
                 )
             )
@@ -5460,25 +5403,12 @@ async def start_batch_check_files(
     llm_config_id: Optional[LLMConfigId] = Form(None),
     llm_provider: str = Form("anthropic"),
     llm_model: Optional[str] = Form(None),
-    hallucination_config_id: Optional[LLMConfigId] = Form(None),
-    hallucination_provider: Optional[str] = Form(None),
-    hallucination_model: Optional[str] = Form(None),
     use_llm: bool = Form(True),
     api_key: Optional[str] = Form(None),
-    hallucination_api_key: Optional[str] = Form(None),
     semantic_scholar_api_key: Optional[str] = Form(None),
     google_books_api_key: Optional[str] = Form(None),
     paperclip_api_key: Optional[str] = Form(None),
-    ai_detection_enabled: bool = Form(False),
-    ai_detection_backend: str = Form("local"),
-    ai_detection_device: AIDetectionDevice = Form("cpu"),
-    ai_detection_api_key: Optional[str] = Form(None),
-    ai_detection_consent: bool = Form(False),
-    ai_detection_service: str = Form("pangram"),
-    # R61: repeated form field — one value per chosen detector key. FastAPI
-    # collects the repeats into a list; >1 routes through the compare path.
-    ai_detection_detectors: Optional[List[str]] = Form(None),
-    detection_mode: str = Form("both"),
+    springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
 ):
@@ -5492,22 +5422,12 @@ async def start_batch_check_files(
         llm_config_id = _form_default_value(llm_config_id)
         llm_provider = _form_default_value(llm_provider)
         llm_model = _form_default_value(llm_model)
-        hallucination_config_id = _form_default_value(hallucination_config_id)
-        hallucination_provider = _form_default_value(hallucination_provider)
-        hallucination_model = _form_default_value(hallucination_model)
         use_llm = _form_default_value(use_llm)
         api_key = _form_default_value(api_key)
-        hallucination_api_key = _form_default_value(hallucination_api_key)
         semantic_scholar_api_key = _form_default_value(semantic_scholar_api_key)
         google_books_api_key = _form_default_value(google_books_api_key)
         paperclip_api_key = _form_default_value(paperclip_api_key)
-        ai_detection_enabled = _form_default_value(ai_detection_enabled)
-        ai_detection_backend = _form_default_value(ai_detection_backend)
-        ai_detection_device = _form_default_value(ai_detection_device)
-        ai_detection_api_key = _form_default_value(ai_detection_api_key)
-        ai_detection_consent = _form_default_value(ai_detection_consent)
-        ai_detection_service = _form_default_value(ai_detection_service)
-        detection_mode = _form_default_value(detection_mode)
+        springer_nature_api_key = _form_default_value(springer_nature_api_key)
 
         if not files or len(files) == 0:
             raise HTTPException(status_code=400, detail="No files provided")
@@ -5583,29 +5503,6 @@ async def start_batch_check_files(
             llm_model=llm_model,
             api_key=api_key,
         )
-        resolved_hallucination_provider = hallucination_provider
-        resolved_hallucination_model = hallucination_model
-        resolved_hallucination_api_key = hallucination_api_key
-        resolved_hallucination_endpoint = None
-        if hallucination_config_id or hallucination_provider:
-            (
-                resolved_hallucination_provider,
-                resolved_hallucination_model,
-                resolved_hallucination_api_key,
-                resolved_hallucination_endpoint,
-                _resolved_hallucination_reasoning_effort,
-                _resolved_hallucination_max_tokens,
-                _resolved_hallucination_context_length,
-                _resolved_hallucination_timeout_seconds,
-            ) = await _resolve_llm_config_for_request(
-                user_id=user_id,
-                use_llm=use_llm,
-                llm_config_id=hallucination_config_id,
-                llm_provider=hallucination_provider,
-                llm_model=hallucination_model,
-                api_key=hallucination_api_key,
-                require_hallucination_capable=True,
-            )
         
         label = batch_label or f"Batch of {len(files_to_process)} files"
 
@@ -5664,8 +5561,6 @@ async def start_batch_check_files(
                 source_type='file',
                 llm_provider=llm_provider if use_llm else None,
                 llm_model=llm_model if use_llm else None,
-                hallucination_provider=resolved_hallucination_provider if use_llm else None,
-                hallucination_model=resolved_hallucination_model if use_llm else None,
                 batch_id=batch_id,
                 batch_label=label,
                 original_filename=file_info['filename'],
@@ -5704,23 +5599,12 @@ async def start_batch_check_files(
                     use_llm, cancel_event, user_id,
                     semantic_scholar_api_key=semantic_scholar_api_key,
                     google_books_api_key=google_books_api_key,
-                    hallucination_provider=resolved_hallucination_provider,
-                    hallucination_model=resolved_hallucination_model,
-                    hallucination_api_key=resolved_hallucination_api_key,
-                    hallucination_endpoint=resolved_hallucination_endpoint,
+                    springer_nature_api_key=springer_nature_api_key,
                     reasoning_effort=llm_reasoning_effort,
                     max_tokens=llm_max_tokens,
                     context_length=llm_context_length,
                     timeout_seconds=llm_timeout_seconds,
-                    ai_detection_enabled=ai_detection_enabled,
-                    ai_detection_backend=ai_detection_backend,
-                    ai_detection_device=ai_detection_device,
-                    ai_detection_api_key=ai_detection_api_key,
-                    ai_detection_consent=ai_detection_consent,
-                    ai_detection_service=ai_detection_service,
-                    ai_detection_detectors=ai_detection_detectors,
                     paperclip_api_key=paperclip_api_key,
-                    detection_mode=detection_mode,
                 )
             )
             active_checks[session_id] = {
@@ -6527,6 +6411,18 @@ async def _resolve_paperclip_api_key(api_key: Optional[str]) -> Optional[str]:
     return await db.get_setting("paperclip_api_key")
 
 
+async def _resolve_springer_nature_api_key(api_key: Optional[str]) -> Optional[str]:
+    """Use a browser key, server environment, or the single-user stored key."""
+    if api_key:
+        return api_key
+    env_api_key = os.getenv("SPRINGER_NATURE_API_KEY") or os.getenv("SPRINGER_API_KEY")
+    if env_api_key:
+        return env_api_key
+    if is_multiuser_mode():
+        return None
+    return await db.get_setting("springer_nature_api_key")
+
+
 @app.post("/api/settings/semantic-scholar/validate")
 async def validate_semantic_scholar_key(
     data: SemanticScholarKeyValidate,
@@ -6579,7 +6475,7 @@ async def validate_semantic_scholar_key(
                     "fine, so it is most likely not active: newly issued keys can take up "
                     "to a day to start working, and S2 revokes keys that go unused or that "
                     "have been regenerated. Verify the current key on your S2 account page, "
-                    "or request a new one at semanticscholar.org/product/api. RefChecker "
+                    "or request a new one at semanticscholar.org/product/api. SourceVerifier "
                     "works without this key — it just runs slower."
                 ),
             )
@@ -6626,7 +6522,7 @@ async def get_semantic_scholar_key_status(current_user: UserInfo = Depends(requi
     return {
         "has_key": has_key,
         "storage": "database",
-        "message": "Semantic Scholar API keys are encrypted in the local RefChecker database",
+        "message": "Semantic Scholar API keys are encrypted in the local SourceVerifier database",
     }
 
 
@@ -6648,7 +6544,7 @@ async def set_semantic_scholar_key(
     return {
         "has_key": True,
         "storage": "database",
-        "message": "Semantic Scholar API key saved encrypted in the local RefChecker database",
+        "message": "Semantic Scholar API key saved encrypted in the local SourceVerifier database",
     }
 
 
@@ -6664,7 +6560,7 @@ async def delete_semantic_scholar_key(current_user: UserInfo = Depends(require_u
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Semantic Scholar API key removed from the local RefChecker database",
+        "message": "Semantic Scholar API key removed from the local SourceVerifier database",
     }
 
 
@@ -6744,7 +6640,7 @@ async def get_google_books_key_status(current_user: UserInfo = Depends(require_u
     return {
         "has_key": await db.has_setting("google_books_api_key"),
         "storage": "database",
-        "message": "Google Books API keys are encrypted in the local RefChecker database",
+        "message": "Google Books API keys are encrypted in the local SourceVerifier database",
     }
 
 
@@ -6784,7 +6680,7 @@ async def delete_google_books_key(current_user: UserInfo = Depends(require_user)
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Google Books API key removed from the local RefChecker database",
+        "message": "Google Books API key removed from the local SourceVerifier database",
     }
 
 
@@ -6900,7 +6796,7 @@ async def get_springer_nature_key_status(current_user: UserInfo = Depends(requir
     return {
         "has_key": await db.has_setting("springer_nature_api_key"),
         "storage": "database",
-        "message": "Springer Nature API key is encrypted in the local RefChecker database",
+        "message": "Springer Nature API key is encrypted in the local SourceVerifier database",
     }
 
 
@@ -6940,7 +6836,7 @@ async def delete_springer_nature_key(current_user: UserInfo = Depends(require_us
     return {
         "has_key": False,
         "storage": "database",
-        "message": "Springer Nature API key removed from the local RefChecker database",
+        "message": "Springer Nature API key removed from the local SourceVerifier database",
     }
 
 
@@ -6964,7 +6860,7 @@ def _validate_contact_email(value: str) -> str:
 
 @app.get("/api/settings/contact-email")
 async def get_contact_email(current_user: UserInfo = Depends(require_user)):
-    """Return the public contact address used to identify RefChecker requests."""
+    """Return the public contact address used to identify SourceVerifier requests."""
     env_email = os.getenv("REFCHECKER_CONTACT_EMAIL")
     if is_multiuser_mode():
         return {
@@ -6972,10 +6868,12 @@ async def get_contact_email(current_user: UserInfo = Depends(require_user)):
             "storage": "environment" if env_email else "environment-only",
             "message": "Contact email is configured by the server in multi-user mode",
         }
+    from . import contact_email as _contact_email
+    email, storage = _contact_email.describe(await db.get_setting("contact_email"))
     return {
-        "contact_email": env_email or await db.get_setting("contact_email") or "",
-        "storage": "environment" if env_email else "database",
-        "message": "Used in RefChecker's User-Agent for Open Library and other public metadata APIs",
+        "contact_email": email,
+        "storage": storage,
+        "message": "Identifies SourceVerifier to Crossref, OpenAlex, Open Library and other public metadata APIs",
     }
 
 
@@ -6992,8 +6890,9 @@ async def set_contact_email(
         )
     email = _validate_contact_email(str(data.get("contact_email") or ""))
     await db.set_setting("contact_email", email)
-    # The WebUI's shared checker is created per check and reads this value.
-    os.environ["REFCHECKER_CONTACT_EMAIL"] = email
+    # Every checker is created per check and reads this value.
+    from . import contact_email as _contact_email
+    _contact_email.apply(email)
     return {"contact_email": email, "storage": "database", "message": "Contact email saved and active for the next check"}
 
 
@@ -7006,8 +6905,13 @@ async def delete_contact_email(current_user: UserInfo = Depends(require_user)):
             detail="Contact email is configured by the server in multi-user mode",
         )
     await db.delete_setting("contact_email")
-    os.environ.pop("REFCHECKER_CONTACT_EMAIL", None)
-    return {"contact_email": "", "storage": "database", "message": "Contact email removed"}
+    # Falls back to the address from the environment (.env), when there is one.
+    from . import contact_email as _contact_email
+    email, storage = _contact_email.apply(None)
+    return {
+        "contact_email": email, "storage": storage,
+        "message": "Saved contact email removed; using the one from the environment" if email else "Contact email removed",
+    }
 
 
 @app.get("/api/settings/paperclip")
@@ -7032,7 +6936,7 @@ async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user
         "has_key": has_key,
         "storage": "database",
         "message": (
-            "Paperclip API key saved encrypted in the local RefChecker database. "
+            "Paperclip API key saved encrypted in the local SourceVerifier database. "
             "The next check automatically enables the Paperclip secondary tier."
         ),
     }
@@ -7194,7 +7098,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": 1.0,
                 "type": "number",
                 "label": "Open Library Rate Limit (seconds)",
-                "description": "Minimum delay between Open Library API requests. Set at least 0.34 s when an API contact email is configured; otherwise RefChecker enforces 1.0 s.",
+                "description": "Minimum delay between Open Library API requests. Set at least 0.34 s when an API contact email is configured; otherwise SourceVerifier enforces 1.0 s.",
                 "section": "API Keys",
                 "min": 0.34,
                 "max": 10.0,
@@ -7209,6 +7113,18 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "section": "API Keys",
                 "min": 0.0,
                 "max": 10.0,
+                "step": 0.1,
+            },
+            "dblp_rate_limit_delay": {
+                "value": min(DBLPReferenceChecker.MAX_REQUEST_INTERVAL, max(DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
+                    float(await db.get_setting("dblp_rate_limit_delay") or DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL))),
+                "default": DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
+                "type": "number",
+                "label": "DBLP Rate Limit (seconds)",
+                "description": "Minimum delay between DBLP requests, shared by all checks. The public SPARQL service requires at least 10 seconds.",
+                "section": "API Keys",
+                "min": DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL,
+                "max": DBLPReferenceChecker.MAX_REQUEST_INTERVAL,
                 "step": 0.1,
             },
             "google_books_include_magazines": {
@@ -7292,6 +7208,7 @@ async def update_setting(
             "ss_rate_limit_delay",
             "open_library_rate_limit_delay",
             "google_books_rate_limit_delay",
+            "dblp_rate_limit_delay",
             "google_books_include_magazines",
         }
         if setting_key not in valid_keys:
@@ -7333,6 +7250,20 @@ async def update_setting(
                 )
             await db.set_setting("google_books_rate_limit_delay", str(delay))
             os.environ["REFCHECKER_GOOGLE_BOOKS_RATE_LIMIT_DELAY"] = str(delay)
+            return {"key": setting_key, "value": delay, "message": "Setting updated"}
+
+        if setting_key == "dblp_rate_limit_delay":
+            try:
+                delay = float(update.value)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="dblp_rate_limit_delay must be a number")
+            if not DBLPReferenceChecker.DEFAULT_REQUEST_INTERVAL <= delay <= DBLPReferenceChecker.MAX_REQUEST_INTERVAL:
+                raise HTTPException(
+                    status_code=400,
+                    detail="dblp_rate_limit_delay must be between 10 and 60 seconds",
+                )
+            await db.set_setting("dblp_rate_limit_delay", str(delay))
+            os.environ["REFCHECKER_DBLP_RATE_LIMIT_DELAY"] = str(delay)
             return {"key": setting_key, "value": delay, "message": "Setting updated"}
 
         if setting_key == "google_books_include_magazines":
@@ -7523,7 +7454,6 @@ async def get_admin_activity(
     - user_id, provider, email_domain, is_admin, created_at
     - check id, paper_title, paper_source, source_type, status,
       started_at, completed_at, duration_ms, total_refs, errors_count,
-      warnings_count, suggestions_count, unverified_count, hallucination_count,
       llm_provider, llm_model, extraction_method, cache_hit
     """
     _require_admin(current_user)
@@ -7550,7 +7480,6 @@ async def get_admin_activity(
                           status, started_at, completed_at, duration_ms,
                           total_refs, errors_count, warnings_count,
                           suggestions_count, unverified_count,
-                          hallucination_count, refs_with_errors,
                           refs_with_warnings_only, refs_verified,
                           llm_provider, llm_model, extraction_method,
                           cache_hit, original_filename
@@ -7858,6 +7787,9 @@ def _find_ref_index_precise(
     hint-based scoring so the clicked UI row is targeted deterministically.
     """
     base_idx = _find_ref_index(refs, ref_id)
+    # A durable UID identifies the row even when its displayed number changed.
+    if str(ref_id).startswith("uid:"):
+        return base_idx
     wanted_id = None if expected_id is None else str(expected_id)
     wanted_index = None if expected_index is None else str(expected_index)
     wanted_title = _normalize_ref_title_for_match(expected_title)
@@ -7981,7 +7913,7 @@ async def _resolve_doi_via_crossref(doi: str) -> Optional[Dict[str, Any]]:
                 headers={
                     # Polite-pool: identify ourselves so CrossRef can throttle
                     # us by user rather than IP.
-                    "User-Agent": "RefChecker/desktop (https://github.com/ArioMoniri/refchecker)",
+                    "User-Agent": "SourceVerifier/desktop (https://github.com/ArioMoniri/refchecker)",
                 },
             )
             r.raise_for_status()
@@ -8103,7 +8035,7 @@ async def lookup_oclc(
     headers = {
         'Accept': 'application/sparql-results+json',
         'User-Agent': (
-            'RefChecker/1.0 '
+            'SourceVerifier/0.1.0 '
             '(https://github.com/ariomoniri/refchecker; moniriario@gmail.com)'
         ),
     }
@@ -8315,7 +8247,84 @@ async def remove_reference_from_check(
     return {"removed": True, "total_refs": len(refs)}
 
 
+class _ReferenceListNameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+def _reference_list_name(body: _ReferenceListNameRequest) -> str:
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Enter a reference list name.")
+    if name.casefold() in {"references", "corrections", "unverified"}:
+        raise HTTPException(status_code=422, detail="Choose a name distinct from References, Corrections, and Unverified.")
+    return name
+
+
+async def _update_reference_lists(check_id, current_user, *, list_id=None, name=None):
+    try:
+        return await db.update_reference_lists(
+            check_id, get_user_id_filter(current_user), list_id=list_id, name=name,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/history/{check_id}/reference-lists", status_code=201)
+async def create_reference_list(
+    check_id: int, body: _ReferenceListNameRequest, current_user: UserInfo = Depends(require_user),
+):
+    return await _update_reference_lists(check_id, current_user, name=_reference_list_name(body))
+
+
+@app.patch("/api/history/{check_id}/reference-lists/{list_id}")
+async def rename_reference_list(
+    check_id: int, list_id: str, body: _ReferenceListNameRequest, current_user: UserInfo = Depends(require_user),
+):
+    return await _update_reference_lists(check_id, current_user, list_id=list_id, name=_reference_list_name(body))
+
+
+@app.delete("/api/history/{check_id}/reference-lists/{list_id}")
+async def delete_reference_list(
+    check_id: int, list_id: str, current_user: UserInfo = Depends(require_user),
+):
+    return await _update_reference_lists(check_id, current_user, list_id=list_id)
+
+
+class _ReferenceReviewListRequest(BaseModel):
+    destination: str = Field(min_length=1, max_length=64)
+
+
+@app.patch("/api/history/{check_id}/references/{ref_id}/review-list")
+async def move_reference_to_review_list(
+    check_id: int, ref_id: str, body: _ReferenceReviewListRequest,
+    current_user: UserInfo = Depends(require_user),
+):
+    """File a citation by its saved row identity without starting verification."""
+    user_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail="Check not found")
+    idx = _find_ref_index(refs, ref_id)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Reference not found in check")
+    target = refs[idx]
+    if body.destination == "unverified":
+        updated = mark_reference_unverified(target)
+    else:
+        updated = {**target, "review_list": body.destination, "review_revision": str(uuid.uuid4())}
+    decision = await db.replace_check_reference_if_unchanged(check_id, target, updated, user_id=user_id)
+    if decision == "list_not_found":
+        raise HTTPException(status_code=404, detail="Reference list not found.")
+    if decision != "saved":
+        raise HTTPException(status_code=409, detail="The reference changed. Reload the check and try the move again.")
+    return {"reference": updated}
+
+
 class _VerifySingleRequest(BaseModel):
+    # Document re-extraction is normally performed by the central batch action.
+    reextract_from_document: bool = False
     # When true, merge ``corrected_reference`` fields into the stored ref
     # before re-verifying. The Corrections-tab "Apply fix" button hits
     # this path so the verifier runs against the FIXED metadata (and the
@@ -8375,6 +8384,218 @@ async def _run_queued_reference_search_job(**kwargs: Any) -> None:
             await _run_reference_search_job(**kwargs)
 
 
+async def _create_document_reextractor(check_id, check, user_id, **kwargs):
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    settings = await _resolve_llm_config_for_request(
+        user_id=user_id, use_llm=bool(check.get('llm_provider')),
+        llm_config_id=None, llm_provider=check.get('llm_provider'),
+        llm_model=check.get('llm_model'), api_key=None,
+    )
+    provider, model, key, endpoint, reasoning, tokens, context, timeout = settings
+    mode = await db.get_setting('extraction_mode') or os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade'
+    return await asyncio.to_thread(
+        ProgressRefChecker, llm_provider=provider, llm_model=model,
+        api_key=key, endpoint=endpoint, use_llm=bool(provider),
+        reasoning_effort=reasoning, max_tokens=tokens, context_length=context,
+        timeout_seconds=timeout, extraction_mode=mode, check_id=check_id, **kwargs,
+    )
+
+
+async def _run_reference_reextraction_job(
+    *, operation_id, session_id, check_id, current_user, cancel_event,
+):
+    """Read one source document and re-extract its error/unverified rows."""
+    owner_id = get_user_id_filter(current_user)
+    progress = {
+        'operation_type': 'reextract-errors', 'status': 'queued', 'sequence': 0,
+        'completed': 0, 'updated': 0, 'unchanged': 0, 'total': 0, 'failures': [],
+        'message': 'Waiting to re-extract error and unverified references…',
+    }
+    reference_key = 'check:reextract-errors'
+
+    async def emit(message_type='reference_reextract_progress', **payload):
+        progress['sequence'] += 1
+        await db.update_reference_search_operation(operation_id, progress=progress)
+        await manager.send_message(session_id, message_type, {
+            'operation_id': operation_id, 'session_id': session_id, 'check_id': check_id,
+            'reference_key': reference_key, **progress, **payload,
+        })
+
+    def check_cancelled():
+        if cancel_event.is_set():
+            from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+            raise VerificationCancelled('Reference re-extraction cancelled')
+
+    async def extraction_progress(_stage, data):
+        progress['message'] = data.get('message', progress['message'])
+        await emit()
+
+    try:
+        async with _reference_search_global_lane:
+            async with _reference_search_lane(owner_id):
+                check_cancelled()
+                check = await db.get_check_by_id(check_id, user_id=owner_id)
+                refs = await db.get_check_references(check_id, user_id=owner_id)
+                if check is None or refs is None:
+                    raise ValueError('Check not found')
+                targets = [(i, dict(ref)) for i, ref in enumerate(refs)
+                           if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
+                source_numbers = [ref.get('entry_number') or ref.get('index') for ref in refs]
+                progress.update(status='running', total=len(targets), message='Reading the original document…')
+                await db.update_reference_search_operation(operation_id, status='running', progress=progress)
+                await emit()
+                if targets:
+                    extractor = await _create_document_reextractor(
+                        check_id, check, owner_id, cancel_event=cancel_event,
+                        progress_callback=extraction_progress,
+                    )
+                    pdf_path = await _source_pdf_path_for_check(check)
+                    if pdf_path:
+                        paper_text = await asyncio.to_thread(extractor._extract_pdf_text_scoped, pdf_path)
+                    else:
+                        paper_text = await _extract_paper_text_for_check(check_id, check, fresh_from_document=True)
+                    if not paper_text.strip():
+                        raise ValueError('The original document is unavailable for re-extraction.')
+                    check_cancelled()
+                    fresh_refs, extraction_failures = await extractor._extract_references_for_reverification(
+                        paper_text, [source_numbers[position] for position, _ in targets],
+                        **({'pdf_path': pdf_path} if pdf_path else {}),
+                    )
+                    failure_by_index = {failure['index']: failure['message'] for failure in extraction_failures}
+                    for position, target in targets:
+                        check_cancelled()
+                        number = source_numbers[position]
+                        progress['message'] = f'Comparing re-extracted reference {progress["completed"] + 1}/{len(targets)}…'
+                        await emit()
+                        try:
+                            if number in failure_by_index:
+                                raise ValueError(failure_by_index[number])
+                            # Source numbering disambiguates duplicate titles.
+                            numbered = [ref for ref in fresh_refs if ref.get('entry_number') == number]
+                            # A unique source citation number also anchors a row
+                            # whose title or identifiers were extracted differently.
+                            anchored = (
+                                number is not None and target.get('entry_number') == number
+                                and len(numbered) == 1 and source_numbers.count(number) == 1
+                            )
+                            candidates = numbered if anchored else fresh_refs
+                            match = 0 if anchored else find_reextracted_reference_index(
+                                candidates, target, preferred_index=position,
+                            )
+                            if match is None:
+                                raise ValueError('The source entry could not be matched safely.')
+                            current_refs = await db.get_check_references(check_id, user_id=owner_id)
+                            uid = target['ref_uid']
+                            current = next((ref for ref in current_refs or [] if ref.get('ref_uid') == uid), None)
+                            if current is None or _reference_search_fingerprint(current) != _reference_search_fingerprint(target):
+                                raise ValueError('The reference changed while re-extraction was running.')
+                            fresh_reference = candidates[match]
+                            if cited_metadata_changed(citation_verification_input(target), fresh_reference):
+                                progress['message'] = f'Searching all databases for changed reference [{number}]…'
+                                await emit()
+                                result = await _verify_single_reference_impl(
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(force_all_databases=True),
+                                    current_user, source_reference=fresh_reference, cancel_event=cancel_event,
+                                    expected_reference=current,
+                                )
+                                progress['updated'] += 1
+                                await emit(reference=result['reference'], updated_reference_key=f'uid:{uid}')
+                            else:
+                                evidence = {
+                                    field: fresh_reference[field]
+                                    for field in REFERENCE_SOURCE_FIELDS if field in fresh_reference
+                                }
+                                if any(current.get(field) != value for field, value in evidence.items()):
+                                    updated = {**current, **evidence}
+                                    decision = await db.replace_check_reference_if_unchanged(
+                                        check_id, current, updated, user_id=owner_id,
+                                    )
+                                    if decision != 'saved':
+                                        raise ValueError('The reference changed while re-extraction was running.')
+                                    await emit(reference=updated, updated_reference_key=f'uid:{uid}')
+                                progress['unchanged'] += 1
+                        except Exception as exc:
+                            if exc.__class__.__name__ == 'VerificationCancelled':
+                                raise
+                            progress['failures'].append({'index': number, 'message': getattr(exc, 'detail', str(exc))})
+                        check_cancelled()
+                        progress['completed'] += 1
+                        await emit()
+                progress['status'] = 'completed'
+                progress['message'] = (
+                    f'Re-extracted {progress["total"]} references. '
+                    f'Searched all databases for {progress["updated"]} changed references; '
+                    f'{progress["unchanged"]} unchanged.'
+                )
+                if progress['failures']:
+                    progress['message'] += f' {len(progress["failures"])} references need review.'
+                await emit('reference_reextract_completed')
+                await db.update_reference_search_operation(operation_id, status='completed', progress=progress, terminal=True)
+    except Exception as exc:
+        cancelled = exc.__class__.__name__ == 'VerificationCancelled'
+        if not cancelled:
+            logger.exception('Reference re-extraction failed: check_id=%s', check_id)
+        progress.update(status='cancelled' if cancelled else 'error', message=getattr(exc, 'detail', str(exc)))
+        await emit('reference_reextract_completed')
+        await db.update_reference_search_operation(
+            operation_id, status=progress['status'], progress=progress,
+            error_code='cancelled' if cancelled else 'reextract_failed',
+            error_message=progress['message'], terminal=True,
+        )
+    finally:
+        active_reference_searches.pop(session_id, None)
+
+
+@app.get('/api/history/{check_id}/reextract-errors')
+async def get_reference_reextractions(check_id: int, current_user: UserInfo = Depends(require_user)):
+    owner_id = get_user_id_filter(current_user)
+    if await db.get_check_by_id(check_id, user_id=owner_id) is None:
+        raise HTTPException(status_code=404, detail='Check not found')
+    operations = await db.list_reference_search_operations_for_check(
+        check_id, 'check:reextract-errors', user_id=owner_id,
+    )
+    return {'operations': operations}
+
+
+@app.post('/api/history/{check_id}/reextract-errors', status_code=202)
+async def start_reference_reextraction(check_id: int, current_user: UserInfo = Depends(require_user)):
+    owner_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=owner_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail='Check not found')
+    reference_key = 'check:reextract-errors'
+    for op in await db.list_active_reference_search_operations(owner_id):
+        if op['check_id'] == check_id and op['reference_key'] == reference_key:
+            if op['session_id'] in active_reference_searches:
+                return {**op, 'operation_type': 'reextract-errors'}
+            await db.update_reference_search_operation(
+                op['operation_id'], status='error', error_code='server_restarted',
+                error_message='The server restarted before re-extraction completed.', terminal=True,
+            )
+    operation_id, session_id = str(uuid.uuid4()), f'reference-reextract-{uuid.uuid4()}'
+    try:
+        operation, created = await db.create_reference_search_operation(
+            operation_id, session_id, check_id, reference_key, user_id=owner_id,
+            max_active_per_user=MAX_REFERENCE_JOBS_PER_USER,
+        )
+    except ReferenceSearchLimitReached:
+        raise HTTPException(status_code=429, detail='Too many queued reference operations')
+    if not created:
+        return {**operation, 'operation_type': 'reextract-errors'}
+    cancel_event = threading.Event()
+    await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
+    task = asyncio.create_task(_run_reference_reextraction_job(
+        operation_id=operation_id, session_id=session_id, check_id=check_id,
+        current_user=current_user, cancel_event=cancel_event,
+    ))
+    active_reference_searches[session_id] = {
+        'task': task, 'cancel_event': cancel_event, 'check_id': check_id,
+        'user_id': owner_id, 'operation_id': operation_id,
+    }
+    return {**operation, 'operation_type': 'reextract-errors'}
+
+
 async def _run_single_reference_verify_job(
     *, operation_id: str, session_id: str, check_id: int, ref_id: str,
     reference_key: str, owner_id: Optional[int], body: _VerifySingleRequest,
@@ -8409,7 +8630,7 @@ async def _run_single_reference_verify_job(
                 # This deliberately calls the established endpoint implementation:
                 # re-extraction, cache handling, verifier choice, and result
                 # projection remain identical to CLI/bulk/WebUI's prior path.
-                result = await verify_single_reference(check_id, ref_id, body, current_user)
+                result = await _verify_single_reference_impl(check_id, ref_id, body, current_user, cancel_event=cancel_event)
                 if cancel_event.is_set():
                     from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
                     raise VerificationCancelled("Reference verification cancelled")
@@ -8450,10 +8671,8 @@ async def _run_single_reference_verify_job(
 def _reference_search_fingerprint(reference: Dict[str, Any]) -> str:
     fields = {
         key: reference.get(key)
-        for key in (
-            "id", "index", "title", "authors", "year", "venue", "journal",
-            "doi", "arxiv_id", "cited_url", "url", "raw", "raw_text", "type",
-        )
+        for key in (*CITED_REFERENCE_FIELDS, *REFERENCE_SOURCE_FIELDS, "cited_metadata", "id", "index",
+                    "raw", "type", "review_revision")
     }
     return json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str)
 
@@ -8489,6 +8708,7 @@ async def _run_reference_search_job(
     expected_index: Optional[int], expected_title: Optional[str],
     semantic_scholar_api_key: Optional[str], google_books_api_key: Optional[str],
     paperclip_api_key: Optional[str], cancel_event: threading.Event,
+    expected_reference: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Run one forced-all verification and stream display-safe source events."""
     started = time.perf_counter()
@@ -8538,7 +8758,9 @@ async def _run_reference_search_job(
         if idx is None:
             raise LookupError("Reference not found")
         target = dict(refs[idx])
-        original_fingerprint = _reference_search_fingerprint(target)
+        if expected_reference is not None and target != expected_reference:
+            raise RuntimeError("reference_changed")
+        cited = citation_verification_input(target)
 
         from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
         from refchecker.core.refchecker import ArxivReferenceChecker
@@ -8567,7 +8789,7 @@ async def _run_reference_search_job(
                 shared_checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
                 shared_checker.non_arxiv_checker = checker
                 errors, url, verified_data = shared_checker.verify_reference_standard(
-                    None, dict(target), force_all_databases=True,
+                    None, cited, force_all_databases=True,
                 )
                 return verified_data, errors, url
 
@@ -8586,23 +8808,25 @@ async def _run_reference_search_job(
         if cancel_event.is_set():
             raise VerificationCancelled("Reference search cancelled")
 
+        if target.get("review_list") and not verified_data and any(
+            finding.get("verification_reason") == "provider_failure" and finding.get("sources_negative") == 0
+            for finding in findings or []
+        ):
+            raise RuntimeError("The databases were unavailable. The reference is still in its review list.")
+
         projection = project_verification_result(
-            target, verified_data, findings, url,
+            cited, verified_data, findings, url,
             index=target.get("index"), enrich_enabled=True,
         )
         updated = merge_fresh_verification(target, projection)
+        updated.pop("review_list", None)
 
-        # Re-read immediately before writing. A concurrent edit/removal must not
-        # be overwritten by a result computed for older cited metadata.
-        current_refs = await db.get_check_references(check_id, user_id=owner_id)
-        current_idx = _find_ref_index_precise(
-            current_refs or [], ref_id, expected_id=expected_id,
-            expected_index=expected_index, expected_title=expected_title,
+        saved = await db.replace_check_reference_if_unchanged(
+            check_id, target, updated, user_id=owner_id,
         )
-        if current_idx is None or _reference_search_fingerprint(current_refs[current_idx]) != original_fingerprint:
+        if saved == 'reference_changed':
             raise RuntimeError("reference_changed")
-        current_refs[current_idx] = updated
-        if not await db.replace_check_references(check_id, current_refs, user_id=owner_id):
+        if saved != 'saved':
             raise RuntimeError("Failed to persist verified reference")
         try:
             await db.upsert_verified_reference(updated)
@@ -8721,9 +8945,9 @@ async def start_reference_search(
     paperclip_key = await _resolve_paperclip_api_key(body.paperclip_api_key)
     task = asyncio.create_task(_run_queued_reference_search_job(
         operation_id=operation_id, session_id=session_id, check_id=check_id,
-        ref_id=ref_id, reference_key=reference_key, owner_id=owner_id,
+        ref_id=reference_key, reference_key=reference_key, owner_id=owner_id,
         expected_id=body.expected_id, expected_index=body.expected_index,
-        expected_title=body.expected_title,
+        expected_title=body.expected_title, expected_reference=refs[idx],
         semantic_scholar_api_key=ss_key, google_books_api_key=books_key,
         paperclip_api_key=paperclip_key, cancel_event=cancel_event,
     ))
@@ -8848,6 +9072,19 @@ class _WarningDecisionRequest(BaseModel):
     expected_id: Optional[Any] = None
     expected_index: Optional[int] = None
     expected_title: Optional[str] = None
+    cached_identity: Optional[str] = None
+
+
+@app.get("/api/history/{check_id}/references/{ref_id}/citation-comparison")
+async def get_citation_comparison(check_id: int, ref_id: str, current_user: UserInfo = Depends(require_user)):
+    refs = await db.get_check_references(check_id, user_id=get_user_id_filter(current_user))
+    if refs is None:
+        raise HTTPException(status_code=404, detail="Check not found")
+    idx = _find_ref_index_precise(refs, ref_id)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Reference not found")
+    return [await db.citation_comparison(refs[idx], w) for w in refs[idx].get('warnings', [])
+            if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency']
 
 
 @app.post("/api/history/{check_id}/references/{ref_id}/warning-decision")
@@ -8863,6 +9100,33 @@ async def decide_reference_warning(
     This endpoint records dismissal of a speculative candidate while keeping
     the warning in an audit list rather than silently losing it.
     """
+    if body.warning_type == 'cache_inconsistency':
+        from refchecker.utils.citation_choices import choice_key, resolve_citation_warning
+        await _get_owned_check_or_404(check_id, current_user)
+        user_id = get_user_id_filter(current_user)
+        refs = await db.get_check_references(check_id, user_id=user_id)
+        idx = _find_ref_index_precise(refs, ref_id, expected_id=body.expected_id,
+                                      expected_index=body.expected_index, expected_title=body.expected_title)
+        if idx is None:
+            raise HTTPException(status_code=404, detail='Reference not found')
+        warning = next((w for w in refs[idx].get('warnings', [])
+                        if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency'
+                        and w.get('cached_identity') == body.cached_identity), None)
+        if warning is None:
+            raise HTTPException(status_code=409, detail='Citation comparison changed. Refresh and try again.')
+        comparison = await db.citation_comparison(refs[idx], warning)
+        try:
+            updated, choice = resolve_citation_warning(refs[idx], comparison, body.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        outcome = await db.replace_check_reference_if_unchanged(
+            check_id, refs[idx], updated, user_id=user_id,
+            citation_choice=(current_user.id, choice_key(comparison['current_citation'], comparison['previous_citation']), choice),
+        )
+        if outcome != 'saved':
+            raise HTTPException(status_code=409, detail='Reference changed. Refresh and try again.')
+        return {'decision': body.decision, 'reference': updated}
+
     if body.decision != "dismissed":
         raise HTTPException(status_code=400, detail="Unsupported warning decision")
 
@@ -8937,7 +9201,7 @@ async def get_llm_usage(
     """Per-check LLM token + cost accumulator snapshot for the $ badge.
 
     Returns total tokens / cost plus a per-flow breakdown
-    (extract / verify / hallucination / suggest / graph / reverify) so the
+    (extract / verify / suggest / graph / reverify) so the
     Summary-tab badge can render a hover tooltip showing what each phase
     cost. The accumulator resets at the start of each `check_paper` call
     so the badge always reflects a single run.
@@ -8986,20 +9250,14 @@ async def verify_single_reference(
     body: Optional[_VerifySingleRequest] = None,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Re-extract and verify one reference, then persist the result.
+    """Verify a stored reference, with optional explicit document re-extraction."""
+    return await _verify_single_reference_impl(check_id, ref_id, body, current_user)
 
-    A normal Re-verify starts by extracting the reference again from the
-    original document, so its cited metadata is not limited to an earlier,
-    potentially imperfect extraction. It then uses the same shared verifier as
-    the CLI and bulk paths. Explicit correction / restore requests intentionally
-    skip document re-extraction: those actions must verify the fields the user
-    has just chosen.
 
-    When called with ``apply_correction: true``, the stored ref's metadata
-    is first overwritten with its ``corrected_reference`` (the verifier's
-    own suggestion) — that way re-verifying produces the metadata the user
-    just accepted, and the citation-health score moves accordingly.
-    """
+async def _verify_single_reference_impl(
+    check_id, ref_id, body, current_user, *, source_reference=None, cancel_event=None, expected_reference=None,
+):
+    """Shared single-row verification used by card and batch orchestration."""
     user_id = get_user_id_filter(current_user)
     refs = await db.get_check_references(check_id, user_id=user_id)
     if refs is None:
@@ -9013,7 +9271,10 @@ async def verify_single_reference(
     )
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
-    target = refs[idx]
+    original_reference = refs[idx]
+    if expected_reference is not None and original_reference != expected_reference:
+        raise HTTPException(status_code=409, detail="The reference changed before verification started.")
+    target = citation_verification_input(original_reference)
     logger.info(
         "Per-ref verify target resolved: route_ref_id=%r idx=%s stored_index=%r title=%r",
         ref_id,
@@ -9045,12 +9306,12 @@ async def verify_single_reference(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if body and body.apply_correction:
-        corrected = target.get("corrected_reference") or {}
-        if isinstance(corrected, dict) and corrected:
-            for k in ("title", "authors", "year", "venue", "doi", "arxiv_id"):
-                v = corrected.get(k)
-                if v not in (None, "", []):
-                    target[k] = v
+        findings = [*(target.get("errors") or []), *(target.get("warnings") or [])]
+        corrected = build_correction_patch(
+            target, findings, candidate=target.get("corrected_reference"),
+        )
+        if corrected:
+            target = apply_correction_patch(target, corrected)
             # Drop the cached "errors / warnings" from the previous run so
             # the badge isn't penalised by stale issues that the fix resolved.
             target["errors"] = []
@@ -9067,12 +9328,7 @@ async def verify_single_reference(
         and isinstance(getattr(body, 'overrides', None), dict)
         and body.overrides
     ):
-        for k in EDITABLE_REFERENCE_FIELDS:
-            if k in body.overrides:
-                v = body.overrides[k]
-                # Allow explicit empty / None to clear a field — the
-                # snapshot may legitimately carry an empty DOI etc.
-                target[k] = v
+        apply_reference_overrides(target, body.overrides, replace_components=True)
         # Reset the verify cache so the verifier runs fresh against the
         # restored metadata rather than replaying the last result.
         target["errors"] = []
@@ -9088,56 +9344,21 @@ async def verify_single_reference(
     # Re-extract the selected entry from the source document for the ordinary
     # Re-verify button. Do this before looking in the identity cache: otherwise
     # a stale cached verification could mask newly extracted cited metadata.
-    reextract_from_document = not force_all_databases and not (
+    reextract_from_document = bool(body and body.reextract_from_document) and not force_all_databases and not (
         body and (
             body.apply_correction
             or bool(body.overrides)
             or body.use_authenticated_browser
         )
     )
+    fresh_reference = source_reference
     if reextract_from_document:
         check = await db.get_check_by_id(check_id, user_id=user_id)
         if not check:
             raise HTTPException(status_code=404, detail="Check not found")
 
         try:
-            from backend.refchecker_wrapper import ProgressRefChecker
-
-            extraction_mode = (
-                await db.get_setting("extraction_mode")
-                or os.environ.get("REFCHECKER_EXTRACTION_MODE")
-                or "cascade"
-            )
-            (
-                llm_provider,
-                llm_model,
-                api_key,
-                endpoint,
-                reasoning_effort,
-                max_tokens,
-                context_length,
-                timeout_seconds,
-            ) = await _resolve_llm_config_for_request(
-                user_id=user_id,
-                use_llm=bool(check.get("llm_provider")),
-                llm_config_id=None,
-                llm_provider=check.get("llm_provider"),
-                llm_model=check.get("llm_model"),
-                api_key=None,
-            )
-            extractor = ProgressRefChecker(
-                llm_provider=llm_provider,
-                llm_model=llm_model,
-                api_key=api_key,
-                endpoint=endpoint,
-                reasoning_effort=reasoning_effort,
-                max_tokens=max_tokens,
-                context_length=context_length,
-                timeout_seconds=timeout_seconds,
-                use_llm=bool(llm_provider),
-                check_id=check_id,
-                extraction_mode=extraction_mode,
-            )
+            extractor = await _create_document_reextractor(check_id, check, user_id)
         except Exception as exc:
             logger.exception("Single-reference extractor initialization failed")
             raise HTTPException(
@@ -9163,7 +9384,13 @@ async def verify_single_reference(
             )
 
         try:
-            if pdf_path:
+            selected_reference = await extractor._extract_reference(
+                paper_text, target.get('entry_number') or target.get('index'),
+                **({'pdf_path': pdf_path} if pdf_path else {}),
+            )
+            if selected_reference:
+                extracted_references = [selected_reference]
+            elif pdf_path:
                 extracted_references, _ = await extractor._extract_references_from_pdf(
                     pdf_path,
                     paper_text,
@@ -9202,10 +9429,8 @@ async def verify_single_reference(
                 target.get("title"),
             )
         fresh_reference = extracted_references[fresh_idx]
-        for field in (
-            "title", "authors", "year", "venue", "journal", "doi",
-            "arxiv_id", "url", "cited_url", "raw", "raw_text", "type",
-        ):
+    if fresh_reference is not None:
+        for field in (*CITED_REFERENCE_FIELDS, *REFERENCE_SOURCE_FIELDS, "raw", "type"):
             if field in fresh_reference:
                 target[field] = fresh_reference[field]
             else:
@@ -9226,6 +9451,7 @@ async def verify_single_reference(
     if (
         not force_all_databases
         and not reextract_from_document
+        and body and (body.apply_correction or bool(body.overrides))
         and not (body and body.use_authenticated_browser)
     ):
         try:
@@ -9265,15 +9491,24 @@ async def verify_single_reference(
         and isinstance(cached.get("result"), dict)
         and cached["result"]
         and not _cache_is_pre_split(cached["result"])
+        and cached_verification_matches(target, cached["result"])
     ):
-        updated = dict(cached["result"])
+        updated = {**cached["result"], **project_cited_evidence(target)}
         updated["id"] = target.get("id")
         updated["index"] = target.get("index")
+        updated["ref_uid"] = target.get("ref_uid")
         updated["from_cache"] = True
-        refs[idx] = updated
-        ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+        for field in ("review_list", "review_revision"):
+            if field in target:
+                updated[field] = target[field]
+        if updated.get("corrected_reference"):
+            updated["corrected_reference"] = safe_correction_candidate(
+                updated["corrected_reference"],
+                [*(updated.get("errors") or []), *(updated.get("warnings") or [])],
+            )
+        decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
+        if decision != 'saved':
+            raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -9285,9 +9520,14 @@ async def verify_single_reference(
         from refchecker.core.refchecker import ArxivReferenceChecker
 
         ss_api_key = await _resolve_semantic_scholar_api_key(None)
-        checker = EnhancedHybridReferenceChecker(
+        # Later card-detail and year lookups of this request use the same key.
+        from refchecker.utils.semantic_scholar_rate_limiter import set_semantic_scholar_key
+        set_semantic_scholar_key(ss_api_key)
+        checker = await _create_reference_search_checker(
             semantic_scholar_api_key=ss_api_key,
-            debug_mode=False,
+            google_books_api_key=await _resolve_google_books_api_key(None),
+            paperclip_api_key=await _resolve_paperclip_api_key(None),
+            progress_callback=None, cancel_event=cancel_event,
         )
         # Tag any LLM calls made during this single-ref re-verify so the
         # $ badge's by-flow breakdown attributes correctly.
@@ -9310,7 +9550,7 @@ async def verify_single_reference(
                     shared_checker.non_arxiv_checker = checker
                     errors, url, verified_data = shared_checker.verify_reference_standard(
                         None,
-                        dict(target),
+                        target,
                         force_all_databases=force_all_databases,
                     )
                     return verified_data, errors, url
@@ -9333,10 +9573,12 @@ async def verify_single_reference(
         enrich_enabled=True,
     )
     updated = merge_fresh_verification(target, projection)
-    refs[idx] = updated
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+    if cancel_event and cancel_event.is_set():
+        from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+        raise VerificationCancelled('Reference verification cancelled')
+    decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
+    if decision != 'saved':
+        raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
 
     # Manual-edit provenance belongs to the current check; do not copy it to
     # the global identity cache.
@@ -9438,11 +9680,7 @@ async def suggest_alternative_reference(
     ref_id: str,
     current_user: UserInfo = Depends(require_user),
 ):
-    """For a likely-hallucinated reference, surface real candidates the
-    user might have meant. Strategy: query Semantic Scholar's title
-    search with the cited title and return the top match by title
-    similarity. Lightweight (no LLM round-trip) so the user can preview
-    candidates before deciding to swap."""
+    """Find real papers that may match an unverified or incorrect citation."""
     user_id = get_user_id_filter(current_user)
     refs = await db.get_check_references(check_id, user_id=user_id)
     if refs is None:
@@ -9455,65 +9693,72 @@ async def suggest_alternative_reference(
     if not title:
         raise HTTPException(status_code=400, detail="Reference has no title to search on")
 
-    import asyncio as _asyncio
     import httpx
 
     api_key = await _resolve_semantic_scholar_api_key(None)
     headers = {"x-api-key": api_key} if api_key else {}
-    data = {"data": []}
-    s2_rate_limited = False
-    s2_error: Optional[str] = None
+    semantic_scholar_data: Dict[str, Any] = {"data": []}
+    semantic_scholar_rate_limited = False
+    semantic_scholar_error: Optional[str] = None
+
     async with httpx.AsyncClient(timeout=10.0) as client:
         for attempt in range(3):
             try:
-                r = await client.get(
+                response = await client.get(
                     "https://api.semanticscholar.org/graph/v1/paper/search",
-                    params={"query": title, "limit": 5, "fields": "paperId,title,authors,year,externalIds,url"},
+                    params={
+                        "query": title,
+                        "limit": 5,
+                        "fields": "paperId,title,authors,year,externalIds,url",
+                    },
                     headers=headers,
                 )
-                if r.status_code == 429:
-                    s2_rate_limited = True
+                if response.status_code == 429:
+                    semantic_scholar_rate_limited = True
                     try:
-                        wait_s = float(r.headers.get("Retry-After", "1.5"))
+                        wait_seconds = float(response.headers.get("Retry-After", "1.5"))
                     except (TypeError, ValueError):
-                        wait_s = 1.5
-                    await _asyncio.sleep(min(8.0, max(0.5, wait_s)) * (2 ** attempt))
+                        wait_seconds = 1.5
+                    await asyncio.sleep(min(8.0, max(0.5, wait_seconds)) * (2 ** attempt))
                     continue
-                if r.status_code >= 400:
-                    s2_error = f"S2 search failed with HTTP {r.status_code}"
+                if response.status_code >= 400:
+                    semantic_scholar_error = (
+                        f"Semantic Scholar search failed with HTTP {response.status_code}"
+                    )
                     break
-                payload = r.json()
-                data = payload if isinstance(payload, dict) else {"data": []}
-                s2_error = None
+                payload = response.json()
+                semantic_scholar_data = payload if isinstance(payload, dict) else {"data": []}
+                semantic_scholar_error = None
                 break
-            except httpx.HTTPError as e:
-                s2_error = str(e)
-                await _asyncio.sleep(0.4 * (2 ** attempt))
-    if s2_error:
-        logger.debug("Suggest-alt S2 search failed: %s", s2_error)
+            except httpx.HTTPError as error:
+                semantic_scholar_error = str(error)
+                await asyncio.sleep(0.4 * (2 ** attempt))
+    if semantic_scholar_error:
+        logger.debug("Suggest-alternative Semantic Scholar search failed: %s", semantic_scholar_error)
 
-    suggestions = []
-    for p in (data.get("data") or [])[:5]:
-        ext = p.get("externalIds") or {}
-        suggestions.append({
-            "title": p.get("title"),
-            "authors": [a.get("name") for a in (p.get("authors") or []) if a.get("name")],
-            "year": p.get("year"),
-            "doi": ext.get("DOI"),
-            "arxiv_id": ext.get("ArXiv"),
-            "url": p.get("url"),
-            "paperId": p.get("paperId"),
+    candidates: List[Dict[str, Any]] = []
+    for paper in (semantic_scholar_data.get("data") or [])[:5]:
+        external_ids = paper.get("externalIds") or {}
+        candidates.append({
+            "title": paper.get("title"),
+            "authors": [
+                author.get("name")
+                for author in (paper.get("authors") or [])
+                if author.get("name")
+            ],
+            "year": paper.get("year"),
+            "doi": external_ids.get("DOI"),
+            "arxiv_id": external_ids.get("ArXiv"),
+            "url": paper.get("url"),
+            "paperId": paper.get("paperId"),
             "source": "semantic_scholar",
         })
 
-    # ── Crossref fallback (medical / humanities coverage) ────────────
-    # S2 indexing is thin outside CS / physics. Crossref covers
-    # biomedicine, anatomy, surgery far better — and exposes DOIs
-    # directly, so any hit here is immediately verifiable.
-    if len(suggestions) < 3:
+    # Crossref improves coverage in medicine and the humanities.
+    if len(candidates) < 3:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                cr = await client.get(
+                response = await client.get(
                     "https://api.crossref.org/works",
                     params={
                         "query.bibliographic": title,
@@ -9521,42 +9766,38 @@ async def suggest_alternative_reference(
                         "select": "DOI,title,author,issued,container-title",
                     },
                 )
-                if cr.status_code == 200:
-                    cr_data = cr.json()
-                    for item in (cr_data.get("message", {}).get("items") or [])[:5]:
-                        cr_title = (item.get("title") or [None])[0]
-                        if not cr_title:
+                if response.status_code == 200:
+                    payload = response.json()
+                    for item in (payload.get("message", {}).get("items") or [])[:5]:
+                        candidate_title = (item.get("title") or [None])[0]
+                        if not candidate_title:
                             continue
-                        cr_authors = []
-                        for a in (item.get("author") or [])[:8]:
-                            given = a.get("given") or ""
-                            family = a.get("family") or ""
-                            full = f"{given} {family}".strip()
-                            if full:
-                                cr_authors.append(full)
-                        cr_year = None
-                        issued = item.get("issued", {}).get("date-parts")
-                        if issued and issued[0]:
-                            cr_year = issued[0][0]
-                        cr_doi = item.get("DOI")
-                        suggestions.append({
-                            "title": cr_title,
-                            "authors": cr_authors,
-                            "year": cr_year,
-                            "doi": cr_doi,
+                        authors = []
+                        for author in (item.get("author") or [])[:8]:
+                            full_name = f"{author.get('given') or ''} {author.get('family') or ''}".strip()
+                            if full_name:
+                                authors.append(full_name)
+                        date_parts = item.get("issued", {}).get("date-parts")
+                        year = date_parts[0][0] if date_parts and date_parts[0] else None
+                        doi = item.get("DOI")
+                        candidates.append({
+                            "title": candidate_title,
+                            "authors": authors,
+                            "year": year,
+                            "doi": doi,
                             "arxiv_id": None,
-                            "url": f"https://doi.org/{cr_doi}" if cr_doi else None,
+                            "url": f"https://doi.org/{doi}" if doi else None,
                             "venue": (item.get("container-title") or [None])[0],
                             "source": "crossref",
                         })
-        except Exception as e:
-            logger.debug("Crossref suggest-alt fallback failed: %s", e)
+        except Exception as error:
+            logger.debug("Crossref suggest-alternative fallback failed: %s", error)
 
-    # ── OpenAlex fallback (broad coverage, fast) ─────────────────────
-    if len(suggestions) < 3:
+    # OpenAlex provides a broad final metadata fallback.
+    if len(candidates) < 3:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                oa = await client.get(
+                response = await client.get(
                     "https://api.openalex.org/works",
                     params={
                         "search": title,
@@ -9564,204 +9805,350 @@ async def suggest_alternative_reference(
                         "select": "id,title,doi,publication_year,authorships",
                     },
                 )
-                if oa.status_code == 200:
-                    oa_data = oa.json()
-                    for w in (oa_data.get("results") or [])[:5]:
-                        w_title = w.get("title")
-                        if not w_title:
+                if response.status_code == 200:
+                    payload = response.json()
+                    for work in (payload.get("results") or [])[:5]:
+                        candidate_title = work.get("title")
+                        if not candidate_title:
                             continue
-                        suggestions.append({
-                            "title": w_title,
+                        candidates.append({
+                            "title": candidate_title,
                             "authors": [
-                                a.get("author", {}).get("display_name")
-                                for a in (w.get("authorships") or [])
-                                if a.get("author", {}).get("display_name")
+                                authorship.get("author", {}).get("display_name")
+                                for authorship in (work.get("authorships") or [])
+                                if authorship.get("author", {}).get("display_name")
                             ],
-                            "year": w.get("publication_year"),
-                            "doi": (w.get("doi") or "").replace("https://doi.org/", "") or None,
+                            "year": work.get("publication_year"),
+                            "doi": (work.get("doi") or "").replace("https://doi.org/", "") or None,
                             "arxiv_id": None,
-                            "url": w.get("id"),
+                            "url": work.get("id"),
                             "source": "openalex",
                         })
-        except Exception as e:
-            logger.debug("OpenAlex suggest-alt fallback failed: %s", e)
+        except Exception as error:
+            logger.debug("OpenAlex suggest-alternative fallback failed: %s", error)
 
-    # Dedupe by DOI / title — Crossref and OpenAlex often return the same paper.
-    _seen_keys = set()
-    _deduped = []
-    for s in suggestions:
-        key = (s.get("doi") or "").lower() or (s.get("title") or "").strip().lower()[:80]
-        if key in _seen_keys:
-            continue
-        _seen_keys.add(key)
-        _deduped.append(s)
-    suggestions = _deduped[:8]
+    # Crossref and OpenAlex commonly return the same work.
+    from refchecker.utils.suggestion_ranking import merge_reference_suggestions
+    candidates = merge_reference_suggestions(candidates)[:8]
 
-    # ── Co-citation overlap pass ─────────────────────────────────────
-    # For each title-search hit, ask Semantic Scholar for its reference
-    # list and count how many entries match other references in the
-    # current paper's bibliography (by paperId, when known). The candidate
-    # that shares the most refs with the rest of the bibliography is
-    # almost always the paper the author actually meant — this is the
-    # signal the user described as "algorithms of overlap".
-    import re as _re_overlap
+    # Prefer candidates that cite works also cited by the checked paper.
     try:
-        # Build a paperId set for the rest of the bibliography
-        other_pids: set = set()
-        for r in refs:
-            if r is target:
+        other_paper_ids: set[str] = set()
+        for reference in refs:
+            if reference is target:
                 continue
-            for url_obj in (r.get("authoritative_urls") or []):
-                u = url_obj.get("url") or ""
-                m = _re_overlap.search(r"semanticscholar\.org/paper/([0-9a-f]+)", u, _re_overlap.IGNORECASE)
-                if m:
-                    other_pids.add(m.group(1).lower())
-        if other_pids and suggestions:
+            for url_entry in (reference.get("authoritative_urls") or []):
+                match = re.search(
+                    r"semanticscholar\.org/paper/([0-9a-f]+)",
+                    url_entry.get("url") or "",
+                    re.IGNORECASE,
+                )
+                if match:
+                    other_paper_ids.add(match.group(1).lower())
+        if other_paper_ids and candidates:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                for cand in suggestions:
-                    pid = cand.get("paperId")
-                    if not pid:
-                        cand["overlap"] = 0
+                for candidate in candidates:
+                    paper_id = candidate.get("paperId")
+                    if not paper_id:
+                        candidate["overlap"] = 0
                         continue
                     try:
-                        rr = await client.get(
-                            f"https://api.semanticscholar.org/graph/v1/paper/{pid}/references",
+                        response = await client.get(
+                            f"https://api.semanticscholar.org/graph/v1/paper/{paper_id}/references",
                             params={"fields": "citedPaper.paperId", "limit": 100},
                             headers=headers,
                         )
-                        if rr.status_code != 200:
-                            cand["overlap"] = 0
+                        if response.status_code != 200:
+                            candidate["overlap"] = 0
                             continue
-                        rd = rr.json()
                         cited_ids = {
                             (entry.get("citedPaper", {}) or {}).get("paperId", "").lower()
-                            for entry in (rd.get("data") or [])
+                            for entry in (response.json().get("data") or [])
                         }
-                        cand["overlap"] = len(cited_ids & other_pids)
+                        candidate["overlap"] = len(cited_ids & other_paper_ids)
                     except Exception:
-                        cand["overlap"] = 0
-            # Re-rank: candidates with bibliography overlap float to the top.
-            suggestions.sort(key=lambda c: c.get("overlap", 0), reverse=True)
-            # Mark the overlap winner so the UI can label it
-            if suggestions and suggestions[0].get("overlap", 0) > 0:
-                suggestions[0]["overlap_winner"] = True
-    except Exception as e:
-        logger.debug("Suggest-alt overlap pass skipped: %s", e)
+                        candidate["overlap"] = 0
+            candidates.sort(key=lambda candidate: candidate.get("overlap", 0), reverse=True)
+            if candidates and candidates[0].get("overlap", 0) > 0:
+                candidates[0]["overlap_winner"] = True
+    except Exception as error:
+        logger.debug("Suggest-alternative overlap pass skipped: %s", error)
 
-    # LLM augmentation: ask the user's configured default LLM what real
-    # paper the cited reference probably is. Often it can resolve cases
-    # where S2 title-search misses (e.g. mangled author lists, wrong
-    # year, hallucinated venue).
-    llm_candidates = []
+    llm_candidates: List[Dict[str, Any]] = []
     try:
-        default_cfg = await db.get_default_llm_config(user_id=user_id)
-        if default_cfg and default_cfg.get("provider"):
-            import sys
-            from pathlib import Path
-            sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+        default_config = await db.get_default_llm_config(user_id=user_id)
+        if default_config and default_config.get("provider"):
             from refchecker.llm.base import create_llm_provider
 
-            llm_config = {}
-            if default_cfg.get("model"):
-                llm_config["model"] = default_cfg["model"]
-            if default_cfg.get("api_key"):
-                llm_config["api_key"] = default_cfg["api_key"]
-            if default_cfg.get("endpoint"):
-                llm_config["endpoint"] = default_cfg["endpoint"]
-            if default_cfg.get("reasoning_effort"):
-                llm_config["reasoning_effort"] = default_cfg["reasoning_effort"]
-            if default_cfg.get("max_tokens"):
-                llm_config["max_tokens"] = default_cfg["max_tokens"]
-            if default_cfg.get("context_length"):
-                llm_config["context_length"] = default_cfg["context_length"]
-            if default_cfg.get("timeout_seconds"):
-                llm_config["timeout_seconds"] = default_cfg["timeout_seconds"]
-            provider = create_llm_provider(default_cfg["provider"], llm_config)
+            llm_config = {
+                key: default_config[key]
+                for key in (
+                    "model", "api_key", "endpoint", "reasoning_effort",
+                    "max_tokens", "context_length", "timeout_seconds",
+                )
+                if default_config.get(key) not in (None, "")
+            }
+            provider = create_llm_provider(default_config["provider"], llm_config)
             if provider and (not hasattr(provider, "is_available") or provider.is_available()):
                 authors = target.get("authors")
-                if isinstance(authors, list):
-                    authors_str = ", ".join(str(a) for a in authors[:10])
-                else:
-                    authors_str = str(authors or "")
+                authors_text = (
+                    ", ".join(str(author) for author in authors[:10])
+                    if isinstance(authors, list)
+                    else str(authors or "")
+                )
                 prompt = (
-                    "You are helping resolve a likely-hallucinated academic citation.\n"
-                    "Given the (possibly wrong) reference below, identify up to 3 REAL "
-                    "papers the author probably meant. For each, return strict JSON "
-                    "with fields: title, authors (array of strings), year (int), "
-                    "venue, doi (or null), arxiv_id (or null), reason (one short "
-                    "sentence on why this is the likely match).\n\n"
-                    f"Title: {title}\n"
-                    f"Authors: {authors_str}\n"
+                    "You are helping resolve an unverified or incorrect academic citation.\n"
+                    "Given the possibly inaccurate reference below, identify up to 3 REAL papers "
+                    "the author may have meant. Return a strict JSON array with fields: title, "
+                    "authors (array of strings), year (integer), venue, doi (or null), "
+                    "arxiv_id (or null), url (or null), and reason (one short sentence).\n"
+                    "When known, provide a direct https URL to the work's publisher page, "
+                    "institutional repository record, or original report/PDF. This is especially "
+                    "useful for technical reports without a DOI. Do not invent or guess URLs "
+                    "or identifiers; use null when unknown. A URL is a lead for subsequent "
+                    "verification, not proof that the work exists.\n\n"
+                    f"Title: {title}\nAuthors: {authors_text}\n"
                     f"Year: {target.get('year') or 'unknown'}\n"
                     f"Venue: {target.get('venue') or 'unknown'}\n\n"
-                    "Respond with ONLY a JSON array of objects, no prose, no markdown."
+                    "Respond with only the JSON array, without prose or Markdown."
                 )
-                # Tag this call under the `suggest` flow so the $ badge's
-                # per-flow breakdown attributes it correctly. The
-                # FlowScope's thread-local doesn't cross asyncio.to_thread,
-                # so set it INSIDE the worker, same pattern as
-                # `_run_llm_similar` further down this file.
-                _cid_for_suggest_alt = check_id
-                def _run_suggest_alt_llm():
+
+                def run_llm_suggestion():
                     try:
-                        from refchecker.llm import usage_tracker as _ut
-                        if _cid_for_suggest_alt is not None:
-                            _ut.set_current_check(str(_cid_for_suggest_alt))
-                        with _ut.FlowScope("suggest"):
+                        from refchecker.llm import usage_tracker
+                        usage_tracker.set_current_check(str(check_id))
+                        with usage_tracker.FlowScope("suggest"):
                             return provider._call_llm(prompt)
                     except Exception:
                         return provider._call_llm(prompt)
+
                 try:
-                    raw = await asyncio.to_thread(_run_suggest_alt_llm)
-                except Exception as e:
-                    logger.debug("LLM suggest-alt call failed: %s", e)
-                    raw = None
-                if raw:
-                    import json as _json, re as _re
-                    text = raw.strip()
-                    # Strip code fences if present
-                    m = _re.search(r"\[.*\]", text, _re.DOTALL)
-                    if m:
-                        text = m.group(0)
-                    try:
-                        parsed = _json.loads(text)
+                    raw_response = await asyncio.to_thread(run_llm_suggestion)
+                except Exception as error:
+                    logger.debug("LLM suggest-alternative call failed: %s", error)
+                    raw_response = None
+                if raw_response:
+                    match = re.search(r"\[.*\]", raw_response.strip(), re.DOTALL)
+                    if match:
+                        try:
+                            parsed = json.loads(match.group(0))
+                        except (TypeError, ValueError):
+                            parsed = []
                         if isinstance(parsed, list):
                             for item in parsed[:3]:
-                                if not isinstance(item, dict):
+                                if not isinstance(item, dict) or not item.get("title"):
                                     continue
-                                t = item.get("title")
-                                if not t:
-                                    continue
-                                doi_v = item.get("doi")
-                                arxiv_v = item.get("arxiv_id")
-                                url_v = None
-                                if doi_v:
-                                    url_v = f"https://doi.org/{doi_v}"
-                                elif arxiv_v:
-                                    url_v = f"https://arxiv.org/abs/{arxiv_v}"
+                                doi = item.get("doi")
+                                arxiv_id = item.get("arxiv_id")
+                                source_url = item.get("url")
+                                if isinstance(source_url, str):
+                                    source_url = source_url.strip()
+                                    try:
+                                        from urllib.parse import urlsplit
+                                        parsed_url = urlsplit(source_url)
+                                        if (
+                                            parsed_url.scheme not in {"http", "https"}
+                                            or not parsed_url.hostname
+                                            or parsed_url.username or parsed_url.password
+                                            or any(char.isspace() for char in source_url)
+                                        ):
+                                            source_url = None
+                                    except ValueError:
+                                        source_url = None
+                                else:
+                                    source_url = None
                                 llm_candidates.append({
-                                    "title": t,
+                                    "title": item["title"],
                                     "authors": item.get("authors") or [],
                                     "year": item.get("year"),
                                     "venue": item.get("venue"),
-                                    "doi": doi_v,
-                                    "arxiv_id": arxiv_v,
-                                    "url": url_v,
+                                    "doi": doi,
+                                    "arxiv_id": arxiv_id,
+                                    "url": (
+                                        source_url or (f"https://doi.org/{doi}" if doi
+                                        else f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id
+                                        else None)
+                                    ),
                                     "reason": item.get("reason"),
                                     "source": "llm",
                                 })
-                    except Exception as e:
-                        logger.debug("Failed to parse LLM suggest-alt output: %s", e)
-    except Exception as e:
-        logger.debug("LLM suggest-alt augmentation skipped: %s", e)
+    except Exception as error:
+        logger.debug("LLM suggest-alternative augmentation skipped: %s", error)
 
-    # Put LLM candidates first when present (they typically explain themselves
-    # with `reason`), then fall back to S2 title-search matches.
+    from refchecker.utils.suggestion_ranking import rank_reference_suggestions
     return {
         "reference_id": ref_id,
         "cited_title": title,
-        "candidates": llm_candidates + suggestions,
-        "rate_limited": s2_rate_limited,
+        "candidates": rank_reference_suggestions(target, llm_candidates + candidates),
+        "rate_limited": semantic_scholar_rate_limited,
+    }
+
+
+class _InvestigateSuggestionRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=2000)
+    authors: List[str] = Field(default_factory=list)
+    year: Optional[int] = None
+    venue: Optional[str] = None
+    doi: Optional[str] = None
+    arxiv_id: Optional[str] = None
+    url: Optional[str] = None
+    source: Optional[str] = None
+    sources: List[str] = Field(default_factory=list)
+    links: List[Dict[str, Any]] = Field(default_factory=list)
+    observations: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/investigate-suggestion")
+async def investigate_reference_suggestion(
+    check_id: int, ref_id: str, body: _InvestigateSuggestionRequest,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Investigate a candidate and save confirmations of unchanged cited metadata."""
+    owner_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=owner_id)
+    if refs is None or _find_ref_index(refs, ref_id) is None:
+        raise HTTPException(status_code=404, detail="Reference not found in check")
+    target = dict(refs[_find_ref_index(refs, ref_id)])
+    candidate = body.model_dump(exclude_none=True, exclude={'source', 'sources', 'links', 'observations'})
+    if body.url:
+        from urllib.parse import urlsplit
+        try:
+            parsed = urlsplit(body.url)
+            valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(status_code=422, detail="Source link must be an HTTP or HTTPS URL")
+    cancel_event = threading.Event()
+    events = []
+    async with _reference_search_global_lane:
+        async with _reference_search_lane(owner_id):
+            checker = await _create_reference_search_checker(
+                semantic_scholar_api_key=await _resolve_semantic_scholar_api_key(None),
+                google_books_api_key=await _resolve_google_books_api_key(None),
+                paperclip_api_key=await _resolve_paperclip_api_key(None),
+                progress_callback=events.append, cancel_event=cancel_event,
+            )
+
+            def run_verify():
+                from refchecker.core.refchecker import ArxivReferenceChecker
+                from refchecker.llm import usage_tracker
+                usage_tracker.set_current_check(str(check_id))
+                with usage_tracker.FlowScope("suggest"):
+                    shared = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+                    shared.non_arxiv_checker = checker
+                    return shared.verify_reference_standard(None, dict(candidate), force_all_databases=True)
+
+            try:
+                findings, url, verified_data = await asyncio.wait_for(
+                    asyncio.to_thread(run_verify), timeout=REFERENCE_SEARCH_DEADLINE_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail="Suggestion investigation timed out")
+            finally:
+                cancel_event.set()
+    from refchecker.utils.reference_evidence import compare_reference_evidence
+    from copy import deepcopy
+    retrieved_metadata = deepcopy(verified_data)
+    comparison = compare_reference_evidence(target, retrieved_metadata)
+    # Candidate-relative bibliographic discrepancies are replaced by findings
+    # comparing the original citation directly with the retrieved record.
+    bibliographic_fields = ('title', 'author', 'year', 'venue', 'doi', 'arxiv', 'pmid', 'isbn')
+    original_findings = comparison['findings'] + [
+        finding for finding in (findings or [])
+        if not str(finding.get('error_type') or finding.get('warning_type') or '').lower().startswith(bibliographic_fields)
+    ]
+    projection = project_verification_result(candidate, verified_data, findings, url, enrich_enabled=True)
+    original_projection = project_verification_result(target, deepcopy(retrieved_metadata), original_findings, url, enrich_enabled=True)
+    web_metadata = (verified_data or {}).get('web_metadata')
+    accessibility_only = bool(web_metadata) and (
+        web_metadata.get('access_blocked') or not web_metadata.get('page_title')
+    )
+    confirmed_original = (
+        bool(verified_data)
+        and original_projection.get('status') == 'verified'
+        and not accessibility_only
+        and comparison['confirmed']
+    )
+    saved = False
+    cache_saved = False
+    updated = None
+    evidence = {
+        'id': str(uuid.uuid4()),
+        'retrieved_at': datetime.now(timezone.utc).isoformat(),
+        'method': 'shared_verifier_all_databases',
+        'original_citation': target,
+        'selected_suggestion': body.model_dump(exclude_none=True),
+        'source_url': url,
+        'matched_database': (retrieved_metadata or {}).get('_matched_database'),
+        'retrieved_metadata': retrieved_metadata,
+        'database_events': events,
+        'candidate_findings': findings or [],
+        'comparison': comparison,
+        'accepted_changes': [],
+    }
+    if confirmed_original:
+        updated = merge_fresh_verification(target, original_projection)
+        updated['verification_evidence'] = {
+            key: evidence[key] for key in ('id', 'retrieved_at', 'method', 'source_url', 'matched_database', 'retrieved_metadata', 'comparison', 'accepted_changes')
+        }
+    decision = await db.commit_reference_investigation(check_id, target, updated, evidence, user_id=owner_id)
+    if decision == 'reference_changed':
+        raise HTTPException(status_code=409, detail="The original reference changed during investigation; evidence was retained but the reference was not overwritten")
+    if decision == 'not_found':
+        raise HTTPException(status_code=404, detail="Check not found")
+    saved = decision == 'saved'
+    if saved:
+        try:
+            cache_saved = bool(await db.upsert_verified_reference(updated, check_id=check_id))
+        except Exception:
+            logger.exception("Could not cache confirmed suggestion for check %s", check_id)
+    return {
+        "reference": projection,
+        "original_comparison": comparison,
+        "evidence_id": evidence['id'],
+        "retrieved_at": evidence['retrieved_at'],
+        "updated_reference": updated,
+        "sources": list({event['database']: event for event in events if event.get('database')}.values()),
+        "saved": saved,
+        "cache_saved": cache_saved,
+        "save_reason": (
+            "confirmed_original" if saved else
+            "source_accessibility_only" if accessibility_only else
+            "retrieved_metadata_differs" if any(field['status'] == 'different' for field in comparison['fields']) else
+            "insufficient_evidence" if any(field['status'] == 'unknown' for field in comparison['fields']) else
+            "not_confirmed"
+        ),
+    }
+
+
+@app.get("/api/history/{check_id}/references/{ref_id}/investigations")
+async def list_reference_investigations(
+    check_id: int,
+    ref_id: str,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Return the persisted investigation trail for one reference."""
+    owner_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=owner_id)
+    index = _find_ref_index(refs or [], ref_id)
+    if refs is None or index is None:
+        raise HTTPException(status_code=404, detail="Reference not found in check")
+
+    reference = refs[index]
+    reference_uid = str(
+        reference.get("ref_uid")
+        or reference.get("id")
+        or reference.get("index")
+        or ""
+    )
+    return {
+        "reference_id": ref_id,
+        "investigations": await db.list_reference_investigations(
+            check_id,
+            reference_uid,
+            user_id=owner_id,
+        ),
     }
 
 
@@ -9885,7 +10272,7 @@ async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
     # verified_status) on each row so the existing SimilarPapersPanel chips
     # render true "verified / ? unconfirmed" state instead of always-null.
     # Reuses the same cache-lookup + active-verify discipline as the similar
-    # path (db.lookup_verified_reference -> checker.verify_reference), bounded
+    # path (db.lookup_reference_identity -> checker.verify_reference), bounded
     # by a semaphore. Real-data-gated: a candidate that can't be confirmed is
     # marked unverified, never synthesized as verified.
     await _verify_candidates_in_place(candidates)
@@ -9978,8 +10365,8 @@ async def _verify_candidates_in_place(candidates: list) -> None:
     similar path's ``_enrich``:
 
       1. Look the candidate up in the global identity cache
-         (``db.lookup_verified_reference``). A hit sets ``pre_verified`` /
-         ``was_verified`` and carries the cached status + ``times_seen``.
+         (``db.lookup_reference_identity``) for ``times_seen``. A current
+         row also supplies the prior status for this work.
       2. On a cache miss, actively verify via ``checker.verify_reference`` —
          bounded by a semaphore so we never fan out unboundedly — and mark
          ``verified`` only when a real database record is matched. No match
@@ -10004,15 +10391,15 @@ async def _verify_candidates_in_place(candidates: list) -> None:
         }
         cached = None
         try:
-            cached = await db.lookup_verified_reference(probe)
+            cached = await db.lookup_reference_identity(probe)
         except Exception:
             cached = None
 
-        if cached:
+        row["times_seen"] = (cached or {}).get("times_seen") or 0
+        if cached and cached_result_is_current(cached):
             row["pre_verified"] = True
             row["was_verified"] = True
             row["verified_status"] = (cached or {}).get("status") or "verified"
-            row["times_seen"] = (cached or {}).get("times_seen") or 0
             return
 
         # Cache miss: actively verify if we have any identifier or title.
@@ -10537,12 +10924,12 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
         }
         cached = None
         try:
-            cached = await db.lookup_verified_reference(probe)
+            cached = await db.lookup_reference_identity(probe)
         except Exception:
             cached = None
 
-        verification_status = (cached or {}).get("status") if cached else None
-        pre_verified = bool(cached)
+        pre_verified = bool(cached and cached_result_is_current(cached))
+        verification_status = cached.get("status") if pre_verified else None
         was_verified = pre_verified
 
         # Cache miss: actively verify if we have any identifier or title
@@ -10629,9 +11016,9 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
     #   - multiple independent sources surfaced it (S2 + OpenAlex / etc.)
     #   - it shares at least 2 references with the input paper
     # LLM-only candidates that failed active verification AND share no
-    # refs are filtered out — those are the "hallucinated suggestion +
+    # refs are filtered out — those are the "unverified suggestion or
     # fake DOI" case the user hit ("none are similar, some are
-    # hallucinations, wrong links"). The previous policy of "always
+    # fabricated entries or wrong links"). The previous policy of "always
     # show something" turned the tab into a noise generator on inputs
     # where nothing could be cross-verified.
     def _trustworthy(o):
@@ -10652,12 +11039,12 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
 
     pre_filter = list(out)
     final = [o for o in pre_filter if _trustworthy(o)]
-    dropped_hallucinations = len(pre_filter) - len(final)
-    if dropped_hallucinations:
+    dropped_untrustworthy = len(pre_filter) - len(final)
+    if dropped_untrustworthy:
         logger.info(
             "similar-papers: filtered %d untrustworthy LLM-only candidate(s) "
             "(no verification + no ref overlap)",
-            dropped_hallucinations,
+            dropped_untrustworthy,
         )
     final.sort(
         key=lambda o: (
@@ -10680,17 +11067,13 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
         "candidates": final[:limit],
         "source_counts": source_counts,
         "total_candidates": len(out),
-        "dropped_untrustworthy": dropped_hallucinations,
+        "dropped_untrustworthy": dropped_untrustworthy,
     }
 
 
 class _CitationGraphRequest(BaseModel):
     references: list  # list of {id?, title, doi?, arxiv_id?, authors?}
     paper_title: Optional[str] = None
-    # When true (and the local model is installed) attach a per-reference
-    # AI-generated-text band to each first-degree node so the graph's AI
-    # ring renders on the bibliography itself, not just expanded nodes.
-    ai_detection: bool = False
 
 
 @app.post("/api/papers/citation-graph")
@@ -10731,10 +11114,7 @@ async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = De
             logger.debug("S2 fetch failed for %s: %s", url, e)
         return None
 
-    want_ai = bool(getattr(req, "ai_detection", False))
     _node_fields = "paperId,citationCount,references.paperId"
-    if want_ai:
-        _node_fields += ",abstract"
 
     # Cap at 60 — beyond that S2 rate-limits hard and the graph is unreadable.
     refs = refs[:60]
@@ -10773,7 +11153,6 @@ async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = De
                 "paperId": pid,
                 "citationCount": citation_count,
                 "references": references_list,
-                "abstract": (paper or {}).get("abstract") or "",
                 "title": ref.get("title") or (paper or {}).get("title") or "",
             }
 
@@ -10807,51 +11186,7 @@ async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = De
                 seen_edges.add(key)
                 edges.append({"source": src, "target": tgt})
 
-    # Optional per-first-degree-node AI-gen band from the abstract (free,
-    # offline). Mirrors the /papers/expand pass so the ring renders on the
-    # bibliography nodes themselves, not only on expanded ones. Bounded by a
-    # semaphore; short abstracts short-circuit before any model load.
-    if want_ai:
-        try:
-            band_by_local = {}
-            from refchecker.ai_detection import run_detection
-            model_ready = False
-            try:
-                from refchecker.ai_detection import model_manager
-                model_ready = model_manager.is_model_installed() and model_manager.deps_available()
-            except Exception:
-                model_ready = False
-
-            if model_ready:
-                _ai_sem = asyncio.Semaphore(4)
-
-                async def _detect_node(det):
-                    abstract = (det.get("abstract") or "").strip()
-                    if not abstract:
-                        band_by_local[det["local_id"]] = {"band": "unavailable", "score": None}
-                        return
-                    async with _ai_sem:
-                        res = await asyncio.to_thread(
-                            run_detection, abstract, title=det.get("title"), backend="local"
-                        )
-                    band_by_local[det["local_id"]] = {"band": res.band, "score": res.overall_score}
-
-                await asyncio.gather(
-                    *[_detect_node(det) for det in ref_details], return_exceptions=True
-                )
-            else:
-                for det in ref_details:
-                    band_by_local[det["local_id"]] = {"band": "unavailable", "score": None}
-
-            for n in nodes_out:
-                b = band_by_local.get(n["id"])
-                if b:
-                    n["ai_detection_band"] = b["band"]
-                    n["ai_detection_score"] = b["score"]
-        except Exception as e:
-            logger.debug("Graph AI-gen (first-degree) skipped: %s", e)
-
-    return {"nodes": nodes_out, "edges": edges, "ai_detection": want_ai}
+    return {"nodes": nodes_out, "edges": edges}
 
 
 class _ExpandRequest(BaseModel):
@@ -10863,14 +11198,6 @@ class _ExpandRequest(BaseModel):
     # by title to resolve the canonical paperId and retry. Without this
     # the graph view shows lots of central refs with no spokes.
     title: Optional[str] = None
-    # When true, also estimate an AI-generated-text likelihood band for each
-    # expanded article from its ABSTRACT, using the free offline local model.
-    # Abstracts are short, so most come back "inconclusive" — this is an
-    # advisory signal, never proof, and it never incurs API/LLM cost.
-    ai_detection: bool = False
-    ai_detection_device: AIDetectionDevice = "cpu"
-
-
 @app.post("/api/papers/expand")
 async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(require_user)):
     """One-hop expansion for the graph view: list a paper's most-cited
@@ -10884,15 +11211,10 @@ async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(req
     if not pid:
         raise HTTPException(status_code=400, detail="paper_id required")
 
-    # Pull abstracts too when the caller wants a per-expanded-article AI-gen
-    # band (computed locally from the abstract below).
-    want_ai = bool(getattr(req, "ai_detection", False))
     _fields = (
         "citedPaper.paperId,citedPaper.title,citedPaper.year,citedPaper.authors,"
         "citedPaper.externalIds,citedPaper.citationCount"
     )
-    if want_ai:
-        _fields += ",citedPaper.abstract"
 
     # Retry with exponential backoff on 429s. Even with the per-key
     # quota, bursts from the graph 2nd-degree expansion (six parallel
@@ -11035,7 +11357,6 @@ async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(req
             "authors": [a.get("name") for a in (p.get("authors") or []) if a.get("name")],
             "doi": ext.get("DOI"),
             "arxiv_id": ext.get("ArXiv"),
-            "abstract": p.get("abstract") if want_ai else None,
         })
     items.sort(key=lambda x: x["citationCount"] or 0, reverse=True)
     items = items[:limit]
@@ -11061,13 +11382,13 @@ async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(req
             "year": it.get("year"),
         }
         try:
-            cached = await db.lookup_verified_reference(probe)
+            cached = await db.lookup_reference_identity(probe)
         except Exception:
             cached = None
-        if cached:
+        it["times_seen"] = (cached or {}).get("times_seen") or 0
+        if cached and cached_result_is_current(cached):
             it["verified_status"] = cached.get("status") or "unknown"
             it["pre_verified"] = True
-            it["times_seen"] = cached.get("times_seen") or 0
         else:
             has_paper_id = bool(it.get("paperId"))
             has_external_id = bool(it.get("doi") or it.get("arxiv_id"))
@@ -11085,56 +11406,8 @@ async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(req
             else:
                 it["verified_status"] = "unknown"
             it["pre_verified"] = False
-            it["times_seen"] = 0
 
-    # Optional per-expanded-article AI-gen band, computed locally from the
-    # abstract (free, offline). Abstracts are short, so should_abstain()
-    # short-circuits most to "inconclusive" before any model load — keeping
-    # this bounded and cost-free. Never uses a paid backend here.
-    if want_ai:
-        try:
-            from refchecker.ai_detection import run_detection
-            model_ready = False
-            try:
-                from refchecker.ai_detection import model_manager
-                model_ready = model_manager.is_model_installed() and model_manager.deps_available()
-            except Exception:
-                model_ready = False
-
-            # Cap concurrent CPU-bound inferences. Most abstracts short-circuit
-            # in should_abstain() before any model load, but a few long ones can
-            # each run a DeBERTa forward pass; a semaphore keeps the spike bounded
-            # and matches the asyncio.Semaphore idiom used elsewhere in this file.
-            _ai_sem = asyncio.Semaphore(4)
-
-            async def _detect_abstract(it):
-                abstract = (it.get("abstract") or "").strip()
-                if not abstract:
-                    it["ai_detection_band"] = "unavailable"
-                    return
-                async with _ai_sem:
-                    res = await asyncio.to_thread(
-                        run_detection, abstract, title=it.get("title"), backend="local",
-                        device=req.ai_detection_device,
-                    )
-                it["ai_detection_band"] = res.band
-                it["ai_detection_score"] = res.overall_score
-                it["ai_detection_reason"] = res.abstain_reason
-
-            if model_ready:
-                # return_exceptions so one item's failure can't wipe the bands
-                # already computed for the others (each mutates its own dict).
-                await asyncio.gather(
-                    *[_detect_abstract(it) for it in items], return_exceptions=True
-                )
-            else:
-                for it in items:
-                    it["ai_detection_band"] = "unavailable"
-                    it["ai_detection_reason"] = "model_not_installed"
-        except Exception as e:
-            logger.debug("Graph AI-gen expansion skipped: %s", e)
-
-    return {"paper_id": pid, "items": items, "ai_detection": want_ai}
+    return {"paper_id": pid, "items": items}
 
 
 class _AuthorProfileRequest(BaseModel):
@@ -11519,7 +11792,7 @@ async def list_seen_references(
 ):
     """Page through the global identity-keyed reference cache.
 
-    Powers the 'Seen References' tab: every reference RefChecker has ever
+    Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
     title/authors/doi when supplied."""
@@ -11561,7 +11834,7 @@ async def add_seen_reference(req: _AddSeenReferenceRequest,
         ident = await db.upsert_verified_reference(ref, check_id=req.check_id, paper_title=req.paper_title)
         if not ident:
             return {"added": False, "times_seen": 0, "reason": "no identity key"}
-        row = await db.lookup_verified_reference(ref)
+        row = await db.lookup_reference_identity(ref)
         return {"added": True, "times_seen": (row or {}).get("times_seen") or 1}
     except HTTPException:
         raise
@@ -11744,7 +12017,7 @@ async def usage_totals(current_user: UserInfo = Depends(require_user)):
     """Per-provider LLM usage + cost-estimate snapshot.
 
     Tokens are captured from each provider's response on the way through
-    the extractor / hallucination / web-search paths. Cost is derived
+    the extraction, verification, and web-search paths. Cost is derived
     from a hand-curated per-provider/per-model rate table; rows without
     a known rate report `cost_usd: null` and the grand total falls back
     to null too so the UI doesn't claim 'free' for unknown models."""
@@ -12164,167 +12437,6 @@ async def cancel_database_download(payload: Dict[str, str] = Body(...), current_
         return {"cancelled": False, "reason": "no running task"}
     state.task.cancel()
     return {"cancelled": True}
-
-
-@app.get("/api/ai-detection/model/status")
-async def ai_detection_model_status(current_user: UserInfo = Depends(require_user)):
-    """Install/download status for the local AI-text-detection model."""
-    from refchecker.ai_detection import model_manager
-    return model_manager.model_status()
-
-
-@app.get("/api/ai-detection/model/update-check")
-async def ai_detection_model_update_check(current_user: UserInfo = Depends(require_user)):
-    """Is a newer revision of the local model available on Hugging Face?
-
-    Deliberately a SEPARATE endpoint from /status (which the UI polls during
-    downloads) — this makes a network round-trip to HF, run off the hot path and
-    only when the Settings panel asks. Degrades to update_available=false on any
-    failure. The HF call can take a couple of seconds, so run it off-thread.
-    """
-    from refchecker.ai_detection import model_manager
-    return await asyncio.to_thread(model_manager.query_update_available)
-
-
-@app.post("/api/ai-detection/model/download")
-async def ai_detection_model_download(current_user: UserInfo = Depends(require_user)):
-    """Start (or report) the background download of the local model.
-
-    The model lives at a single shared filesystem path (not per-user), so in
-    a multi-user deployment only admins may mutate it; on the single-user
-    desktop app the (admin) user manages their own model.
-    """
-    if is_multiuser_mode():
-        _require_admin(current_user)
-    from refchecker.ai_detection import model_manager
-    if not model_manager.deps_available():
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Local detection runtime not installed. Use “Install runtime” "
-                "in Settings → AI Detection (installs torch + transformers for "
-                "the managed model), or pick the LLM-judge or API backend instead. "
-                "ONNX Runtime is supported only with a model.onnx artifact."
-            ),
-        )
-    return model_manager.start_download()
-
-
-@app.delete("/api/ai-detection/model")
-async def ai_detection_model_delete(current_user: UserInfo = Depends(require_user)):
-    """Remove the downloaded local model from disk.
-
-    Admin-gated in multi-user mode: the model is shared across all users, so a
-    non-admin must not be able to delete it out from under everyone else.
-    """
-    if is_multiuser_mode():
-        _require_admin(current_user)
-    from refchecker.ai_detection import model_manager
-    return model_manager.delete_model()
-
-
-@app.get("/api/ai-detection/detectors")
-async def ai_detection_list_detectors(current_user: UserInfo = Depends(require_user)):
-    """Multi-detector registry + per-detector install status (R61).
-
-    Returns the full registry (Tier-1 runnable + Tier-2 heavy/opt-in) with real
-    size/license/RAID-note metadata and each detector's install state. Tier-2
-    detectors report ``installable: false`` so the UI shows them as unavailable
-    and never offers to run them (honesty: never a fabricated number).
-    """
-    from refchecker.ai_detection import model_manager
-    return model_manager.registry_status()
-
-
-@app.post("/api/ai-detection/install/{key}")
-async def ai_detection_install_detector(
-    key: str,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Start (or report) the background download of a specific detector (R61).
-
-    Refuses unknown / non-installable (heavy Tier-2) keys honestly. The model
-    lives at a single shared filesystem path, so admin-gated in multi-user mode.
-    """
-    if is_multiuser_mode():
-        _require_admin(current_user)
-    from refchecker.ai_detection import model_manager
-    entry = model_manager.get_detector(key)
-    if not entry:
-        raise HTTPException(status_code=404, detail=f"Unknown detector: {key}")
-    if not entry.get("installable"):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Detector '{key}' is a heavy Tier-2 detector that is not "
-                "runnable in this build, so it cannot be installed."
-            ),
-        )
-    if not model_manager.deps_available():
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Local detection runtime not installed. Use “Install runtime” "
-                "in Settings → AI Detection (installs torch + transformers)."
-            ),
-        )
-    return model_manager.start_detector_download(key)
-
-
-@app.delete("/api/ai-detection/model/{key}")
-async def ai_detection_delete_detector(
-    key: str,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Remove a specific installed detector's weights from disk (R61).
-
-    Per-key counterpart of ``DELETE /api/ai-detection/model``. Admin-gated in
-    multi-user mode (detectors are shared across users).
-    """
-    if is_multiuser_mode():
-        _require_admin(current_user)
-    from refchecker.ai_detection import model_manager
-    if not model_manager.get_detector(key):
-        raise HTTPException(status_code=404, detail=f"Unknown detector: {key}")
-    return model_manager.delete_detector(key)
-
-
-@app.get("/api/ai-detection/runtime/status")
-async def ai_detection_runtime_status(current_user: UserInfo = Depends(require_user)):
-    """Status of the optional local-detector inference runtime (torch/onnx)."""
-    from refchecker.ai_detection import runtime_manager
-    return runtime_manager.runtime_status()
-
-
-@app.post("/api/ai-detection/runtime/install")
-async def ai_detection_runtime_install(
-    variant: str = "torch",
-    current_user: UserInfo = Depends(require_user),
-):
-    """Install the optional inference runtime from the app (pip --target).
-
-    ``variant`` is 'torch' (default; required by the bundled desklib model,
-    which ships safetensors only) or 'onnx' (smaller; needs an ONNX export).
-    Installed into a per-user dir and added to sys.path — no restart needed.
-    Admin-gated in multi-user mode (it mutates a shared on-disk runtime).
-    """
-    if is_multiuser_mode():
-        _require_admin(current_user)
-    from refchecker.ai_detection import runtime_manager
-    return runtime_manager.start_install(variant)
-
-
-@app.get("/api/ai-detection/diagnostics")
-async def ai_detection_diagnostics(current_user: UserInfo = Depends(require_user)):
-    """Debugger payload for Settings → AI Detection: the runtime install
-    status + live install log, plus recent (text-free) detection-run events
-    so users can see why detection produced a given band / no band."""
-    from refchecker.ai_detection import runtime_manager, model_manager, diagnostics
-    return {
-        "runtime": runtime_manager.runtime_status(),
-        "model": model_manager.model_status(),
-        "events": diagnostics.events(),
-    }
 
 
 # Mount static files for bundled frontend (if available)

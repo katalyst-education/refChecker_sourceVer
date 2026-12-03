@@ -18,14 +18,8 @@ from dataclasses import asdict, dataclass, field
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
-from refchecker.core.hallucination_policy import (
-    apply_hallucination_verdict,
-    build_hallucination_error_entry,
-    pre_screen_hallucination,
-    run_hallucination_check,
-    should_defer_likely_to_llm,
-)
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -67,42 +61,25 @@ def _safe_print_labeled(emoji: str, text: str) -> None:
         _safe_print(indent + line)
 
 
-def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[tuple]:
-    """Build a normalized cache key from a reference dict.
-
-    Returns (title_lower, first_author_last_lower, year_str) or None if
-    the reference doesn't have enough information to cache reliably.
-    """
+def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[str]:
+    """Read the shared citation fingerprint for cacheable references."""
     title = (reference.get('title') or '').strip().lower()
     if not title or len(title) < 15:
         return None
 
-    # Normalize: collapse whitespace, strip punctuation at edges
-    title = re.sub(r'\s+', ' ', title).strip(' .,;:')
-
-    authors = reference.get('authors') or []
-    first_author_last = ''
-    if authors and isinstance(authors, list) and authors[0]:
-        # Take last token of first author as surname proxy
-        parts = str(authors[0]).strip().split()
-        if parts:
-            first_author_last = parts[-1].lower().strip(' .,;:')
-
-    year = str(reference.get('year') or '').strip()
-
-    return (title, first_author_last, year)
+    return build_verification_cache_key(reference)
 
 
 class BulkVerificationCache:
     """Thread-safe cross-paper cache for reference verification results.
 
-    Keyed on normalized (title, first_author_last, year).  Stores the full
+    Keyed on the shared complete cited snapshot and grounding assessment. Stores the full
     (errors, url, verified_data) tuple so subsequent papers citing the same
     reference skip the API calls entirely.
     """
 
     def __init__(self) -> None:
-        self._cache: Dict[tuple, Any] = {}
+        self._cache: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -167,6 +144,7 @@ class BulkPaperResult:
     fatal_error_message: Optional[str] = None
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
+    provider_health: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -405,34 +383,6 @@ class BulkLLMExtractionBatcher:
         return results
 
 
-class AsyncHallucinationPool:
-    """Thread-pool based hallucination assessment for non-blocking operation.
-
-    This pool runs
-    hallucination LLM calls concurrently via a ThreadPoolExecutor and returns
-    futures that can be collected later — allowing paper workers to proceed
-    to the next paper without waiting for hallucination results.
-    """
-
-    def __init__(self, max_workers: int = 4):
-        self._executor = ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix='HallucinationLLM',
-        )
-
-    def submit(self, error_entry: Dict[str, Any], llm_verifier: Any, web_searcher: Any) -> Any:
-        """Submit a hallucination check.  Returns a concurrent.futures.Future."""
-        return self._executor.submit(
-            run_hallucination_check,
-            error_entry,
-            llm_client=llm_verifier,
-            web_searcher=web_searcher,
-        )
-
-    def shutdown(self, wait: bool = True) -> None:
-        self._executor.shutdown(wait=wait)
-
-
 def _print_bulk_reference_block(error_entry: Dict[str, Any], ref_idx: int, total_refs: int) -> None:
     """Print a single reference with errors in bulk mode, matching single-paper CLI format.
 
@@ -517,13 +467,6 @@ def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: i
         elif error_details:
             _safe_print_labeled('❌', error_details)
 
-    # Hallucination flag (only shown for LIKELY)
-    assessment = error_entry.get('hallucination_assessment', {})
-    if assessment.get('verdict') == 'LIKELY':
-        explanation = assessment.get('explanation', '')
-        _safe_print(f'      🚩 Likely hallucinated: {explanation}')
-
-
 class BulkProgressReporter:
     def __init__(self, total_papers: int):
         self.total_papers = total_papers
@@ -555,19 +498,11 @@ class BulkProgressReporter:
                     _safe_print(f'   {result.source_url}')
 
                 # ── Paper stats ──
-                flagged_entries = [
-                    e for e in result.errors
-                    if e.get('hallucination_assessment', {}).get('verdict') == 'LIKELY'
-                ]
-                flagged_count = len(flagged_entries)
-                paper_unverified = max(result.total_unverified_refs, flagged_count)
                 elapsed = f'{result.elapsed_seconds:.0f}s'
-                flag_note = f' hallucinated={flagged_count}' if flagged_count else ''
                 _safe_print(
                     f'   refs={result.references_processed} '
                     f'errors={result.total_errors_found} warnings={result.total_warnings_found} '
-                    f'info={result.total_info_found} unverified={paper_unverified}'
-                    f'{flag_note} '
+                    f'info={result.total_info_found} unverified={result.total_unverified_refs} '
                     f'({elapsed})'
                 )
 
@@ -595,6 +530,9 @@ class _BulkCheckerConfig:
     max_workers: int
     report_format: str
     cache_dir: Optional[str]
+    db_paths: Optional[Dict[str, str]] = None
+    extraction_mode: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
 
     @classmethod
     def from_checker(cls, checker: Any) -> '_BulkCheckerConfig':
@@ -608,6 +546,9 @@ class _BulkCheckerConfig:
             max_workers=getattr(checker, 'max_workers', 4),
             report_format=getattr(checker, 'report_format', 'json'),
             cache_dir=getattr(checker, 'cache_dir', None),
+            db_paths=dict(getattr(checker, 'db_paths', {}) or {}),
+            extraction_mode=getattr(checker, 'extraction_mode', None),
+            springer_nature_api_key=getattr(checker, 'springer_nature_api_key', None),
         )
 
     def create_worker_checker(self) -> Any:
@@ -622,6 +563,9 @@ class _BulkCheckerConfig:
             report_file=None,
             report_format=self.report_format,
             cache_dir=self.cache_dir,
+            db_paths=self.db_paths,
+            extraction_mode=self.extraction_mode,
+            springer_nature_api_key=self.springer_nature_api_key,
         )
 
 
@@ -664,7 +608,6 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         reporter.total_info += prev_result.total_info_found
         reporter.total_unverified += prev_result.total_unverified_refs
     extraction_batcher = BulkLLMExtractionBatcher(enabled=bool(getattr(root_checker, 'llm_enabled', False)))
-    hallucination_pool = AsyncHallucinationPool(max_workers=4)
     verification_cache = BulkVerificationCache()
     job_queue: Queue[Any] = Queue()
     result_queue: Queue[tuple] = Queue()
@@ -679,6 +622,10 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         _safe_print('All papers already completed in checkpoint. Generating final report.')
 
     if remaining > 0:
+        # Share the invocation's observation with every worker and its checkpoint.
+        collect_health = getattr(root_checker, 'collect_provider_health', None)
+        if callable(collect_health):
+            collect_health()
         # Process up to 3 papers concurrently. Higher values cause API rate-limit
         # contention that negates the parallelism benefit. 3 workers provide good
         # I/O overlap while keeping API call rates within limits.
@@ -690,6 +637,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
         def worker() -> None:
             checker = config.create_worker_checker()
+            checker.provider_health = list(getattr(root_checker, 'provider_health', []) or [])
             while True:
                 job = job_queue.get()
                 try:
@@ -697,12 +645,11 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                         return
                     _safe_print(f'⏳ {dt.datetime.now().strftime("%H:%M:%S")} [{job.index + 1}/{len(input_specs)}] Starting: {job.input_spec}')
                     try:
-                        result, pending_halluc = _process_bulk_paper_job(
+                        result = _process_bulk_paper_job(
                             checker=checker,
                             job=job,
                             debug_mode=debug_mode,
                             extraction_batcher=extraction_batcher,
-                            hallucination_pool=hallucination_pool,
                             verification_cache=verification_cache,
                         )
                     except Exception as exc:
@@ -711,8 +658,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                         checker.fatal_error = True
                         checker.fatal_error_message = str(exc)
                         result = _build_bulk_result(checker, job, job.input_spec, job.input_spec, time.perf_counter())
-                        pending_halluc = []
-                    result_queue.put((result, pending_halluc))
+                    result_queue.put(result)
                 finally:
                     job_queue.task_done()
 
@@ -722,11 +668,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
         completed = 0
         while completed < remaining:
-            result, pending_halluc = result_queue.get()
-            # Finalize hallucination assessments (waits for pending LLM
-            # futures) before reporting.  While we wait here, worker
-            # threads are already verifying the next paper.
-            _finalize_hallucination_on_result(result, pending_halluc)
+            result = result_queue.get()
             result_map[result.index] = result
             reporter.report(result)
             # Save to checkpoint incrementally
@@ -740,7 +682,6 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         for thread in threads:
             thread.join(timeout=30.0)
     extraction_batcher.close()
-    hallucination_pool.shutdown(wait=True)
 
     # Cache stats (use raw attributes to avoid lock contention with daemon threads)
     if verification_cache.hits > 0 or len(verification_cache._cache) > 0:
@@ -777,9 +718,8 @@ def _process_bulk_paper_job(
     job: BulkPaperJob,
     debug_mode: bool,
     extraction_batcher: BulkLLMExtractionBatcher,
-    hallucination_pool: AsyncHallucinationPool,
     verification_cache: BulkVerificationCache,
-) -> tuple:
+) -> BulkPaperResult:
     start_time = time.perf_counter()
     _reset_worker_state(checker)
 
@@ -797,7 +737,7 @@ def _process_bulk_paper_job(
                 checker.fatal_error_message = f'Could not find paper with ID: {resolved_paper_id}'
                 paper_id = resolved_paper_id
                 title = resolved_paper_id
-                return _build_bulk_result(checker, job, paper_id, title, start_time), []
+                return _build_bulk_result(checker, job, paper_id, title, start_time)
         else:
             paper = checker._create_local_file_paper(local_path)
 
@@ -822,7 +762,7 @@ def _process_bulk_paper_job(
             cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
             phase_times['extract_bib'] = time.perf_counter() - _t
         if checker.fatal_error:
-            return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
+            return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
 
         if len(bibliography) > 1:
             bibliography = checker._deduplicate_bibliography_entries(bibliography)
@@ -844,12 +784,6 @@ def _process_bulk_paper_job(
         _t = time.perf_counter()
         _verify_bibliography_silent(checker, paper, bibliography, debug_mode=debug_mode, verification_cache=verification_cache)
         phase_times['verify_refs'] = time.perf_counter() - _t
-
-        _t = time.perf_counter()
-        pending_halluc = _submit_hallucination_assessments_async(checker, hallucination_pool)
-        phase_times['hallucination_submit'] = time.perf_counter() - _t
-        # Hallucination LLM calls run concurrently in the pool.  The
-        # main loop will wait for and apply results before reporting.
 
         # Print phase timing and API stats for this paper
         total_elapsed = time.perf_counter() - start_time
@@ -883,12 +817,12 @@ def _process_bulk_paper_job(
         checker.papers_with_warnings = 1 if warnings else 0
         checker.papers_with_info = 1 if info else 0
         result = _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
-        return result, pending_halluc
+        return result
     except Exception as exc:
         logger.error('Bulk paper job failed for %s: %s', job.input_spec, exc)
         checker.fatal_error = True
         checker.fatal_error_message = str(exc)
-        return _build_bulk_result(checker, job, paper_id or job.input_spec, title or job.input_spec, start_time), []
+        return _build_bulk_result(checker, job, paper_id or job.input_spec, title or job.input_spec, start_time)
 
 
 def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: str, start_time: float, source_url: str = '') -> BulkPaperResult:
@@ -916,6 +850,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         fatal_error_message=checker.fatal_error_message,
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
+        provider_health=list(getattr(checker, 'provider_health', []) or []),
     )
 
 
@@ -943,6 +878,11 @@ def _reset_worker_state(checker: Any) -> None:
 
 
 def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extraction_batcher: BulkLLMExtractionBatcher) -> List[Dict[str, Any]]:
+    from refchecker.utils.extraction_quality import ground_pdf_references
+    from refchecker.utils.reference_metadata import attach_bibliography_sources
+
+    pdf_content = None
+    extraction_mode = getattr(checker, 'extraction_mode', 'cascade')
     paper_id = paper.get_short_id()
     logger.debug('Bulk extracting bibliography for paper %s: %s', paper_id, getattr(paper, 'title', ''))
 
@@ -986,7 +926,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
         text = checker.extract_text_from_pdf(pdf_content)
         checker.last_paper_text = text or ''
 
-        if getattr(checker, 'extraction_mode', 'cascade') == 'cascade':
+        if extraction_mode == 'cascade':
             try:
                 from refchecker.utils.grobid import extract_pdf_references_with_grobid_fallback
 
@@ -997,7 +937,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
                     pdf_path=pdf_path,
                     pdf_content=pdf_content,
                     llm_available=bool(checker.llm_extractor),
-                    extraction_mode=getattr(checker, 'extraction_mode', 'cascade'),
+                    extraction_mode=extraction_mode,
                 )
                 if grobid_references:
                     from refchecker.utils.extraction_quality import (
@@ -1005,7 +945,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
                         strict_numbered_text_candidate,
                     )
 
-                    comparison_bibliography = checker.find_bibliography_section(text)
+                    comparison_bibliography = checker.find_bibliography_section(text) if text else None
                     fatal_state = (checker.fatal_error, checker.fatal_error_message)
                     try:
                         text_candidate, _ = strict_numbered_text_candidate(
@@ -1020,7 +960,11 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
                     checker.last_bibliography_extraction_method = 'grobid'
                     checker.fatal_error = False
                     checker.fatal_error_message = None
-                    return grobid_references
+                    attach_bibliography_sources(grobid_references, comparison_bibliography, 'grobid')
+                    return ground_pdf_references(
+                        grobid_references, text, pdf_content=pdf_content,
+                        bibliography_text=comparison_bibliography,
+                    )
             except ValueError as exc:
                 logger.debug('GROBID cascade failed for %s: %s', paper_id, exc)
 
@@ -1052,6 +996,8 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
                 if result.returncode == 0 and result.stdout.strip():
                     logger.info("Retrying bibliography extraction with pdftotext fallback")
                     bibliography_text = checker.find_bibliography_section(result.stdout)
+                    if bibliography_text:
+                        text = result.stdout
             except Exception as e:
                 logger.debug(f"pdftotext fallback failed: {e}")
         # Also try for URL-based papers where pdf_content is available
@@ -1067,6 +1013,8 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
                 if result.returncode == 0 and result.stdout.strip():
                     logger.info("Retrying bibliography extraction with pdftotext fallback (from pdf_content)")
                     bibliography_text = checker.find_bibliography_section(result.stdout)
+                    if bibliography_text:
+                        text = result.stdout
             except Exception as e:
                 logger.debug(f"pdftotext fallback from pdf_content failed: {e}")
     if not bibliography_text:
@@ -1079,9 +1027,17 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
         )
         return []
     references = parse_references_bulk(checker, bibliography_text, extraction_batcher)
+    if pdf_content is not None:
+        ground_pdf_references(
+            references, text, pdf_content=pdf_content,
+            bibliography_text=bibliography_text, extraction_mode=extraction_mode,
+        )
+        if references:
+            checker.fatal_error = False
+            checker.fatal_error_message = None
     if references or checker.llm_extractor:
         return references
-    if getattr(checker, 'extraction_mode', 'cascade') != 'cascade':
+    if extraction_mode != 'cascade':
         return references
 
     try:
@@ -1094,7 +1050,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
             pdf_path=pdf_path,
             pdf_content=pdf_content,
             llm_available=False,
-            extraction_mode=getattr(checker, 'extraction_mode', 'cascade'),
+            extraction_mode=extraction_mode,
             failure_message=(
                 'No LLM configured for PDF reference extraction; falling back to GROBID.'
             ),
@@ -1102,7 +1058,11 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
         if grobid_references:
             checker.fatal_error = False
             checker.fatal_error_message = None
-            return grobid_references
+            attach_bibliography_sources(grobid_references, bibliography_text, 'grobid')
+            return ground_pdf_references(
+                grobid_references, text, pdf_content=pdf_content,
+                bibliography_text=bibliography_text,
+            )
     except Exception as exc:
         logger.debug('GROBID fallback failed for %s: %s', paper_id, exc)
 
@@ -1146,7 +1106,9 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
             checker.last_reference_parser_method = 'llm'
             checker.fatal_error = False
             checker.fatal_error_message = None
-            return references
+            from refchecker.utils.reference_metadata import attach_bibliography_sources
+
+            return attach_bibliography_sources(references, bibliography_text, 'llm')
         if deterministic_references:
             checker.last_reference_parser_method = 'regex'
             checker.fatal_error = False
@@ -1186,7 +1148,7 @@ def _set_reference_extraction_fatal(checker: Any, message: str) -> None:
 
 
 _SS_BATCH_URL = 'https://api.semanticscholar.org/graph/v1/paper/batch'
-_SS_BATCH_FIELDS = 'title,authors,year,externalIds,url,abstract,openAccessPdf,isOpenAccess,venue,publicationVenue,journal'
+_SS_BATCH_FIELDS = 'title,authors,year,externalIds,url,abstract,openAccessPdf,isOpenAccess,venue,publicationVenue,journal,publicationTypes'
 _SS_BATCH_MAX = 500  # API limit
 
 
@@ -1223,17 +1185,17 @@ def _batch_prefetch_ss_metadata(
     checker: Any,
     verification_cache: Optional[BulkVerificationCache],
 ) -> int:
-    """Resolve DOI / ArXiv ID references via the SS batch API.
+    """Pre-resolve complete DOI citations in Semantic-Scholar-only checks.
 
     For each reference with a known ID, fetches metadata in a single batch
-    call and runs the checker's comparison logic to produce the same
+    call and runs the shared verifier to produce the same
     (errors, url, verified_data) tuple that verify_reference would return.
     Results are injected into the verification_cache so the normal
     verification loop skips these references entirely.
 
-    When a local Semantic Scholar database is configured, the batch API is
-    skipped — the local DB is faster, offline, and produces results
-    consistent with the single-paper CLI and WebUI paths.
+    Multi-provider checks, version-sensitive citations and incomplete batch
+    metadata continue through ordinary verification. This preserves database
+    selection and all candidate, publication, contributor and date checks.
 
     Returns the number of references successfully pre-resolved.
     """
@@ -1246,14 +1208,25 @@ def _batch_prefetch_ss_metadata(
         logger.debug('Skipping SS batch prefetch — local DB is configured')
         return 0
 
+    # A batch result can replace a complete verification only when the same
+    # provider would be selected by the ordinary path. Multi-provider checks
+    # retain their shared discovery, precedence and reconciliation pipeline.
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    if not isinstance(hybrid, EnhancedHybridReferenceChecker) or set(hybrid._configured_database_names()) != {'semantic_scholar'}:
+        return 0
+
     # Collect batch-eligible references
     id_map: Dict[int, str] = {}  # index -> SS ID
     for index, ref in enumerate(bibliography):
         # Skip if already cached
         if verification_cache.get(ref) is not None:
             continue
+        from refchecker.utils.citation_structure import validate_citation_structure
+        if validate_citation_structure(ref):
+            continue
         ss_id = _extract_ss_id(ref)
-        if ss_id:
+        if ss_id and ss_id.startswith('DOI:') and not hybrid._candidate_identifiers(ref).get('arxiv'):
             id_map[index] = ss_id
 
     if not id_map:
@@ -1298,16 +1271,17 @@ def _batch_prefetch_ss_metadata(
                 ref = bibliography[idx]
                 # Run the checker's comparison logic against the batch result
                 try:
-                    errors = _compare_reference_with_ss_data(checker, ref, paper_data)
                     # Build paper URL from SS data
                     paper_url = None
-                    if paper_data.get('url'):
-                        paper_url = paper_data['url']
-                    elif paper_data.get('paperId'):
+                    if paper_data.get('paperId'):
                         from refchecker.utils.url_utils import construct_semantic_scholar_url
                         paper_url = construct_semantic_scholar_url(paper_data['paperId'])
+                    elif paper_data.get('url'):
+                        paper_url = paper_data['url']
 
-                    result_tuple = (errors if errors else None, paper_url, paper_data)
+                    result_tuple = _finalize_ss_batch_result(checker, ref, paper_data, paper_url)
+                    if result_tuple is None:
+                        continue
                     verification_cache.put(ref, result_tuple)
                     resolved += 1
                 except Exception as exc:
@@ -1320,6 +1294,41 @@ def _batch_prefetch_ss_metadata(
         logger.debug('SS batch prefetch resolved %d/%d references', resolved, len(id_map))
 
     return resolved
+
+
+def _finalize_ss_batch_result(checker, reference, paper_data, paper_url):
+    """Use the ordinary verifier for complete, unambiguous batch candidates."""
+    from copy import copy, deepcopy
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    from refchecker.utils.book_editions import is_book_citation
+    from refchecker.utils.reference_evidence import compare_reference_evidence
+
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    if (not isinstance(hybrid, EnhancedHybridReferenceChecker) or is_book_citation(reference)
+            or set(hybrid._configured_database_names()) != {'semantic_scholar'}):
+        return None
+    candidate, candidate_findings, identity = hybrid._admit_candidate(reference, paper_data, [])
+    cited_ids = hybrid._candidate_identifiers(reference)
+    actual_ids = hybrid._candidate_identifiers(candidate)
+    if (not candidate or candidate_findings or identity['status'] != 'same_work'
+            or not cited_ids.get('doi') or cited_ids['doi'] != actual_ids.get('doi')
+            or actual_ids.get('arxiv') or not compare_reference_evidence(reference, candidate)['confirmed']):
+        return None
+    if _compare_reference_with_ss_data(checker, reference, paper_data):
+        return None
+
+    class PrefetchedProvider:
+        database_label = 'Semantic Scholar'
+
+        def verify_reference(self, _reference):
+            return deepcopy(paper_data), [], paper_url
+
+    seeded = copy(hybrid)
+    seeded.semantic_scholar = PrefetchedProvider()
+    data, errors, url = seeded.verify_reference(deepcopy(reference))
+    if data is None or errors:
+        return None
+    return errors or None, url, data
 
 
 def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
@@ -1335,6 +1344,9 @@ def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], pap
         titles_align_with_subtitle_tolerance,
     )
     from refchecker.utils.error_utils import validate_year
+    from refchecker.utils.contributors import assess_contributors, normalize_contributor_record
+
+    paper_data = normalize_contributor_record(paper_data)
 
     errors: List[Dict[str, Any]] = []
 
@@ -1403,6 +1415,7 @@ def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], pap
             'ref_url_correct': arxiv_url,
         })
 
+    _, errors = assess_contributors(reference, paper_data, errors)
     return errors if errors else None
 
 
@@ -1501,146 +1514,16 @@ def _record_reference_result_silent(
 
     checker.add_error_to_dataset(paper, reference, errors, reference_url, verified_data)
     paper_errors.extend(errors)
-    from refchecker.core.hallucination_policy import count_raw_errors
+    from refchecker.core.issue_policy import count_raw_errors
     ec, wc, ic = count_raw_errors(errors)
     checker.total_errors_found += ec
     checker.total_warnings_found += wc
     checker.total_info_found += ic
 
 
-def _submit_hallucination_assessments_async(
-    checker: Any,
-    hallucination_pool: AsyncHallucinationPool,
-) -> List[tuple]:
-    """Submit hallucination checks without blocking.
-
-    Runs the same deterministic pre-screening as the former
-    ``_apply_batched_hallucination_assessments``.  Deterministic verdicts are
-    applied immediately to the error-entry dicts.  Entries that need an LLM
-    call are submitted to *hallucination_pool* and the (error_entry, future)
-    pairs are returned so the caller can collect them later.
-    """
-    llm_verifier = checker.report_builder.llm_verifier
-    web_searcher = checker.report_builder.web_searcher
-    pending: List[tuple] = []
-
-    for error_entry in checker.errors:
-        reference = error_entry.get('original_reference') or {}
-        raw_errors = error_entry.get('_original_errors') or []
-        verified_url = error_entry.get('ref_verified_url', '')
-        filtered = build_hallucination_error_entry(raw_errors, reference, verified_url=verified_url)
-        if filtered is None:
-            continue
-
-        outcome, assessment = pre_screen_hallucination(filtered)
-        if outcome == 'resolved':
-            if (
-                should_defer_likely_to_llm(assessment, verified_url)
-                and llm_verifier
-                and (getattr(llm_verifier, 'available', False) or getattr(llm_verifier, 'cache_dir', None))
-            ):
-                # Defer to LLM instead of applying immediately
-                future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
-                pending.append((checker, error_entry, future))
-                continue
-            error_entry['hallucination_assessment'] = assessment
-            continue
-        if outcome == 'skip':
-            continue
-
-        # 'needs_llm' — submit to pool
-        if not llm_verifier:
-            continue
-        if not getattr(llm_verifier, 'available', False) and not getattr(llm_verifier, 'cache_dir', None):
-            continue
-
-        future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
-        pending.append((checker, error_entry, future))
-
-    return pending
-
-
-def _finalize_hallucination_on_result(
-    result: BulkPaperResult,
-    pending_tasks: List[tuple],
-) -> None:
-    """Wait for pending hallucination futures and apply results to a BulkPaperResult.
-
-    Adjusts unverified counts for UNLIKELY verdicts and removes
-    URL-verified UNLIKELY entries, matching the CLI single-paper behaviour.
-    """
-    # Collect LLM results
-    for checker, error_entry, future in pending_tasks:
-        try:
-            assessment = future.result(timeout=120)
-            if assessment:
-                reference = error_entry.get('original_reference') or {}
-                raw_errors = error_entry.get('_original_errors') or []
-                has_unverified = any((e.get('error_type') or '') == 'unverified' for e in raw_errors)
-                applied = apply_hallucination_verdict(
-                    {'status': 'unverified' if has_unverified else 'error', 'errors': raw_errors, '_raw_errors': raw_errors},
-                    assessment,
-                    reference=reference,
-                    standard_refchecker=lambda found_ref, checker=checker: checker.verify_reference_standard(None, found_ref),
-                    llm_client=getattr(checker.report_builder, 'llm_verifier', None) if hasattr(checker, 'report_builder') else None,
-                    web_searcher=getattr(checker.report_builder, 'web_searcher', None) if hasattr(checker, 'report_builder') else None,
-                )
-                error_entry['hallucination_assessment'] = applied.get('hallucination_assessment', assessment)
-                if applied.get('matched_database'):
-                    error_entry['matched_database'] = applied['matched_database']
-                authoritative_urls = applied.get('authoritative_urls') or []
-                if authoritative_urls:
-                    error_entry['ref_verified_url'] = authoritative_urls[0].get('url', error_entry.get('ref_verified_url', ''))
-                if (
-                    has_unverified
-                    and applied.get('status') == 'verified'
-                    and not applied.get('errors')
-                    and not applied.get('warnings')
-                ):
-                    error_entry['_resolved_unverified_by_hallucination'] = True
-        except Exception as exc:
-            logger.warning('Hallucination check failed for %s: %s',
-                           error_entry.get('ref_title', '?')[:60], exc)
-
-    # Adjust unverified count for UNLIKELY verdicts
-    for entry in result.errors:
-        assessment = entry.get('hallucination_assessment') or {}
-        if assessment.get('verdict') != 'UNLIKELY':
-            continue
-        raw_errors = entry.get('_original_errors') or []
-        has_unverified = any(
-            e.get('error_type') == 'unverified'
-            or e.get('warning_type') == 'unverified'
-            or e.get('info_type') == 'unverified'
-            for e in raw_errors
-        ) or entry.get('_resolved_unverified_by_hallucination')
-        if has_unverified and result.total_unverified_refs > 0:
-            result.total_unverified_refs -= 1
-
-    # Remove entries whose only issue was an unverified result resolved by the
-    # shared hallucination policy. Bulk output only lists problematic refs, so
-    # keeping these entries would print both a verified URL and "Could not verify".
-    to_remove = []
-    for i, entry in enumerate(result.errors):
-        assessment = entry.get('hallucination_assessment') or {}
-        if assessment.get('verdict') != 'UNLIKELY':
-            continue
-        raw_errors = entry.get('_original_errors') or []
-        has_unverified = any(
-            (e.get('error_type') or '') == 'unverified'
-            for e in raw_errors
-        )
-        has_url_references = any(
-            'url references paper' in (e.get('error_details') or '').lower()
-            for e in raw_errors
-        )
-        if entry.get('_resolved_unverified_by_hallucination') or (has_unverified and has_url_references):
-            to_remove.append(i)
-    for i in reversed(to_remove):
-        result.errors.pop(i)
-
 
 def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -> None:
+    root_checker._bulk_paper_results = list(results)
     root_checker.total_papers_processed = len(results)
     root_checker.total_references_processed = sum(result.references_processed for result in results)
     root_checker.total_errors_found = sum(result.total_errors_found for result in results)
@@ -1667,8 +1550,6 @@ def _print_bulk_final_summary(checker: Any) -> None:
     if checker.debug_mode or checker.fatal_error:
         return
 
-    payload = checker._build_structured_report_payload()
-    flagged_count = payload['summary'].get('flagged_records', 0)
     _safe_print(f"\n" + '=' * 60)
     _safe_print('FINAL SUMMARY')
     _safe_print('=' * 60)
@@ -1680,10 +1561,7 @@ def _print_bulk_final_summary(checker: Any) -> None:
     _safe_print(f'         Total warnings: {checker.total_warnings_found}')
     _safe_print(f'ℹ️  Papers with information: {checker.papers_with_info}')
     _safe_print(f'         Total information: {checker.total_info_found}')
-    total_unverified = max(checker.total_unverified_refs, flagged_count)
-    _safe_print(f'❓ Total unverified: {total_unverified}')
-    if flagged_count > 0:
-        _safe_print(f'🚩 Total likely hallucinated: {flagged_count}')
+    _safe_print(f'❓ Total unverified: {checker.total_unverified_refs}')
     if checker.used_unreliable_extraction and checker.total_errors_found > 5:
         _safe_print(f'\nResults might be affected by incorrect reference extraction. Consider using LLM extraction.')
     if checker.verification_output_file:
@@ -1712,3 +1590,5 @@ def _extract_json_payload(text: str) -> Any:
                 continue
 
     return json.loads(candidate)
+
+

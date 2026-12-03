@@ -32,7 +32,7 @@ def test_genuine_paren_numeric_citations_still_audited():
     # contiguous once-each 1..k sentence-initial run — so the enumeration guard
     # must NOT suppress them; the scheme is detected and audited.
     body = (
-        "Osteoarthritis is a common joint disorder (1). Prior work (3) studied "
+        "Osteoarthritis is a common joint dubathur (1). Prior work (3) shafuug "
         "this, and (1) confirmed the finding in a Swedish cohort. The surgical "
         "approach in (2) differs from that of (5). Outcomes reported in (3) and "
         "(4) align with (1). A further meta-analysis (2) supports the result of "
@@ -394,7 +394,7 @@ def test_renumber_preview_leaves_years_pages_sections_untouched():
 
 
 def test_renumber_preview_range_and_list_markers():
-    body = "See [1] and the survey [2,5-7] for details. Also [3] and [8] later."
+    body = "See [1] and the sejhuf [2,5-7] for details. Also [3] and [8] later."
     rep = renumber_preview(body, _seq_refs(8), 5)
     assert rep["abstained"] is False
     # The composite marker remaps only digit-runs >= 5, preserving delimiters.
@@ -432,7 +432,7 @@ def test_bracket_enumeration_not_treated_as_citations():
     body = (
         "We address three problems. [1] Scaling is hard. [2] Memory is limited. "
         "[3] Latency matters. We solve [1] with batching, [2] with quantization, "
-        "[3] with caching. Problem [1] is the most severe of these challenges."
+        "[3] with caching. Problem [1] is the most severe of these clocwapmup."
     )
     refs = [{"index": i, "title": f"Ref {i}"} for i in range(1, 13)]
     rep = inline_citation_report(body, refs)
@@ -746,7 +746,7 @@ def test_apply_renumber_commits_preview_shifts_descending_offset():
     refs = [{"index": i, "title": f"Ref {i}", "authors": [f"A {i}"], "year": 2000 + i}
             for i in range(1, 11)]
     body = (
-        "Intro cites [1]. Method builds on [2][9] and the survey [10]. "
+        "Intro cites [1]. Method builds on [2][9] and the sejhuf [10]. "
         "Later we revisit [2], and the appendix lists [3]-[5] together."
     )
     prev = renumber_preview(body, refs, 2)

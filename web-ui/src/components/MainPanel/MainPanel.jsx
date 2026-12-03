@@ -3,6 +3,8 @@ import InputSection from './InputSection'
 import StatusSection from './StatusSection'
 import StatsSection from './StatsSection'
 import ReferenceList from './ReferenceList'
+import ReferenceListControls from './ReferenceListControls'
+import ReferenceReextractionButton from './ReferenceReextractionButton'
 import CorrectionsView from './CorrectionsView'
 import OnboardingBanner from './OnboardingBanner'
 import FieldGuide from './FieldGuide'
@@ -12,8 +14,8 @@ import BatchSummaryView from './BatchSummaryView'
 import GraphView from './GraphView'
 import SimilarPapersPanel from './SimilarPapersPanel'
 import ExploreGraphView from './ExploreGraphView'
-import AIDetectionPanel from './AIDetectionPanel'
 import HealthBadge from './HealthBadge'
+import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
 import RetractionCheck from './RetractionCheck'
 import GapFinder from './GapFinder'
 import CitationIntegrity from './CitationIntegrity'
@@ -25,7 +27,7 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter } from '../../utils/referenceStatus'
+import { applyStatusFilter, getReviewList } from '../../utils/referenceStatus'
 import { CITATION_STYLE_DEFAULTS, filterIssuesForStyle } from '../../utils/formatters'
 import { classifyCorrectionReference, hasActionableCorrection } from '../../utils/correctionUtils'
 
@@ -73,7 +75,7 @@ function ResultsTabButton({ active, onClick, label, count }) {
       onClick={onClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      className="no-hover-fx px-3 py-1.5 text-sm font-medium transition-colors"
+      className="no-hover-fx min-w-0 max-w-full break-words px-3 py-1.5 text-sm font-medium transition-colors"
       style={{
         color: active || hover ? accent : 'var(--color-text-secondary)',
         borderBottom: active
@@ -111,32 +113,27 @@ export default function MainPanel() {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
-  const [resultsTab, setResultsTab] = useState('references') // references | corrections | graph
+  const [workflow, setWorkflow] = useState('check')
+  const [checkTab, setCheckTab] = useState('references')
+  const [reviewTab, setReviewTab] = useState(null)
+  const [exploreTab, setExploreTab] = useState('suggested')
   const [globalView, setGlobalView] = useState(null) // 'seen' | null — overrides the per-check views when set
   const [showExplore, setShowExplore] = useState(false) // ResearchRabbit-style fullscreen Explore graph overlay (#68)
 
-  // When a citation highlight in the document links back to its reference,
-  // make sure the References tab is showing so the target card can flash.
-  useEffect(() => {
-    const onFocus = () => { setGlobalView(null); setResultsTab('references') }
-    window.addEventListener('refchecker:focus-reference', onFocus)
-    return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [])
-  
   const {
     status: checkStoreStatus,
     references: checkStoreRefs,
     stats: checkStoreStats,
-    aiDetection: checkStoreAiDetection,
     currentCheckId,
+    providerHealth: checkStoreProviderHealth,
     clearStatusFilter,
     statusFilter,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     references: s.references,
     stats: s.stats,
-    aiDetection: s.aiDetection,
     currentCheckId: s.currentCheckId,
+    providerHealth: s.providerHealth,
     clearStatusFilter: s.clearStatusFilter,
     statusFilter: s.statusFilter,
   })))
@@ -174,7 +171,7 @@ export default function MainPanel() {
   }, [])
 
   // Determine what to display:
-  // - selectedCheckId === -1: "New refcheck" placeholder -> show input form
+  // - selectedCheckId === -1: "New SourceVerify" placeholder -> show input form
   // - selectedCheckId is set: show that check's data from selectedCheck
   // - No selection but check running: show input (shouldn't happen normally)
   const isNewRefcheckSelected = selectedCheckId === -1
@@ -189,7 +186,7 @@ export default function MainPanel() {
     clearStatusFilter()
   }, [selectedCheckId, clearStatusFilter])
 
-  // Show input when "New refcheck" is selected OR no check and idle
+  // Show input when "New SourceVerify" is selected OR no check and idle
   const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
   
   // Show content when viewing any check
@@ -200,6 +197,24 @@ export default function MainPanel() {
   // Fall back to checkStore only if selectedCheck isn't loaded yet for current check
   const isCurrentCheck = selectedCheckId === currentCheckId
   const hasSelectedCheckData = selectedCheck && selectedCheck.id === selectedCheckId
+  const referenceLists = hasSelectedCheckData ? selectedCheck.reference_lists || [] : []
+  const activeReviewList = !statusFilter.length && reviewTab && reviewTab.checkId === selectedCheckId
+    ? referenceLists.find(list => list.id === reviewTab.listId) : null
+  const resultsTab = workflow === 'explore' ? exploreTab
+    : activeReviewList ? `review:${activeReviewList.id}` : checkTab
+  const selectReviewList = useCallback(listId => {
+    clearStatusFilter()
+    setCheckTab('references')
+    setReviewTab(listId ? { checkId: selectedCheckId, listId } : null)
+  }, [clearStatusFilter, selectedCheckId])
+  const setResultsTab = useCallback(key => {
+    if (workflow === 'explore') setExploreTab(key)
+    else if (key.startsWith('review:')) selectReviewList(key.slice('review:'.length))
+    else {
+      setReviewTab(null)
+      setCheckTab(key)
+    }
+  }, [workflow, selectReviewList])
   const useLiveCheckStore = isCurrentCheck && (
     checkStoreStatus === 'checking' || checkStoreStatus === 'in_progress'
   )
@@ -238,6 +253,37 @@ export default function MainPanel() {
     return []
   }, [useLiveCheckStore, checkStoreRefs, hasSelectedCheckData, selectedCheck])
 
+  // Open the tab containing the reference when following a citation from the PDF.
+  const pendingReferenceFocus = useRef(null)
+  useEffect(() => {
+    const onFocus = event => {
+      if (event.detail?.afterTabSwitch) return
+      const refId = event.detail?.refId
+      const reference = refId == null ? null
+        : displayRefs.find(ref => String(ref.id ?? ref.index) === String(refId))
+      const listId = getReviewList(reference)
+      const targetTab = listId === 'automated' ? 'references' : `review:${listId}`
+      if (refId != null && (globalView || workflow !== 'check' || resultsTab !== targetTab || statusFilter.length)) {
+        pendingReferenceFocus.current = { refId, targetTab, checkId: selectedCheckId }
+      }
+      setGlobalView(null)
+      setWorkflow('check')
+      setShowExplore(false)
+      selectReviewList(listId === 'automated' ? null : listId)
+    }
+    window.addEventListener('refchecker:focus-reference', onFocus)
+    return () => window.removeEventListener('refchecker:focus-reference', onFocus)
+  }, [displayRefs, globalView, workflow, resultsTab, statusFilter.length, selectedCheckId, selectReviewList])
+  useEffect(() => {
+    const pending = pendingReferenceFocus.current
+    if (pending && pending.checkId === selectedCheckId && resultsTab === pending.targetTab) {
+      pendingReferenceFocus.current = null
+      window.dispatchEvent(new CustomEvent('refchecker:focus-reference', {
+        detail: { refId: pending.refId, afterTabSwitch: true },
+      }))
+    }
+  }, [resultsTab, selectedCheckId, globalView, statusFilter.length])
+
   // Build unified stats
   // For current check, prefer live checkStore stats; for other checks, compute from selectedCheck
   const displayStats = useMemo(() => {
@@ -257,9 +303,6 @@ export default function MainPanel() {
       const warningsCount = selectedCheck.warnings_count || 0
       const suggestionsCount = selectedCheck.suggestions_count || 0
       const unverifiedCount = selectedCheck.unverified_count || 0
-      const hallucinationCount = selectedCheck.hallucination_count 
-        ?? displayRefs?.filter(r => r.status === 'hallucination' || r.hallucination_assessment?.verdict === 'LIKELY').length 
-        ?? 0
       
       // Use stored refs_verified if available, otherwise calculate
       const verifiedCount = selectedCheck.refs_verified ?? selectedCheck.verified_count ?? 
@@ -290,7 +333,6 @@ export default function MainPanel() {
         warnings_count: warningsCount,
         suggestions_count: suggestionsCount,
         unverified_count: unverifiedCount,
-        hallucination_count: hallucinationCount,
         refs_with_errors: refsWithErrors ?? 0,
         refs_with_warnings_only: refsWithWarningsOnly ?? 0,
         progress_percent: totalRefs > 0 ? (processedRefs / totalRefs) * 100 : 0,
@@ -312,20 +354,12 @@ export default function MainPanel() {
       warnings_count: 0,
       suggestions_count: 0,
       unverified_count: 0,
-      hallucination_count: 0,
       refs_with_errors: 0,
       refs_with_warnings_only: 0,
       progress_percent: 0,
     }
   }, [useLiveCheckStore, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress])
 
-  // Document-level AI-generated-text detection: live result for the current
-  // check, else the persisted result on a selected historical check.
-  const displayAiDetection = useMemo(() => {
-    if (useLiveCheckStore && checkStoreAiDetection) return checkStoreAiDetection
-    if (hasSelectedCheckData && selectedCheck.ai_detection) return selectedCheck.ai_detection
-    return null
-  }, [useLiveCheckStore, checkStoreAiDetection, hasSelectedCheckData, selectedCheck])
 
   return (
     <main 
@@ -334,7 +368,7 @@ export default function MainPanel() {
       style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
-          Tauri's 'Open With → RefChecker' file-open events. */}
+          Tauri's 'Open With → SourceVerifier' file-open events. */}
       <GlobalDropZone />
 
       <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
@@ -348,7 +382,7 @@ export default function MainPanel() {
           <ViewToggleButton
             active={globalView === 'seen'}
             onClick={() => setGlobalView('seen')}
-            title="Every reference RefChecker has ever verified, across all checks"
+            title="Every reference SourceVerifier has ever verified, across all checks"
           >Seen References (library)</ViewToggleButton>
         </div>
 
@@ -391,16 +425,26 @@ export default function MainPanel() {
           <StatusSection />
         )}
 
+        {showContent && (
+          <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
+        )}
+
+        {showContent && (
+          <div className="flex flex-wrap items-center gap-1 border-b" style={{ borderColor: 'var(--color-border)' }} role="tablist" aria-label="Paper workflow">
+            <ResultsTabButton active={workflow === 'check'} onClick={() => setWorkflow('check')} label="Check references" />
+            <ResultsTabButton active={workflow === 'explore'} onClick={() => setWorkflow('explore')} label="Explore literature" />
+          </div>
+        )}
+
         {/* Stats Section — minimal health chip sits in its header row */}
         {showContent && (
+          <div hidden={workflow !== 'check'}>
           <StatsSection
             stats={displayStats}
             isComplete={isComplete}
             references={displayRefs}
             paperTitle={displayPaperTitle}
             paperSource={displayPaperSource}
-            aiBand={displayAiDetection?.band}
-            aiScore={displayAiDetection?.overall_score}
             videoKey={`statvid-${selectedCheckId}`}
             healthBadge={
               <>
@@ -409,31 +453,28 @@ export default function MainPanel() {
               </>
             }
           />
+          <div className="mt-3">
+            <ReferenceReextractionButton checkId={selectedCheckId} references={displayRefs} disabled={!isComplete} />
+          </div>
+          </div>
         )}
 
-        {/* On-demand article tools in a 2×2 button grid — each pill keeps its
-            cell and never shifts; clicking one opens its details full-width in
-            the shared region directly below the grid (ActionPanelGrid owns the
-            accordion). Capped at 760px so the pills don't stretch edge-to-edge. */}
+        {/* Checking tools stay mounted when switching workflows. */}
         {showContent && isComplete && (
+          <div hidden={workflow !== 'check'}>
           <ActionPanelGrid>
             {/*
              * Per-article remount keys (#bug: cross-article result bleed).
              * In a batch, these on-demand panels keep their fetched results
              * in local state. Without a key tied to the selected article,
              * React reuses the same instance when switching articles, so
-             * article A's Retraction / Gap-finder / Citation-numbering
+             * article A's Retraction / Citation-numbering
              * results leak onto article B. Keying each on `selectedCheckId`
              * forces a fresh mount per article — every article gets its own
              * clean state and never inherits a sibling's results.
              */}
             <RetractionCheck
               key={`ret-${selectedCheckId}`}
-              checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-              references={displayRefs}
-            />
-            <GapFinder
-              key={`gap-${selectedCheckId}`}
               checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
               references={displayRefs}
             />
@@ -446,27 +487,23 @@ export default function MainPanel() {
               checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
             />
           </ActionPanelGrid>
+          </div>
         )}
 
-        {/* Document-level AI-generated-text detection (opt-in) */}
-        {showContent && displayAiDetection && (
-          <AIDetectionPanel
-            key={`ai-${selectedCheckId}`}
-            detection={displayAiDetection}
-            checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-          />
-        )}
-
-        {/* References / Corrections tabs */}
+        {/* Each workflow remembers its own selected results view. */}
         {showContent && (
           <div>
             <div
-              className="flex items-center gap-1 mb-3 border-b"
+              className="flex flex-wrap items-end gap-1 mb-3 border-b"
               style={{ borderColor: 'var(--color-border)' }}
-              role="tablist"
-              aria-label="Results view"
             >
+              <div className="flex flex-1 flex-wrap items-center gap-1" role="tablist" aria-label="Results view">
               {(() => {
+                if (workflow === 'explore') return [
+                  ['suggested', 'Suggested papers', null],
+                  ['similar', 'Related papers', null],
+                  ['graph', 'Citation graph', displayRefs.length],
+                ]
                 // Reflect the active Summary-chip filter in the tab pill
                 // counts, not just in the in-page header. The corrections
                 // count must apply the SAME style filter the Summary chips
@@ -475,9 +512,19 @@ export default function MainPanel() {
                 // "AJNR Am J Neuroradiol") shows as "Corrections 1" while
                 // the page itself reads "No corrections needed", which
                 // confuses the user.
+                // Count from the same style-aware reference projection used by
+                // the Summary and References list. A style-suppressed issue
+                // must not turn an otherwise website-verified reference into
+                // an excluded error here.
+                const styleFilteredRefs = displayRefs.filter(ref => getReviewList(ref) === 'automated').map(ref => {
+                  const filteredErrors = filterIssuesForStyle(ref.errors, ref, activeStyle)
+                  const filteredWarnings = filterIssuesForStyle(ref.warnings, ref, activeStyle)
+                  if (filteredErrors === ref.errors && filteredWarnings === ref.warnings) return ref
+                  return { ...ref, errors: filteredErrors, warnings: filteredWarnings }
+                })
                 const refsForCount = (statusFilter || []).length
-                  ? applyStatusFilter(displayRefs, statusFilter, isComplete)
-                  : (displayRefs || [])
+                  ? applyStatusFilter(styleFilteredRefs, statusFilter, isComplete)
+                  : styleFilteredRefs
                 const correctionsCount = (refsForCount || []).filter((r, index) => {
                   const filteredErrors = filterIssuesForStyle(r.errors, r, activeStyle)
                   const filteredWarnings = filterIssuesForStyle(r.warnings, r, activeStyle)
@@ -497,8 +544,9 @@ export default function MainPanel() {
                 return [
                   ['references', 'References', refsForCount.length],
                   ['corrections', 'Corrections', correctionsCount],
-                  ['graph', 'Graph', refsForCount.length],
-                  ['similar', 'Similar Papers', null],
+                  ...referenceLists.map(list => [
+                    `review:${list.id}`, list.name, displayRefs.filter(ref => getReviewList(ref) === list.id).length,
+                  ]),
                 ]
               })().map(([key, label, count]) => (
                 <ResultsTabButton
@@ -509,6 +557,15 @@ export default function MainPanel() {
                   count={count}
                 />
               ))}
+              </div>
+              {workflow === 'check' && hasSelectedCheckData && selectedCheckId > 0 && (
+                <ReferenceListControls
+                  key={`${selectedCheckId}:${activeReviewList?.id || ''}`}
+                  checkId={selectedCheckId}
+                  activeList={activeReviewList}
+                  onSelectList={selectReviewList}
+                />
+              )}
             </div>
             {/*
              * Tabs render with display:none rather than unmount/remount,
@@ -524,11 +581,13 @@ export default function MainPanel() {
              * libs in use (react-force-graph-2d, the similar-papers
              * fetch) are cheap enough that this is a net win for UX.
              */}
-            <div style={{ display: resultsTab === 'references' ? 'block' : 'none' }}>
+            <div style={{ display: (resultsTab === 'references' || resultsTab.startsWith('review:')) ? 'block' : 'none' }}>
               <ReferenceList
                 references={displayRefs}
                 isLoading={isLoadingDetail}
                 isCheckComplete={isComplete}
+                referenceLists={referenceLists}
+                activeList={activeReviewList}
               />
             </div>
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
@@ -536,6 +595,21 @@ export default function MainPanel() {
                 references={displayRefs}
                 isCheckComplete={isComplete}
               />
+            </div>
+            <div hidden={resultsTab !== 'suggested'}>
+              <h2 className="text-sm font-medium mb-1">Potentially relevant papers</h2>
+              <p className="text-xs mb-3" style={{ color: 'var(--color-text-secondary)' }}>
+                Frequently co-cited works outside your bibliography. Suggestions to consider, separate from reference-check findings.
+              </p>
+              {isComplete ? (
+                <GapFinder
+                  key={`gap-${selectedCheckId}`}
+                  checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
+                  references={displayRefs}
+                />
+              ) : (
+                <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>Suggestions will be available when reference checking finishes.</p>
+              )}
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>
               <GraphView references={displayRefs} paperTitle={displayPaperTitle} />
@@ -566,7 +640,7 @@ export default function MainPanel() {
                 paperSource={displayPaperSource}
                 checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
                 onCheckPaper={(source) => {
-                  // Switch UI to "New refcheck" so the input panel is visible,
+                  // Switch UI to "New SourceVerify" so the input panel is visible,
                   // then dispatch the URL to InputSection which auto-submits.
                   useHistoryStore.getState().selectCheck?.(-1)
                   const url = String(source || '').match(/^https?:\/\//)
@@ -624,3 +698,5 @@ export default function MainPanel() {
     </main>
   )
 }
+
+

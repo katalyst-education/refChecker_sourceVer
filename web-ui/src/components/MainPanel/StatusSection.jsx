@@ -27,11 +27,6 @@ const extractionValueStyle = { color: 'var(--color-text-secondary)', fontWeight:
  *     usable overlay.
  *   - Page jump strip: top-left chip "Page N / total" plus prev/next.
  */
-// AI-band highlight fill (translucent) for native-page overlays.
-const _BAND_HL = {
-  high: 'rgba(239,68,68,0.30)', medium: 'rgba(245,158,11,0.30)', low: 'rgba(34,197,94,0.22)',
-}
-
 // R28: build the locatable spans handed to the native document viewer for the
 // "view this citation in the document" flow.
 //   - Span 0 is the cited sentence (focused + colored by `status`).
@@ -63,11 +58,8 @@ function buildCitationViewerSpans(citationTarget) {
   return spans
 }
 
-// The raster page-image overlay used for the full-page thumbnail/preview modal.
-// It locates and highlights AI-flagged passages on the native pages and supports
-// Find. The inline-citation → reference-list jump (R28/R29/R30) lives in the
-// native pdf.js stack (DocumentViewer → NativePdfViewer), NOT here.
-function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, initialPageCount, onClose }) {
+// Raster page-image overlay for preview and search.
+function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount, onClose, onPreviewError }) {
   // Seeded from the parent's prefetched probe when available so the overlay
   // opens directly in its final layout instead of rendering the fit-to-height
   // single image first and then jumping to the full-width multi-page column.
@@ -75,9 +67,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
     typeof initialPageCount === 'number' ? initialPageCount : null
   )
   const [activePage, setActivePage] = useState(0)
-  const [highlights, setHighlights] = useState({}) // pageIndex -> [{rects,band,score,reason,key}]
   const [findHl, setFindHl] = useState({})         // pageIndex -> [rects] for the query
-  const [hoverHl, setHoverHl] = useState(null)
   const [zoom, setZoom] = useState(1)
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -125,35 +115,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
     })()
     return () => { cancelled = true }
   }, [checkId, initialPageCount])
-
-  // Locate AI-flagged passages on the native pages (PyMuPDF search -> rects),
-  // so we can overlay real highlights on the page images with hover AI data.
-  useEffect(() => {
-    let alive = true
-    setHighlights({})
-    const spans = Array.isArray(aiDetection?.spans) ? aiDetection.spans : []
-    if (!checkId || checkId === -1 || !pageCount || spans.length === 0) return undefined
-    const band = aiDetection?.band
-    const targets = spans
-      .filter((s) => s && s.quote)
-      .map((s, i) => ({ text: s.quote, span_index: i, span_type: 'ai', band, model_score: s.model_score, reason: s.reason }))
-    if (!targets.length) return undefined
-    api.locatePdfSpans(checkId, targets)
-      .then((res) => {
-        if (!alive) return
-        const byPage = {}
-        for (const r of (res.data?.results || [])) {
-          if (!r.found) continue
-          ;(byPage[r.page] = byPage[r.page] || []).push({
-            rects: r.rects, band: r.band, score: r.model_score, reason: r.reason,
-            key: `ai-${r.span_index}`,
-          })
-        }
-        setHighlights(byPage)
-      })
-      .catch(() => {})
-    return () => { alive = false }
-  }, [checkId, pageCount, aiDetection])
 
   // Fetch the extracted body text once so Find can locate words. The pages are
   // rasterized images (no text layer), so we search the extracted text and jump
@@ -399,41 +360,10 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
                   src={`${API_BASE}/api/preview/${checkId}/page/${i}`}
                   alt={`Page ${i + 1} of ${pageCount}`}
                   loading="lazy"
+                  onError={onPreviewError}
                   style={{ display: 'block', width: '100%', height: 'auto' }}
                   className="rounded-lg shadow-2xl bg-white"
                 />
-                {/* Native-page AI highlight overlay (normalized rects -> %). */}
-                {(highlights[i] || []).flatMap((hl) =>
-                  (hl.rects || []).map(([x0, y0, x1, y1], ri) => (
-                    <div
-                      key={`${hl.key}-${ri}`}
-                      onMouseEnter={() => setHoverHl(hl)}
-                      onMouseLeave={() => setHoverHl((h) => (h === hl ? null : h))}
-                      title="AI-flagged passage"
-                      style={{
-                        position: 'absolute', left: `${x0 * 100}%`, top: `${y0 * 100}%`,
-                        width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,
-                        background: _BAND_HL[(hl.band || '').toLowerCase()] || _BAND_HL.medium,
-                        borderRadius: 2, cursor: 'help', mixBlendMode: 'multiply',
-                      }}
-                    >
-                      {hoverHl === hl && ri === 0 && (
-                        <div style={{
-                          // R30: fully opaque so the banner is always legible over
-                          // any underlying page content.
-                          position: 'absolute', bottom: '100%', left: 0, marginBottom: 4, zIndex: 30,
-                          background: 'rgb(17,24,39)', color: '#fff', fontSize: 11,
-                          padding: '6px 8px', borderRadius: 6, width: 240, lineHeight: 1.4,
-                          pointerEvents: 'none', boxShadow: '0 6px 20px rgba(0,0,0,0.4)',
-                        }}>
-                          <strong style={{ color: '#fca5a5' }}>AI-likelihood: {hl.band || 'flagged'}</strong>
-                          {typeof hl.score === 'number' ? ` · ${Math.round(hl.score * 100)}` : ''}
-                          {hl.reason ? <div style={{ color: '#cbd5e1', marginTop: 2 }}>{hl.reason}</div> : null}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
                 {/* Find-query highlight overlay (yellow) — shows where it is. */}
                 {(findHl[i] || []).map(([x0, y0, x1, y1], ri) => (
                   <div key={`find-${ri}`} title="Search match"
@@ -459,8 +389,11 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
               style={imgStyle}
               className="rounded-lg shadow-2xl"
               onError={(e) => {
-                if (previewUrl && thumbnailUrl && e.target.src !== thumbnailUrl) {
-                  e.target.src = thumbnailUrl
+                const image = e.currentTarget
+                if (thumbnailUrl && image.getAttribute('src') !== thumbnailUrl) {
+                  image.src = thumbnailUrl
+                } else {
+                  onPreviewError()
                 }
               }}
             />
@@ -733,7 +666,6 @@ export default function StatusSection() {
     currentCheckId,
     sessionId,
     stats: checkStoreStats,
-    aiDetection: checkStoreAiDetection,
     cancelCheck: storeCancelCheck,
     setError,
   } = useCheckStore(useShallow(s => ({
@@ -746,7 +678,6 @@ export default function StatusSection() {
     currentCheckId: s.currentCheckId,
     sessionId: s.sessionId,
     stats: s.stats,
-    aiDetection: s.aiDetection,
     cancelCheck: s.cancelCheck,
     setError: s.setError,
   })))
@@ -779,8 +710,6 @@ export default function StatusSection() {
   let displayProcessedRefs
   let displayLlmProvider = null
   let displayLlmModel = null
-  let displayHallucinationProvider = null
-  let displayHallucinationModel = null
   let displayExtractionMethod = null
   let displayBibliographySourceKind = null
   let displayOriginalFilename = null
@@ -800,8 +729,6 @@ export default function StatusSection() {
     // Get LLM info and extraction method from selectedCheck (history) since it's not in checkStore
     displayLlmProvider = selectedCheck?.llm_provider
     displayLlmModel = selectedCheck?.llm_model
-    displayHallucinationProvider = selectedCheck?.hallucination_provider
-    displayHallucinationModel = selectedCheck?.hallucination_model
     displayExtractionMethod = selectedCheck?.extraction_method || checkStoreStats?.extraction_method
     displayBibliographySourceKind = selectedCheck?.bibliography_source_kind
     displayOriginalFilename = historyItem?.original_filename || selectedCheck?.original_filename
@@ -825,8 +752,6 @@ export default function StatusSection() {
       : 0
     displayLlmProvider = selectedCheck.llm_provider
     displayLlmModel = selectedCheck.llm_model
-    displayHallucinationProvider = selectedCheck.hallucination_provider
-    displayHallucinationModel = selectedCheck.hallucination_model
     displayExtractionMethod = selectedCheck.extraction_method
     displayBibliographySourceKind = selectedCheck.bibliography_source_kind
     displayOriginalFilename = selectedCheck.original_filename
@@ -834,7 +759,7 @@ export default function StatusSection() {
     // Build status message based on state
     if (displayStatus === 'in_progress') {
       if (displayProcessedRefs > 0 && displayProcessedRefs >= displayTotalRefs && displayTotalRefs > 0) {
-        displayMessage = 'Finishing hallucination check...'
+        displayMessage = 'Finalizing check...'
       } else if (displayProcessedRefs > 0) {
         displayMessage = `Processed ${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')}...`
       } else if (displayTotalRefs > 0) {
@@ -862,9 +787,6 @@ export default function StatusSection() {
   const displayLlmLabel = displayLlmModel 
     ? `${displayLlmProvider ? `${displayLlmProvider} / ` : ''}${displayLlmModel}`
     : null
-  const displayHallucinationLabel = displayHallucinationModel
-    ? `${displayHallucinationProvider ? `${displayHallucinationProvider} / ` : ''}${displayHallucinationModel}`
-    : null
   
   const sourceInfo = formatSource(displaySource, displayTitle, displaySourceType, selectedCheckId, displayOriginalFilename)
   const thumbnailInfo = getThumbnailInfo(displaySource, displaySourceType)
@@ -878,7 +800,7 @@ export default function StatusSection() {
   const [thumbnailUrl, setThumbnailUrl] = useState(null)
   const [thumbnailError, setThumbnailError] = useState(false)
   const [thumbnailLoading, setThumbnailLoading] = useState(false)
-  const [showThumbnailOverlay, setShowThumbnailOverlay] = useState(false)
+  const [previewMode, setPreviewMode] = useState(null) // null | 'raster' | 'document'
   const [showShare, setShowShare] = useState(false)
   const [previewUrl, setPreviewUrl] = useState(null)
   // Prefetched page count for the thumbnail overlay. Probing it up-front lets
@@ -909,13 +831,33 @@ export default function StatusSection() {
   // Close thumbnail overlay on Escape key
   useEffect(() => {
     const handleEscape = (e) => {
-      if (e.key === 'Escape' && showThumbnailOverlay) {
-        setShowThumbnailOverlay(false)
+      if (e.key === 'Escape' && previewMode === 'raster') {
+        setPreviewMode(null)
       }
     }
     document.addEventListener('keydown', handleEscape)
     return () => document.removeEventListener('keydown', handleEscape)
-  }, [showThumbnailOverlay])
+  }, [previewMode])
+
+  useEffect(() => {
+    if (previewMode !== 'document') return
+
+    let dismissTimer
+    const handleEscape = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // DocumentViewer also listens on window. Let it consume Escape to
+      // close Find before deciding whether to dismiss the fallback.
+      clearTimeout(dismissTimer)
+      dismissTimer = setTimeout(() => {
+        if (!e.defaultPrevented) setPreviewMode(null)
+      }, 0)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      window.removeEventListener('keydown', handleEscape)
+      clearTimeout(dismissTimer)
+    }
+  }, [previewMode])
 
   // Fetch thumbnail when check ID changes, and retry once a check completes.
   // For URL/PDF checks the first request can happen while the backend is still
@@ -927,6 +869,7 @@ export default function StatusSection() {
       setPreviewUrl(null)
       setPreviewPageCount(null)
       setThumbnailError(false)
+      setPreviewMode(null)
       return
     }
     
@@ -936,6 +879,7 @@ export default function StatusSection() {
     setPreviewPageCount(null)
     setThumbnailError(false)
     setThumbnailLoading(true)
+    setPreviewMode(null)
     
     // Set the thumbnail URL - let the img element handle loading
     const url = `${API_BASE}/api/thumbnail/${selectedCheckId}?phase=${thumbnailRetryPhase}`
@@ -1059,7 +1003,7 @@ export default function StatusSection() {
           title="Click to enlarge"
           onClick={(e) => {
             e.stopPropagation()
-            setShowThumbnailOverlay(true)
+            setPreviewMode('raster')
           }}
           style={{
             ...thumbnailStyle,
@@ -1398,7 +1342,7 @@ export default function StatusSection() {
                 onClick={() => setShowShare(true)}
                 className="flex-shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
                 style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-                title="Share or export these results — HTML, PDF, Markdown or Word; or a public link"
+                title="Share or download these results — HTML, PDF, Markdown or Word; or a public link"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
@@ -1503,17 +1447,6 @@ export default function StatusSection() {
               </span>
             </p>
           )}
-          {displayHallucinationLabel && (
-            <p
-              className="text-sm"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              Hallucination Model:{' '}
-              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                {displayHallucinationLabel}
-              </span>
-            </p>
-          )}
           <p 
             className="text-sm"
             style={{ 
@@ -1597,14 +1530,22 @@ export default function StatusSection() {
           When the backend reports page-count > 1 we render a vertical
           scroll list; otherwise we fall back to the single-image preview
           so text/HTML/etc. checks still get a usable overlay. */}
-      {showThumbnailOverlay && (previewUrl || thumbnailUrl) && (
+      {previewMode === 'raster' && (previewUrl || thumbnailUrl) && (
         <ThumbnailOverlay
           checkId={selectedCheckId}
           initialPageCount={previewPageCount}
           previewUrl={previewUrl}
           thumbnailUrl={thumbnailUrl}
-          aiDetection={selectedCheck?.ai_detection || (isCurrentSessionCheck ? checkStoreAiDetection : null)}
-          onClose={() => { setShowThumbnailOverlay(false) }}
+          onClose={() => setPreviewMode(null)}
+          onPreviewError={() => setPreviewMode('document')}
+        />
+      )}
+      {previewMode === 'document' && (
+        <DocumentViewer
+          checkId={selectedCheckId}
+          sourceType={displaySourceType}
+          paperSource={displaySource || ''}
+          onClose={() => setPreviewMode(null)}
         />
       )}
 
@@ -1617,6 +1558,8 @@ export default function StatusSection() {
           checkId={selectedCheckId}
           spans={citationSpans}
           focusSpanIndex={0}
+          sourceType={displaySourceType}
+          paperSource={displaySource || ''}
           onClose={closeCitationViewer}
         />
       )}

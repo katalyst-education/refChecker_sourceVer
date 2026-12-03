@@ -9,6 +9,13 @@ import unicodedata
 import html
 from typing import List, Optional
 
+from refchecker.utils.text_normalization import (
+    normalize_initial_spacing,
+    normalize_pdf_typography,
+    normalize_wrapped_hyphens,
+)
+from refchecker.utils.bibliography_dates import plausible_bibliography_year
+
 logger = logging.getLogger(__name__)
 
 
@@ -122,7 +129,7 @@ def normalize_text(text):
         return ""
         
     # First normalize apostrophes to standard form
-    text = normalize_apostrophes(text)
+    text = normalize_apostrophes(normalize_wrapped_hyphens(text))
         
     # Replace common special characters with their ASCII equivalents
     replacements = {
@@ -191,10 +198,10 @@ def parse_authors_with_initials(authors_text):
     # Clean LaTeX commands early to prevent parsing issues
     # This fixes cases like "Hochreiter, Sepp and Schmidhuber, J{\"u}rgen" 
     # which should parse as 2 authors, not get split incorrectly due to LaTeX braces
-    authors_text = strip_latex_commands(authors_text)
+    authors_text = strip_latex_commands(normalize_wrapped_hyphens(authors_text))
     
     # Fix spacing around periods in initials (e.g., "Y . Li" -> "Y. Li") before parsing
-    authors_text = re.sub(r'(\w)\s+\.', r'\1.', authors_text)
+    authors_text = normalize_initial_spacing(authors_text)
     
     # Normalize multi-line whitespace (especially for BibTeX author strings with line breaks)
     # This fixes cases like "Haotian Liu and\n                     Chunyuan Li and\n                     Qingyang Wu"
@@ -573,8 +580,8 @@ def clean_author_name(author):
     
     import unicodedata
     
-    # Normalize Unicode characters (e.g., combining diacritics)
-    author = unicodedata.normalize('NFKC', author)
+    # Normalize the text-layer typography before compatibility normalization.
+    author = unicodedata.normalize('NFKC', normalize_wrapped_hyphens(author))
     
     # Normalize apostrophes first before other processing
     author = normalize_apostrophes(author)
@@ -625,7 +632,7 @@ def clean_author_name(author):
     author = re.sub(r'\s+', ' ', author).strip()
     
     # Fix spacing around periods in initials (e.g., "Y . Li" -> "Y. Li")
-    author = re.sub(r'(\w)\s+\.', r'\1.', author)
+    author = normalize_initial_spacing(author)
     
     # Remove common honorific prefixes only when they are standalone at the start (require trailing whitespace)
     # Previous pattern falsely removed the leading "Mr" from names like "Mrinmaya" due to optional whitespace.
@@ -737,8 +744,7 @@ def clean_title_basic(title):
         return str(title) if title is not None else ''
     
     # Clean up newlines and normalize whitespace
-    title = title.replace('\n', ' ').strip()
-    title = re.sub(r'\s+', ' ', title)
+    title = ' '.join(normalize_wrapped_hyphens(title).split())
     
     # Remove trailing punctuation
     title = re.sub(r'[.,;:]+$', '', title)
@@ -769,7 +775,7 @@ def clean_title_for_search(title):
     
     # Strip markup to handle math formatting and other title markup
     # from APIs (e.g. OpenAlex/DBLP HTML subscript tags).
-    title = strip_html_markup(title)
+    title = strip_html_markup(normalize_wrapped_hyphens(title))
 
     # Strip LaTeX commands to handle math formatting and other LaTeX markup
     title = strip_latex_commands(title)
@@ -794,7 +800,7 @@ def clean_title_for_search(title):
 
 def clean_title(title):
     """
-    Full title cleaning and normalization including quote removal, hyphen fixes, and year removal.
+    Full title cleaning including line wraps, quotes, and year removal.
     Used for final title processing and comparison.
     
     Args:
@@ -808,9 +814,6 @@ def clean_title(title):
     
     # Start with basic cleaning
     title = clean_title_basic(title)
-    
-    # Fix hyphenated words broken across lines (e.g., "jailbreak- ing" -> "jailbreaking")
-    title = re.sub(r'([a-z])-\s+([a-z])', r'\1\2', title)
     
     # Remove quotes
     title = title.strip('"\'')
@@ -914,7 +917,7 @@ def normalize_author_name(name: str) -> str:
     name = re.sub(r'^\[\d+\]', '', name)
     
     # Fix spacing around periods in initials (e.g., "Y . Li" -> "Y. Li")
-    name = re.sub(r'(\w)\s+\.', r'\1.', name)
+    name = normalize_initial_spacing(name)
     
     # Use common normalization function
     return normalize_text(name)
@@ -936,7 +939,7 @@ def normalize_paper_title(title: str) -> str:
     
     # Strip markup first to handle math formatting consistently, including
     # API titles such as "<i>l</i><sub>2</sub>".
-    normalized = strip_html_markup(title)
+    normalized = strip_html_markup(normalize_wrapped_hyphens(title))
     normalized = strip_latex_commands(normalized)
     
     # Normalize diacritics (ü -> u, é -> e, etc.) for consistent comparison
@@ -975,6 +978,22 @@ def normalize_paper_title(title: str) -> str:
 
 
 
+_SPACING_ACCENTS = '\u00b4\u00a8\u02dc\u00af\u02d8\u02d9\u00b8\u02da\u02dd\u02c7'
+_LETTER = r'[^\W\d_]'
+_DETACHED_ACCENT = re.compile(
+    rf'(?<={_LETTER})(?:[^\S\r\n]+[\u0300-\u036f]+|[^\S\r\n]*[{_SPACING_ACCENTS}])'
+    rf'[^\S\r\n]*(?={_LETTER})'
+)
+_REMOVE_SPACING_ACCENTS = str.maketrans('', '', _SPACING_ACCENTS)
+
+
+def _prepare_diacritic_folding(text: str) -> str:
+    # Remove whitespace at the detached mark itself. Unrelated word
+    # boundaries elsewhere in the name or title have no bearing on it.
+    text = normalize_wrapped_hyphens(text)
+    return _DETACHED_ACCENT.sub('', text).translate(_REMOVE_SPACING_ACCENTS)
+
+
 def normalize_diacritics(text: str) -> str:
     """
     Normalize diacritics in text by removing accent marks and converting to ASCII equivalent.
@@ -993,63 +1012,8 @@ def normalize_diacritics(text: str) -> str:
         'J. Gl¨ uck' -> 'J. Gluck'
         'D'Amato' -> 'D'Amato' (apostrophes normalized)
     """
-    # PDF extraction can split a combining accent away from its base letter,
-    # e.g. "Z ̈ugner" for "Zügner". Merge that artifact before decomposing
-    # and dropping combining marks, otherwise the name becomes "z ugner".
-    text = re.sub(r'([A-Za-z])\s+[\u0300-\u036f]+\s*([A-Za-z])', r'\1\2', text)
+    text = normalize_apostrophes(_prepare_diacritic_folding(text)).replace('^', '')
 
-    # Handle standalone diacritics FIRST (before apostrophe normalization)
-    # so that ´ (U+00B4) is treated as a diacritic and removed, not converted
-    # to an apostrophe.  PDF extraction often produces "R ´enyi" (Rényi)
-    # where ´ is a decomposed accent mark.
-    # We handle ALL standalone diacritics here, merging adjacent letters
-    # only around the diacritic position (not globally).
-    _standalone_diacritics_chars = ''.join([
-        '\u00B4',  # Acute accent ´
-        '\u00A8',  # Diaeresis ¨
-        '\u02DC',  # Small tilde ˜
-        '\u00AF',  # Macron ¯
-        '\u02D8',  # Breve ˘
-        '\u02D9',  # Dot above ˙
-        '\u00B8',  # Cedilla ¸
-        '\u02DA',  # Ring above ˚
-        '\u02DD',  # Double acute accent ˝
-        '\u02C7',  # Caron ˇ
-    ])
-    # Pattern: letter + optional space + diacritic + optional space + lowercase letters
-    # Merges them into a single word: "R ´enyi" → "Renyi", "Natschl ¨ager" → "Natschlager"
-    text = re.sub(
-        r'([a-zA-Z])\s?[' + _standalone_diacritics_chars + r']\s?([a-z])',
-        r'\1\2', text,
-    )
-    # Also remove any remaining standalone diacritics not between letters
-    text = re.sub(r'[' + _standalone_diacritics_chars + r']', '', text)
-
-    # Then normalize apostrophes
-    text = normalize_apostrophes(text)
-    
-    # Expand typographic ligatures that PDF extractors often produce.
-    # These are single Unicode code-points that represent multi-character
-    # sequences (e.g. ﬁ = U+FB01 = "fi").  Database titles store the
-    # expanded forms, so we must expand before comparison.
-    _ligatures = {
-        '\ufb00': 'ff',   # ﬀ
-        '\ufb01': 'fi',   # ﬁ
-        '\ufb02': 'fl',   # ﬂ
-        '\ufb03': 'ffi',  # ﬃ
-        '\ufb04': 'ffl',  # ﬄ
-        '\ufb05': 'st',   # ﬅ (long s t)
-        '\ufb06': 'st',   # ﬆ
-    }
-    for lig, expansion in _ligatures.items():
-        text = text.replace(lig, expansion)
-
-    # Canonically compose base-letter + combining-mark sequences before the
-    # language-specific transliterations below.  XML catalogues such as DNB
-    # can return "fu\u0308r" (decomposed) while citations contain "für"
-    # (composed); both must become "fuer", not "fur" versus "fuer".
-    text = unicodedata.normalize('NFC', text)
-    
     # Then handle special characters that don't decompose properly
     # Including common transliterations
     special_chars = {
@@ -1076,44 +1040,6 @@ def normalize_diacritics(text: str) -> str:
     
     for special, replacement in special_chars.items():
         text = text.replace(special, replacement)
-    
-    # Handle standalone diacritics and modifier symbols that aren't handled by NFD
-    # These often appear in incorrectly formatted academic papers
-    # We need to be careful not to create mid-word spaces when removing diacritics
-    standalone_diacritics = {
-        '¨': '',    # Diaeresis (U+00A8) - category Sk
-        '´': '',    # Acute accent (U+00B4) - category Sk  
-        '`': '',    # Grave accent (U+0060) - category Sk (except when used as quotes)
-        '^': '',    # Circumflex accent (U+005E) - category Sk
-        '˜': '',    # Small tilde (U+02DC) - category Sk
-        '¯': '',    # Macron (U+00AF) - category Sk
-        '˘': '',    # Breve (U+02D8) - category Sk
-        '˙': '',    # Dot above (U+02D9) - category Sk
-        '¸': '',    # Cedilla (U+00B8) - category Sk
-        '˚': '',    # Ring above (U+02DA) - category Sk
-        '˝': '',    # Double acute accent (U+02DD) - category Sk
-        'ˇ': '',    # Caron (U+02C7) - category Sk
-    }
-    
-    # Remove standalone diacritics, being careful about spacing
-    # Use a targeted regex that merges adjacent letters around the diacritic
-    # position rather than globally scanning the entire string.
-    _all_standalone = ''.join(
-        d for d in standalone_diacritics if d != '`'  # grave accent handled separately
-    )
-    # Merge letter-diacritic-letter patterns first: "R ´enyi" → "Renyi"
-    text = re.sub(
-        r'([a-zA-Z])\s?[' + re.escape(_all_standalone) + r']\s?([a-z])',
-        r'\1\2', text,
-    )
-    # Remove any remaining standalone diacritics not between letters
-    text = re.sub(r'[' + re.escape(_all_standalone) + r']', '', text)
-    
-    # Handle grave accent separately (skip if used as quote marks)
-    if '`' in standalone_diacritics:
-        if not ('`' in text[1:] if len(text) > 1 else False):
-            text = re.sub(r'([a-zA-Z])\s?`\s?([a-z])', r'\1\2', text)
-            text = text.replace('`', '')
     
     # Normalize different hyphen-like characters to standard hyphen
     # Common hyphen variants that appear in academic papers
@@ -1163,33 +1089,8 @@ def normalize_diacritics_simple(text: str) -> str:
     Simple diacritic normalization that only removes accents without transliteration.
     Used as an alternative normalization for name matching.
     """
-    # Same PDF extraction artifact handled in normalize_diacritics().
-    text = re.sub(r'([A-Za-z])\s+[\u0300-\u036f]+\s*([A-Za-z])', r'\1\2', text)
+    text = _prepare_diacritic_folding(text).replace("`", "").replace("^", "")
 
-    # Remove standalone diacritics without transliteration
-    standalone_diacritics = {
-        '¨': '',    # Diaeresis
-        '´': '',    # Acute accent
-        '`': '',    # Grave accent
-        '^': '',    # Circumflex accent
-        '˜': '',    # Small tilde
-        '¯': '',    # Macron
-        '˘': '',    # Breve
-        '˙': '',    # Dot above
-        '¸': '',    # Cedilla
-        '˚': '',    # Ring above
-        '˝': '',    # Double acute accent
-        'ˇ': '',    # Caron
-    }
-    
-    for diacritic in standalone_diacritics:
-        if diacritic in text:
-            old_text = text
-            text = text.replace(diacritic, '')
-            if old_text != text:
-                # Only merge if we created a pattern like "Gl uck" -> "Gluck"
-                text = re.sub(r'([a-zA-Z]) ([a-z]{1,4})\b', r'\1\2', text)
-    
     # NFD normalization to decompose characters
     normalized = unicodedata.normalize('NFD', text)
     # Remove combining characters (accents, diacritics)
@@ -1351,6 +1252,8 @@ def is_name_match(name1: str, name2: str) -> bool:
     """
     if not name1 or not name2:
         return False
+    name1 = normalize_initial_spacing(normalize_wrapped_hyphens(name1))
+    name2 = normalize_initial_spacing(normalize_wrapped_hyphens(name2))
 
     # v0.7.66 (Issue B): keep the truly-original inputs around. The
     # function reassigns name1/name2 after Vancouver rotation, but the
@@ -2923,11 +2826,10 @@ def _compact_initials_name_match(parts1: List[str], parts2: List[str]) -> bool:
     has tokens is still rejected — that would be claiming initials the
     DB doesn't confirm.
     """
-    # Strip trailing periods on each token so "r." becomes "r" — common
-    # in cleaned-name forms where the period survives. The original
-    # function compared on `.isalpha()` which fails for "r.".
+    # Remove period separators from initials so compact forms such as
+    # "P.K." and "r." can be compared with expanded given names.
     def _strip_period(tok: str) -> str:
-        return tok.rstrip('.').strip()
+        return tok.replace('.', '').strip()
 
     p1 = [_strip_period(t) for t in parts1]
     p2 = [_strip_period(t) for t in parts2]
@@ -3657,6 +3559,31 @@ def _authors_are_permutation(cited_names: list, correct_names: list) -> bool:
 
 
 def compare_authors(cited_authors: list, correct_authors: list, normalize_func=None) -> tuple:
+    """Keep the public tuple API while checking every named author's identity."""
+    from refchecker.utils.author_lists import diff_author_lists
+    legacy = _compare_authors_legacy(cited_authors, correct_authors, normalize_func)
+    difference = diff_author_lists(cited_authors, correct_authors)
+    if difference['status'] == 'confirmed':
+        if difference['reason'] == 'author_order_differs' and not difference['cited_truncated'] and not difference['actual_truncated']:
+            return True, 'Authors match (same authors, different order)'
+        if not legacy[0]:
+            return True, 'Authors match (all named authors verified)'
+    elif difference['status'] == 'different' and legacy[0]:
+        # The shared final assessment reports the existing minor-omission allowance.
+        if (not difference['extra'] and len(difference['missing']) == 1
+                and len(difference['cited_authors']) >= 3):
+            return legacy
+        from refchecker.utils.error_utils import format_author_count_mismatch, format_author_mismatch
+        if difference['substitutions']:
+            item = difference['substitutions'][0]
+            return False, format_author_mismatch(item['cited_position'], item['cited'], item['actual'])
+        return False, format_author_count_mismatch(
+            len(difference['cited_authors']), len(difference['actual_authors']),
+            difference['cited_authors'], difference['actual_authors'])
+    return legacy
+
+
+def _compare_authors_legacy(cited_authors: list, correct_authors: list, normalize_func=None) -> tuple:
     """
     Compare author lists to check if they match.
     This is the centralized, shared method used across all checker modules.
@@ -3669,11 +3596,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     Returns:
         Tuple of (match_result, error_message)
     """
-    # Extract author names from database data if they're dict objects
-    if correct_authors and isinstance(correct_authors[0], dict):
-        correct_names = [author.get('name', '') for author in correct_authors]
-    else:
-        correct_names = correct_authors[:]  # Make a copy to avoid modifying original
+    from refchecker.utils.contributors import author_names
+    cited_authors = author_names({'authors': cited_authors})
+    correct_names = author_names({'authors': correct_authors})
     
     # Clean up correct author names and handle potential duplicates
     # Some databases may have duplicate entries or empty names
@@ -3702,10 +3627,15 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
         if not text:
             return False
         text_clean = str(text).strip().lower()
-        # Check for standalone et al variants
+        # Check for standalone et al variants. APA-style reference lists
+        # (used by many ML papers, e.g. OpenAI/Meta/Qwen technical reports)
+        # elide long author lists with a single-glyph horizontal ellipsis
+        # '\u2026' as its own list entry — e.g. ["OpenAI", "Agarwal, S.",
+        # "Ahmad, L.", "\u2026", "Zhu, W."] — rather than the ASCII "...".
+        # Recognize both so the elision is treated the same as "et al".
         et_al_variants = [
             'et al', 'et al.', 'et.al', 'et.al.', 
-            'and others', 'and other', 'etc', 'etc.', '...'
+            'and others', 'and other', 'etc', 'etc.', '...', '\u2026'
         ]
         return text_clean in et_al_variants
     
@@ -3721,6 +3651,8 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
             r'\bet\s*\.?\s*al\.?$',    # "et.al" or similar variations
             r'\betc\.?$',              # "etc" or "etc." at end
             r'\s+\.\.\.$',             # "..." at end (sometimes used like et al)
+            r'\s*\u2026$',             # Unicode horizontal ellipsis '…' at end
+            r'^\u2026\s*',             # or at the start ('… Zhu, W.')
         ]
         return any(re.search(pattern, text_lower) for pattern in et_al_patterns)
     
@@ -3752,6 +3684,8 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
             author_clean = re.sub(r'\s+et\s*\.?\s*al\.?$', '', author_clean, flags=re.IGNORECASE)
             author_clean = re.sub(r'\s+etc\.?$', '', author_clean, flags=re.IGNORECASE)
             author_clean = re.sub(r'\s+\.\.\.$', '', author_clean)
+            author_clean = re.sub(r'\s*\u2026\s*$', '', author_clean)
+            author_clean = re.sub(r'^\u2026\s*', '', author_clean)
             author_clean = author_clean.strip()
             
             if author_clean:  # Only add if something remains after removing "et al"
@@ -4898,12 +4832,15 @@ def _parsed_author_issues(authors):
     if not isinstance(authors, (list, tuple)):
         return ['authors are not a list']
 
-    cleaned = [str(author or '').strip() for author in authors]
+    from refchecker.utils.unquoted_books import is_corporate_byline
+    from refchecker.utils.contributors import contributor_name
+
+    cleaned = [contributor_name(author) for author in authors]
     if any(not author for author in cleaned):
         issues.append('empty author entry')
 
-    for author in cleaned:
-        if re.search(r'\s+and\s+', author, re.IGNORECASE) or ';' in author:
+    for raw_author, author in zip(authors, cleaned):
+        if (re.search(r'\s+and\s+', author, re.IGNORECASE) or ';' in author) and not is_corporate_byline(raw_author):
             issues.append('multiple authors collapsed into one entry')
             break
         if len(author) > 140:
@@ -5002,7 +4939,7 @@ def validate_parsed_references(references, *, require_all=False, expected_count=
             
         # Check year validity
         year = ref.get('year')
-        if year and (not isinstance(year, int) or year < 1900 or year > 2030):
+        if year and not plausible_bibliography_year(year):
             ref_issues.append('invalid year')
         
         if not ref_issues:
@@ -5093,6 +5030,8 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
         return parse_bibtex_references(text)
     
     elif format_info['format_type'] == 'thebibliography':
+        from refchecker.utils.reference_metadata import record_extraction_source
+
         # Parse \bibitem entries (improved for .bbl files with ACM-Reference-Format)
         # Handle both simple \bibitem{key} and complex \bibitem[label]{key} formats
         # Also handle line continuation with % and various spacing patterns
@@ -5598,6 +5537,7 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
                     if author_matches:
                         ref['authors'] = author_matches[:10]
             
+            record_extraction_source(ref, 'bbl', source_text=match[0].strip())
             references.append(ref)
     
     elif format_info['format_type'] == 'bibliography_command':
@@ -5609,49 +5549,47 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
     return references
 
 
-def _extract_corrected_reference_data(error_entry: dict, corrected_data: dict) -> dict:
-    """
-    Extract corrected reference data from error entry and corrected data.
-    
-    Args:
-        error_entry: Error entry containing corrected reference information
-        corrected_data: Verified data from API response
-        
-    Returns:
-        Dictionary containing corrected reference information
-    """
-    # Get the corrected information
-    correct_title = error_entry.get('ref_title_correct') or corrected_data.get('title', '')
-    
-    # Handle authors - can be string or list of dicts from API
-    authors_raw = error_entry.get('ref_authors_correct') or corrected_data.get('authors', '')
-    if isinstance(authors_raw, list):
-        # Convert list of author dicts to comma-separated string
-        if authors_raw and isinstance(authors_raw[0], dict):
-            correct_authors = ', '.join([author.get('name', '') for author in authors_raw])
-        else:
-            correct_authors = ', '.join(authors_raw)
-    else:
-        correct_authors = str(authors_raw) if authors_raw else ''
-        
-    correct_year = display_reference_value(error_entry.get('ref_year_correct') or corrected_data.get('year', ''))
-    
-    # Prioritize the verified URL that was actually used for verification
-    correct_url = (error_entry.get('ref_url_correct') or 
-                   error_entry.get('ref_verified_url') or 
-                   corrected_data.get('url', ''))
-    
-    correct_venue = display_reference_value(corrected_data.get('journal', '') or corrected_data.get('venue', ''))
-    correct_doi = corrected_data.get('externalIds', {}).get('DOI', '') if corrected_data else ''
-    
-    return {
-        'title': correct_title,
-        'authors': correct_authors,
-        'year': correct_year,
-        'url': correct_url,
-        'venue': correct_venue,
-        'doi': correct_doi
-    }
+def _extract_corrected_reference_data(error_entry: dict, corrected_data: dict, original_reference: dict) -> dict:
+    """Apply the shared supported patch before rendering any CLI citation."""
+    from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch, citation_presentation_values
+
+    error_entry = error_entry or {}
+    patch = build_correction_patch(
+        original_reference, error_entry, corrected_data,
+        candidate=error_entry.get('corrected_reference'),
+    )
+    result = citation_presentation_values(apply_correction_patch(original_reference, patch))
+    authors = result.get('authors') or []
+    if isinstance(authors, str):
+        authors = parse_authors_with_initials(authors)
+    authors = [author.get('name') or author.get('display_name') or ''
+               if isinstance(author, dict) else str(author) for author in authors]
+    result['author_names'] = [name for name in authors if name]
+    result['authors'] = ', '.join(result['author_names'])
+    result['title'] = result.get('title') or ''
+    result['venue'] = display_reference_value(result.get('venue') or result.get('journal') or result.get('booktitle'))
+    result['year'] = display_reference_value(result.get('year'))
+    result['url'] = result.get('url') or result.get('cited_url') or ''
+    result['doi'] = result.get('doi') or ''
+    return result
+
+
+def _corrected_publication_parts(reference):
+    """Render the same supported publication fields in text and bibitem output."""
+    parts = []
+    for field, prefix in (('edition', ''), ('volume', 'vol. '), ('issue', 'no. '),
+                          ('pages', 'pp. '), ('article_number', 'article '),
+                          ('publisher', ''), ('series', 'series: ')):
+        value = reference.get(field) or (reference.get('number') if field == 'issue' else None)
+        if value not in (None, ''):
+            parts.append(prefix + str(value))
+    if reference.get('isbn'):
+        parts.append('ISBN ' + str(reference['isbn']))
+    if reference.get('host_editors'):
+        parts.append('edited by ' + ', '.join(reference['host_editors']))
+    if reference.get('host_year'):
+        parts.append('book year ' + str(reference['host_year']))
+    return parts
 
 
 def format_corrected_reference(original_reference, corrected_data, error_entry):
@@ -5685,7 +5623,7 @@ def format_corrected_bibtex(original_reference, corrected_data, error_entry):
     """Format a corrected BibTeX entry in the same style as the original"""
     
     # Get the corrected information using shared utility
-    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data)
+    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data, original_reference)
     correct_title = corrected_ref['title']
     correct_authors = corrected_ref['authors'] 
     correct_year = corrected_ref['year']
@@ -5695,44 +5633,43 @@ def format_corrected_bibtex(original_reference, corrected_data, error_entry):
     # Get original BibTeX details
     bibtex_key = original_reference.get('bibtex_key', 'unknown')
     bibtex_type = original_reference.get('bibtex_type', 'article')
+    if corrected_ref.get('host_book') and bibtex_type not in {'incollection', 'inbook'}:
+        bibtex_type = 'incollection'
     
     # Build the corrected BibTeX entry
     lines = [f"@{bibtex_type}{{{bibtex_key},"]
     
     # Add fields in typical BibTeX order
     if correct_authors:
-        # Format authors for BibTeX (replace commas with ' and ')
-        if ', ' in correct_authors:
-            authors = correct_authors.split(', ')
-            bibtex_authors = ' and '.join(authors)
-        else:
-            bibtex_authors = correct_authors
+        bibtex_authors = ' and '.join(corrected_ref['author_names'])
         lines.append(f"  author = {{{bibtex_authors}}},")
     
     if correct_title:
         lines.append(f"  title = {{{correct_title}}},")
     
-    # Add journal/venue field - prefer original if available, otherwise use corrected data
-    original_journal = original_reference.get('journal', '') or original_reference.get('booktitle', '')
-    corrected_journal = corrected_data.get('journal', '') or corrected_data.get('venue', '') if corrected_data else ''
+    journal_to_use = corrected_ref['venue']
     
-    # Ensure corrected_journal is a string (sometimes it can be a dict)
-    if isinstance(corrected_journal, dict):
-        corrected_journal = corrected_journal.get('name', '') if corrected_journal else ''
-    elif corrected_journal and not isinstance(corrected_journal, str):
-        corrected_journal = str(corrected_journal)
-    
-    journal_to_use = display_reference_value(original_journal or corrected_journal)
-    
-    if journal_to_use and bibtex_type in ['article', 'inproceedings', 'conference']:
+    if journal_to_use and bibtex_type in ['article', 'inproceedings', 'conference', 'incollection', 'inbook']:
         field_name = 'journal' if bibtex_type == 'article' else 'booktitle'
         lines.append(f"  {field_name} = {{{journal_to_use}}},")
+    if corrected_ref.get('host_editors'):
+        lines.append('  editor = {' + ' and '.join(corrected_ref['host_editors']) + '},')
     
-    # Add other common fields from original reference if present
-    original_fields_to_preserve = ['eprint', 'archiveprefix', 'primaryclass', 'volume', 'number', 'pages', 'publisher', 'note']
+    original_fields_to_preserve = ['eprint', 'archiveprefix', 'primaryclass', 'note']
     for field in original_fields_to_preserve:
-        if original_reference.get(field):
-            lines.append(f"  {field} = {{{original_reference[field]}}},")
+        if corrected_ref.get(field) and not (field == 'note' and corrected_ref.get('host_year')):
+            lines.append(f"  {field} = {{{corrected_ref[field]}}},")
+    if corrected_ref.get('host_year'):
+        note = '; '.join(str(value) for value in (
+            corrected_ref.get('note'), f"Containing book publication year: {corrected_ref['host_year']}",
+        ) if value)
+        lines.append('  note = {' + note + '},')
+    for field, bibtex_field in (('volume', 'volume'), ('issue', 'number'), ('pages', 'pages'),
+                                ('article_number', 'eid'), ('edition', 'edition'),
+                                ('publisher', 'publisher'), ('series', 'series'), ('isbn', 'isbn')):
+        value = corrected_ref.get(field) or (corrected_ref.get('number') if field == 'issue' else None)
+        if value not in (None, ''):
+            lines.append(f"  {bibtex_field} = {{{value}}},")
     
     correct_year = display_reference_value(correct_year)
     if correct_year:
@@ -5757,7 +5694,7 @@ def format_corrected_bibitem(original_reference, corrected_data, error_entry):
     """Format a corrected \\bibitem entry"""
     
     # Get the corrected information using shared utility
-    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data)
+    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data, original_reference)
     correct_title = corrected_ref['title']
     correct_authors = corrected_ref['authors'] 
     correct_year = corrected_ref['year']
@@ -5795,6 +5732,9 @@ def format_corrected_bibitem(original_reference, corrected_data, error_entry):
     correct_venue = display_reference_value(correct_venue)
     if correct_venue:
         citation_parts.append(f"In \\textit{{{correct_venue}}}")
+    citation_parts.extend(_corrected_publication_parts(corrected_ref))
+    if corrected_ref.get('doi'):
+        citation_parts.append(f"doi:{corrected_ref['doi']}")
     
     if correct_url:
         citation_parts.append(f"\\url{{{correct_url}}}")
@@ -5808,7 +5748,7 @@ def format_corrected_plaintext(original_reference, corrected_data, error_entry):
     """Format a corrected plaintext citation"""
     
     # Get the corrected information using shared utility
-    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data)
+    corrected_ref = _extract_corrected_reference_data(error_entry, corrected_data, original_reference)
     correct_title = corrected_ref['title']
     correct_authors = corrected_ref['authors'] 
     correct_year = corrected_ref['year']
@@ -5837,6 +5777,9 @@ def format_corrected_plaintext(original_reference, corrected_data, error_entry):
     correct_venue = display_reference_value(correct_venue)
     if correct_venue:
         citation_parts.append(f"In {correct_venue}")
+    citation_parts.extend(_corrected_publication_parts(corrected_ref))
+    if corrected_ref.get('doi'):
+        citation_parts.append(f"doi:{corrected_ref['doi']}")
     
     if correct_url:
         citation_parts.append(f"{correct_url}")
@@ -6051,8 +5994,8 @@ def compare_titles_with_latex_cleaning(cited_title: str, database_title: str) ->
         return 0.0
 
     # Clean markup from cited title and database title to match formatting.
-    clean_cited = strip_latex_commands(strip_html_markup(cited_title))
-    clean_database = strip_latex_commands(strip_html_markup(database_title))
+    clean_cited = strip_latex_commands(strip_html_markup(normalize_wrapped_hyphens(cited_title)))
+    clean_database = strip_latex_commands(strip_html_markup(normalize_wrapped_hyphens(database_title)))
 
     artifact_cited = normalize_extracted_title_artifacts(clean_cited)
     artifact_database = normalize_extracted_title_artifacts(clean_database)
@@ -6105,7 +6048,7 @@ def normalize_extracted_title_artifacts(title: str) -> str:
     if not isinstance(title, str):
         return str(title) if title is not None else ''
 
-    title = title.replace('ℓ', 'l').replace('ℒ', 'L')
+    title = normalize_pdf_typography(title).replace('ℓ', 'l').replace('ℒ', 'L')
     title = normalize_apostrophes(title)
 
     # Join detached combining marks/accent glyphs back to the following token so
@@ -6151,6 +6094,45 @@ def normalize_extracted_title_artifacts(title: str) -> str:
     return re.sub(r'\s+', ' ', title).strip()
 
 
+SPELLING_VARIANT_TITLE_SCORE = 0.85
+
+
+def _differs_by_one_letter(left: str, right: str) -> bool:
+    """True when two words differ by a single inserted, dropped or changed letter."""
+    if left == right:
+        return True
+    if abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) > len(right):
+        left, right = right, left
+    start = 0
+    while start < len(left) and left[start] == right[start]:
+        start += 1
+    if len(left) == len(right):
+        return left[start + 1:] == right[start + 1:]
+    return left[start:] == right[start + 1:]
+
+
+def _titles_differ_only_by_spelling_variants(words1: List[str], words2: List[str]) -> bool:
+    """Word-for-word equal titles where at most two long words vary by one letter.
+
+    Short words, numbers and formulas must agree exactly: a one-letter change
+    there ("SiN"/"TiN", "2D"/"3D") is a different subject, not a spelling.
+    """
+    if len(words1) != len(words2) or len(words1) < 4:
+        return False
+    variants = 0
+    for left, right in zip(words1, words2):
+        if left == right:
+            continue
+        if min(len(left), len(right)) < 6 or not (left.isalpha() and right.isalpha()):
+            return False
+        if not _differs_by_one_letter(left, right):
+            return False
+        variants += 1
+    return 0 < variants <= 2
+
+
 def calculate_title_similarity(title1: str, title2: str) -> float:
     """
     Calculate similarity between two titles using multiple approaches
@@ -6165,8 +6147,8 @@ def calculate_title_similarity(title1: str, title2: str) -> float:
     if not title1 or not title2:
         return 0.0
 
-    raw_title1 = strip_latex_commands(strip_html_markup(title1))
-    raw_title2 = strip_latex_commands(strip_html_markup(title2))
+    raw_title1 = strip_latex_commands(strip_html_markup(normalize_wrapped_hyphens(title1)))
+    raw_title2 = strip_latex_commands(strip_html_markup(normalize_wrapped_hyphens(title2)))
 
     # Remove trailing year suffixes like ", 2024" or " 2024" for robust matching
     def strip_trailing_year(s: str) -> str:
@@ -7184,6 +7166,16 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         
         # Calculate similarity score using utility function
         score = calculate_title_similarity(cleaned_title, result_title)
+        # The same words in the same order with a one-letter spelling variant of
+        # one or two long words ("metallization"/"metalization") is the same
+        # work. The candidate is lifted just over the acceptance threshold; the
+        # title comparison that follows still reports the spelling difference.
+        if score < SPELLING_VARIANT_TITLE_SCORE and _titles_differ_only_by_spelling_variants(
+            re.findall(r'\w+', str(cleaned_title or '').casefold()),
+            re.findall(r'\w+', str(result_title or '').casefold()),
+        ):
+            score = SPELLING_VARIANT_TITLE_SCORE
+        title_score = score
         
         # Year alignment: small bonus when years match, growing penalty
         # when the gap exceeds plausible reprint / accepted-vs-published
@@ -7222,7 +7214,16 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         # and adding +0.2 there would exactly cancel the year penalty,
         # letting a different-paper-same-surname candidate sneak past
         # the SIMILARITY_THRESHOLD when the title is only fuzzy-matched.
-        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3):
+        # A specific title that matches word for word identifies the work even
+        # when the printed year is wrong (cited 2005, published 1980) or the
+        # database year is. Such a record is kept when its first author agrees,
+        # so the year is reported as a discrepancy instead of the reference
+        # being reported as not found. Short generic titles keep the penalty.
+        exact_specific_title = (
+            year_gap is not None and year_gap > 3 and title_score >= 0.95
+            and len(re.findall(r'\w+', cleaned_title or '')) >= 5
+        )
+        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3 or exact_specific_title):
             def _author_to_name(author_value):
                 """Normalize mixed author payloads (string/dict) to a comparable name."""
                 if isinstance(author_value, dict):
@@ -7244,7 +7245,10 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
 
                 # Check if first authors match using existing name matching logic
                 if cited_first_author and result_first_author_name and is_name_match(cited_first_author, result_first_author_name):
-                    score += 0.2  # Significant bonus for first author match
+                    if exact_specific_title:
+                        score = title_score  # year penalty lifted, no bonus on top
+                    else:
+                        score += 0.2  # Significant bonus for first author match
         
         scored_results.append((score, result))
     

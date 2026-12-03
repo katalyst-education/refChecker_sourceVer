@@ -8,12 +8,36 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from refchecker.utils.book_editions import book_edition_status, book_volume, edition_label, is_book_citation, isbn_key
+
 from refchecker.config.settings import get_config
 from refchecker.utils.error_utils import create_author_error, format_year_mismatch
 from refchecker.utils.text_utils import clean_title_for_search, compare_authors, find_best_match
 
 logger = logging.getLogger(__name__)
 SIMILARITY_THRESHOLD = get_config()["text_processing"]["similarity_threshold"]
+
+
+def _explicit_series_metadata(info):
+    """Preserve human series names and keep opaque series IDs separate."""
+    names, identifiers = [], []
+
+    def collect(value):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            for key in ('title', 'name'):
+                if isinstance(value.get(key), str) and value[key].strip():
+                    names.append(value[key].strip())
+            identifier = value.get('seriesId') or value.get('id')
+            if isinstance(identifier, str) and identifier.strip():
+                identifiers.append(identifier.strip())
+            collect(value.get('bookSeries'))
+
+    collect(info.get('seriesInfo'))
+    collect(info.get('bookSeries'))
+    return list(dict.fromkeys(names)), list(dict.fromkeys(identifiers))
 
 
 class GoogleBooksReferenceChecker:
@@ -62,6 +86,38 @@ class GoogleBooksReferenceChecker:
         if wait:
             time.sleep(wait)
 
+    def _log_key_rejection(self, response: requests.Response, attempt: int) -> None:
+        """Log a structured, credential-safe explanation for a rejected key."""
+        error: Dict[str, Any] = {}
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                candidate = payload.get("error")
+                if isinstance(candidate, dict):
+                    error = candidate
+        except (ValueError, AttributeError):
+            pass
+
+        reasons = [
+            str(item.get("reason"))
+            for item in error.get("errors", [])
+            if isinstance(item, dict) and item.get("reason")
+        ]
+        message = str(error.get("message") or "Google Books rejected the API key")
+        if self.api_key:
+            message = message.replace(self.api_key, "[REDACTED]")
+
+        logger.error(
+            "GOOGLE_BOOKS_API_TRACE event=key_rejected http_status=%d "
+            "attempt=%d google_status=%r google_code=%r reasons=%s message=%r",
+            response.status_code,
+            attempt,
+            error.get("status"),
+            error.get("code"),
+            reasons or None,
+            message,
+        )
+
     @staticmethod
     def _isbn_from_reference(reference: Dict[str, Any]) -> Optional[str]:
         for key in ("isbn", "ISBN"):
@@ -102,6 +158,8 @@ class GoogleBooksReferenceChecker:
             return "magazines"
         if reference.get("isbn") or reference.get("ISBN"):
             return "books"
+        if is_book_citation(reference):
+            return "books"
         if reference.get("publisher") and not container.strip():
             return "books"
         return None
@@ -132,7 +190,8 @@ class GoogleBooksReferenceChecker:
             query = f'intitle:"{title}"'
             if first_author:
                 query += f' inauthor:"{first_author}"'
-        cache_key = f"{print_type}|{query}|{limit}"
+        projection = "full"
+        cache_key = f"{projection}|{print_type}|{query}|{limit}"
         if cache_key in self._memory_cache:
             logger.info(
                 "GOOGLE_BOOKS_API_TRACE event=cache_hit print_type=%s query=%r count=%d",
@@ -145,7 +204,7 @@ class GoogleBooksReferenceChecker:
         params = {
             "q": query,
             "printType": print_type,
-            "projection": "lite",
+            "projection": projection,
             "orderBy": "relevance",
             "maxResults": min(max(limit, 1), 40),
         }
@@ -164,6 +223,8 @@ class GoogleBooksReferenceChecker:
                 response.status_code,
                 attempt + 1,
             )
+            if response.status_code in {400, 401, 403}:
+                self._log_key_rejection(response, attempt + 1)
             if response.status_code == 429:
                 retry_after = response.headers.get("Retry-After")
                 try:
@@ -207,6 +268,11 @@ class GoogleBooksReferenceChecker:
             for item in identifiers
             if isinstance(item, dict) and item.get("identifier")
         }
+        raw_publishers = info.get('publisher') or []
+        raw_publishers = [raw_publishers] if isinstance(raw_publishers, str) else raw_publishers
+        publishers = list(dict.fromkeys(value.strip() for value in raw_publishers
+                                       if isinstance(value, str) and value.strip())) if isinstance(raw_publishers, (list, tuple)) else []
+        series, series_ids = _explicit_series_metadata(info)
         normalised = {
             "google_books_id": result.get("id"),
             "google_books_url": (
@@ -216,7 +282,11 @@ class GoogleBooksReferenceChecker:
             "title": main_title,
             "subtitle": subtitle,
             "authors": [{"name": name} for name in (info.get("authors") or [])],
-            "publisher": info.get("publisher"),
+            "publisher": next(iter(publishers), None),
+            "publisher_values": publishers,
+            "series": next(iter(series), None),
+            "series_values": series,
+            "series_ids": series_ids,
             "published_date": published_date or None,
             "publication_year": int(year) if year else None,
             "year": int(year) if year else None,
@@ -227,6 +297,12 @@ class GoogleBooksReferenceChecker:
             "canonical_volume_link": info.get("canonicalVolumeLink"),
             "print_type": info.get("printType"),
         }
+        if str(info.get("printType") or "").upper() == "BOOK":
+            description = f"{main_title} {subtitle}"
+            normalised.update(
+                type="book", edition=edition_label(description), volume=book_volume(description),
+                isbn_values=[value for kind, value in isbn_values.items() if kind in {"ISBN_10", "ISBN_13"}],
+            )
         if subtitle and subtitle.casefold() not in main_title.casefold():
             normalised["_matching_title"] = f"{main_title}: {subtitle}".strip(": ")
         else:
@@ -303,11 +379,11 @@ class GoogleBooksReferenceChecker:
 
         exact_isbn = None
         if isbn:
-            cited = isbn.upper()
+            cited = isbn_key(isbn)
             for raw, normalised in zip(raw_results, results):
                 identifiers = (raw.get("volumeInfo") or {}).get("industryIdentifiers") or []
                 if any(
-                    "".join(ch for ch in str(item.get("identifier") or "") if ch.isdigit() or ch.upper() == "X").upper() == cited
+                    cited and isbn_key(item.get("identifier")) == cited
                     for item in identifiers
                     if isinstance(item, dict)
                 ):
@@ -322,9 +398,14 @@ class GoogleBooksReferenceChecker:
                 for item in results
             ]
             cleaned_title = clean_title_for_search(title)
+            edition_results = [
+                item for item in matching_results if book_edition_status(reference, item) == "matched"
+            ]
             work_data, score = find_best_match(
-                matching_results, cleaned_title, cited_year, authors
+                edition_results or matching_results, cleaned_title, cited_year, authors
             )
+            if edition_results and (not work_data or score < SIMILARITY_THRESHOLD):
+                work_data, score = find_best_match(matching_results, cleaned_title, cited_year, authors)
             if not work_data or score < SIMILARITY_THRESHOLD:
                 ranked_candidates = self._build_similarity_rejection_candidates(
                     matching_results, cleaned_title, cited_year, authors

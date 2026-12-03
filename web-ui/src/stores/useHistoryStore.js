@@ -3,8 +3,15 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
+import { getCorrectionCandidate } from '../utils/formatters'
+import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 
 const DETAIL_CACHE_TTL_MS = 30 * 1000
+let checkSelectionVersion = 0
+let batchSelectionVersion = 0
+const terminalRefreshVersions = new Map()
+const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
+const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
 
 /**
  * Store for check history management
@@ -58,6 +65,7 @@ export const useHistoryStore = create((set, get) => ({
             currentCheckId: detail.id,
             paperTitle: detail.paper_title,
             paperSource: detail.paper_source,
+            providerHealth: detail.provider_health ?? null,
             references: Array.isArray(detail.results)
                 ? detail.results.map((ref, index) => ({
                   ...ref,
@@ -76,12 +84,10 @@ export const useHistoryStore = create((set, get) => ({
               warnings_count: detail.warnings_count || 0,
               suggestions_count: detail.suggestions_count || 0,
               unverified_count: detail.unverified_count || 0,
-              hallucination_count: detail.hallucination_count || 0,
               refs_with_issues: detail.refs_with_issues || 0,
               refs_verified: detail.refs_verified || verifiedCount,
               progress_percent: 100,
             },
-            aiDetection: detail.ai_detection || null,
             completedCheckId: detail.status === 'completed' ? detail.id : null,
           })
         } catch (hydrateErr) {
@@ -114,7 +120,6 @@ export const useHistoryStore = create((set, get) => ({
                 warnings_count: detail.warnings_count || 0,
                 suggestions_count: detail.suggestions_count || 0,
                 unverified_count: detail.unverified_count || 0,
-                hallucination_count: detail.hallucination_count || 0,
                 refs_with_errors: detail.refs_with_errors || 0,
                 refs_with_warnings_only: detail.refs_with_warnings_only || 0,
                 results: results, // Store results for display
@@ -153,7 +158,6 @@ export const useHistoryStore = create((set, get) => ({
             warnings_count: checkState.stats?.warnings_count || 0,
             suggestions_count: checkState.stats?.suggestions_count || 0,
             unverified_count: checkState.stats?.unverified_count || 0,
-            hallucination_count: checkState.stats?.hallucination_count || 0,
             llm_provider: null,
             llm_model: null,
             status: 'in_progress',
@@ -222,10 +226,12 @@ export const useHistoryStore = create((set, get) => ({
       const needsDetailRefresh = selectedCheckId !== null && selectedCheckId !== -1 && (statusChanged || !selectedCheck)
 
       if (needsDetailRefresh) {
+        const selectionVersion = checkSelectionVersion
         logger.info('HistoryStore', `Refreshing selected check ${selectedCheckId} after history fetch`)
         try {
           const detailResp = await api.getCheckDetail(selectedCheckId)
           const check = detailResp.data
+          if (get().selectedCheckId !== selectedCheckId || selectionVersion !== checkSelectionVersion) return
 
           // Only adopt session if this is a reconnection (not the session we just started)
           // Don't adopt if we're already checking (means we just started a new check)
@@ -308,7 +314,6 @@ export const useHistoryStore = create((set, get) => ({
                   warnings_count: detail.warnings_count || 0,
                   suggestions_count: detail.suggestions_count || 0,
                   unverified_count: detail.unverified_count || 0,
-                  hallucination_count: detail.hallucination_count || 0,
                   refs_with_errors: detail.refs_with_errors || 0,
                   refs_with_warnings_only: detail.refs_with_warnings_only || 0,
                   results: results,
@@ -337,7 +342,7 @@ export const useHistoryStore = create((set, get) => ({
 
         const placeholder = {
           id: -1,
-          paper_title: 'New refcheck',
+          paper_title: 'New SourceVerify',
           paper_source: '',
           custom_label: null,
           timestamp: null,
@@ -346,7 +351,6 @@ export const useHistoryStore = create((set, get) => ({
           warnings_count: 0,
           suggestions_count: 0,
           unverified_count: 0,
-          hallucination_count: 0,
           llm_provider: null,
           llm_model: null,
           status: 'idle',
@@ -382,7 +386,7 @@ export const useHistoryStore = create((set, get) => ({
 
     const placeholder = {
       id: -1,
-      paper_title: 'New refcheck',
+      paper_title: 'New SourceVerify',
       paper_source: '',
       custom_label: null,
       timestamp: null,
@@ -391,7 +395,6 @@ export const useHistoryStore = create((set, get) => ({
       warnings_count: 0,
       suggestions_count: 0,
       unverified_count: 0,
-      hallucination_count: 0,
       llm_provider: null,
       llm_model: null,
       status: 'idle',
@@ -415,10 +418,14 @@ export const useHistoryStore = create((set, get) => ({
   },
 
   selectCheck: async (id, opts) => {
+    const selectionVersion = ++checkSelectionVersion
+    ++batchSelectionVersion
+    set({ isLoadingBatch: false })
     const force = !!(opts && opts.force)
     // Special placeholder for starting a new check without hitting the API
     if (id === -1) {
-      set({ selectedCheckId: -1, selectedCheck: null, isLoadingDetail: false, error: null })
+      set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null,
+        isLoadingDetail: false, batchError: null, error: null })
       return
     }
 
@@ -433,7 +440,7 @@ export const useHistoryStore = create((set, get) => ({
     // unrelated checks after the user navigated away from a batch
     // child via the sidebar.
     const stale = stateSnapshot.selectedBatchId
-    if (stale) {
+    if (stale && !opts?.preserveBatch) {
       // v0.7.56 (per full-stack review round 3): only clear when we
       // KNOW the target's batch_id differs. If existingHistoryItem is
       // undefined (cold-load, history still hydrating), don't clear —
@@ -498,6 +505,9 @@ export const useHistoryStore = create((set, get) => ({
       logger.info('HistoryStore', `Loading check details for ${id}`)
       const response = await api.getCheckDetail(id)
       const check = response.data
+      // A slower response must respect a newer selection, including a return
+      // to the same check while its earlier request is still pending.
+      if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
 
       // Only adopt session if this is a reconnection (not the session we just started)
       // Don't adopt if we're already checking (means we just started a new check)
@@ -544,7 +554,6 @@ export const useHistoryStore = create((set, get) => ({
               warnings_count: existingItem.warnings_count ?? check.warnings_count,
               suggestions_count: existingItem.suggestions_count ?? check.suggestions_count,
               unverified_count: existingItem.unverified_count ?? check.unverified_count,
-              hallucination_count: existingItem.hallucination_count ?? check.hallucination_count ?? 0,
               results: useExistingResults ? existingResults : fetchedResults,
             }
             : {
@@ -570,6 +579,7 @@ export const useHistoryStore = create((set, get) => ({
                         // so sidebar counts can be derived with the same logic as Summary.
                         results: h.results?.length ? h.results : (useExistingResults ? existingResults : fetchedResults),
                         paper_title: check.paper_title || h.paper_title,
+                        reference_lists: check.reference_lists ?? h.reference_lists,
                       }
                       : {
                         ...h,
@@ -580,11 +590,11 @@ export const useHistoryStore = create((set, get) => ({
                         warnings_count: check.warnings_count,
                         suggestions_count: check.suggestions_count,
                         unverified_count: check.unverified_count,
-                        hallucination_count: check.hallucination_count || 0,
                         refs_with_errors: check.refs_with_errors,
                         refs_with_warnings_only: check.refs_with_warnings_only,
                         results: useExistingResults ? existingResults : fetchedResults,
                         paper_title: check.paper_title || h.paper_title,
+                        reference_lists: check.reference_lists ?? h.reference_lists,
                       }
                   : h
           ),
@@ -596,31 +606,38 @@ export const useHistoryStore = create((set, get) => ({
         status: check.status,
       })
     } catch (error) {
+      if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
       logger.error('HistoryStore', 'Failed to load check details', error)
       set({ error: error.message, isLoadingDetail: false })
     }
   },
 
   clearSelection: () => {
-    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null })
+    ++checkSelectionVersion
+    ++batchSelectionVersion
+    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, isLoadingDetail: false, isLoadingBatch: false })
   },
 
   // Select a batch — opens the BatchSummaryView in MainPanel. Also
   // fetches the batch detail so the view can render immediately.
   selectBatch: async (batchId) => {
+    const selectionVersion = ++batchSelectionVersion
     if (!batchId) {
-      set({ selectedBatchId: null, selectedBatch: null, batchError: null })
+      set({ selectedBatchId: null, selectedBatch: null, batchError: null, isLoadingBatch: false })
       return
     }
-    set({ selectedBatchId: batchId, selectedCheckId: null, selectedCheck: null, isLoadingBatch: true, batchError: null })
+    ++checkSelectionVersion
+    set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null,
+      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, isLoadingBatch: true, batchError: null }))
+    let timeoutId
     try {
       // Hard ceiling so a slow/hung backend can never strand the panel on
       // "Loading batch…" forever — the view surfaces a retryable error
       // instead. 45s is comfortably above a healthy response yet well
       // under the axios default, so the user gets feedback either way.
-      const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Batch load timed out — the server may be busy.')), 45000)
-      )
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Batch load timed out — the server may be busy.')), 45000)
+      })
       const resp = await Promise.race([api.getBatch(batchId), timeoutPromise])
       // v0.7.55 (per full-stack review round 2): only commit the
       // result if `selectedBatchId` is still THIS batch. Without
@@ -628,10 +645,8 @@ export const useHistoryStore = create((set, get) => ({
       // its await landed the resolved batch into `selectedBatch`
       // even after `selectCheck` had nulled `selectedBatchId`,
       // leaving an orphan data object that the UI never showed.
-      if (get().selectedBatchId === batchId) {
+      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion) {
         set({ selectedBatch: resp.data, isLoadingBatch: false, batchError: null })
-      } else {
-        set({ isLoadingBatch: false })
       }
     } catch (e) {
       logger.error('HistoryStore', 'selectBatch failed', e)
@@ -641,12 +656,12 @@ export const useHistoryStore = create((set, get) => ({
       // onto the unrelated view they're now on. We write a dedicated
       // `batchError` (not the shared `error`) so BatchSummaryView can
       // render a Retry affordance instead of an indefinite spinner.
-      if (get().selectedBatchId === batchId) {
+      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion) {
         const msg = e?.response?.data?.detail || e?.message || 'Failed to load batch'
         set({ isLoadingBatch: false, batchError: msg })
-      } else {
-        set({ isLoadingBatch: false })
       }
+    } finally {
+      clearTimeout(timeoutId)
     }
   },
 
@@ -654,39 +669,7 @@ export const useHistoryStore = create((set, get) => ({
   // set so the per-paper view can render "← Back to batch".
   openBatchChild: async (checkId) => {
     const currentBatchId = get().selectedBatchId
-    // Preserve the batch context — we want selectedBatchId to stick
-    // so the BatchBackLink component knows where to navigate back to.
-    set({ selectedCheckId: checkId })
-    if (currentBatchId) {
-      // Re-fetch the check detail through the normal selectCheck flow
-      // but DON'T clear selectedBatchId.
-      try {
-        const detail = (await api.getCheckDetail(checkId)).data
-        const fetchedAt = Date.now()
-        // v0.7.56 (per full-stack review round 3): same race-token
-        // guard as selectBatch — a backToBatch click while this
-        // getCheckDetail was in flight would otherwise write the
-        // resolved detail into selectedCheck even though
-        // selectedCheckId has been nulled by backToBatch, leaving
-        // orphan data the UI might still render against.
-        if (get().selectedCheckId === checkId) {
-          set(state => ({
-            selectedCheck: detail,
-            detailCache: { ...state.detailCache, [checkId]: { check: detail, fetchedAt } },
-          }))
-        } else {
-          // Cache the fetched detail anyway so a return click is fast,
-          // but don't overwrite the now-irrelevant selectedCheck.
-          set(state => ({
-            detailCache: { ...state.detailCache, [checkId]: { check: detail, fetchedAt } },
-          }))
-        }
-      } catch (e) {
-        logger.error('HistoryStore', 'openBatchChild detail fetch failed', e)
-      }
-    } else {
-      get().selectCheck(checkId)
-    }
+    return get().selectCheck(checkId, { force: true, preserveBatch: !!currentBatchId })
   },
 
   // Return to the batch summary from a child paper.
@@ -699,42 +682,14 @@ export const useHistoryStore = create((set, get) => ({
     get().selectBatch(batchId)
   },
 
-  /**
-   * Optimistically mark a reference as "verified" in the currently
-   * selected check, merging the verifier's `corrected_reference` into
-   * the stored metadata and clearing the existing errors/warnings.
-   * Used by Apply Fix so the health-badge moves immediately, before
-   * the slower /verify roundtrip lands. The /verify call afterwards
-   * is the authoritative update; this just keeps the UI snappy.
-   */
+  // Preview cited values and retain findings until the server response arrives.
   optimisticApplyCorrection: (refId) => {
     const { selectedCheck } = get()
     if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
     const findHit = (r, i) => referenceMatchesIdentity(r, i, refId)
     const nextResults = selectedCheck.results.map((r, i) => {
       if (!findHit(r, i)) return r
-      const corrected = r.corrected_reference || {}
-      const merged = { ...r }
-      // Snapshot the pre-correction state ONCE so optimisticRevertCorrection /
-      // revertAllOptimisticCorrections can roll the badge back when the user
-      // clicks Restore / Reset on a history-viewed check (the badge reads
-      // selectedCheck.results for those, so without this the chip stays frozen).
-      if (!merged._pre_correction) {
-        merged._pre_correction = {
-          status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-          title: r.title, authors: r.authors, year: r.year,
-          venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-        }
-      }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-          merged[k] = corrected[k]
-        }
-      }
-      merged.status = 'verified'
-      merged.errors = []
-      merged.warnings = []
-      return merged
+      return previewCorrection(r, getCorrectionCandidate(r))
     })
     set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -749,16 +704,7 @@ export const useHistoryStore = create((set, get) => ({
       const hit = referenceMatchesIdentity(r, i, refId)
       if (!hit || !r?._pre_correction) return r
       touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
+      return revertCorrectionPreview(r)
     })
     if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -772,16 +718,7 @@ export const useHistoryStore = create((set, get) => ({
     const nextResults = selectedCheck.results.map((r) => {
       if (!r?._pre_correction) return r
       touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
+      return revertCorrectionPreview(r)
     })
     if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
@@ -801,6 +738,31 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  restoreHistoryReference: (checkId, reference, position) => {
+    const identity = reference.ref_uid ? `uid:${reference.ref_uid}` : reference.id ? `id:${reference.id}` : null
+    const restore = item => {
+      if (item?.id !== checkId || !Array.isArray(item.results)) return item
+      if (identity && item.results.some((row, index) => referenceMatchesIdentity(row, index, identity))) return item
+      const results = item.results.slice()
+      results.splice(Math.max(0, Math.min(position, results.length)), 0, reference)
+      return { ...item, results }
+    }
+    set(state => ({
+      history: state.history.map(restore), selectedCheck: restore(state.selectedCheck),
+      detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(checkId))),
+    }))
+  },
+
+  removeHistoryReference: (checkId, identity) => {
+    const remove = item => item?.id === checkId && Array.isArray(item.results)
+      ? { ...item, results: item.results.filter((row, index) => !referenceMatchesIdentity(row, index, identity)) }
+      : item
+    set(state => ({
+      history: state.history.map(remove), selectedCheck: remove(state.selectedCheck),
+      detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(checkId))),
+    }))
+  },
+
   updateLabel: async (id, label) => {
     if (id === -1) return // don't persist or label the placeholder
     try {
@@ -808,6 +770,7 @@ export const useHistoryStore = create((set, get) => ({
       await api.updateCheckLabel(id, label)
 
       set(state => ({
+        detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(id))),
         history: state.history.map(h =>
             h.id === id ? { ...h, custom_label: label } : h
         ),
@@ -823,6 +786,36 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  refreshTerminalCheck: async (id) => {
+    const initial = get()
+    const initialItem = initial.history.find(item => item.id === id)
+    const initialSelected = initial.selectedCheck?.id === id ? initial.selectedCheck : null
+    const terminal = initialItem || initialSelected
+    if (!terminal || !TERMINAL_CHECK_STATUSES.includes(terminal.status)) return
+    const version = (terminalRefreshVersions.get(id) || 0) + 1
+    terminalRefreshVersions.set(id, version)
+    try {
+      const check = (await api.getCheckDetail(id)).data
+      if (check?.id !== id || !TERMINAL_CHECK_STATUSES.includes(check.status)) return
+      set(state => {
+        const currentItem = state.history.find(item => item.id === id)
+        const currentSelected = state.selectedCheck?.id === id ? state.selectedCheck : null
+        // A newer edit, detail load, deletion, or restarted run owns its state.
+        if (terminalRefreshVersions.get(id) !== version || currentItem !== initialItem
+          || (currentSelected && currentSelected !== initialSelected && currentSelected !== initialItem)
+          || (currentItem && !TERMINAL_CHECK_STATUSES.includes(currentItem.status))) return state
+        const refreshed = { ...(initialItem || initialSelected), ...check }
+        return {
+          history: state.history.map(item => item.id === id ? refreshed : item),
+          selectedCheck: currentSelected ? { ...currentSelected, ...check } : state.selectedCheck,
+          detailCache: { ...state.detailCache, [id]: { check: refreshed, fetchedAt: Date.now() } },
+        }
+      })
+    } catch (error) {
+      logger.warn('HistoryStore', 'Could not refresh completed check detail', { id, error: error?.message })
+    }
+  },
+
   updateHistoryProgress: (id, payload = {}) => {
     if (!id) {
       logger.warn('HistoryStore', 'updateHistoryProgress called with no id')
@@ -831,6 +824,10 @@ export const useHistoryStore = create((set, get) => ({
     const cleanPayload = Object.fromEntries(
         Object.entries(payload).filter(([, value]) => value !== undefined)
     )
+    const previous = get().history.find(item => item.id === id)
+      || (get().selectedCheck?.id === id ? get().selectedCheck : null)
+    const becameTerminal = ACTIVE_CHECK_STATUSES.includes(previous?.status)
+      && TERMINAL_CHECK_STATUSES.includes(cleanPayload.status)
     set(state => {
       const nextCache = { ...state.detailCache }
       // Invalidate cached detail when progress/status changes for this check.
@@ -848,10 +845,14 @@ export const useHistoryStore = create((set, get) => ({
         detailCache: nextCache,
       }
     })
+    if (becameTerminal) {
+      // Finish the current WebSocket batch before capturing the refresh guard.
+      return Promise.resolve().then(() => get().refreshTerminalCheck(id))
+    }
   },
 
   // Update a single reference result within a history item (for concurrent session updates)
-  updateHistoryReference: (checkId, refIndex, refData) => {
+  updateHistoryReference: (checkId, refIndex, refData, { replace = false } = {}) => {
     if (!checkId || refIndex < 0) {
       logger.warn('HistoryStore', 'updateHistoryReference called with invalid args', { checkId, refIndex })
       return
@@ -863,7 +864,7 @@ export const useHistoryStore = create((set, get) => ({
       const newResults = Array.from({ length: size }, (_, index) => item.results?.[index] || { index, status: 'pending' })
       const existingIndex = newResults[refIndex]?.index
       newResults[refIndex] = {
-        ...newResults[refIndex],
+        ...(replace ? {} : newResults[refIndex]),
         ...refData,
         // Historical checks may carry 1-based citation indices. Preserve the
         // server identity instead of replacing it with the array position.
@@ -898,6 +899,36 @@ export const useHistoryStore = create((set, get) => ({
     })
   },
 
+  replaceHistoryReference: (checkId, reference, findPosition) => {
+    const replace = item => {
+      if (item?.id !== checkId || !Array.isArray(item.results)) return item
+      const position = findPosition(item.results)
+      if (position < 0) return item
+      const results = item.results.slice()
+      results[position] = reference
+      return { ...item, results }
+    }
+
+    set(state => {
+      const detailCache = { ...state.detailCache }
+      delete detailCache[checkId]
+      return {
+        history: state.history.map(replace),
+        selectedCheck: replace(state.selectedCheck),
+        detailCache,
+      }
+    })
+  },
+
+  updateCheckReferenceLists: (checkId, referenceLists) => {
+    const update = item => item?.id === checkId ? { ...item, reference_lists: referenceLists } : item
+    set(state => {
+      const detailCache = { ...state.detailCache }
+      delete detailCache[checkId]
+      return { history: state.history.map(update), selectedCheck: update(state.selectedCheck), detailCache }
+    })
+  },
+
   deleteCheck: async (id) => {
     if (id === -1) {
       // Drop the placeholder locally
@@ -912,6 +943,7 @@ export const useHistoryStore = create((set, get) => ({
       logger.info('HistoryStore', `Deleting check ${id}`)
       await api.deleteCheck(id)
 
+      let autoSelectedId = null
       set(state => {
         const deletedIndex = state.history.findIndex(h => h.id === id)
         const newHistory = state.history.filter(h => h.id !== id)
@@ -930,26 +962,21 @@ export const useHistoryStore = create((set, get) => ({
             const nextItem = newHistory[nextIndex]
             newSelectedCheckId = nextItem.id
             newSelectedCheck = nextItem
+            autoSelectedId = nextItem.id
           }
         }
 
         return {
           history: newHistory,
+          detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(id))),
           selectedCheckId: newSelectedCheckId,
           selectedCheck: newSelectedCheck
         }
       })
 
       // If a new check was auto-selected, fetch its full details
-      const state = get()
-      if (state.selectedCheckId && state.selectedCheckId !== id && state.selectedCheckId !== -1) {
-        // Fetch full details for the auto-selected check
-        try {
-          const response = await api.getCheckDetail(state.selectedCheckId)
-          set({ selectedCheck: response.data })
-        } catch (error) {
-          logger.error('HistoryStore', 'Failed to fetch auto-selected check details', error)
-        }
+      if (autoSelectedId != null && autoSelectedId !== -1) {
+        await get().selectCheck(autoSelectedId, { force: true })
       }
 
       logger.info('HistoryStore', 'Check deleted')
@@ -963,8 +990,8 @@ export const useHistoryStore = create((set, get) => ({
     logger.info('HistoryStore', 'Adding check to history', { id: check.id })
     set(state => ({
       // Remove placeholder when a real check is added
-      history: [check, ...state.history.filter(h => h.id !== -1)],
-      // Keep placeholderAdded true so placeholder doesn't auto-appear; user must click "New refcheck" button
+      history: [check, ...state.history.filter(h => h.id !== -1 && h.id !== check.id)],
+      // Keep placeholderAdded true so placeholder doesn't auto-appear; user must click "New SourceVerify" button
     }))
   },
 
@@ -974,7 +1001,7 @@ export const useHistoryStore = create((set, get) => ({
       if (exists) return { ...state, placeholderAdded: true, scrollTrigger: state.scrollTrigger + 1 }
       const placeholder = {
         id: -1,
-        paper_title: 'New refcheck',
+        paper_title: 'New SourceVerify',
         paper_source: '',
         custom_label: null,
         timestamp: null,
@@ -983,7 +1010,6 @@ export const useHistoryStore = create((set, get) => ({
         warnings_count: 0,
         suggestions_count: 0,
         unverified_count: 0,
-        hallucination_count: 0,
         llm_provider: null,
         llm_model: null,
         status: 'idle',
@@ -997,6 +1023,7 @@ export const useHistoryStore = create((set, get) => ({
   updateHistoryItemTitle: (id, paper_title) => {
     logger.info('HistoryStore', `Updating title for ${id}`, { paper_title })
     set(state => ({
+      detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(id))),
       history: state.history.map(h =>
           h.id === id ? { ...h, paper_title } : h
       ),
@@ -1006,3 +1033,5 @@ export const useHistoryStore = create((set, get) => ({
     }))
   },
 }))
+
+

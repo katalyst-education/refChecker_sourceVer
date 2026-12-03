@@ -97,7 +97,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
 
   const sidebarContent = (
     <>
-      {/* New Refcheck button - fixed at top */}
+      {/* New SourceVerify button - fixed at top */}
       <div className="flex-shrink-0 pl-3 pr-11 py-3">
         <button 
           onClick={() => {
@@ -108,7 +108,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
             selectCheck(-1)
           }}
           className="w-full px-3 py-2 flex items-center gap-2 cursor-pointer transition-colors rounded-md hover:bg-[var(--color-bg-tertiary)]"
-          title="Create new refcheck"
+          title="Create new SourceVerify"
         >
           <span
             className="w-6 h-6 rounded-full font-medium flex items-center justify-center flex-shrink-0"
@@ -129,7 +129,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
             className="text-sm font-medium"
             style={{ color: 'var(--color-text-primary)' }}
           >
-            New Refcheck
+            New SourceVerify
           </span>
         </button>
       </div>

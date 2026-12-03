@@ -7,7 +7,9 @@ This module provides utilities for DOI handling, extraction, and validation.
 
 import re
 from typing import Any, Mapping, Optional
+from urllib.parse import quote, unquote
 
+from refchecker.utils.citation_urls import strip_citation_url_punctuation
 
 def extract_doi_from_url(url: str) -> Optional[str]:
     """
@@ -24,7 +26,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
     
     # Only extract DOIs from actual DOI URLs, not from other domains
     # This prevents false positives from URLs like aclanthology.org
-    if 'doi.org' not in url and 'doi:' not in url:
+    if 'doi.org' not in url.casefold() and 'doi:' not in url.casefold():
         return None
     
     # DOI patterns ordered by specificity and reliability
@@ -34,7 +36,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
     ]
     
     for pattern in doi_patterns:
-        match = re.search(pattern, url)
+        match = re.search(pattern, url, re.IGNORECASE)
         if match:
             doi_candidate = match.group(1)
             # DOIs must start with "10." and have a meaningful suffix after the slash
@@ -43,7 +45,7 @@ def extract_doi_from_url(url: str) -> Optional[str]:
                 suffix = doi_candidate.split('/', 1)[1]
                 if len(suffix) < 2:
                     continue
-                return doi_candidate
+                return strip_citation_url_punctuation(unquote(doi_candidate))
     
     return None
 
@@ -86,18 +88,20 @@ def normalize_doi(doi: str) -> str:
     if not doi:
         return ""
     
-    # Remove common URL prefixes
-    normalized = doi.replace('https://doi.org/', '').replace('http://doi.org/', '')
-    normalized = normalized.replace('doi:', '')
-    
-    # Remove hash fragments and query parameters
-    normalized = normalized.split('#')[0].split('?')[0]
+    normalized = re.sub(r'^doi\s*:\s*', '', doi.strip(), flags=re.IGNORECASE)
+    resolver = re.match(r'^https?://(?:dx\.)?doi\.org/', normalized, re.IGNORECASE)
+    # Resolver paths contain URI escapes. Decode that representation once;
+    # bare identifier suffixes can contain a literal percent sign.
+    if resolver:
+        normalized = unquote(normalized[resolver.end():].split('#')[0].split('?')[0])
+    else:
+        normalized = normalized.split('#')[0].split('?')[0]
     
     # Clean whitespace and trailing punctuation
     normalized = normalized.strip()
     
     # Remove trailing punctuation that might be included in extraction
-    normalized = normalized.rstrip('.,;:)')
+    normalized = strip_citation_url_punctuation(normalized, punctuation='.,;:')
     
     # Convert to lowercase for consistency (DOI suffixes are case-insensitive)
     return normalized.lower()
@@ -119,6 +123,33 @@ def is_valid_doi_format(doi: str) -> bool:
     # Basic DOI format: starts with "10." followed by registrant code, slash, and meaningful suffix
     doi_format_pattern = r'^10\.\d+/.{2,}'
     return bool(re.match(doi_format_pattern, doi))
+
+
+def extract_cited_doi(reference: Mapping[str, Any]) -> Optional[str]:
+    """Read a cited DOI without changing the priority of the input fields."""
+    for field in ('doi', 'DOI', 'url', 'cited_url'):
+        value = reference.get(field)
+        if isinstance(value, str):
+            doi = normalize_doi(value.lower())
+            if is_valid_doi_format(doi):
+                return doi
+    return None
+
+
+def doi_request_path(doi: Optional[str]) -> str:
+    """Encode a normalized DOI for appending to a fixed HTTP endpoint."""
+    if not doi or not is_valid_doi_format(doi):
+        return ''
+    # DOI resolver URLs may already contain percent-escapes. Decode once,
+    # validate path segments, then encode for use in a URL (not a query).
+    decoded = unquote(doi)
+    if (
+        any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in decoded)
+        or '\\' in decoded
+        or any(segment in ('.', '..') for segment in decoded.split('/'))
+    ):
+        return ''
+    return quote(decoded, safe='/')
 
 
 def compare_dois(doi1: str, doi2: str) -> bool:

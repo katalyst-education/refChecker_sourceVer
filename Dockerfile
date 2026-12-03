@@ -1,4 +1,4 @@
-# RefChecker Docker Image
+# SourceVerifier Docker Image
 # Multi-stage build for a self-contained application with bundled frontend
 #
 # Build: docker build -t refchecker .
@@ -48,7 +48,7 @@ RUN pip install --no-cache-dir --upgrade pip wheel && \
 # =============================================================================
 FROM python:3.11-slim AS runtime
 
-LABEL org.opencontainers.image.title="RefChecker"
+LABEL org.opencontainers.image.title="SourceVerifier"
 LABEL org.opencontainers.image.description="Academic paper reference validation tool"
 LABEL org.opencontainers.image.source="https://github.com/markrussinovich/refchecker"
 LABEL org.opencontainers.image.licenses="MIT"
@@ -61,6 +61,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     # Health check
     curl \
+    # The acl-anthology library fetches the Anthology's metadata with git
+    git \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 

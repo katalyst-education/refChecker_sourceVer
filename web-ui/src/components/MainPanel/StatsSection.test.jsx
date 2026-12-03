@@ -1,8 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import StatsSection from './StatsSection'
 import HealthBadge from './HealthBadge'
-import { useCheckStore } from '../../stores/useCheckStore'
 
 vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -76,7 +75,6 @@ describe('StatsSection warning count excludes refs that also have errors', () =>
       warnings_count: 4,
       suggestions_count: 0,
       unverified_count: 0,
-      hallucination_count: 0,
     }
 
     render(
@@ -203,45 +201,6 @@ describe('HealthBadge counts agree with StatsSection chip counts (R16)', () => {
     expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
   })
 
-  // A hallucinated ref carries its error entries as EVIDENCE of the
-  // hallucination. The chips suppress those (counting the ref only in the
-  // hallucination bucket); the badge must too. Before the fix the
-  // error/warning block ran unconditionally, so the hallucinated ref bumped
-  // BOTH halluc and errors → badge "1 error" vs chip "0 references with errors".
-  it('does not count a hallucinated ref with error evidence as an error', () => {
-    const refs = [
-      makeRef('error', { errors: [{ error_type: 'title', message: 'title mismatch' }] }),
-      makeRef('hallucination', {
-        title: 'A fabricated paper that does not exist',
-        authors: ['Nobody'],
-        errors: [{ error_type: 'not_found', message: 'no matching record found' }],
-        hallucination_assessment: { verdict: 'LIKELY' },
-      }),
-    ]
-
-    const { container, unmount } = render(<HealthBadge references={refs} />)
-    const tooltip = container.querySelector('span[title]').getAttribute('title')
-    const errFromBadge = Number(/(\d+)\s+error/.exec(tooltip)?.[1])
-    const warnFromBadge = Number(/(\d+)\s+warning/.exec(tooltip)?.[1])
-    unmount()
-
-    // Only the genuine error ref is an error; the hallucinated ref's error
-    // entry is evidence, not a counted error.
-    expect(errFromBadge).toBe(1)
-    expect(warnFromBadge).toBe(0)
-
-    render(
-      <StatsSection
-        stats={{ total_refs: 2, processed_refs: 2 }}
-        isComplete={true}
-        references={refs}
-        paperTitle="Hallucination Paper"
-        paperSource="https://example.com/halluc"
-      />
-    )
-    const errChips = screen.getAllByTitle(/references? with (an error|errors)/i)
-    expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
-  })
 })
 
 // R48: ONE canonical count/health across the Summary badge AND the report card.
@@ -313,7 +272,7 @@ describe('HealthBadge and StatsSection share one canonical summary (R48)', () =>
   })
 })
 
-describe('StatsSection hallucination count', () => {
+describe('StatsSection progress count', () => {
   it('uses backend processed_refs instead of deriving progress from status buckets', () => {
     const references = [
       ...Array.from({ length: 24 }, () => makeRef('verified')),
@@ -325,7 +284,6 @@ describe('StatsSection hallucination count', () => {
       })),
       ...Array.from({ length: 4 }, () => makeRef('unverified', {
         errors: [{ error_type: 'unverified', message: 'not found' }],
-        hallucination_check_pending: true,
       })),
     ]
 
@@ -338,7 +296,6 @@ describe('StatsSection hallucination count', () => {
           refs_with_errors: 14,
           refs_with_warnings_only: 8,
           unverified_count: 4,
-          hallucination_count: 0,
         }}
         isComplete={false}
         references={references}
@@ -349,46 +306,10 @@ describe('StatsSection hallucination count', () => {
 
     expect(screen.getByText('50/59 checked')).toBeTruthy()
     expect(screen.getByText('of 50')).toBeTruthy()
-    expect(screen.queryByTitle(/could not be verified/i)).toBeNull()
-    expect(screen.queryByRole('button', { name: /unverified/i })).toBeNull()
-  })
-
-  it('does not count LLM-found matching metadata as hallucinated', () => {
-    const references = [
-      makeRef('hallucination', {
-        title: 'Pytag: Tabletop games for multi-agent reinforcement learning',
-        authors: ['Martin Balla', 'M. Long', 'George E. James Goodman'],
-        year: 2024,
-        hallucination_assessment: {
-          verdict: 'LIKELY',
-          link: 'https://arxiv.org/abs/2405.18123',
-          found_title: 'Pytag: Tabletop games for multi-agent reinforcement learning',
-          found_authors: 'Martin Balla, G. E. Long, George E. James Goodman',
-          found_year: '2024',
-        },
-      }),
-    ]
-
-    render(
-      <StatsSection
-        stats={{ total_refs: 1, processed_refs: 1, hallucination_count: 1 }}
-        isComplete={true}
-        references={references}
-        paperTitle="Test Paper"
-        paperSource="https://example.com/paper"
-      />
-    )
-
-    expect(screen.queryByTitle(/likely hallucinated/i)).toBeNull()
   })
 })
 
-// Z3 (BUTTON_DESIGN §1.0/§4.7/§1.3, R33/R52): the "Filter by issue" chips must
-// read as part of the action-control family — the ONE 8px radius (never
-// 9999px / rounded-full), and click-state stability (no scale/shadow/ring that
-// reflows the chip on hover or select). They are toggles, so they expose
-// aria-pressed for assistive tech.
-describe('StatsSection filter chips follow the control design system (Z3)', () => {
+describe('StatsSection issue summary', () => {
   const references = [
     makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
     makeRef('error', { errors: [{ error_type: 'title', message: 'title mismatch' }] }),
@@ -396,7 +317,7 @@ describe('StatsSection filter chips follow the control design system (Z3)', () =
     makeRef('verified'),
   ]
 
-  it('renders 8px-radius, aria-pressed chips with no scale/shadow hover geometry', () => {
+  it('does not duplicate the reference issue controls in a filter row', () => {
     render(
       <StatsSection
         stats={{ total_refs: 4, processed_refs: 4 }}
@@ -406,91 +327,13 @@ describe('StatsSection filter chips follow the control design system (Z3)', () =
         paperSource="https://example.com/chips"
       />
     )
-    // The toggle filter chips are the buttons carrying aria-pressed.
-    const chips = screen.getAllByRole('button').filter(b => b.hasAttribute('aria-pressed'))
-    expect(chips.length).toBeGreaterThan(0)
-    for (const chip of chips) {
-      // The ONE radius — never the old pill 9999px.
-      expect(chip.style.borderRadius).toBe('var(--control-radius)')
-      expect(chip.className).not.toMatch(/rounded-full/)
-      // No geometry/shadow change on state (R52): only colours transition.
-      expect(chip.className).not.toMatch(/scale-/)
-      expect(chip.className).not.toMatch(/shadow/)
-      // Resting (unselected) toggle state is exposed honestly.
-      expect(chip.getAttribute('aria-pressed')).toBe('false')
-    }
+    expect(screen.queryByText('Filter by issue')).toBeNull()
+    expect(screen.queryAllByRole('button').filter(b => b.hasAttribute('aria-pressed'))).toHaveLength(0)
   })
 })
 
-// Applying a filter inserts the "Filtered: …" chip into the header's
-// right-hand control group. That used to widen the group enough to wrap it
-// onto its own row — where `justify-between` left-aligns a lone item — so the
-// Export button jumped across and down the header. Its position must not
-// depend on whether a filter is active.
-describe('StatsSection export control stays anchored when a filter is applied', () => {
-  const renderWithFilter = (statusFilter) => {
-    useCheckStore.getState().statusFilter = statusFilter
-    const references = [
-      makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
-      makeRef('verified'),
-    ]
-    const utils = render(
-      <StatsSection
-        stats={{ total_refs: 2, processed_refs: 2 }}
-        isComplete={true}
-        references={references}
-        paperTitle="Anchored Paper"
-        paperSource="https://example.com/anchored"
-      />
-    )
-    const exportBtn = screen.getByTitle('Export results')
-    const group = exportBtn.closest('div').parentElement
-    const headerRow = exportBtn.closest('.justify-between')
-    return { ...utils, exportBtn, group, headerRow }
-  }
-
-  afterEach(() => {
-    // The mocked store is shared across the file — leave it clean.
-    useCheckStore.getState().statusFilter = []
-  })
-
-  it('leaves the header layout unchanged whether or not a filter is active', () => {
-    const plainRun = renderWithFilter([])
-    const plain = {
-      group: plainRun.group.className,
-      header: plainRun.headerRow.className,
-      lastChild: plainRun.group.lastElementChild === plainRun.exportBtn.closest('div'),
-    }
-    expect(screen.queryByTitle(/clear all active filters/i)).toBeNull()
-    plainRun.unmount()
-
-    const filtered = renderWithFilter(['error', 'warning', 'suggestion'])
-    // The chip really is present, so this is a like-for-like comparison.
-    expect(screen.getByTitle(/clear all active filters/i)).toBeTruthy()
-    expect(filtered.group.className).toBe(plain.group)
-    expect(filtered.headerRow.className).toBe(plain.header)
-    // Export is still the final control on the row, so the chip is added to
-    // its left and cannot displace it from the right edge.
-    expect(filtered.group.lastElementChild === filtered.exportBtn.closest('div')).toBe(true)
-    expect(plain.lastChild).toBe(true)
-  })
-
-  it('pins the control group against wrapping and shrinking', () => {
-    const { group, headerRow } = renderWithFilter(['error'])
-    // A wrapping header row is what let the group drop to a second line.
-    expect(headerRow.className).not.toMatch(/\bflex-wrap\b/)
-    // A shrinkable group would let the chip squeeze the button instead.
-    expect(group.className).toMatch(/\bflex-shrink-0\b/)
-    // Top-aligned, so a wrapping left-hand group can't re-centre the button.
-    expect(headerRow.className).toMatch(/\bitems-start\b/)
-  })
-})
-
-// A chip label is a count noun, so it must agree with the number beside it —
-// "1 Suggestion", not "1 Suggestions". Status chips ("Unverified") are
-// adjectives and must NOT gain an "s".
-describe('StatsSection filter chip labels agree with their counts', () => {
-  it('uses singular labels at a count of 1 and plural above it', () => {
+describe('StatsSection issue controls', () => {
+  it('keeps issue filtering available from the reference status buttons', () => {
     const references = [
       makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
       makeRef('warning', { warnings: [{ message: 'venue differs' }] }),
@@ -507,16 +350,10 @@ describe('StatsSection filter chip labels agree with their counts', () => {
         paperSource="https://example.com/plural"
       />
     )
-    const chipText = screen.getAllByRole('button')
-      .filter(b => b.hasAttribute('aria-pressed'))
-      .map(b => b.textContent)
-
-    expect(chipText).toContain('1Error')
-    expect(chipText).toContain('2Warnings')
-    expect(chipText).toContain('1Suggestion')
-    // Adjectival status chip: never pluralized.
-    expect(chipText).toContain('1Unverified')
-    expect(chipText.join('|')).not.toMatch(/1Suggestions|1Errors|1Unverifieds/)
+    expect(screen.getByTitle('1 reference with an error')).toBeTruthy()
+    expect(screen.getByTitle('2 references with warnings only')).toBeTruthy()
+    expect(screen.getByTitle('1 reference with a suggestion only')).toBeTruthy()
+    expect(screen.getByTitle('1 reference could not be verified')).toBeTruthy()
   })
 })
 

@@ -25,6 +25,7 @@ Usage:
 
 import requests
 import time
+import threading
 import logging
 import re
 import html
@@ -97,6 +98,11 @@ class NonArxivReferenceChecker:
         # Use a persistent session for connection reuse (TCP/TLS pooling)
         self._session = requests.Session()
         self._session.headers.update(self.headers)
+        try:
+            from refchecker.utils.provider_diagnostics import session_hook
+            self._session.hooks['response'].append(session_hook('semantic_scholar'))
+        except Exception:  # diagnostics only
+            pass
         
         # Rate limiting parameters
         self.request_delay = 1.0  # Initial delay between requests (seconds)
@@ -115,6 +121,31 @@ class NonArxivReferenceChecker:
 
         # Proactive rate limiter — shared singleton enforcing ≤1 req/s
         self._ss_limiter = SemanticScholarRateLimiter.get_instance()
+        # Per thread: the caller may provide ``settled_elsewhere``, a callable
+        # that turns true once other databases agree on the work.
+        self._thread_state = threading.local()
+
+    def _followups_unneeded(self, stage: str) -> bool:
+        """True when the searches after the title match cannot change the result."""
+        check = getattr(self._thread_state, 'settled_elsewhere', None)
+        try:
+            unneeded = bool(check and check())
+        except Exception:
+            unneeded = False
+        if unneeded:
+            logger.info("[S2_TRACE] stage=followup_skipped search=%s reason=settled_by_other_databases", stage)
+        return unneeded
+
+    def _paced_get(self, endpoint, **kwargs):
+        """GET after waiting for a turn in the shared limiter.
+
+        Semantic Scholar allows a key one request per second, counted across
+        all endpoints, so every request of the checker waits here: the title
+        match and the arXiv lookup as well as the searches. A rejected request
+        is retried through the same queue; it does not pause other callers.
+        """
+        self._ss_limiter.wait()
+        return self._session.get(endpoint, **kwargs)
 
     def _drop_rejected_api_key(self, response) -> bool:
         """Fall back to anonymous access when S2 rejects our API key.
@@ -224,10 +255,10 @@ class NonArxivReferenceChecker:
         max_retries_for_this_query = 2 if "arXiv:" in query else self.max_retries
         
         # Make the request with retries and backoff
+        last_error = 'no response'
         for attempt in range(max_retries_for_this_query):
             try:
-                self._ss_limiter.wait()
-                response = self._session.get(endpoint, params=params, timeout=30)
+                response = self._paced_get(endpoint, params=params, timeout=30)
                 
                 # Check for rate limiting
                 # A rejected key 403s forever; retry anonymously rather than
@@ -235,6 +266,7 @@ class NonArxivReferenceChecker:
                 if self._drop_rejected_api_key(response):
                     continue
                 if response.status_code == 429:
+                    last_error = 'HTTP 429'
                     wait_time = self.request_delay * (self.backoff_factor ** attempt)
                     logger.debug(f"Rate limit exceeded. Increasing delay and retrying...")
                     time.sleep(wait_time)
@@ -248,12 +280,18 @@ class NonArxivReferenceChecker:
                 return data.get('data', [])
                 
             except requests.exceptions.RequestException as e:
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                last_error = f'HTTP {status}' if isinstance(status, int) else type(e).__name__
                 wait_time = self.request_delay * (self.backoff_factor ** attempt)
                 logger.warning(f"Request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
                 time.sleep(wait_time)
         
         # If we get here, all retries failed
-        logger.debug(f"Failed to search for paper after {self.max_retries} attempts")
+        logger.warning(
+            "Semantic Scholar search failed after %d attempts (last error: %s; api_key=%s)",
+            max_retries_for_this_query, last_error,
+            'set' if self._session.headers.get('x-api-key') else 'not set',
+        )
         self._api_failed = True
         self._failure_reason = "rate_limited_or_timeout"
         return []
@@ -278,8 +316,7 @@ class NonArxivReferenceChecker:
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
             try:
-                self._ss_limiter.wait()
-                response = self._session.get(endpoint, params=params, timeout=30)
+                response = self._paced_get(endpoint, params=params, timeout=30)
                 
                 # Check for rate limiting
                 # A rejected key 403s forever; retry anonymously rather than
@@ -333,7 +370,7 @@ class NonArxivReferenceChecker:
 
         for attempt in range(2):  # Only 2 attempts for fast-path
             try:
-                response = self._session.get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15)
                 if response.status_code == 200:
                     logger.debug(f"Direct ArXiv ID lookup succeeded for {clean_id}")
                     return response.json()
@@ -373,7 +410,7 @@ class NonArxivReferenceChecker:
 
         for attempt in range(2):  # Only 2 attempts for fast-path
             try:
-                response = self._session.get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15)
                 if response.status_code == 200:
                     data = response.json().get('data', [])
                     if data:
@@ -423,7 +460,7 @@ class NonArxivReferenceChecker:
         params = {"fields": S2_PAPER_FIELDS}
         for attempt in range(2):  # fast-path: this is a display nicety, don't stall
             try:
-                response = self._session.get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15)
                 if response.status_code == 200:
                     return response.json()
                 if response.status_code in (404, 400):
@@ -688,7 +725,7 @@ class NonArxivReferenceChecker:
 
             # When the reference has authors, require meaningful author overlap.
             # A title-only match with completely wrong authors is NOT a version
-            # update — it's a different paper (or hallucinated reference).
+            # update — it is a different paper.
             if cited_authors:
                 version_authors = [
                     a.get('name', str(a)) if isinstance(a, dict) else str(a)
@@ -700,13 +737,13 @@ class NonArxivReferenceChecker:
                         return title_score + 0.01  # boost
                     # Check actual overlap. A version update should preserve most
                     # cited authors; one shared author on the same title is often
-                    # a different or hallucinated paper, not an arXiv revision.
-                    from refchecker.core.hallucination_policy import _compute_author_overlap
+                    # a different paper, not an arXiv revision.
+                    from refchecker.core.issue_policy import compute_author_overlap
                     cited_str = ', '.join(
                         str(a) for a in cited_authors
                     )
                     correct_str = ', '.join(version_authors)
-                    overlap = _compute_author_overlap(cited_str, correct_str)
+                    overlap = compute_author_overlap(cited_str, correct_str)
                     if overlap is not None and overlap < 0.6:
                         return -1.0  # low author overlap — not a version update
             return title_score
@@ -949,8 +986,7 @@ class NonArxivReferenceChecker:
                 
                 for attempt in range(self.max_retries):
                     try:
-                        self._ss_limiter.wait()
-                        response = self._session.get(endpoint, params=params, timeout=30)
+                        response = self._paced_get(endpoint, params=params, timeout=30)
                         
                         # A rejected key 403s forever; retry anonymously rather than
                         # reporting the paper as missing.
@@ -1090,7 +1126,7 @@ class NonArxivReferenceChecker:
 
             # Fall back to relevance search whenever title-match did not clear
             # the similarity threshold (including low-score false positives).
-            if not paper_data:
+            if not paper_data and not self._followups_unneeded('title_relevance'):
                 search_results = self.search_paper(cleaned_title, year)
                 self._log_search_candidates(
                     "title_relevance_search",
@@ -1124,7 +1160,8 @@ class NonArxivReferenceChecker:
             # Author-based fallback: when title search fails, try searching by
             # first author + key title words. Handles arXiv papers that changed
             # titles between versions.
-            if not paper_data and authors and len(authors) > 0 and title:
+            if (not paper_data and authors and len(authors) > 0 and title
+                    and not self._followups_unneeded('author_fallback')):
                 first_author = authors[0]
                 if len(first_author) > 3 and first_author.lower() not in ('et al', 'et al.', 'others'):
                     # Build a combined query: first author + a few distinctive title words
@@ -1280,6 +1317,8 @@ class NonArxivReferenceChecker:
                 normalized_raw_query = normalize_text(search_query).lower().strip()
             
             # Search for the paper using normalized query
+            if search_query and self._followups_unneeded('raw_text'):
+                search_query = None
             search_results = self.search_paper(normalized_raw_query) if search_query else []
             self._log_search_candidates(
                 "raw_text_search",

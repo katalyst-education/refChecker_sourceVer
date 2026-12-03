@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build script for RefChecker package
+# Build script for SourceVerifier package
 # This script cleans previous builds and creates a fresh package
 
 set -e  # Exit on any error

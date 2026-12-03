@@ -187,7 +187,7 @@ def test_webui_server_starts():
 
 def main():
     print("=" * 60)
-    print("RefChecker Package Installation Test")
+    print("SourceVerifier Package Installation Test")
     print("=" * 60)
     print()
     

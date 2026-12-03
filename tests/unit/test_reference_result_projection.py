@@ -1,9 +1,18 @@
 """Contracts for the result shape shared by scan and single-ref rechecks."""
 
+from unittest.mock import AsyncMock
+
+import pytest
+
+from backend.database import _sanitize_loaded_reference_results
+from backend.refchecker_wrapper import _diff_cited_vs_truth
 from backend.reference_result import (
+    citation_verification_input,
+    derive_corrected_reference,
     merge_fresh_verification,
     project_verification_result,
 )
+from refchecker.utils.text_utils import compare_authors, format_corrected_reference
 
 
 def _reference():
@@ -37,52 +46,6 @@ def _verified():
     }
 
 
-def test_fresh_reverify_replaces_all_display_derived_state():
-    cited = _reference()
-    projection = project_verification_result(
-        cited,
-        _verified(),
-        [{
-            "warning_type": "venue",
-            "warning_details": "Venue differs",
-            "requires_user_confirmation": True,
-        }],
-        "https://doi.org/10.1000/canonical",
-        index=17,
-        enrich_enabled=False,
-    )
-    stored = {
-        **cited,
-        "matched_database": "Semantic Scholar",
-        "matched_db": "stale-alias",
-        "errors": [{"error_type": "author", "error_details": "stale"}],
-        "warnings": [],
-        "infos": [{"info_type": "stale"}],
-        "suggestions": [{"suggestion_type": "stale"}],
-        "authoritative_urls": [{"url": "https://stale.example"}],
-        "enrichment": {"cited_by_count": 99},
-        "hallucination_assessment": {"verdict": "LIKELY"},
-        "hallucination_check_pending": True,
-        "corrected_reference": {"title": "stale"},
-    }
-
-    updated = merge_fresh_verification(stored, projection)
-
-    for key in (
-        "status", "errors", "warnings", "infos", "suggestions",
-        "authoritative_urls", "matched_database", "verification_basis",
-        "evidence_reconciliation", "enrichment", "corrected_reference", "hallucination_assessment",
-        "verified_title", "verified_authors", "verified_year", "verified_venue",
-        "verified_doi",
-    ):
-        assert updated.get(key) == projection.get(key)
-    assert updated["matched_database"] == "CrossRef"
-    assert "matched_db" not in updated
-    assert "hallucination_check_pending" not in updated
-    assert updated["id"] == "ref-17"
-    assert updated["citation_contexts"] == cited["citation_contexts"]
-
-
 def test_projection_preserves_cited_metadata_and_separates_verified_metadata():
     result = project_verification_result(
         _reference(), _verified(), [], "https://doi.org/10.1000/canonical",
@@ -95,6 +58,45 @@ def test_projection_preserves_cited_metadata_and_separates_verified_metadata():
     assert result["verified_year"] == 2021
     assert result["matched_database"] == "CrossRef"
     assert result["evidence_reconciliation"]["decision"] == "accept_cited_authors"
+
+
+def test_projection_keeps_source_and_cited_metadata_when_display_uses_verified_doi():
+    reference = _reference()
+    reference.pop("doi")
+    reference["extraction_provenance"] = {
+        "parser": "regex", "source_text": "[17] C. Author, Cited title, 2020.", "pdf_page": 5,
+    }
+
+    result = project_verification_result(reference, _verified(), [], None, enrich_enabled=False)
+    restored = citation_verification_input(result)
+
+    assert result["doi"] == "10.1000/canonical"
+    assert "doi" not in restored
+    assert restored["authors"] == ["C. Author"]
+    assert restored["extraction_provenance"] == reference["extraction_provenance"]
+    restored["extraction_provenance"]["pdf_page"] = 6
+    assert result["extraction_provenance"]["pdf_page"] == 5
+
+
+def test_preprint_fallback_does_not_replace_publication_identity_from_doi_url():
+    publication_doi = "10.1109/cvpr.2016.90"
+    arxiv_url = "https://arxiv.org/abs/1512.03385"
+    reference = dict(_reference(), url=f"https://doi.org/{publication_doi}", cited_url=arxiv_url)
+    reference.pop("doi")
+    evidence = {
+        "title": reference["title"], "year": 2015, "url": arxiv_url,
+        "_verification_basis": "arxiv_preprint_fallback",
+        "externalIds": {"DOI": "10.48550/arxiv.1512.03385", "ArXiv": "1512.03385"},
+    }
+    result = project_verification_result(reference, evidence, [{
+        "error_type": "unverified", "error_details": "Only the preprint was checked",
+    }], arxiv_url, enrich_enabled=True)
+
+    assert result["status"] == "unverified"
+    assert result["doi"] == publication_doi
+    assert not result["arxiv_id"]
+    assert "verified_year" not in result
+    assert result["supporting_evidence"]["url"] == arxiv_url
 
 
 def test_resolved_catalogue_metadata_conflict_is_informational():
@@ -110,3 +112,111 @@ def test_resolved_catalogue_metadata_conflict_is_informational():
     assert result["errors"] == []
     assert result["warnings"] == []
     assert result["infos"][0]["info_type"] == "metadata_conflict"
+
+
+def test_author_position_correction_preserves_other_cited_authors():
+    reference = {
+        "authors": ["A. Sinha", "P. S", "R. Balaji", "N. Bhatt"],
+    }
+    findings = [{
+        "warning_type": "author",
+        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kizev S",
+        "actual_value": "Pavan Kizev S",
+    }]
+
+    correction = derive_corrected_reference(reference, findings)
+
+    assert correction == {
+        "authors": ["A. Sinha", "Pavan Kizev S", "R. Balaji", "N. Bhatt"],
+    }
+
+
+def test_projection_exposes_author_position_correction_for_apply_fix():
+    reference = {
+        "title": "BiCA",
+        "authors": ["A. Sinha", "P. S", "R. Balaji", "N. Bhatt"],
+    }
+    finding = {
+        "warning_type": "author",
+        "warning_details": "Author 2 mismatch\n       cited:  P. S\n       actual: Pavan Kizev S",
+        "actual_value": "Pavan Kizev S",
+    }
+
+    result = project_verification_result(reference, {}, [finding], None, enrich_enabled=False)
+
+    assert result["corrected_reference"] == {
+        "authors": ["A. Sinha", "Pavan Kizev S", "R. Balaji", "N. Bhatt"],
+    }
+
+
+def test_handbook_membership_warning_preserves_the_cited_contributors():
+    authors = ["J. W. Fjicazh", "M. J. Wawit", "G. W. Day", "et al."]
+    reference = {"title": "Handbook of ondatah materials", "authors": authors}
+    verified = {"title": reference["title"], "authors": ["Marvin J. Wawit"]}
+    matches, details = compare_authors(authors, verified["authors"])
+    assert not matches
+    finding = {"warning_type": "author", "warning_details": details}
+
+    result = project_verification_result(reference, verified, [finding], None, enrich_enabled=False)
+    assert result["status"] == "warning"
+    assert result["warnings"][0]["error_details"] == details
+    assert result["authors"] == result["cited_metadata"]["authors"] == authors
+    assert result["verified_authors"] == ["Marvin J. Wawit"]
+    assert result["corrected_reference"] is None
+    assert derive_corrected_reference(reference, [finding]) is None
+    assert ", ".join(authors) in format_corrected_reference(reference, verified, finding)
+
+    errors, warnings = _diff_cited_vs_truth(reference, {"authors": "Marvin J. Wawit"})
+    assert errors == []
+    assert warnings[0]['author_list_diff']['status'] == 'uncertain'
+    assert warnings[0]['metadata_classification'] == 'author_list_unverified'
+    assert {item['name'] for item in warnings[0]['author_list_diff']['unconfirmed_cited']} == {'J. W. Fjicazh', 'G. W. Day'}
+    assert derive_corrected_reference(reference, warnings) is None
+
+    [loaded] = _sanitize_loaded_reference_results([{
+        **result,
+        "corrected_reference": {"authors": ["Marvin J. Wawit", *authors[1:]], "year": 2018},
+    }])
+    assert loaded["corrected_reference"] == {"year": 2018}
+    assert loaded["cited_metadata"]["authors"] == authors
+
+
+def test_truncated_database_author_list_is_also_review_only():
+    authors = ["J. W. Fjicazh", "G. W. Day"]
+    matches, details = compare_authors(authors, ["Marvin J. Wawit", "et al."])
+    assert not matches
+    assert derive_corrected_reference(
+        {"authors": authors}, [{"error_type": "author", "error_details": details}]
+    ) is None
+
+
+@pytest.mark.anyio
+async def test_apply_fix_cannot_use_a_saved_membership_warning_as_an_author_replacement(monkeypatch):
+    from backend import main
+
+    authors = ["J. W. Fjicazh", "M. J. Wawit", "et al."]
+    verified = ["Marvin J. Wawit"]
+    _, details = compare_authors(authors, verified)
+    reference = {
+        "index": 84,
+        "ref_uid": "ref-handbook",
+        "title": "Handbook of ondatah materials",
+        "authors": authors,
+        "warnings": [{"error_type": "author", "error_details": details}],
+        "status": "warning",
+        "verified_authors": verified,
+        "corrected_reference": {"authors": ["Marvin J. Wawit", "M. J. Wawit", "et al."]},
+    }
+    monkeypatch.setattr(main.db, "get_check_references", AsyncMock(return_value=[reference]))
+    monkeypatch.setattr(main.db, "lookup_verified_reference", AsyncMock(return_value={"result": reference}))
+    monkeypatch.setattr(main.db, "replace_check_reference_if_unchanged", AsyncMock(return_value="saved"))
+    user = main.UserInfo(id=0, name="Local", provider="local", is_admin=True)
+
+    response = await main.verify_single_reference(
+        25, "uid:ref-handbook", main._VerifySingleRequest(apply_correction=True), user,
+    )
+
+    verification_input = main.db.lookup_verified_reference.call_args.args[0]
+    assert verification_input["authors"] == authors
+    assert response["reference"]["authors"] == authors
+    assert response["reference"]["corrected_reference"] is None

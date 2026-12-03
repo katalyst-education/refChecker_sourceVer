@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Main entry point for RefChecker Web UI
+Main entry point for SourceVerifier Web UI
 
-This script starts the FastAPI backend server for the RefChecker Web UI.
+This script starts the FastAPI backend server for the SourceVerifier Web UI.
 
 Usage:
     python run_webui.py [--host HOST] [--port PORT]
@@ -41,7 +41,7 @@ if os.path.commonpath((_SHARED_CORE_PATH, _EXPECTED_CORE_ROOT)) != _EXPECTED_COR
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Start the RefChecker Web UI backend server"
+        description="Start the SourceVerifier Web UI backend server"
     )
     parser.add_argument(
         "--host", 
@@ -69,8 +69,8 @@ def main():
         print("Install it with: pip install 'academic-refchecker[webui]'")
         sys.exit(1)
     
-    print(f"Starting RefChecker Web UI backend on http://{args.host}:{args.port}")
-    print(f"Shared RefChecker core: {_SHARED_CORE_PATH}")
+    print(f"Starting SourceVerifier Web UI backend on http://{args.host}:{args.port}")
+    print(f"Shared SourceVerifier core: {_SHARED_CORE_PATH}")
     print("Make sure to start the frontend separately (cd web-ui && npm run dev)")
     print()
     

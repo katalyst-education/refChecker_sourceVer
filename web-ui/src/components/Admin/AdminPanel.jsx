@@ -60,11 +60,8 @@ const formatTime = (ts) => {
   return Number.isNaN(parsed.getTime()) ? ts : parsed.toLocaleString()
 }
 
-// Status colours mirror ReferenceCard.getStatusColor so a reference looks the
-// same here as it does everywhere else. Hallucination has its own hue (orange)
-// and must not be shown as a plain error.
+// Status colours mirror ReferenceCard so a reference looks the same here.
 const STATUS_ICONS = {
-  hallucination: { icon: '🚫', label: 'Hallucinated', color: 'var(--color-hallucination)' },
   error: { icon: '❌', label: 'Error', color: 'var(--color-error)' },
   warning: { icon: '⚠️', label: 'Warning', color: 'var(--color-warning)' },
   suggestion: { icon: '💡', label: 'Suggestion', color: 'var(--color-suggestion)' },
@@ -183,7 +180,7 @@ function DailyChart({ daily }) {
             height={h}
             fill="var(--color-accent)"
           >
-            <title>{`${d.day}: ${d.checks} ${plural(d.checks, 'check')}, ${d.references_checked} ${plural(d.references_checked, 'ref')}, ${d.hallucinations} hallucinated`}</title>
+            <title>{`${d.day}: ${d.checks} ${plural(d.checks, 'check')}, ${d.references_checked} ${plural(d.references_checked, 'ref')}`}</title>
           </rect>
         )
       })}
@@ -266,12 +263,6 @@ function OverviewTab({ overview }) {
           label="References"
           value={num(t.references_checked)}
           sub={t.avg_references_per_check ? `${t.avg_references_per_check} avg/check` : null}
-        />
-        <Stat
-          label="Hallucinated"
-          value={num(t.hallucinations)}
-          sub={`${pct(t.hallucination_rate)} of refs`}
-          tone="var(--color-hallucination)"
         />
       </div>
 
@@ -390,10 +381,7 @@ function UsersTab({ data, onSelectUser, showInactive, onToggleInactive }) {
               <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                 {u.checks > 0 ? (
                   <>
-                    {num(u.references_checked)} {plural(u.references_checked, 'ref')} ·{' '}
-                    <span style={{ color: 'var(--color-hallucination)' }}>
-                      {num(u.hallucinations)} hallucinated
-                    </span>
+                    {num(u.references_checked)} {plural(u.references_checked, 'ref')}
                   </>
                 ) : u.never_checked ? (
                   'never used'
@@ -480,11 +468,6 @@ function PapersTab({ data, onSelectCheck }) {
                         {num(p.warnings)} {plural(p.warnings, 'warning')}
                       </span>
                     )}
-                    {p.hallucinations > 0 && (
-                      <span style={{ color: 'var(--color-hallucination)' }}>
-                        {num(p.hallucinations)} hallucinated
-                      </span>
-                    )}
                   </>
                 )}
               </div>
@@ -567,10 +550,6 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
             </div>
             <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               {formatDuration(s.duration_seconds)} · {num(s.checks)} {plural(s.checks, 'paper')} ·{' '}
-              {num(s.references_checked)} {plural(s.references_checked, 'ref')} ·{' '}
-              <span style={{ color: 'var(--color-hallucination)' }}>
-                {num(s.hallucinations)} hallucinated
-              </span>
             </div>
           </div>
           <div className="space-y-1">
@@ -587,12 +566,6 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
                 </span>
                 <span className="shrink-0" style={{ color: 'var(--color-text-secondary)' }}>
                   {num(c.total_refs)} {plural(c.total_refs, 'ref')}
-                  {c.hallucination_count > 0 && (
-                    <span style={{ color: 'var(--color-hallucination)' }}>
-                      {' '}
-                      · {num(c.hallucination_count)} hallucinated
-                    </span>
-                  )}
                 </span>
               </button>
             ))}
@@ -670,11 +643,6 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
             <Stat label="References" value={num(check.total_refs)} />
             <Stat label="Verified" value={num(check.refs_verified)} tone="var(--color-success)" />
             <Stat label="Errors" value={num(check.errors_count)} tone="var(--color-error)" />
-            <Stat
-              label="Hallucinated"
-              value={num(check.hallucination_count)}
-              tone="var(--color-hallucination)"
-            />
           </div>
 
           <div className="space-y-1">
@@ -736,11 +704,13 @@ export default function AdminPanel({ open, onClose }) {
   const [refreshing, setRefreshing] = useState(false)
   const [updatedAt, setUpdatedAt] = useState(null)
   const [error, setError] = useState(null)
+  const loadVersion = useRef(0)
 
   // A refresh that fires while the user is reading must not blank the panel,
   // so only the first load for a given window raises `loading`.
   const load = useCallback(
     async ({ quiet = false } = {}) => {
+      const version = ++loadVersion.current
       if (quiet) setRefreshing(true)
       else setLoading(true)
       setError(null)
@@ -750,15 +720,18 @@ export default function AdminPanel({ open, onClose }) {
           getAdminUsers(days),
           getAdminPapers(days),
         ])
+        if (version !== loadVersion.current) return
         setOverview(ov.data)
         setUsers(us.data)
         setPapers(pp.data)
         setUpdatedAt(Date.now())
       } catch (e) {
-        setError(e?.response?.data?.detail || e.message || 'Failed to load admin data')
+        if (version === loadVersion.current) setError(e?.response?.data?.detail || e.message || 'Failed to load admin data')
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (version === loadVersion.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
     [days]
@@ -766,6 +739,7 @@ export default function AdminPanel({ open, onClose }) {
 
   useEffect(() => {
     if (open) load()
+    return () => { loadVersion.current += 1 }
   }, [open, load])
 
   // Poll while the panel is open. `loadRef` keeps the interval from being torn
@@ -961,3 +935,5 @@ export default function AdminPanel({ open, onClose }) {
     </div>
   )
 }
+
+

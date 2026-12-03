@@ -3,7 +3,7 @@
 
 # Default target
 help:
-	@echo "RefChecker - Academic Paper Reference Validation Tool"
+	@echo "SourceVerifier - Academic Paper Reference Validation Tool"
 	@echo ""
 	@echo "Available targets:"
 	@echo "  install          Install package in current environment"

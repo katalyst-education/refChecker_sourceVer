@@ -11,7 +11,6 @@ vi.mock('../../utils/api', () => ({
   verifyReferenceInCheck,
   decideReferenceWarning,
   removeReferenceFromCheck: vi.fn(),
-  suggestAlternativeReference: vi.fn(),
 }))
 
 // Zustand stores — each hook applies the selector to a static mock state and
@@ -68,9 +67,14 @@ beforeEach(() => {
   verifyReferenceInCheck.mockReset().mockResolvedValue({ data: {} })
   decideReferenceWarning.mockReset().mockResolvedValue({ data: {} })
   checkState.references = []
+  checkState.currentCheckId = null
   checkState.updateReference.mockReset()
+  checkState.applyCorrectionInStore.mockReset()
+  checkState.revertCorrectionInStore.mockReset()
   historyState.selectedCheck = null
   historyState.updateHistoryReference.mockReset()
+  historyState.optimisticApplyCorrection.mockReset()
+  historyState.optimisticRevertCorrection.mockReset()
   alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
 })
 afterEach(() => { alertSpy.mockRestore() })
@@ -241,5 +245,151 @@ describe('CorrectionsView — unverified references', () => {
     expect(screen.queryByText('Missing web page')).not.toBeInTheDocument()
     expect(screen.getByText(/Actionable reference/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Apply fix' })).toBeInTheDocument()
+  })
+})
+
+describe('CorrectionsView — authoritative correction responses', () => {
+  const original = () => ({
+    id: 'partial', ref_uid: 'partial-uid', index: 3, title: 'Reference needing several changes',
+    authors: ['Cited Author'], year: 2021, pages: '10-12', status: 'error',
+    errors: [{ error_type: 'author', error_details: 'Author requires review' }], warnings: [],
+    cited_metadata: { title: 'Reference needing several changes', authors: ['Cited Author'], year: 2021, pages: '10-12' },
+    corrected_reference: { volume: '4', issue: '2', pages: '10-13', article_number: '123',
+      edition: '3rd ed.', publisher: 'Publisher', series: 'Materials', isbn: '9780123456789' },
+  })
+  const serverPartial = ref => ({
+    ...ref, ...ref.corrected_reference,
+    cited_metadata: { ...ref.cited_metadata, ...ref.corrected_reference },
+    status: 'warning', errors: [], warnings: [{ error_type: 'author', error_details: 'Author still requires review' }],
+    corrected_reference: null,
+  })
+  const seed = ref => {
+    checkState.references = [ref]
+    historyState.selectedCheck = { id: 5, results: [ref] }
+  }
+
+  it('uses the returned remaining issues and retains the full original undo snapshot', async () => {
+    const ref = original()
+    seed(ref)
+    const updated = serverPartial(ref)
+    verifyReferenceInCheck.mockResolvedValue({ data: { reference: updated } })
+    render(<CorrectionsView references={[ref]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
+    const [position, result, options] = checkState.updateReference.mock.calls[0]
+    expect(position).toBe(0)
+    expect(result).toEqual({ ...updated, _pre_correction: ref })
+    expect(result.status).toBe('warning')
+    expect(result.warnings).toEqual(updated.warnings)
+    expect(options).toEqual({ replace: true })
+    expect(historyState.updateHistoryReference).toHaveBeenCalledWith(5, 0, result, { replace: true })
+    expect(checkState.applyCorrectionInStore).not.toHaveBeenCalled()
+    expect(historyState.optimisticApplyCorrection).not.toHaveBeenCalled()
+  })
+
+  it('keeps the current findings visible while a correction is being verified', async () => {
+    const ref = original()
+    seed(ref)
+    let finish
+    verifyReferenceInCheck.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    render(<CorrectionsView references={[ref]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+    expect(checkState.updateReference).not.toHaveBeenCalled()
+    expect(checkState.references[0]).toEqual(ref)
+    finish({ data: { reference: serverPartial(ref) } })
+    await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
+  })
+
+  it('leaves the citation unchanged and shows a retryable error when Apply fix fails', async () => {
+    const ref = original()
+    seed(ref)
+    verifyReferenceInCheck.mockRejectedValue({ response: { data: { detail: 'The source changed. Please try again.' } } })
+    render(<CorrectionsView references={[ref]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The source changed. Please try again.')
+    expect(checkState.updateReference).not.toHaveBeenCalled()
+    expect(historyState.updateHistoryReference).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /Restore/ })).not.toBeInTheDocument()
+    expect(checkState.references[0]).toEqual(ref)
+  })
+
+  it.each(['Restore', 'Reset decisions'])(
+    'restores every original citation field through the server using %s', async action => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
+      const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
+      const applied = checkState.updateReference.mock.calls[0][1]
+      checkState.references = [applied]
+      historyState.selectedCheck.results = [applied]
+      view.rerender(<CorrectionsView references={[applied]} isCheckComplete />)
+      // UID-based applied rows remain visible after their actionable patch is consumed.
+      const restoreButton = action === 'Restore'
+        ? screen.getByRole('button', { name: /Restore/ })
+        : screen.getByRole('button', { name: 'Reset decisions' })
+      verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: ref } })
+      fireEvent.click(restoreButton)
+      await waitFor(() => expect(verifyReferenceInCheck).toHaveBeenCalledTimes(2))
+      expect(verifyReferenceInCheck.mock.calls[1][2].overrides).toMatchObject({
+        title: ref.title, authors: ref.authors, year: 2021, pages: '10-12',
+        volume: null, issue: null, article_number: null, edition: null, publisher: null, series: null, isbn: null,
+      })
+      await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(2))
+      expect(checkState.updateReference.mock.calls[1][1]).toEqual(ref)
+      expect(checkState.updateReference.mock.calls[1][1]).not.toHaveProperty('_pre_correction')
+    },
+  )
+
+  it('keeps an applied correction and its undo snapshot available after Restore fails', async () => {
+    const ref = original()
+    seed(ref)
+    verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
+    const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
+    const applied = checkState.updateReference.mock.calls[0][1]
+    checkState.references = [applied]
+    historyState.selectedCheck.results = [applied]
+    view.rerender(<CorrectionsView references={[applied]} isCheckComplete />)
+    verifyReferenceInCheck.mockRejectedValueOnce(new Error('Restore failed. Please retry.'))
+    fireEvent.click(screen.getByRole('button', { name: /Restore/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Restore failed. Please retry.')
+    expect(checkState.updateReference).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeEnabled()
+    expect(checkState.references[0]._pre_correction).toEqual(ref)
+  })
+
+  it('uses each server response when applying all visible corrections', async () => {
+    const first = original()
+    const second = { ...original(), id: 'second', ref_uid: 'second-uid', index: 4, title: 'Second reference needing changes' }
+    checkState.references = [first, second]
+    historyState.selectedCheck = { id: 5, results: [first, second] }
+    verifyReferenceInCheck.mockImplementation((_checkId, referenceId) => Promise.resolve({
+      data: { reference: serverPartial(referenceId === 'uid:partial-uid' ? first : second) },
+    }))
+    render(<CorrectionsView references={[first, second]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+    await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(2))
+    for (const [, row, options] of checkState.updateReference.mock.calls) {
+      expect(row.status).toBe('warning')
+      expect(row.warnings[0].error_details).toBe('Author still requires review')
+      expect(row._pre_correction.status).toBe('error')
+      expect(options).toEqual({ replace: true })
+    }
+    expect(historyState.updateHistoryReference).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('CorrectionsView — correction numbering', () => {
+  it('shows the bibliography entry number, falling back to the row index plus one', async () => {
+    const { correctionDisplayNumber } = await import('./CorrectionsView')
+    // Row indexes are zero-based; the References list shows index + 1.
+    expect(correctionDisplayNumber({ index: 2 })).toBe(3)
+    expect(correctionDisplayNumber({ index: 2, extraction_provenance: { entry_number: 14 } })).toBe(14)
+    expect(correctionDisplayNumber({ index: 0 })).toBe(1)
+    expect(correctionDisplayNumber({})).toBe('?')
   })
 })

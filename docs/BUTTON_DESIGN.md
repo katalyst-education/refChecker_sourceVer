@@ -754,3 +754,4 @@ end-state interface contract (objection 6):**
 - [ ] `AIDetectionPanel.jsx` after rebase satisfies the §4.5 contract table: chevron = `IconButton size="sm"`; band pill = dense 8px status pill with `--status-*-fill`; `View in document` = `Button size=pill variant=primary`; `Show/Hide` = `Button size=pill variant=outline` + sizer-grid. If any reverted to an ad-hoc `<button>`/`<span>`, this item FAILS.
 - [ ] `StatusSection.jsx` after rebase satisfies the §4.6 contract: the in-progress Cancel control is `Button size=pill variant=outline`; the overlay close/nav/find controls use `IconButton` with the `8px` token radius + `.rc-control` ring (or an explicit round override only for true circular chips).
 - [ ] No console errors from the concurrent merge; the other workflow's structural changes are preserved and only the contract token treatment was layered on.
+

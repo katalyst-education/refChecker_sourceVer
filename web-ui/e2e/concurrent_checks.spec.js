@@ -9,6 +9,10 @@ import { test, expect } from '@playwright/test';
  * 4. Each check maintains its own state and results
  */
 test.describe('Concurrent Paper Checks @backend', () => {
+  // These tests run real scans: they fetch papers and query the literature
+  // databases. The test backend is offline unless E2E_LIVE=1 is set.
+  test.skip(process.env.E2E_LIVE !== '1', 'Runs real scans against live services; start with E2E_LIVE=1');
+  test.setTimeout(180 * 1000);
   
   test.beforeEach(async ({ page }) => {
     // Enable console logging for debugging
@@ -18,7 +22,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
       }
     });
 
-    await page.goto('http://localhost:5173');
+    await page.goto('/');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(1000);
   });
@@ -38,7 +42,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
 
     // Start first check
     console.log('=== Starting first check ===');
-    const newRefcheckBtn = page.getByRole('button', { name: /new refcheck/i }).first();
+    const newRefcheckBtn = page.getByRole('button', { name: /new SourceVerify/i }).first();
     if (await newRefcheckBtn.isVisible()) {
       await newRefcheckBtn.click();
       await page.waitForTimeout(300);
@@ -65,7 +69,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
     const firstCheckText = await firstCheckItem.textContent();
     console.log(`First check: ${firstCheckText?.substring(0, 80)}`);
 
-    // Now click "New refcheck" to start a second check
+    // Now click "New SourceVerify" to start a second check
     console.log('=== Starting second check ===');
     await newRefcheckBtn.click();
     await page.waitForTimeout(500);
@@ -147,7 +151,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
   test('switching between active check and history preserves state', async ({ page }) => {
     // Start a check
     console.log('=== Starting check ===');
-    const newRefcheckBtn = page.getByRole('button', { name: /new refcheck/i }).first();
+    const newRefcheckBtn = page.getByRole('button', { name: /new SourceVerify/i }).first();
     if (await newRefcheckBtn.isVisible()) {
       await newRefcheckBtn.click();
       await page.waitForTimeout(300);
@@ -221,7 +225,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
   test('second check runs independently and completes with results', async ({ page }) => {
     // Start first check
     console.log('=== Starting first check ===');
-    const newRefcheckBtn = page.getByRole('button', { name: /new refcheck/i }).first();
+    const newRefcheckBtn = page.getByRole('button', { name: /new SourceVerify/i }).first();
     if (await newRefcheckBtn.isVisible()) {
       await newRefcheckBtn.click();
       await page.waitForTimeout(300);

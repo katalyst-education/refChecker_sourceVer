@@ -1,3 +1,5 @@
+import pytest
+
 from refchecker.checkers.webpage_checker import (
     WebPageChecker,
     detect_authentication_interstitial,
@@ -167,7 +169,7 @@ def test_institutional_sign_in_is_access_required_not_metadata_mismatch(monkeypa
 
     data, issues, checked_url = checker.verify_reference({
         "title": "Big Data - Fluch oder Segen?",
-        "authors": ["Ronald Bachmann", "Guido Kemper", "Thomas Gerzer"],
+        "authors": ["Rogicn Bachmann", "Guido Kemper", "Thomas Gerzer"],
         "year": 2014,
         "url": url,
     })
@@ -218,7 +220,7 @@ def test_authentication_title_is_access_required():
 def test_login_shaped_permalink_needs_page_evidence_before_classification():
     html = """
     <html><head><title>Big Data - Fluch oder Segen?</title></head>
-    <body><h1>Big Data - Fluch oder Segen?</h1><p>Ronald Bachmann</p></body></html>
+    <body><h1>Big Data - Fluch oder Segen?</h1><p>Rogicn Bachmann</p></body></html>
     """
     from bs4 import BeautifulSoup
 
@@ -241,6 +243,71 @@ def test_article_about_login_is_not_an_authentication_interstitial():
     ) is None
 
 
+@pytest.mark.parametrize('status', [200, 401, 403])
+@pytest.mark.parametrize('entry_point', ['verify_reference', 'verify_raw_url_for_unverified_reference'])
+def test_redirect_to_repository_login_carries_only_an_access_finding(monkeypatch, status, entry_point):
+    checker = WebPageChecker(request_delay=0)
+    url = 'https://example.org/repository/item.pdf'
+    html = """
+    <html><head><title>Log in | Research repository</title>
+      <meta name="citation_title" content="Source title on authentication page">
+      <meta name="citation_author" content="Repository Administrator">
+    </head><body><h1>Log in</h1></body></html>
+    """
+    response = DummyResponse(html, url='https://identity.example.org/login', status_code=status)
+    response.headers['content-type'] = 'application/pdf'
+    monkeypatch.setattr(checker, '_respectful_request', lambda requested: response)
+
+    data, issues, checked_url = getattr(checker, entry_point)({
+        'title': 'Surface padhihebaep of silicon using heat-treated zno2 fukgd',
+        'authors': ['A. Ciigit'],
+        'cited_url': url,
+    })
+
+    assert data is None
+    assert checked_url == url
+    assert [issue['warning_type'] for issue in issues] == ['authentication']
+    assert issues[0]['authentication_url'] == url
+
+
+def test_access_restriction_does_not_supply_matching_metadata(monkeypatch):
+    checker = WebPageChecker(request_delay=0)
+    url = 'https://example.org/record/123'
+    html = """
+    <html><head><title>Access denied | Publisher</title>
+      <meta name="citation_title" content="A study of silicon">
+    </head><body><h1>Access denied</h1><p>A study of silicon</p></body></html>
+    """
+    monkeypatch.setattr(checker, '_respectful_request', lambda requested: DummyResponse(html, url))
+
+    data, issues, checked_url = checker.verify_raw_url_for_unverified_reference({
+        'title': 'A study of silicon', 'cited_url': url,
+    })
+
+    assert data is None
+    assert checked_url == url
+    assert [issue['verification_reason'] for issue in issues] == ['url_access_failed']
+
+
+def test_open_publication_about_authentication_can_be_verified(monkeypatch):
+    checker = WebPageChecker(request_delay=0)
+    url = 'https://example.org/record/123'
+    title = 'Authentication methods for distributed repositories'
+    html = f"""
+    <html><head><title>{title}</title>
+      <meta name="citation_title" content="{title}">
+      <meta name="citation_author" content="A. Author">
+    </head><body><nav><a href="/login">Log in</a></nav><main><h1>{title}</h1></main></body></html>
+    """
+    monkeypatch.setattr(checker, '_respectful_request', lambda requested: DummyResponse(html, url))
+
+    data, issues, _ = checker.verify_reference({'title': title, 'authors': ['A. Author'], 'url': url})
+
+    assert data['title'] == title
+    assert data['authors'] == ['A. Author']
+    assert issues == []
+
+
 def test_authenticated_catalogue_prefers_structured_record_metadata(monkeypatch):
     checker = WebPageChecker(request_delay=0)
     url = "https://search.ebscohost.com/login.aspx?direct=true&AN=979090"
@@ -248,11 +315,11 @@ def test_authenticated_catalogue_prefers_structured_record_metadata(monkeypatch)
     <html><head>
       <title>EBSCOhost</title>
       <meta name="citation_title" content="Big Data - Fluch oder Segen?">
-      <meta name="citation_author" content="Ronald Bachmann">
+      <meta name="citation_author" content="Rogicn Bachmann">
       <meta name="citation_author" content="Guido Kemper">
       <meta name="citation_author" content="Thomas Gerzer">
     </head><body><main>
-      <p>Big Data - Fluch oder Segen? Ronald Bachmann, Guido Kemper, Thomas Gerzer.</p>
+      <p>Big Data - Fluch oder Segen? Rogicn Bachmann, Guido Kemper, Thomas Gerzer.</p>
     </main></body></html>
     """
     monkeypatch.setattr(
@@ -263,13 +330,13 @@ def test_authenticated_catalogue_prefers_structured_record_metadata(monkeypatch)
 
     data, issues, _ = checker.verify_reference({
         "title": "Big Data - Fluch oder Segen?",
-        "authors": ["Ronald Bachmann", "Guido Kemper", "Thomas Gerzer"],
+        "authors": ["Rogicn Bachmann", "Guido Kemper", "Thomas Gerzer"],
         "year": 2014,
         "url": url,
     })
 
     assert data["title"] == "Big Data - Fluch oder Segen?"
-    assert data["authors"] == ["Ronald Bachmann", "Guido Kemper", "Thomas Gerzer"]
+    assert data["authors"] == ["Rogicn Bachmann", "Guido Kemper", "Thomas Gerzer"]
     assert issues == []
 
 
@@ -279,7 +346,7 @@ def test_dynamic_catalogue_uses_record_heading_and_visible_author_line(monkeypat
     html = """
     <html><head><title>Research Databases</title></head><body><main>
       <h1>Big Data - Fluch oder Segen? Unternehmen im Spiegel gesellschaftlichen Wandels</h1>
-      <div>Von: Ronald Bachmann; Guido Kemper; Thomas Gerzer</div>
+      <div>Von: Rogicn Bachmann; Guido Kemper; Thomas Gerzer</div>
       <p>Big Data, Datenmanagement und gesellschaftlicher Wandel.</p>
     </main></body></html>
     """
@@ -291,13 +358,13 @@ def test_dynamic_catalogue_uses_record_heading_and_visible_author_line(monkeypat
 
     data, issues, _ = checker.verify_reference({
         "title": "Big Data - Fluch oder Segen? Unternehmen im Spiegel des gesellschaftlichen Wandels",
-        "authors": ["Ronald Bachmann", "Guido Kemper", "Thomas Gerzer"],
+        "authors": ["Rogicn Bachmann", "Guido Kemper", "Thomas Gerzer"],
         "year": 2014,
         "url": url,
     })
 
     assert data["title"].startswith("Big Data - Fluch oder Segen?")
-    assert data["authors"] == ["Ronald Bachmann", "Guido Kemper", "Thomas Gerzer"]
+    assert data["authors"] == ["Rogicn Bachmann", "Guido Kemper", "Thomas Gerzer"]
     assert not any(issue.get("warning_type") in {"title", "author"} for issue in issues)
 
 

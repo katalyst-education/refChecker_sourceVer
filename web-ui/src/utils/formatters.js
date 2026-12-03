@@ -1,6 +1,3 @@
-/**
- * Formatting utilities
- */
 import { shouldSuppressVenueWarning, venuesCoreMatch } from './venueAbbreviations'
 import { getEffectiveReferenceStatus } from './referenceStatus'
 
@@ -89,18 +86,54 @@ export function formatDate(date) {
  */
 function _authorToString(a) {
   if (a == null) return ''
-  if (typeof a === 'string') return a
+  if (typeof a === 'string') return decodeReferenceText(a)
   if (typeof a !== 'object') return String(a)
-  if (typeof a.name === 'string') return a.name
-  if (typeof a.full_name === 'string') return a.full_name
-  if (typeof a.display_name === 'string') return a.display_name
+  if (typeof a.literal === 'string') return decodeReferenceText(a.literal)
+  if (typeof a.name === 'string') return decodeReferenceText(a.name)
+  if (typeof a.full_name === 'string') return decodeReferenceText(a.full_name)
+  if (typeof a.display_name === 'string') return decodeReferenceText(a.display_name)
   if (a.author && typeof a.author === 'object') {
-    if (typeof a.author.display_name === 'string') return a.author.display_name
-    if (typeof a.author.name === 'string') return a.author.name
+    if (typeof a.author.display_name === 'string') return decodeReferenceText(a.author.display_name)
+    if (typeof a.author.name === 'string') return decodeReferenceText(a.author.name)
   }
   // Family + given (CSL JSON style)
-  if (a.family || a.given) return [a.given, a.family].filter(Boolean).join(' ')
+  if (a.family || a.given || a.familyName || a.givenName) {
+    return [a.given || a.givenName, a.family || a.familyName].filter(Boolean).map(decodeReferenceText).join(' ')
+  }
   return ''
+}
+
+export function isCorporateAuthor(author) {
+  if (author && typeof author === 'object') {
+    const kind = String(author.kind || author.nameType || author.type || '').toLowerCase()
+    if (['organization', 'organisation', 'corporate', 'corporatebody'].includes(kind) || author.literal) return true
+    if (kind === 'person') return false
+  }
+  const name = _authorToString(author).trim()
+  if (/\b(?:institute|institution|university|agency|committee|consortium|collaboration|corporation|organization|organisation|department|centre|center|association|foundation|society|council|laborator(?:y|ies)|bureau|office|team|group)\b/i.test(name)) return true
+  return name.split(/\s+(?:and|&)\s+/i).every(part => /^[\p{Lu}\p{N}-]{2,}$/u.test(part))
+}
+
+// Metadata APIs occasionally return HTML character references in otherwise
+// plain-text fields. Citation previews render text nodes, so decode the small,
+// safe entity subset here rather than exposing strings such as "&#x32;022".
+function decodeReferenceText(value) {
+  if (typeof value !== 'string' || !value.includes('&')) return value
+  const named = { amp: '&', apos: "'", gt: '>', lt: '<', nbsp: ' ', quot: '"' }
+  return value
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (entity, raw) => {
+      const codePoint = raw[0].toLowerCase() === 'x'
+        ? Number.parseInt(raw.slice(1), 16)
+        : Number.parseInt(raw, 10)
+      try {
+        return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : entity
+      } catch {
+        return entity
+      }
+    })
+    .replace(/&(amp|apos|gt|lt|nbsp|quot);/gi, (entity, name) => named[name.toLowerCase()] || entity)
 }
 
 // R09/R41: a bare "et al."/"and others" token is a TRUNCATION SENTINEL, not
@@ -127,6 +160,7 @@ export function normalizeAuthors(authors) {
         if (Array.isArray(parsed)) return parsed.map(_authorToString).filter(Boolean).filter(s => !isEtAlSentinel(s))
       } catch { /* fall through to comma split */ }
     }
+    if (isCorporateAuthor(authors)) return [decodeReferenceText(authors.trim())]
     return authors.split(/,\s*|\s+and\s+/i).map(s => s.trim()).filter(Boolean).filter(s => !isEtAlSentinel(s))
   }
   if (!Array.isArray(authors)) return []
@@ -387,7 +421,7 @@ const _COSMETIC_STOPWORDS = new Set([
 const _foldText = (s) =>
   String(s || '')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')   // strip combining diacritics
+    .replace(/[\u0300-\u036f]/g, '')   // strip combining diacritics
     .toLowerCase()
 
 const _normalizeTitle = (s) =>
@@ -466,7 +500,7 @@ const _surnameCandidates = (raw) => {
   // resolve which is right by intersecting with the other name's
   // candidates.
   const cleaned = String(raw || '')
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/\./g, '')
   const parts = cleaned.split(/[\s,]+/).filter(Boolean)
   if (parts.length === 0) return []
@@ -615,24 +649,22 @@ const _extractCitedActual = (issue, ref) => {
   return { cited, actual }
 }
 
-const _isStyleConformingAuthorCount = (issue, ref, style) => {
-  if (!style) return false
-  const details = String(issue?.error_details || issue?.message || '')
-  const m = details.match(/(\d+)\s*cited\s*vs\.?\s*(\d+)/i)
-  if (m) {
-    return isAuthorCountConsistentWithStyle(parseInt(m[1], 10), parseInt(m[2], 10), style)
-  }
-  const citedCount = Array.isArray(ref?.authors) ? ref.authors.length : 0
-  const actual = issue?.actual_value
-  let actualCount = 0
-  if (Array.isArray(actual)) actualCount = actual.length
-  else if (typeof actual === 'string') {
-    actualCount = actual
-      .split(/,\s*(?:and\s+)?|;\s*|\s+and\s+/)
-      .map(s => s.trim())
-      .filter(Boolean).length
-  } else if (typeof actual === 'number') actualCount = actual
-  return actualCount > 0 && isAuthorCountConsistentWithStyle(citedCount, actualCount, style)
+const _isStyleConformingAuthorCount = (issue, ref, style, type) => {
+  if (isReviewOnlyAuthorDiff(issue?.author_list_diff) || isReviewOnlyAuthorDiff(ref?.author_list_diff)
+    || ['author_list_mismatch', 'author_list_unverified'].includes(issue?.metadata_classification)) return false
+  const details = String(issue?.error_details || issue?.warning_details || issue?.message || '')
+  if (type !== 'author_count' && !/^author count mismatch\b/i.test(details.trim())) return false
+
+  const cited = normalizeAuthors(ref?.authors)
+  const actual = normalizeAuthors(ref?.verified_authors || _extractCitedActual(issue, ref).actual)
+  if (!cited.length || cited.length >= actual.length) return false
+  if (!isAuthorCountConsistentWithStyle(cited.length, actual.length, style)) return false
+
+  // Truncation preserves the leading authors and their order.
+  return cited.every((author, index) => {
+    const signatures = _authorSignatureSet(author)
+    return _signatureSetMatchesAny(signatures, [_authorSignatureSet(actual[index])])
+  })
 }
 
 /**
@@ -646,11 +678,8 @@ export function filterIssuesForStyle(issues, ref, style) {
   if (!Array.isArray(issues) || issues.length === 0) return issues || []
   return issues.filter(issue => {
     const errorType = String(issue?.error_type || issue?.warning_type || '').toLowerCase()
-    // Style-specific author-count rule (MLA's et-al cap, etc.) still
-    // wins ahead of the generic cosmetic check because it needs the
-    // style argument; the generic check is style-agnostic.
     if (errorType === 'author' || errorType === 'authors' || errorType === 'author_count') {
-      if (_isStyleConformingAuthorCount(issue, ref, style)) return false
+      return !_isStyleConformingAuthorCount(issue, ref, style, errorType)
     }
     // Style-aware venue abbreviation: when the active style permits
     // NLM-style abbreviated journal titles (Vancouver/AMA/IEEE/etc.)
@@ -674,16 +703,128 @@ export function filterIssuesForStyle(issues, ref, style) {
 }
 
 
+function isAuthorListMembershipMismatch(issue) {
+  const details = issue.error_details || issue.warning_details || ''
+  return /\((not found in author list - et al case|expected author not found in cited list)\)/i.test(details)
+}
+
+export function hasAuthorListMembershipMismatch(ref) {
+  return [...(ref.errors || []), ...(ref.warnings || [])].some(isAuthorListMembershipMismatch)
+}
+
+function isReviewOnlyAuthorDiff(diff) {
+  return ['different', 'uncertain'].includes(diff?.status) || diff?.reason === 'institutional_authorship'
+}
+
+function hasUnsupportedAuthorCorrection(ref) {
+  return ref.contributor_assessment?.status === 'uncertain'
+    || isReviewOnlyAuthorDiff(ref.author_list_diff)
+    || [...(ref.errors || []), ...(ref.warnings || [])].some(issue => (
+      ['contributor_role_unverified', 'author_list_mismatch', 'author_list_unverified']
+        .includes(issue.metadata_classification)
+      || isReviewOnlyAuthorDiff(issue.author_list_diff)
+      || (issue.correction_supported === false && (
+        ['author', 'authors'].includes((issue.error_type || issue.warning_type || '').toLowerCase())
+        || issue.ref_authors_correct
+      ))
+    ))
+}
+
+function hasUnresolvedIdentity(ref) {
+  const identity = ref.candidate_identity_assessment || {}
+  return identity.status === 'same_work_identifier_conflict'
+    || Boolean(identity.conflicting_identifiers?.length)
+    || identity.type_assessment?.status === 'incompatible'
+    || [...(ref.errors || []), ...(ref.warnings || [])].some(issue => (
+      ['identifier_conflict', 'publication_type_conflict'].includes(issue.metadata_classification)
+    ))
+}
+
+const correctionFieldName = field => ({
+  author: 'authors', journal: 'venue', booktitle: 'venue', number: 'issue',
+  chapter_pages_unverified: 'pages', publication_year: 'year', cited_url: 'url', verified_url: 'url',
+}[field] || field)
+const hostPublicationFields = ['edition', 'volume', 'publisher', 'series', 'isbn']
+
+function correctionGuards(ref) {
+  const fields = new Set()
+  const hostFields = new Set()
+  const review = ref.extraction_provenance?.review || {}
+  let all = hasUnresolvedIdentity(ref) || Boolean(review.source) || ref.verification_basis === 'arxiv_preprint_fallback'
+  for (const field of Object.keys(review)) {
+    if (field.startsWith('host_book.')) hostFields.add(field.slice('host_book.'.length))
+    else fields.add(correctionFieldName(field))
+  }
+  if (hasUnsupportedAuthorCorrection(ref) || hasAuthorListMembershipMismatch(ref)) fields.add('authors')
+  for (const issue of [...(ref.errors || []), ...(ref.warnings || [])]) {
+    if (['identifier_conflict', 'publication_type_conflict'].includes(issue.metadata_classification)) all = true
+    if (issue.correction_supported !== false) continue
+    const type = (issue.error_type || issue.warning_type || '').toLowerCase()
+    const scopedHost = type.startsWith('host_book_')
+    if (scopedHost) hostFields.add(type.slice('host_book_'.length))
+    else fields.add(correctionFieldName(type))
+    for (const key of Object.keys(issue)) {
+      const match = key.match(/^ref_(.+)_correct$/)
+      if (match && issue[key] != null && !(match[1] === 'host_book' && scopedHost)) fields.add(match[1])
+    }
+  }
+  if (ref.book_edition_assessment?.status === 'unverified') {
+    for (const field of [...publicationCorrectionFields, 'year', 'isbn', 'doi', 'arxiv_id', 'url']) fields.add(field)
+  }
+  if (ref.host_book_assessment?.status === 'unverified') {
+    for (const field of [...hostPublicationFields, 'year', 'doi']) hostFields.add(field)
+  }
+  for (const field of hostPublicationFields) {
+    if (fields.has('host_book') || fields.has(field) || hostFields.has(field)) {
+      fields.add(field)
+      hostFields.add(field)
+    }
+  }
+  return { fields, hostFields, all }
+}
+
+export function getCorrectionCandidate(ref) {
+  const candidate = ref.corrected_reference && typeof ref.corrected_reference === 'object'
+    ? ref.corrected_reference
+    : {}
+  const safeCandidate = { ...candidate, ...(candidate.host_book && { host_book: { ...candidate.host_book } }) }
+  const guards = correctionGuards(ref)
+  if (guards.all) return {}
+  for (const field of guards.fields) delete safeCandidate[field]
+  for (const field of guards.hostFields) {
+    if (safeCandidate.host_book) delete safeCandidate.host_book[field]
+  }
+  if (safeCandidate.host_book && !Object.keys(safeCandidate.host_book).length) delete safeCandidate.host_book
+  return safeCandidate
+}
+
+const publicationCorrectionFields = ['edition', 'publisher', 'series', 'volume', 'issue', 'pages', 'article_number', 'isbn']
+const isPublicationValue = (value) => (
+  (typeof value === 'string' && value !== '') || (typeof value === 'number' && Number.isFinite(value))
+)
+
 function getCorrectedReferenceData(ref) {
   // Verifier may attach typed URLs (doi, arxiv, journal) in
   // authoritative_urls. Surface them so the URL picker can prefer DOI
   // and arxiv over Semantic Scholar paper pages.
-  const typedUrls = Array.isArray(ref.authoritative_urls) ? ref.authoritative_urls : []
-  const doiFromUrls = typedUrls.find(u => u && u.type === 'doi')?.url
-  const arxivFromUrls = typedUrls.find(u => u && u.type === 'arxiv')?.url
+  const identityUnresolved = hasUnresolvedIdentity(ref)
 
   // Check errors and warnings for 'actual' values
-  const allIssues = [...(ref.errors || []), ...(ref.warnings || [])]
+  const allIssues = identityUnresolved ? [] : [...(ref.errors || []), ...(ref.warnings || [])]
+  const sourceReview = ref.extraction_provenance?.review || {}
+  const guards = correctionGuards(ref)
+  const blocked = field => guards.all || guards.fields.has(field)
+  const source = ref.cited_metadata && typeof ref.cited_metadata === 'object' ? ref.cited_metadata : ref
+  const typedUrls = (Array.isArray(ref.authoritative_urls) ? ref.authoritative_urls : []).filter(link => {
+    if (!link?.url || blocked('url')) return false
+    if ((link.type === 'doi' || /https?:\/\/(?:dx\.)?doi\.org\//i.test(link.url)) && blocked('doi')) return false
+    if ((link.type === 'arxiv' || /https?:\/\/(?:www\.)?arxiv\.org\//i.test(link.url)) && blocked('arxiv_id')) return false
+    return true
+  })
+  const doiFromUrls = typedUrls.find(u => u.type === 'doi')?.url
+  const arxivFromUrls = typedUrls.find(u => u.type === 'arxiv')?.url
+  const editionUnverified = ref.book_edition_assessment?.status === 'unverified'
+  const isbn = displayReferenceValue(ref.cited_metadata?.isbn ?? ref.isbn)
 
   // A doi-type error/warning that names a DOI is the verifier's correction
   // and MUST win over whatever (possibly wrong) DOI the citation carried.
@@ -691,6 +832,8 @@ function getCorrectedReferenceData(ref) {
   // cited ref.doi / authoritative DOI URL when no doi-type issue named a value.
   const _doiIssueValue = (() => {
     for (const i of allIssues) {
+      if (i.correction_supported === false) continue
+      if (blocked('doi')) continue
       const t = (i?.error_type || i?.warning_type || '').toLowerCase()
       if (t !== 'doi') continue
       const v = parseErrorDetailsForMarkdown(i?.error_details || i?.warning_details)?.actual
@@ -700,25 +843,70 @@ function getCorrectedReferenceData(ref) {
     return null
   })()
 
+  const candidate = getCorrectionCandidate(ref)
+  const hasCandidateValue = (field) => (
+    candidate[field] !== undefined && candidate[field] !== null && candidate[field] !== ''
+  )
+  const hasPublicationCandidate = (field) => isPublicationValue(candidate[field])
+  const flatHostCorrections = new Set(hostPublicationFields.filter(hasPublicationCandidate))
+  const publication = Object.fromEntries(publicationCorrectionFields.map(field => {
+    const cited = Object.prototype.hasOwnProperty.call(ref.cited_metadata || {}, field)
+      ? ref.cited_metadata[field]
+      : ref[field]
+    const value = hasPublicationCandidate(field) ? candidate[field] : cited
+    return [field, isPublicationValue(value) ? displayReferenceValue(decodeReferenceText(value)) : '']
+  }))
   const corrected = {
     // `apply_correction` merges corrected_reference into the stored citation.
-    // Start the preview from that same payload so accepting a speculative
-    // database match can never apply metadata that was hidden from the user.
-    title: ref.corrected_reference?.title || ref.title,
-    authors: ref.corrected_reference?.authors || ref.authors,
-    year: displayReferenceValue(ref.corrected_reference?.year || ref.year),
-    venue: displayReferenceValue(ref.corrected_reference?.venue || ref.venue),
-    doi: _doiIssueValue
-      || ref.corrected_reference?.doi
-      || ref.doi || (doiFromUrls ? doiFromUrls.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '') : null),
-    arxivId: ref.corrected_reference?.arxiv_id
-      || ref.arxiv_id || (arxivFromUrls ? arxivFromUrls.replace(/^https?:\/\/arxiv\.org\/abs\//i, '') : null),
-    citedUrl: ref.cited_url || null,
-    url: ref.authoritative_urls?.[0]?.url || ref.cited_url,
+    // This candidate is the exact payload that Apply Fix persists. Preserve
+    // each supplied field when individual issue messages contain abbreviated
+    // or partial values from a lower-quality source.
+    title: decodeReferenceText(candidate.title || ref.title),
+    authors: candidate.authors || ((identityUnresolved || hasAuthorListMembershipMismatch(ref) || hasUnsupportedAuthorCorrection(ref))
+      ? ref.cited_metadata?.authors ?? ref.authors : ref.authors),
+    year: displayReferenceValue(decodeReferenceText(candidate.year || ref.year)),
+    venue: displayReferenceValue(decodeReferenceText(candidate.venue || ref.venue)),
+    isbn: displayReferenceValue(decodeReferenceText(candidate.isbn ?? isbn)),
+    ...publication,
+    doi: decodeReferenceText(candidate.doi)
+      || _doiIssueValue
+      || source.doi || source.DOI || (!candidate.url && !blocked('doi') && (ref.doi || (doiFromUrls ? doiFromUrls.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '') : null))),
+    arxivId: decodeReferenceText(candidate.arxiv_id)
+      || source.arxiv_id || (!candidate.url && !blocked('arxiv_id') && (ref.arxiv_id || (arxivFromUrls ? arxivFromUrls.replace(/^https?:\/\/arxiv\.org\/abs\//i, '') : null))),
+    citedUrl: candidate.url || source.cited_url || source.url || null,
+    url: candidate.url || typedUrls[0]?.url || source.cited_url || source.url,
+    publicationUrls: candidate.url ? [] : typedUrls,
   }
   
   for (const issue of allIssues) {
+    if (issue.correction_supported === false) continue
     const errorType = (issue.error_type || issue.warning_type || '').toLowerCase()
+    if (errorType.startsWith('host_book_') || issue.component === 'host_book') continue
+    const sourceField = { author: 'authors', journal: 'venue', booktitle: 'venue', number: 'issue' }[errorType] || errorType
+    if (blocked(sourceField) || (sourceField === 'venue' && sourceReview.journal)) continue
+    if (['author', 'authors'].includes(errorType)
+      && (issue.correction_supported === false || hasUnsupportedAuthorCorrection(ref))) continue
+    if (issue.correction_supported !== false) {
+      for (const field of publicationCorrectionFields) {
+        const value = issue[`ref_${field}_correct`]
+        if (!blocked(field) && !hasPublicationCandidate(field) && isPublicationValue(value)) {
+          corrected[field] = displayReferenceValue(decodeReferenceText(value))
+          if (hostPublicationFields.includes(field)) flatHostCorrections.add(field)
+        }
+      }
+    }
+    // Publication alternatives carry actual_value for review. The backend
+    // supplies typed correction fields when a replacement is supported.
+    if (publicationCorrectionFields.includes(errorType)) continue
+    if (isAuthorListMembershipMismatch(issue)) continue
+    const candidateField = {
+      title: 'title', author: 'authors', authors: 'authors', year: 'year',
+      venue: 'venue', doi: 'doi', arxiv_id: 'arxiv_id',
+    }[errorType]
+    // An accepted candidate has already passed the backend's match-selection
+    // safeguards. Its data is what the apply endpoint merges into the cited
+    // reference, so the preview must follow it field-for-field.
+    if (candidateField && hasCandidateValue(candidateField)) continue
     const parsed = parseErrorDetailsForMarkdown(issue.error_details || issue.warning_details)
     // Prefer the parsed/explicit actual_value; fall back to the typed correction
     // fields the backend carries for "missing" issues (year/venue/title/authors/doi),
@@ -732,7 +920,8 @@ function getCorrectedReferenceData(ref) {
       doi: issue.ref_doi_correct,
       arxiv_id: issue.ref_arxiv_id_correct,
     }
-    const actualValue = parsed?.actual || issue.actual_value || typedByType[errorType]
+    const positionalAuthorValue = decodeReferenceText(parsed?.actual || issue.actual_value)
+    const actualValue = decodeReferenceText(positionalAuthorValue || typedByType[errorType])
 
     if (actualValue) {
       switch (errorType) {
@@ -741,6 +930,21 @@ function getCorrectedReferenceData(ref) {
           break
         case 'author':
         case 'authors':
+          // "Author 2 mismatch" names one author, not a replacement list.
+          // Preserve every surrounding cited author and update the reported
+          // one-based position. This also makes historical rows display a
+          // safe preview before their next server-side re-verification.
+          const positionMatch = String(issue.error_details || issue.warning_details || '')
+            .match(/\bauthor\s+(\d+)\s+mismatch\b/i)
+          const position = positionMatch ? Number.parseInt(positionMatch[1], 10) - 1 : -1
+          if (position >= 0 && positionalAuthorValue) {
+            const authors = normalizeAuthors(corrected.authors)
+            if (position < authors.length) {
+              authors[position] = positionalAuthorValue
+              corrected.authors = authors
+              break
+            }
+          }
           // Parse author string into array if it's a string
           if (typeof actualValue === 'string') {
             // Split on common author separators
@@ -769,26 +973,41 @@ function getCorrectedReferenceData(ref) {
     }
   }
   
-  // Check for arXiv suggestion and extract URL
-  if (ref.suggestions?.length > 0) {
-    for (const suggestion of ref.suggestions) {
-      const details = suggestion.suggestion_details || suggestion
-      if (typeof details === 'string') {
-        // Look for arXiv URL in the suggestion
-        const arxivMatch = details.match(/https?:\/\/arxiv\.org\/abs\/[\w.]+/)
-        if (arxivMatch) {
-          corrected.arxivUrl = arxivMatch[0]
-        }
-      }
-    }
-  }
+  // Discovery suggestions remain available in the review interface.
   
   corrected.year = displayReferenceValue(corrected.year)
   corrected.venue = displayReferenceValue(corrected.venue)
   // Database APIs commonly return authors as objects (`{name: ...}` or CSL
   // `{given, family}`), while citation exporters require strings. Normalize at
   // this shared boundary so every style renders the same candidate safely.
+  corrected.literalAuthors = (Array.isArray(corrected.authors) ? corrected.authors : [corrected.authors])
+    .filter(isCorporateAuthor).map(_authorToString)
   corrected.authors = normalizeAuthors(corrected.authors)
+  const sourceHost = ref.cited_metadata?.host_book ?? ref.host_book
+  const host = sourceHost && typeof sourceHost === 'object' ? { ...sourceHost } : {}
+  const candidateHost = candidate.host_book || {}
+  if (Object.keys(host).length || Object.keys(candidateHost).length) {
+    for (const field of hostPublicationFields) {
+      if (!blocked(field) && flatHostCorrections.has(field)) host[field] = corrected[field]
+    }
+  }
+  Object.assign(host, candidateHost)
+  for (const issue of allIssues) {
+    if (issue.correction_supported === false || blocked('host_book')) continue
+    for (const [field, value] of Object.entries(issue.ref_host_book_correct || {})) {
+      if (candidateHost[field] == null && !guards.hostFields.has(field) && !guards.all) host[field] = value
+    }
+  }
+  if (Object.keys(host).length) {
+    corrected.host_book = host
+    corrected.isChapter = true
+    corrected.venue = displayReferenceValue(decodeReferenceText(host.title || corrected.venue))
+    for (const field of ['edition', 'volume', 'publisher', 'series', 'isbn']) {
+      if (host[field] != null) corrected[field] = displayReferenceValue(decodeReferenceText(host[field]))
+    }
+    corrected.hostEditors = normalizeAuthors(host.editors)
+    corrected.hostYear = host.year && String(host.year) !== String(corrected.year) ? host.year : null
+  }
   return corrected
 }
 
@@ -805,7 +1024,7 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
   const lines = []
   
   // Header
-  lines.push(`# RefChecker Report`)
+  lines.push(`# SourceVerifier Report`)
   lines.push('')
   lines.push(`**Paper:** ${paperTitle || 'Unknown'}`)
   if (paperSource) {
@@ -824,7 +1043,6 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
   lines.push(`| With Errors | ${stats.refs_with_errors ?? 0} |`)
   lines.push(`| With Warnings | ${stats.refs_with_warnings_only ?? 0} |`)
   lines.push(`| Unverified | ${stats.unverified_count ?? 0} |`)
-  lines.push(`| Likely Hallucinated | ${stats.hallucination_count ?? 0} |`)
   lines.push('')
   lines.push(`| Issue Type | Count |`)
   lines.push(`|------------|-------|`)
@@ -844,11 +1062,11 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
       const status = (getEffectiveReferenceStatus(ref, isCheckComplete) || 'unknown').toLowerCase()
       const statusEmoji = {
         verified: '✅',
+        website_verified: '✅',
         warning: '⚠️',
         error: '❌',
         suggestion: '💡',
         unverified: '❓',
-        hallucination: '🚩',
       }[status] || '❓'
       
       lines.push(`### ${index + 1}. ${ref.title || ref.cited_url || 'Unknown Title'} ${statusEmoji}`)
@@ -922,17 +1140,9 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
           })
         }
         
-        if (unverifiedError && (status === 'unverified' || status === 'hallucination')) {
+        if (unverifiedError && status === 'unverified') {
           lines.push('')
           lines.push(`**Could not verify:** ${unverifiedError.error_details || 'Paper not found by any checker'}`)
-        }
-      }
-
-      if (ref.hallucination_assessment?.verdict === 'LIKELY') {
-        lines.push('')
-        lines.push(`**Likely hallucinated:** ${ref.hallucination_assessment.explanation || 'Strong fabrication signals detected.'}`)
-        if (ref.hallucination_assessment.link) {
-          lines.push(`**Link:** ${ref.hallucination_assessment.link}`)
         }
       }
       
@@ -1023,7 +1233,7 @@ export async function copyToClipboard(text) {
 export function exportResultsAsPlainText({ paperTitle, paperSource, stats, references, isCheckComplete = true }) {
   const lines = []
   
-  lines.push('REFCHECKER REPORT')
+  lines.push('SOURCEVERIFIER REPORT')
   lines.push('='.repeat(50))
   lines.push('')
   lines.push(`Paper: ${paperTitle || 'Unknown'}`)
@@ -1039,7 +1249,6 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
   lines.push(`Errors: ${stats.errors_count || 0}`)
   lines.push(`Warnings: ${stats.warnings_count || 0}`)
   lines.push(`Unverified: ${stats.unverified_count ?? 0}`)
-  lines.push(`Likely Hallucinated: ${stats.hallucination_count ?? 0}`)
   lines.push('')
   lines.push('REFERENCES')
   lines.push('-'.repeat(30))
@@ -1070,16 +1279,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
         })
       }
       const unverifiedError = ref.errors?.find(e => e.error_type === 'unverified')
-      if (unverifiedError && (status === 'UNVERIFIED' || status === 'HALLUCINATION')) {
+      if (unverifiedError && status === 'UNVERIFIED') {
         lines.push(`    Could not verify: ${unverifiedError.error_details || 'Paper not found by any checker'}`)
-      }
-      if (ref.hallucination_assessment?.verdict === 'LIKELY') {
-        lines.push(`    HALLUCINATION: ${ref.hallucination_assessment.explanation || 'Strong fabrication signals detected.'}`)
-        if (ref.hallucination_assessment.link) {
-          lines.push(`    LINK: ${ref.hallucination_assessment.link}`)
-        }
-      }
-    })
+      }    })
   }
   
   return lines.join('\n')
@@ -1144,7 +1346,11 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   // Determine entry type
   const venue = (corrected.venue || '').toLowerCase()
   let entryType = 'article'
-  if (venue.includes('conference') || venue.includes('proceedings') || venue.includes('workshop')) {
+  if (corrected.isChapter) {
+    entryType = 'incollection'
+  } else if (corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type)) {
+    entryType = 'book'
+  } else if (venue.includes('conference') || venue.includes('proceedings') || venue.includes('workshop')) {
     entryType = 'inproceedings'
   } else if (venue.includes('arxiv') || corrected.arxivUrl || ref.cited_url?.includes('arxiv')) {
     entryType = 'misc'
@@ -1159,7 +1365,10 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   
   // Authors
   if (corrected.authors?.length > 0) {
-    const authorStr = corrected.authors.map(a => escapeBibtex(a)).join(' and ')
+    const authorStr = corrected.authors.map(a => {
+      const escaped = escapeBibtex(a)
+      return isCorporateAuthor(a) || corrected.literalAuthors.includes(a) ? `{${escaped}}` : escaped
+    }).join(' and ')
     lines.push(`  author = {${authorStr}},`)
   }
   
@@ -1167,10 +1376,23 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   if (corrected.year) {
     lines.push(`  year = {${corrected.year}},`)
   }
+  if (entryType === 'book' || entryType === 'incollection') {
+    for (const field of ['edition', 'isbn']) {
+      if (corrected[field]) lines.push(`  ${field} = {${escapeBibtex(corrected[field])}},`)
+    }
+  }
+  if (corrected.hostEditors?.length) lines.push(`  editor = {${corrected.hostEditors.map(escapeBibtex).join(' and ')}},`)
+  if (corrected.hostYear) lines.push(`  note = {Containing book publication year: ${corrected.hostYear}},`)
+  for (const [field, bibtexField] of [
+    ['volume', 'volume'], ['issue', 'number'], ['pages', 'pages'],
+    ['article_number', 'eid'], ['publisher', 'publisher'], ['series', 'series'],
+  ]) {
+    if (corrected[field]) lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
+  }
   
   // Venue
   if (corrected.venue) {
-    if (entryType === 'inproceedings') {
+    if (entryType === 'inproceedings' || entryType === 'incollection') {
       lines.push(`  booktitle = {${escapeBibtex(corrected.venue)}},`)
     } else if (entryType === 'article') {
       lines.push(`  journal = {${escapeBibtex(corrected.venue)}},`)
@@ -1192,8 +1414,9 @@ export function exportReferenceAsBibtex(ref, index = 0) {
     // normalized to the bare identifier (no https://doi.org/ prefix).
     lines.push(`  doi = {${corrected.doi}},`)
   } else {
-    const doiUrl = ref.authoritative_urls?.find(u => u.type === 'doi')
-    const arxivUrl = ref.authoritative_urls?.find(u => u.type === 'arxiv')
+    const publicationUrls = corrected.publicationUrls
+    const doiUrl = publicationUrls.find(u => u.type === 'doi')
+    const arxivUrl = publicationUrls.find(u => u.type === 'arxiv')
 
     if (doiUrl) {
       // Extract DOI from URL
@@ -1211,8 +1434,8 @@ export function exportReferenceAsBibtex(ref, index = 0) {
         lines.push(`  eprint = {${arxivMatch[1]}},`)
         lines.push(`  archiveprefix = {arXiv},`)
       }
-    } else if (ref.cited_url) {
-      lines.push(`  url = {${ref.cited_url}},`)
+    } else if (corrected.url) {
+      lines.push(`  url = {${corrected.url}},`)
     }
   }
   
@@ -1262,9 +1485,6 @@ function _flattenReferenceForReport(ref, index, paperTitle, paperSource, isCheck
     warning_count: warnings.length,
     errors,
     warnings,
-    hallucination_verdict: ref.hallucination_assessment?.verdict || '',
-    hallucination_explanation: ref.hallucination_assessment?.explanation || '',
-    hallucination_link: ref.hallucination_assessment?.link || '',
   }
 }
 
@@ -1290,7 +1510,6 @@ export function exportResultsAsCsv({ paperTitle, paperSource, references, isChec
     'cited_title', 'cited_authors', 'cited_year', 'cited_venue', 'cited_doi',
     'cited_arxiv_id', 'cited_url', 'matched_db', 'verified_url', 'status',
     'error_count', 'warning_count', 'errors', 'warnings',
-    'hallucination_verdict', 'hallucination_explanation', 'hallucination_link',
   ]
   const header = columns.join(',')
   if (!references || references.length === 0) return header
@@ -1327,6 +1546,16 @@ export function exportReferenceAsPlainText(ref) {
   if (corrected.title) {
     parts.push(corrected.title)
   }
+  if (corrected.edition) parts.push(corrected.edition.replace(/\.$/, ''))
+  if (corrected.volume) parts.push(`vol. ${corrected.volume}`)
+  if (corrected.issue) parts.push(`no. ${corrected.issue}`)
+  if (corrected.pages) parts.push(`pp. ${corrected.pages}`)
+  if (corrected.article_number) parts.push(`article ${corrected.article_number}`)
+  if (corrected.series) parts.push(corrected.series)
+  if (corrected.publisher && corrected.publisher !== corrected.venue) parts.push(corrected.publisher)
+  if (corrected.isbn) parts.push(`ISBN ${corrected.isbn}`)
+  if (corrected.hostEditors?.length) parts.push(`edited by ${corrected.hostEditors.join(', ')}`)
+  if (corrected.hostYear) parts.push(`book year ${corrected.hostYear}`)
   
   // Venue
   if (corrected.venue) {
@@ -1354,7 +1583,7 @@ export function exportReferenceAsPlainText(ref) {
  * Pick the URL that actually belongs in a published citation.
  *
  * Verifier-internal URLs (Semantic Scholar paper pages, OpenAlex API
- * endpoints) match RefChecker's lookup record but they're not what an
+ * endpoints) match SourceVerifier's lookup record but they're not what an
  * author would put in a bibliography. Prefer, in order:
  *   1. DOI URL              — canonical, used by every modern style
  *   2. ArXiv URL            — when the work is a preprint
@@ -1389,17 +1618,18 @@ function _preferredCitationUrl(corrected) {
  * Approximate, not pedantic. Goal: produce a string the user can paste into
  * their bibliography and tidy up by hand. Each style operates on the
  * corrected metadata (post-verification) so the output already incorporates
- * RefChecker's fixes.
+ * SourceVerifier's fixes.
  * -----------------------------------------------------------------------*/
 
-function _splitAuthorName(rawName) {
+function _splitAuthorName(rawName, literalAuthors = []) {
   if (!rawName) return { first: '', last: '', initials: '' }
+  if (isCorporateAuthor(rawName) || literalAuthors.includes(rawName)) return { first: '', last: '', initials: '' }
   const name = String(rawName).trim().replace(/\s+/g, ' ')
   // "Lastname, Firstname Middle" form
   if (name.includes(',')) {
     const [last, rest] = name.split(',', 2).map(s => s.trim())
     const givenParts = (rest || '').split(/\s+/).filter(Boolean)
-    const initials = givenParts.map(p => p[0] ? p[0].toUpperCase() + '.' : '').join(' ')
+    const initials = _formatGivenInitials(givenParts)
     return { first: rest || '', last, initials }
   }
   // "Firstname Middle Lastname" form
@@ -1407,20 +1637,27 @@ function _splitAuthorName(rawName) {
   if (parts.length === 1) return { first: '', last: parts[0], initials: '' }
   const last = parts.pop()
   const first = parts.join(' ')
-  const initials = parts.map(p => (p[0] || '').toUpperCase() + '.').join(' ')
+  const initials = _formatGivenInitials(parts)
   return { first, last, initials }
 }
 
-function _authorsArray(authors) {
-  if (!authors) return []
-  if (Array.isArray(authors)) return authors.filter(Boolean)
-  // Some refs ship authors as a single comma-separated string.
-  return String(authors).split(/,\s*(?:and\s+)?|;\s*|\s+and\s+/).map(s => s.trim()).filter(Boolean)
+function _formatGivenInitials(parts) {
+  return parts.flatMap(part => {
+    const compact = part.replace(/[.-]/g, '')
+    if (/[.-]/.test(part) && /^[A-Za-z]{2,4}$/.test(compact)) {
+      return [...compact]
+    }
+    return part[0] ? [part[0]] : []
+  }).map(initial => `${initial.toUpperCase()}.`).join(' ')
 }
 
-function _formatAuthorsAPA(authors) {
+function _authorsArray(authors) {
+  return normalizeAuthors(authors)
+}
+
+function _formatAuthorsAPA(authors, literalAuthors) {
   const list = _authorsArray(authors).map(a => {
-    const { last, initials } = _splitAuthorName(a)
+    const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${last}, ${initials}`.trim() : a
   })
   if (list.length === 0) return ''
@@ -1430,11 +1667,11 @@ function _formatAuthorsAPA(authors) {
   return list.slice(0, 19).join(', ') + ', ... ' + list[list.length - 1]
 }
 
-function _formatAuthorsMLA(authors) {
+function _formatAuthorsMLA(authors, literalAuthors) {
   const list = _authorsArray(authors)
   if (list.length === 0) return ''
   const first = (() => {
-    const { first, last } = _splitAuthorName(list[0])
+    const { first, last } = _splitAuthorName(list[0], literalAuthors)
     return last ? `${last}, ${first}`.trim() : list[0]
   })()
   if (list.length === 1) return first
@@ -1442,9 +1679,9 @@ function _formatAuthorsMLA(authors) {
   return `${first}, et al`
 }
 
-function _formatAuthorsIEEE(authors) {
+function _formatAuthorsIEEE(authors, literalAuthors) {
   const list = _authorsArray(authors).map(a => {
-    const { last, initials } = _splitAuthorName(a)
+    const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${initials} ${last}`.trim() : a
   })
   if (list.length === 0) return ''
@@ -1452,9 +1689,9 @@ function _formatAuthorsIEEE(authors) {
   return list.slice(0, 6).join(', ') + ', et al.'
 }
 
-function _formatAuthorsVancouver(authors) {
+function _formatAuthorsVancouver(authors, literalAuthors) {
   const list = _authorsArray(authors).map(a => {
-    const { last, initials } = _splitAuthorName(a)
+    const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${last} ${initials.replace(/\./g, '').replace(/\s+/g, '')}`.trim() : a
   })
   if (list.length === 0) return ''
@@ -1462,11 +1699,11 @@ function _formatAuthorsVancouver(authors) {
   return list.slice(0, 6).join(', ') + ', et al.'
 }
 
-function _formatAuthorsChicago(authors) {
+function _formatAuthorsChicago(authors, literalAuthors) {
   const list = _authorsArray(authors)
   if (list.length === 0) return ''
   const first = (() => {
-    const { first, last } = _splitAuthorName(list[0])
+    const { first, last } = _splitAuthorName(list[0], literalAuthors)
     return last ? `${last}, ${first}`.trim() : list[0]
   })()
   if (list.length === 1) return first
@@ -1576,9 +1813,24 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   const opts = { ...(CITATION_STYLE_DEFAULTS[style] || {}), ...(options || {}) }
   const rawUrl = _preferredCitationUrl(corrected)
   const url = opts.include_url === false ? '' : rawUrl
-  const venue = corrected.venue || ''
+  const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type))
+  const mainVenue = isBook ? corrected.publisher || corrected.venue : corrected.venue || corrected.publisher
   const title = corrected.title || ''
   const year = corrected.year || ''
+  const edition = corrected.edition
+  const volume = corrected.volume && `vol. ${corrected.volume}`
+  const bookDetails = [edition, isBook && volume, isBook && corrected.series].filter(Boolean).join(', ')
+  const venue = [
+    mainVenue, !isBook && volume,
+    corrected.issue && `no. ${corrected.issue}`,
+    corrected.pages && `pp. ${corrected.pages}`,
+    corrected.article_number && `article ${corrected.article_number}`,
+    !isBook && corrected.series,
+    corrected.isChapter && corrected.publisher,
+    corrected.hostEditors?.length && `edited by ${corrected.hostEditors.join(', ')}`,
+    corrected.hostYear && `book year ${corrected.hostYear}`,
+    corrected.isbn && `ISBN ${corrected.isbn}`,
+  ].filter(Boolean).join(', ')
   const cap = (formatted) => _applyAuthorCap(formatted, corrected.authors, opts.max_authors, opts.et_al_threshold)
 
   switch (style) {
@@ -1588,54 +1840,57 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
       return exportReferenceAsPlainText(ref)
     case 'apa': {
       // Author, F. M. (Year). Title. Venue. URL
-      const authors = cap(_formatAuthorsAPA(corrected.authors))
+      const authors = cap(_formatAuthorsAPA(corrected.authors, corrected.literalAuthors))
       const parts = []
       if (authors) parts.push(`${authors}${authors.endsWith('.') ? '' : '.'}`)
       if (year) parts.push(`(${year}).`)
       if (title) parts.push(`${title}${title.endsWith('.') ? '' : '.'}`)
+      if (bookDetails) parts.push(`(${bookDetails}).`)
       if (venue) parts.push(`${venue}.`)
       if (url) parts.push(url)
       return parts.join(' ')
     }
     case 'mla': {
       // Author. "Title." Venue, Year, URL.
-      const authors = cap(_formatAuthorsMLA(corrected.authors))
+      const authors = cap(_formatAuthorsMLA(corrected.authors, corrected.literalAuthors))
       const parts = []
       if (authors) parts.push(`${authors}.`)
       if (title) parts.push(`"${title}."`)
-      const tail = [venue, year].filter(Boolean).join(', ')
+      const tail = [bookDetails, venue, year].filter(Boolean).join(', ')
       if (tail) parts.push(`${tail}.`)
       if (url) parts.push(url)
       return parts.join(' ')
     }
     case 'chicago': {
       // Last, First, and Co Author. Year. "Title." Venue. URL.
-      const authors = cap(_formatAuthorsChicago(corrected.authors))
+      const authors = cap(_formatAuthorsChicago(corrected.authors, corrected.literalAuthors))
       const parts = []
       if (authors) parts.push(`${authors}.`)
       if (year) parts.push(`${year}.`)
       if (title) parts.push(`"${title}."`)
+      if (bookDetails) parts.push(bookDetails.replace(/\.?$/, '.'))
       if (venue) parts.push(`${venue}.`)
       if (url) parts.push(url)
       return parts.join(' ')
     }
     case 'ieee': {
       // F. M. Last, "Title," Venue, Year. [Online]. Available: URL
-      const authors = cap(_formatAuthorsIEEE(corrected.authors))
+      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors))
       const parts = []
       if (authors) parts.push(`${authors},`)
       if (title) parts.push(`"${title},"`)
-      const tail = [venue, year].filter(Boolean).join(', ')
+      const tail = [bookDetails, venue, year].filter(Boolean).join(', ')
       if (tail) parts.push(`${tail}.`)
       if (url) parts.push(`[Online]. Available: ${url}`)
       return parts.join(' ')
     }
     case 'vancouver': {
       // Last FM, Co N. Title. Venue. Year. URL
-      const authors = cap(_formatAuthorsVancouver(corrected.authors))
+      const authors = cap(_formatAuthorsVancouver(corrected.authors, corrected.literalAuthors))
       const parts = []
       if (authors) parts.push(`${authors}.`)
       if (title) parts.push(`${title}.`)
+      if (bookDetails) parts.push(bookDetails.replace(/\.?$/, '.'))
       if (venue) parts.push(`${venue}.`)
       if (year) parts.push(`${year}.`)
       if (url) parts.push(`Available from: ${url}`)
@@ -1644,8 +1899,8 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     case 'bibitem': {
       // \bibitem{key} F. M. Last, "Title," Venue, Year.
       const key = (ref.bibtex_key || `ref${index + 1}`).replace(/[^A-Za-z0-9_-]/g, '')
-      const authors = cap(_formatAuthorsIEEE(corrected.authors))
-      const tail = [venue, year].filter(Boolean).join(', ')
+      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors))
+      const tail = [bookDetails, venue, year].filter(Boolean).join(', ')
       const body = [authors && `${authors},`, title && `"${title},"`, tail && `${tail}.`, url].filter(Boolean).join(' ')
       return `\\bibitem{${key}} ${body}`
     }
@@ -1706,6 +1961,8 @@ export function exportReferenceAsMarkdown(ref) {
 // can import it directly via "File → Import" / drag-drop.
 
 function _risTypeFor(ref) {
+  if (ref.isChapter) return 'CHAP'
+  if (ref.edition || ref.isbn) return 'BOOK'
   const venue = (ref.venue || '').toLowerCase()
   if (ref.arxiv_id || venue.includes('arxiv')) return 'GEN'
   if (venue.includes('proceedings') || venue.includes('workshop') || venue.includes('conference')) return 'CPAPER'
@@ -1733,6 +1990,22 @@ export function exportReferenceAsRIS(ref, index = 0) {
   }
   if (corrected.year) lines.push(`PY  - ${corrected.year}`)
   if (corrected.venue) lines.push(type === 'JOUR' ? `JO  - ${corrected.venue}` : `T2  - ${corrected.venue}`)
+  if (corrected.isChapter) {
+    for (const editor of corrected.hostEditors || []) lines.push(`A2  - ${editor}`)
+  }
+  if (type === 'CHAP' || type === 'BOOK') {
+    for (const [field, tag] of [['edition', 'ET'], ['volume', 'VL'], ['publisher', 'PB'], ['isbn', 'SN']]) {
+      if (corrected[field]) lines.push(`${tag}  - ${corrected[field]}`)
+    }
+  }
+  if (corrected.isChapter) {
+    if (corrected.pages) {
+      const [first, last] = String(corrected.pages).split(/[-–—]/, 2)
+      lines.push(`SP  - ${first}`)
+      if (last) lines.push(`EP  - ${last}`)
+    }
+    if (corrected.hostYear) lines.push(`N1  - Containing book publication year: ${corrected.hostYear}`)
+  }
   if (corrected.doi) lines.push(`DO  - ${corrected.doi}`)
   if (corrected.arxiv_id) lines.push(`AN  - arXiv:${corrected.arxiv_id}`)
   const url = _preferredCitationUrl(corrected)
@@ -1766,7 +2039,7 @@ function _firstAuthorKey(ref) {
   // Pull the longest token (usually surname). Strip diacritics for sort.
   const parts = first.split(/\s+/).filter(Boolean)
   const surname = parts.length ? parts.reduce((acc, p) => (p.length > acc.length ? p : acc), '') : ''
-  return surname.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  return surname.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
 export function sortReferencesForExport(references, mode = 'citation') {
@@ -1809,7 +2082,7 @@ function _citedShellForDiff(ref) {
 }
 
 function _correctedShellForDiff(ref) {
-  const c = ref.corrected_reference || {}
+  const c = getCorrectionCandidate(ref)
   return {
     title: c.title || ref.title,
     authors: c.authors || ref.authors,
@@ -1821,8 +2094,7 @@ function _correctedShellForDiff(ref) {
 }
 
 function _refHasCorrection(ref) {
-  const c = ref.corrected_reference
-  if (!c || typeof c !== 'object') return false
+  const c = getCorrectionCandidate(ref)
   return Object.keys(c).some(k => c[k] != null && c[k] !== '')
 }
 

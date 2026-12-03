@@ -1,9 +1,9 @@
 @echo off
-REM Test script for RefChecker package installation
+REM Test script for SourceVerifier package installation
 REM This script installs the package, runs tests, and runs Playwright E2E tests
 
 echo ============================================
-echo RefChecker Package Installation and Test
+echo SourceVerifier Package Installation and Test
 echo ============================================
 echo.
 

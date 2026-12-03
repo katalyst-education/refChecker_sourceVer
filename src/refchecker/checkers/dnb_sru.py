@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -17,11 +18,13 @@ from xml.etree import ElementTree
 
 import requests
 
+from refchecker.utils.book_editions import book_edition_status
+
 from refchecker.config.settings import get_config
-from refchecker.utils.error_utils import create_author_error, format_year_mismatch
+from refchecker.utils.contributors import assess_contributors, normalize_contributor_record
+from refchecker.utils.error_utils import format_year_mismatch
 from refchecker.utils.text_utils import (
     clean_title_for_search,
-    compare_authors,
     find_best_match,
     titles_align_as_delimited_segments,
 )
@@ -53,6 +56,31 @@ def _has_substantial_contiguous_title(title1: str, title2: str) -> bool:
         return False
     width = len(shorter)
     return any(longer[index:index + width] == shorter for index in range(len(longer) - width + 1))
+
+
+def _surname_tokens(name) -> set:
+    """Lower-cased name tokens of three letters or more, without initials."""
+    if isinstance(name, dict):
+        name = name.get("name") or name.get("full_name") or name.get("author") or ""
+    text = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode("ascii")
+    return {token for token in re.findall(r"[a-z]{3,}", text.lower()) if token not in {"and", "von", "van", "der", "den"}}
+
+
+def _shares_author_surname(cited_authors, record) -> bool:
+    """True when a cited personal author is on the record, or either side names none."""
+    cited = set()
+    for author in cited_authors or []:
+        if re.fullmatch(r"\s*et\.?\s*al\.?\s*", str(author if not isinstance(author, dict) else author.get("name") or ""), re.I):
+            continue
+        tokens = _surname_tokens(author)
+        if tokens:
+            cited |= tokens
+    actual = set()
+    for author in (record or {}).get("authors") or []:
+        actual |= _surname_tokens(author)
+    if not cited or not actual:
+        return True
+    return bool(cited & actual)
 
 
 def _first(values: Iterable[str]) -> Optional[str]:
@@ -88,8 +116,8 @@ class DnbSruReferenceChecker:
         self.headers = {
             "Accept": "application/xml",
             "User-Agent": (
-                f"RefChecker/1.0 (contact: {self.email})"
-                if self.email else "RefChecker/1.0"
+                f"SourceVerifier/0.1.0 (contact: {self.email})"
+                if self.email else "SourceVerifier/0.1.0"
             ),
         }
         try:
@@ -249,6 +277,17 @@ class DnbSruReferenceChecker:
 
         idn = control.get("001")
         zdb_id = _first(cls._subfields(record, "016", "a"))
+        publisher_names = []
+        for field in record.findall(f"{{{_MARC_NS}}}datafield[@tag='264']"):
+            if field.get('ind2', ' ').strip() not in {'', '1'}:
+                continue
+            publisher_names.extend((subfield.text or '') for subfield in
+                                   field.findall(f"{{{_MARC_NS}}}subfield[@code='b']"))
+        publisher_names.extend(cls._subfields(record, "260", "b"))
+        publishers = list(dict.fromkeys(value for raw in publisher_names if (value := _first([raw]))))
+        series = list(dict.fromkeys(value for raw in (
+            cls._subfields(record, "490", "a") + cls._subfields(record, "830", "a")
+        ) if (value := _first([raw]))))
         result: Dict[str, Any] = {
             "title": title,
             "subtitle": subtitle or None,
@@ -256,18 +295,22 @@ class DnbSruReferenceChecker:
             "corporate_contributors": corporate_contributors,
             "publication_year": year,
             "year": year,
-            "publisher": _first(
-                cls._subfields(record, "264", "b")
-                + cls._subfields(record, "260", "b")
-            ),
+            "publisher": next(iter(publishers), None),
+            "publisher_values": publishers,
+            "series": next(iter(series), None),
+            "series_values": series,
             "venue": _first(cls._subfields(record, "773", "t")),
+            "edition": _first(cls._subfields(record, "250", "a")),
+            "volume": _first(cls._subfields(record, "245", "n")),
             "isbn": _first(cls._subfields(record, "020", "a")),
             "issn": _first(cls._subfields(record, "022", "a")),
             "doi": _first(dois),
             "idn": idn,
             "zdb_id": zdb_id,
         }
-        return {key: value for key, value in result.items() if value not in (None, "", [])}
+        return normalize_contributor_record({
+            key: value for key, value in result.items() if value not in (None, "", [])
+        })
 
     @classmethod
     def _parse_response(cls, content: bytes) -> List[Dict[str, Any]]:
@@ -302,7 +345,7 @@ class DnbSruReferenceChecker:
         from refchecker.utils.cache_utils import cache_api_response, cached_api_response
 
         limit = min(max(int(limit), 1), 100)
-        cache_key = f"v1|{self.catalog}|{query}|{limit}"
+        cache_key = f"v4|{self.catalog}|{query}|{limit}"
         cached = cached_api_response(
             getattr(self, "cache_dir", None), self.catalog, "sru_search", cache_key
         )
@@ -402,6 +445,7 @@ class DnbSruReferenceChecker:
         for query in queries:
             records = self.search(query)
             if records:
+                records = [normalize_contributor_record(record) for record in records]
                 matched_query = query
                 break
         if not records:
@@ -417,6 +461,11 @@ class DnbSruReferenceChecker:
             matched, score = find_best_match(
                 records, cleaned_title, year, authors
             )
+            editions = [record for record in records if book_edition_status(reference, record) == "matched"]
+            if editions:
+                edition_match, edition_score = find_best_match(editions, cleaned_title, year, authors)
+                if edition_match and edition_score >= SIMILARITY_THRESHOLD:
+                    matched, score = edition_match, edition_score
             tib_identifier_match = self.catalog == "tib" and matched_query.startswith(
                 ("pica.ppn=", "pica.isb=", "pica.iss=", "pica.num=")
             )
@@ -433,6 +482,19 @@ class DnbSruReferenceChecker:
                     )
                 )
             )
+            # A cited title that merely sits inside a longer catalogue title is
+            # weak evidence on its own ("Slow stage hardening of layered
+            # silicon" inside "Lateral Slow Stage Hardening … Under High
+            # Pressure"). Below the threshold it only counts when a cited author
+            # is also on the record.
+            if delimited_title_match and score < SIMILARITY_THRESHOLD and not _shares_author_surname(authors, matched):
+                logger.info(
+                    "[SRU_DATABASE_TRACE] stage=match_override_declined database=%s "
+                    "reason=no_shared_author score=%.3f threshold=%.3f query=%r candidate=%r",
+                    self.catalog, score, SIMILARITY_THRESHOLD, matched_query,
+                    self._trace_candidates([matched]),
+                )
+                delimited_title_match = False
             if not matched or (
                 score < SIMILARITY_THRESHOLD
                 and not tib_identifier_match
@@ -467,17 +529,7 @@ class DnbSruReferenceChecker:
         else:
             matched = records[0]
 
-        errors: List[Dict[str, Any]] = []
-        actual_authors = matched.get("authors", [])
-        if authors and actual_authors:
-            authors_match, detail = compare_authors(authors, actual_authors)
-            if not authors_match:
-                errors.append(
-                    create_author_error(
-                        detail,
-                        [author.get("name", "") for author in actual_authors],
-                    )
-                )
+        matched, errors = assess_contributors(reference, matched, [])
         actual_year = matched.get("publication_year")
         if year and actual_year:
             try:

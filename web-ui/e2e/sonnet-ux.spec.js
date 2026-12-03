@@ -3,9 +3,10 @@
 test('sonnet 4.5 arxiv check - setup and run @backend', async ({ page }) => {
   const apiKey = process.env.ANTHROPIC_API_KEY || '';
   test.skip(!apiKey, 'Skip Sonnet UX test when ANTHROPIC_API_KEY is not set');
+  test.skip(process.env.E2E_LIVE !== '1', 'Runs a real scan against live services; start with E2E_LIVE=1');
 
   // Navigate to the app
-  await page.goto('http://localhost:5173', { waitUntil: 'networkidle' });
+  await page.goto('/', { waitUntil: 'networkidle' });
   
   // Wait for the page to be fully loaded
   await page.waitForTimeout(1000);

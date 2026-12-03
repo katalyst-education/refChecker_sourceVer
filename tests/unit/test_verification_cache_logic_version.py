@@ -20,6 +20,8 @@ import os
 import sys
 import tempfile
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 
@@ -68,6 +70,13 @@ class TestCachedResultIsCurrent:
     def test_older_version_is_stale(self):
         assert not cached_result_is_current({'logic_version': VERIFICATION_LOGIC_VERSION - 1})
 
+    def test_pre_arxiv_revision_year_verdict_is_stale(self):
+        # Version 14 could warn about a year confirmed by the arXiv history.
+        assert not cached_result_is_current({'logic_version': 14})
+
+    def test_pre_datacite_verdict_is_stale(self):
+        assert not cached_result_is_current({'logic_version': 15})
+
     def test_current_version_is_fresh(self):
         assert cached_result_is_current({'logic_version': VERIFICATION_LOGIC_VERSION})
 
@@ -76,6 +85,130 @@ class TestCachedResultIsCurrent:
 
 
 class TestCacheReplay:
+    @pytest.mark.parametrize('old_version', [15, 16])
+    def test_pre_numeric_bibtex_year_verdict_is_not_replayed(self, tmp_path, monkeypatch, old_version):
+        async def run():
+            db = Database(str(tmp_path / 'bibtex-years.db'))
+            await db.init_db()
+            # Older parsing could drop the cited year and verify without a warning.
+            verdict = dict(KIMI, status='verified', errors=[])
+            with monkeypatch.context() as previous:
+                previous.setattr(backend_db, 'current_verification_logic_version', lambda: old_version)
+                await db.upsert_verified_reference(verdict)
+                assert await db.lookup_verified_reference(verdict) is not None
+
+            assert await db.lookup_verified_reference(verdict) is None
+            assert await db.find_verified_by_fuzzy(verdict) is None
+            assert await db.count_verified_references() == 1
+
+        _run(run())
+
+    @pytest.mark.parametrize('lookup', ['lookup_verified_reference', 'find_verified_by_fuzzy'])
+    @pytest.mark.parametrize('input_year,snapshot_year,result_year,hit', [
+        (2025, 2026, 2026, False),
+        (2026, 2025, 2026, False),
+        (2025, 2025, 2026, False),
+        (2026, None, 2026, False),
+        (' 2026 ', 2026, 2026, True),
+    ])
+    def test_replay_checks_all_three_years(
+        self, tmp_path, lookup, input_year, snapshot_year, result_year, hit,
+    ):
+        async def run():
+            db = Database(str(tmp_path / 'years.db'))
+            await db.init_db()
+            cited = {
+                'title': 'A technical report about publication versions',
+                'authors': ['A. Author'], 'doi': '10.1234/test', 'year': input_year,
+            }
+            snapshot = dict(cited, year=snapshot_year) if snapshot_year else {'title': cited['title']}
+            await db.upsert_verified_reference(dict(
+                cited, year=result_year, cited_metadata=snapshot, status='verified',
+            ))
+            assert (await getattr(db, lookup)(cited) is not None) is hit
+
+        _run(run())
+
+    def test_fuzzy_rejects_other_dois_and_preprint_publication_pairs(self, tmp_path):
+        async def run():
+            db = Database(str(tmp_path / 'versions.db'))
+            await db.init_db()
+            published = {
+                'title': 'A technical report about publication versions',
+                'authors': ['A. Author'], 'doi': '10.1234/test', 'year': 2026,
+            }
+            await db.upsert_verified_reference(dict(published, status='verified'))
+            for variant in (
+                dict(published, doi='10.1234/other'),
+                dict(published, doi=None, arxiv_id='2601.01234'),
+            ):
+                assert await db.find_verified_by_fuzzy(variant) is None
+
+        _run(run())
+
+    @pytest.mark.parametrize('input_ids,hit', [
+        ({'cited_url': 'https://doi.org/10.1234/two'}, False),
+        ({'cited_url': 'https://doi.org/10.1234/ONE?source=citation'}, True),
+        ({'url': 'https://doi.org/10.1234/two'}, False),
+        ({'cited_url': 'https://example.org/article', 'url': 'https://doi.org/10.1234/one'}, True),
+        ({'cited_url': 'https://doi.org/10.1234/two', 'url': 'https://doi.org/10.1234/one'}, False),
+        ({'doi': '10.1234/one', 'cited_url': 'https://doi.org/10.1234/two'}, True),
+        ({'DOI': '10.1234/two', 'cited_url': 'https://doi.org/10.1234/one'}, False),
+    ])
+    @pytest.mark.parametrize('cached_ids', [
+        {'doi': '10.1234/one'},
+        {'authoritative_urls': [{'url': 'https://doi.org/10.1234/one'}]},
+        {'cited_url': 'https://doi.org/10.1234/one'},
+    ], ids=['doi', 'identity-doi', 'resolver-url'])
+    def test_fuzzy_compares_dois_from_resolver_urls(self, tmp_path, input_ids, hit, cached_ids):
+        async def run():
+            db = Database(str(tmp_path / 'resolver-doi.db'))
+            await db.init_db()
+            citation = {
+                'title': 'A technical report about publication versions',
+                'authors': ['A. Author'], 'year': 2026,
+            }
+            identity = await db.upsert_verified_reference(dict(citation, **cached_ids, status='verified'))
+            match = await db.find_verified_by_fuzzy(dict(citation, **input_ids))
+            if hit:
+                assert match is not None
+                assert match['identity_key'] == identity
+            else:
+                assert match is None
+
+        _run(run())
+
+    def test_fuzzy_ranks_only_replayable_candidates(self, tmp_path):
+        async def run():
+            db = Database(str(tmp_path / 'candidates.db'))
+            await db.init_db()
+            cited = {
+                'title': 'A technical report about publication versions',
+                'authors': ['A. Author'], 'year': 2026,
+            }
+            await db.upsert_verified_reference(dict(
+                cited, doi='10.1234/invalid', status='verified',
+                cited_metadata=dict(cited, year=2025),
+            ))
+            await db.upsert_verified_reference(dict(
+                cited, doi='10.1234/valid', status='warning', cited_metadata=cited,
+            ))
+            assert (await db.find_verified_by_fuzzy(cited))['doi'] == '10.1234/valid'
+
+        _run(run())
+
+    def test_identity_lookup_preserves_seen_count_after_replay_miss(self, tmp_path):
+        async def run():
+            db = Database(str(tmp_path / 'identity.db'))
+            await db.init_db()
+            await db.upsert_verified_reference(dict(KIMI))
+            await db.upsert_verified_reference(dict(KIMI))
+            changed = dict(KIMI, year=2025)
+            assert await db.lookup_verified_reference(changed) is None
+            assert (await db.lookup_reference_identity(changed))['times_seen'] == 2
+
+        _run(run())
+
     def test_stale_entry_is_not_replayed_but_is_still_listed(self):
         tmp = tempfile.mktemp(suffix='.db')
 

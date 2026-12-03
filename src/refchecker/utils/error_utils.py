@@ -141,12 +141,8 @@ def create_author_error(error_details: str, correct_authors: List[Dict[str, str]
     Returns:
         Standardized error or warning dictionary
     """
-    correct_names = []
-    for author in correct_authors or []:
-        if isinstance(author, dict):
-            correct_names.append(author.get('name', ''))
-        else:
-            correct_names.append(str(author))
+    from refchecker.utils.contributors import author_names
+    correct_names = author_names({'authors': correct_authors})
 
     details = str(error_details or '')
     is_minor_author_issue = (
@@ -489,6 +485,15 @@ def format_author_mismatch(author_number: int, cited_author: str, correct_author
         Formatted three-line author mismatch message
     """
     return format_three_line_mismatch(f"Author {author_number} mismatch", cited_author, correct_author)
+
+
+def is_author_list_membership_mismatch(details: str) -> bool:
+    """Recognize author findings whose actual value is a list checked for membership."""
+    details = details.lower()
+    return (
+        "(not found in author list - et al case)" in details
+        or "(expected author not found in cited list)" in details
+    )
 
 
 def format_potential_author_misspelling(author_number: int, cited_author: str, correct_author: str) -> str:

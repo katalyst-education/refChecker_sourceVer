@@ -24,6 +24,7 @@ class PublicationTypeResolution:
 
 
 _TYPE_ALIASES = {
+    'whole-book': 'whole-book',
     'book': 'whole-book',
     'monograph': 'whole-book',
     'edited-book': 'whole-book',
@@ -38,6 +39,9 @@ _TYPE_ALIASES = {
     'journal-article': 'journal-article',
     'journalarticle': 'journal-article',
     'article': 'journal-article',
+    'book-review': 'book-review',
+    'bookreview': 'book-review',
+    'review-of-book': 'book-review',
     'conference': 'conference-paper',
     'conference-paper': 'conference-paper',
     'proceedings-article': 'conference-paper',
@@ -91,6 +95,7 @@ def resolve_publication_type(
         ('citation.bibtex_type', reference.get('bibtex_type'), 'high'),
         ('citation.publication_type', reference.get('publication_type'), 'medium'),
         ('citation.media_type', reference.get('media_type'), 'medium'),
+        ('citation.type', reference.get('type'), 'medium'),
     ]
     for source, values, confidence in evidence:
         for value in _iter_type_values(values):
@@ -145,7 +150,7 @@ def get_semantic_scholar_venue(paper_data: Dict[str, Any]) -> Optional[str]:
 def get_crossref_venue(work_data: Dict[str, Any]) -> Optional[str]:
     """Extract the citation field comparable to ``venue`` from CrossRef.
 
-    For a whole book, the citation field stored as ``venue`` by RefChecker is
+    For a whole book, the citation field stored as ``venue`` by SourceVerifier is
     normally the publisher.  CrossRef's ``container-title`` is instead often
     the series containing that book, so preferring it produces a false venue
     correction.  Chapters still use their containing book title.

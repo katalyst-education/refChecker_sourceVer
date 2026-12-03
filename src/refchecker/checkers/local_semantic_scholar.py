@@ -166,7 +166,7 @@ class LocalNonArxivReferenceChecker:
             self.conn.close()
             raise ValueError(
                 f"Database at {db_path} is missing the required 'papers' table. "
-                f"Ensure the configured path points to a valid local RefChecker database."
+                f"Ensure the configured path points to a valid local SourceVerifier database."
             )
         try:
             self._repair_schema_if_needed()

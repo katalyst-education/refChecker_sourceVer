@@ -10,15 +10,36 @@ other presentation data from a previous verification.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import logging
+from uuid import uuid4
 from typing import Any, Dict, Iterable, List, Optional
 
 from backend.reference_status import classify_verification_result
 from backend.reference_urls import build_authoritative_urls
+from refchecker.utils.contributors import normalize_contributor_record
+from refchecker.utils.correction_patch import build_correction_patch, sanitize_correction_candidate
+from refchecker.utils.doi_utils import extract_cited_doi
+from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS
 from refchecker.utils.reference_suggestions import suppress_redundant_arxiv_suggestions
+from refchecker.utils.verification_cache import build_verification_cache_key
 
 
 logger = logging.getLogger(__name__)
+
+
+def safe_correction_candidate(candidate: Any, findings: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Project the core's supported correction fields for saved WebUI rows."""
+    return sanitize_correction_candidate(candidate, findings)
+
+
+def derive_corrected_reference(
+    reference: Dict[str, Any],
+    findings: Iterable[Dict[str, Any]],
+    verified_data: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Use the correction patch shared by CLI, bulk, and reports."""
+    return build_correction_patch(reference, findings, verified_data) or None
 
 
 def _format_findings(sanitized: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -41,9 +62,14 @@ def _format_findings(sanitized: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str
             "match_provenance", "supporting_evidence_source",
             "supporting_evidence_url", "supporting_evidence_title",
             "supporting_evidence_id", "ref_year_correct", "ref_venue_correct",
-            "ref_title_correct", "ref_authors_correct", "ref_doi_correct",
+            "ref_title_correct", "ref_authors_correct", "ref_doi_correct", "ref_volume_correct",
+            "ref_issue_correct", "ref_pages_correct", "ref_article_number_correct",
+            "ref_edition_correct", "ref_publisher_correct", "ref_series_correct",
         ):
             if err.get(key):
+                err_obj[key] = err[key]
+        for key in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
+            if key in err:
                 err_obj[key] = err[key]
 
         if err.get("is_info"):
@@ -83,6 +109,31 @@ def _build_enrichment(
         return {}
 
 
+def project_cited_evidence(reference: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep citation values independent of display enrichment and lookup results."""
+    return {
+        "cited_metadata": {
+            field: reference[field] for field in CITED_REFERENCE_FIELDS if field in reference
+        },
+        **{field: reference[field] for field in REFERENCE_SOURCE_FIELDS if field in reference},
+    }
+
+
+def citation_verification_input(reference: Dict[str, Any]) -> Dict[str, Any]:
+    """Restore the actual cited fields from a saved row for verification."""
+    result = deepcopy(reference)
+    cited = result.pop("cited_metadata", None)
+    if isinstance(cited, dict):
+        for field in CITED_REFERENCE_FIELDS:
+            result.pop(field, None)
+        result.update(cited)
+        # Some verifiers use the canonical venue slot while source parsers
+        # can also supply the journal alias.
+        if not result.get("venue") and result.get("journal"):
+            result["venue"] = result["journal"]
+    return result
+
+
 def project_verification_result(
     reference: Dict[str, Any],
     verified_data: Optional[Dict[str, Any]],
@@ -101,6 +152,8 @@ def project_verification_result(
     fields and can therefore replace a prior projection wholesale.
     """
     cited = dict(reference or {})
+    if isinstance(verified_data, dict):
+        verified_data = normalize_contributor_record(verified_data)
     findings = findings or []
     status, sanitized = classify_verification_result(cited, verified_data, findings, verified_url)
     formatted_errors, formatted_warnings, formatted_infos, formatted_suggestions = _format_findings(sanitized)
@@ -112,11 +165,16 @@ def project_verification_result(
     verified_via_webpage = (
         status == "verified" and url_references_paper
     ) or bool((verified_data or {}).get("web_metadata"))
+    access_prevented_verification = not verified_data and any(
+        entry.get('requires_authentication') for entry in sanitized
+    )
     authoritative_urls = build_authoritative_urls(
-        cited, verified_data, verified_url, status=status,
+        cited, verified_data, None if access_prevented_verification else verified_url, status=status,
         verified_via_webpage=verified_via_webpage,
     )
-    enrichment = _build_enrichment(cited, verified_data, enabled=enrich_enabled)
+    verified = verified_data if isinstance(verified_data, dict) else {}
+    is_preprint_evidence = verified.get("_verification_basis") == "arxiv_preprint_fallback"
+    enrichment = _build_enrichment(cited, verified_data, enabled=enrich_enabled and not is_preprint_evidence)
 
     display_authors = None
     try:
@@ -127,16 +185,20 @@ def project_verification_result(
     except Exception as exc:
         logger.debug("author recovery failed: %s", exc)
 
-    verified = verified_data if isinstance(verified_data, dict) else {}
-    external_ids = verified.get("externalIds") or {}
-    cited_doi = cited.get("doi") or cited.get("verified_doi") or ""
+    external_ids = {} if is_preprint_evidence else verified.get("externalIds") or {}
+    cited_doi = extract_cited_doi(cited) or cited.get("doi") or (
+        "" if is_preprint_evidence else cited.get("verified_doi") or ""
+    )
+    identity_data = {} if is_preprint_evidence else verified
     cited_arxiv = cited.get("arxiv_id") or cited.get("verified_arxiv_id") or ""
     cited_pmid = cited.get("pmid") or cited.get("verified_pmid") or ""
-    doi = str(cited_doi).strip().lower() or str(external_ids.get("DOI") or verified.get("doi") or "").strip().lower()
-    arxiv_id = str(cited_arxiv).strip().lower() or str(external_ids.get("ArXiv") or verified.get("arxiv_id") or "").strip().lower()
-    pmid = str(cited_pmid).strip() or str(external_ids.get("PubMed") or verified.get("pmid") or "").strip()
+    doi = str(cited_doi).strip().lower() or str(external_ids.get("DOI") or identity_data.get("doi") or "").strip().lower()
+    arxiv_id = str(cited_arxiv).strip().lower() or str(external_ids.get("ArXiv") or identity_data.get("arxiv_id") or "").strip().lower()
+    pmid = str(cited_pmid).strip() or str(external_ids.get("PubMed") or identity_data.get("pmid") or "").strip()
 
     result: Dict[str, Any] = {
+        **project_cited_evidence(cited),
+        "verification_cache_key": build_verification_cache_key(cited),
         "index": cited.get("index") if index is None else index,
         "title": cited.get("title") or cited.get("cited_url") or cited.get("url") or "Unknown Title",
         "authors": display_authors or cited.get("authors", []),
@@ -157,7 +219,21 @@ def project_verification_result(
             "Web page" if verified_via_webpage else None
         ),
         "evidence_reconciliation": verified.get("_evidence_reconciliation"),
+        "candidate_identity_assessment": verified.get("_candidate_identity_assessment"),
+        "source_confirmation_assessments": verified.get("_source_confirmation_assessments"),
+        "contributors": verified.get("contributors") or [],
+        "contributor_assessment": verified.get("_contributor_assessment"),
+        "author_list_diff": verified.get("_author_list_diff"),
         "verification_basis": verified.get("_verification_basis"),
+        "locator_recovery": verified.get('_locator_recovery') or next((
+            finding['locator_recovery'] for finding in findings if finding.get('locator_recovery')
+        ), None),
+        "publication_field_assessment": verified.get('_publication_field_assessment'),
+        "host_book_assessment": verified.get('_host_book_assessment'),
+        "citation_components": verified.get('_citation_components'),
+        "citation_structure": verified.get('_citation_structure') or [
+            finding for finding in findings if finding.get('metadata_classification') == 'citation_structure'
+        ],
         "supporting_evidence": (
             {
                 "source": verified.get("supporting_evidence_source"),
@@ -171,28 +247,31 @@ def project_verification_result(
         "verified_via_website": verified_via_webpage,
         "enrichment": enrichment,
         "publication_year_assessment": verified.get("_publication_year_assessment"),
+        "book_edition_assessment": verified.get("_book_edition_assessment"),
         "corrected_reference": None,
-        "hallucination_assessment": None,
         "citation_contexts": cited.get("citation_contexts") or [],
         "citation_context": cited.get("citation_context"),
         "citation_count": cited.get("citation_count") or 0,
     }
+    if is_preprint_evidence:
+        result["supporting_evidence"] = {
+            "source": verified.get("_matched_database") or "ArXiv",
+            "url": verified_url,
+            "title": verified.get("title"),
+            "id": (verified.get("externalIds") or {}).get("ArXiv"),
+        }
+
     for source_key, destination_key in (
         ("title", "verified_title"), ("authors", "verified_authors"),
         ("year", "verified_year"), ("venue", "verified_venue"),
         ("doi", "verified_doi"), ("arxiv_id", "verified_arxiv_id"),
     ):
-        if verified.get(source_key):
-            result[destination_key] = verified[source_key]
+        if identity_data.get(source_key):
+            result[destination_key] = identity_data[source_key]
 
-    if any(warning.get("requires_user_confirmation") for warning in formatted_warnings):
-        candidate = {
-            key: verified[key]
-            for key in ("title", "authors", "year", "venue", "doi", "arxiv_id")
-            if verified.get(key) not in (None, "", [])
-        }
-        if candidate:
-            result["corrected_reference"] = candidate
+    candidate = None if is_preprint_evidence else derive_corrected_reference(cited, findings, verified)
+    if candidate:
+        result["corrected_reference"] = candidate
 
     if include_raw_errors:
         result["_raw_errors"] = findings
@@ -203,11 +282,14 @@ def project_verification_result(
 VERIFICATION_DERIVED_FIELDS = frozenset({
     "status", "errors", "warnings", "infos", "suggestions", "verified_url",
     "authoritative_urls", "matched_database", "matched_db", "evidence_reconciliation",
+    "contributors", "contributor_assessment", "author_list_diff",
+    "verification_cache_key", "candidate_identity_assessment", "source_confirmation_assessments",
+    "host_book_assessment", "citation_components", "citation_structure",
     "verification_basis",
     "supporting_evidence", "verified_via_website", "enrichment",
-    "publication_year_assessment", "corrected_reference", "hallucination_assessment",
-    "hallucination_check_pending", "_raw_errors", "from_cache", "from_fuzzy_cache",
-    "fuzzy_match_score", "verified_title", "verified_authors", "verified_year",
+    "publication_year_assessment", "book_edition_assessment", "corrected_reference",
+    "_raw_errors", "from_cache", "from_fuzzy_cache",
+    "verification_evidence", "fuzzy_match_score", "verified_title", "verified_authors", "verified_year",
     "verified_venue", "verified_doi", "verified_arxiv_id", "verified_pmid",
 })
 
@@ -226,3 +308,16 @@ def merge_fresh_verification(
         if key in stored_reference:
             merged[key] = stored_reference[key]
     return merged
+
+
+def mark_reference_unverified(reference: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a citation to Unverified without starting a database search."""
+    projection = project_verification_result(
+        citation_verification_input(reference), None,
+        [{"error_type": "unverified", "error_details": "Marked Unverified without a database search."}],
+        None, index=reference.get("index"), enrich_enabled=False,
+    )
+    updated = merge_fresh_verification(reference, projection)
+    updated.pop("review_list", None)
+    updated["review_revision"] = str(uuid4())
+    return updated

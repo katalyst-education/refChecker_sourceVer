@@ -1,4 +1,4 @@
-# RefChecker Web UI
+# SourceVerifier Web UI
 
 Canonical Web UI documentation now lives in [docs/web-ui.md](../docs/web-ui.md).
 

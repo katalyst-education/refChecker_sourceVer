@@ -60,7 +60,7 @@ export default function LoginPage() {
             className="text-2xl font-bold"
             style={{ color: 'var(--color-text-primary)' }}
           >
-            RefChecker
+            SourceVerifier
           </h1>
           <p
             className="text-sm text-center"
@@ -81,8 +81,8 @@ export default function LoginPage() {
             className="text-sm leading-6"
             style={{ color: 'var(--color-text-secondary)' }}
           >
-            RefChecker helps researchers inspect paper references, compare citations with
-            authoritative sources, and spot missing, broken, or potentially hallucinated
+            SourceVerifier helps researchers inspect paper references, compare citations with
+            authoritative sources, and spot missing or broken
             references before publication or review.
           </p>
           <p

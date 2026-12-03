@@ -11,8 +11,45 @@ Handles parsing of biblatex .bbl format references like:
 import re
 import logging
 from typing import List, Dict, Any
+from refchecker.utils.citation_boundaries import parse_citation_boundaries
+from refchecker.utils.citation_urls import strip_citation_url_punctuation
+from refchecker.utils.publication_fields import PUBLICATION_FIELDS, parse_publication_tail, publication_tail
+from refchecker.utils.book_editions import EDITION_LABEL
+from refchecker.utils.text_normalization import (
+    normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes,
+)
+from refchecker.utils.unquoted_books import parse_corporate_author_list
+from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
 logger = logging.getLogger(__name__)
+
+# Bibliography styles use a dash rule for the complete preceding author list.
+_REPEATED_AUTHOR_PREFIX = re.compile(r'^\s*(?:[\u2013\u2014\u2015]+|-{2,}|_{3,})\s*[,.]\s*')
+
+
+_NON_VENUE_TAIL = re.compile(
+    r'dissertation|thesis|masterarbeit|diplomarbeit|tech\.\s*rep|technical report|patent|preprint|'
+    r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
+)
+_TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
+
+
+def _venue_before_year(tail: str) -> str:
+    """Return the venue of a quoted-title entry whose tail is "Venue, year[, note]".
+
+    Entries without volume or page labels carry no locator to anchor the venue,
+    and a note printed after the year ("in press", an annotation) used to hide
+    it completely. Only a single plain phrase before the first year qualifies;
+    theses, reports, patents and links are left to their own handling.
+    """
+    tail = ' '.join((tail or '').split())
+    year = _TAIL_YEAR.search(tail)
+    if not year:
+        return ''
+    venue = re.sub(r'^[\s,.;]*(?:in\s*:?\s+)?', '', tail[:year.start()], flags=re.IGNORECASE).strip(' ,;')
+    if not re.fullmatch(r"[^\W\d_][^.;()\[\]\u201c\u201d\"]{2,119}", venue) or _NON_VENUE_TAIL.search(venue):
+        return ''
+    return venue
 
 
 def _handle_hyphenated_line_breaks(content: str) -> str:
@@ -29,28 +66,7 @@ def _handle_hyphenated_line_breaks(content: str) -> str:
     Returns:
         Content with appropriate hyphen handling
     """
-    # Find all hyphen + line break patterns
-    hyphen_matches = list(re.finditer(r'(\w+)-\s*\n\s*(\w+)', content))
-    
-    # Process matches in reverse order to avoid offset issues
-    for match in reversed(hyphen_matches):
-        before_word = match.group(1)
-        after_word = match.group(2)
-        full_match = match.group(0)
-        
-        # Determine if this is a syllable break or compound word
-        if _is_syllable_break(before_word, after_word):
-            # Remove hyphen for syllable breaks
-            replacement = before_word + after_word
-        else:
-            # Keep hyphen for compound words
-            replacement = before_word + '-' + after_word
-            
-        # Replace in content
-        start, end = match.span()
-        content = content[:start] + replacement + content[end:]
-    
-    return content
+    return normalize_wrapped_hyphens(content, join=_is_syllable_break)
 
 
 def _is_syllable_break(before_word: str, after_word: str) -> bool:
@@ -64,6 +80,10 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
     Returns:
         True if this appears to be a syllable break, False if compound word
     """
+    # A capital after the break can begin the second part of a compound name.
+    if after_word[0].isupper():
+        return False
+
     # Convert to lowercase for analysis
     before_lower = before_word.lower()
     after_lower = after_word.lower()
@@ -78,8 +98,8 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
         (before_lower.endswith(('ing', 'tion', 'sion', 'ness', 'ment', 'ful', 'less', 'ity', 'ies', 'ly', 'ed')) and
          len(after_lower) <= 4),
         
-        # Short fragments that are likely syllable breaks
-        (len(before_lower) <= 4 and len(after_lower) <= 4),
+        # Short title-cased name fragments, e.g. "Auth-or".
+        (before_word[0].isupper() and len(before_lower) <= 4 and len(after_lower) <= 4),
         
         # Common prefixes that typically form single words/suffixes
         (before_lower in ['pre', 'post', 'anti', 'co', 'sub', 'out', 'up', 'non', 'dis', 'mis', 'un', 'in', 're'] or
@@ -98,9 +118,6 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
         # Common compound word patterns
         (before_lower.endswith('er') and len(before_lower) >= 4 and len(after_lower) >= 6),
         
-        # Both words start with capital (likely proper nouns or technical terms)
-        (before_word[0].isupper() and after_word[0].isupper() and 
-         len(before_word) >= 4 and len(after_word) >= 4),
     ]
     
     # Check compound word patterns first (more specific)
@@ -278,6 +295,16 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
             logger.debug(f"Entry [74] parsing result: title={repr(parsed_ref.get('title'))}, authors={len(parsed_ref.get('authors', []))}")
         
         if parsed_ref:
+            # Resolve ditto authors from adjacent source entries before the
+            # quality gate. Keep raw_text and entry identity exactly as cited.
+            if (
+                _REPEATED_AUTHOR_PREFIX.match(content)
+                and references
+                and references[-1]['entry_number'] == entry_num - 1
+            ):
+                previous_authors = references[-1].get('authors') or []
+                if previous_authors and previous_authors != ['Unknown Author']:
+                    parsed_ref['authors'] = list(previous_authors)
             references.append(parsed_ref)
     
     logger.debug(f"Extracted {len(references)} biblatex references")
@@ -300,7 +327,7 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     Returns:
         Dictionary with parsed entry data
     """
-    from refchecker.utils.text_utils import parse_authors_with_initials, clean_title
+    from refchecker.utils.text_utils import clean_title, clean_title_basic, parse_authors_with_initials
     from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format
     
     # Initialize default values
@@ -314,6 +341,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     # Normalize whitespace and remove line breaks
     # Handle hyphenated words split across lines with intelligence to distinguish
     # between syllable breaks (remove hyphen) and compound words (keep hyphen)
+    raw_content = content
+    # Restore spaces and umlauts the PDF text layer dropped before any field is read.
+    content = repair_pdf_reference_glue(content)
     content = _handle_hyphenated_line_breaks(content)
     # Then normalize all other whitespace
     content = re.sub(r'\s+', ' ', content.strip())
@@ -329,15 +359,19 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         title = clean_title(book_style_match.group(2).strip())
         journal = book_style_match.group(3).strip()
         year = int(book_style_match.group(4))
+    elif edition_book := re.match(
+        rf'^([^"\u201c\u201d]+),\s+([^,"\u201c\u201d]+?),\s*(?={EDITION_LABEL})',
+        content, re.IGNORECASE,
+    ):
+        book_style_authors_text = edition_book[1].strip()
+        title = clean_title(edition_book[2].strip())
+    quoted_parts = parse_citation_boundaries(content)
     
     # Pattern matching for different biblatex formats:
     
     # 1. Try to extract title - can be in quotes or as capitalized text after authors
-    # Handle both regular quotes (") and smart quotes (", ")
-    title_match = re.search(r'["\u201c\u201d]([^"\u201c\u201d]+)["\u201c\u201d]', content)
-    if title_match:
-        raw_title = title_match.group(1)
-        title = clean_title(raw_title)
+    if quoted_parts.title:
+        title = clean_title_basic(quoted_parts.title.text)
     elif not title:
         # If no quoted title, look for title after author names
         # Pattern: "FirstAuthor et al. Title Goes Here. Year." or "Author. Title. Year."
@@ -369,7 +403,12 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
                     title = clean_title(potential_title)
                     break
     
-    # 2. Extract year - prioritize year in parentheses over ArXiv IDs
+    tail = quoted_parts.publication_tail.text if quoted_parts.title else publication_tail(content, title)
+    publication, ambiguous = parse_publication_tail(tail)
+    if book_style_match:
+        publication.setdefault('publisher', journal)
+
+    # 2. Extract year - prioritize publication-tail dates over title and locator digits.
     year_patterns = [
         r'\((\d{4})\)',  # Year in parentheses like "(2024)" - most reliable
         r'\b(\d{4})\.$',  # Year at end of sentence like "2024."
@@ -377,13 +416,16 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'\b(\d{4})\b',  # Any 4-digit number as fallback
     ]
     
-    for pattern in year_patterns:
+    if 'year' in publication:
+        year = publication['year']
+    has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
+    for pattern in ([] if year or has_locators else year_patterns):
         year_match = re.search(pattern, content)
         if year_match:
             try:
                 potential_year = int(year_match.group(1))
                 # Validate it's a reasonable publication year
-                if 1900 <= potential_year <= 2030:
+                if plausible_bibliography_year(potential_year):
                     year = potential_year
                     break
             except ValueError:
@@ -410,10 +452,12 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     if not url:
         url_match = re.search(r'https?://[^\s]+', content)
         if url_match:
-            url = url_match.group(0).rstrip('.,')  # Remove trailing punctuation
+            url = strip_citation_url_punctuation(url_match.group(0))
     
     # 6. Extract authors - improved to handle various biblatex patterns
-    authors_text = book_style_authors_text
+    authors_text = quoted_parts.authors.text if quoted_parts.authors else book_style_authors_text
+    if _REPEATED_AUTHOR_PREFIX.match(content):
+        authors_text = ''
     
     # The key insight is that authors come first, then title (often in quotes), then venue/year
     # Examples we need to handle:
@@ -421,13 +465,8 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     # "Andrej Karpathy. Intro to Large Language Models. https://... year."
     # "A. Author and B. Coauthor, \"Title\","  <- handle this format
     
-    # Try multiple patterns to extract authors
-    # Order matters - more specific patterns first!
+    # Fallback patterns for entries with an unquoted title.
     author_patterns = [
-        # Pattern 1: Authors followed by quoted title (handle both regular and smart quotes)
-        r'^([^"\u201c\u201d]+?),\s*["\u201c\u201d]',  # "Authors, \"Title\"" - more restrictive, requires comma before quote
-        r'^([^"\u201c\u201d]+)\.\s*["\u201c\u201d]',  # "Authors. \"Title\"" or smart quotes
-        
         # Pattern 2: Authors followed by unquoted title for books: "Author1 and Author2, Title:"
         r'^([^,]+(?:\s+and\s+[^,]+)?),\s+([A-Z][^.]*?):\s*([^.]*?)\.',  # "Author1 and Author2, Title: Subtitle." - book format
         
@@ -441,22 +480,22 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'^([^.]+?)\.\s*[A-Z]',  # Allow no space after period
     ]
     
-    if not authors_text:
+    if not authors_text and not quoted_parts.title:
         for i, pattern in enumerate(author_patterns):
             author_match = re.search(pattern, content)
             if author_match:
                 potential_authors = author_match.group(1).strip()
 
                 # For patterns that also capture title, extract it
-                if i == 2 and not title and len(author_match.groups()) > 2:
-                    # Pattern 2 (book format) captures authors, title, and subtitle
+                if i == 0 and not title and len(author_match.groups()) > 2:
+                    # The book pattern captures authors, title, and subtitle.
                     title_part = author_match.group(2).strip()
                     subtitle_part = author_match.group(3).strip()
                     combined_title = f"{title_part}: {subtitle_part}" if subtitle_part else title_part
                     if len(combined_title) > 2:
                         title = clean_title(combined_title)
-                elif (i == 3 or i == 4) and not title and len(author_match.groups()) > 1:
-                    # Pattern 3 (missing space, index 3) and Pattern 4 (with space, index 4) capture both authors and title
+                elif i in (1, 2) and not title and len(author_match.groups()) > 1:
+                    # These sentence patterns capture both authors and title.
                     potential_title = author_match.group(2).strip()
                     if len(potential_title) > 2 and not re.match(r'^[A-Z][a-z]+,', potential_title):
                         title = clean_title(potential_title)
@@ -465,8 +504,11 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
                 if (potential_authors and
                     not potential_authors.startswith(('http', 'DOI', 'arXiv', 'In:')) and
                     len(potential_authors) < 300 and
-                    # Should contain at least one name-like pattern
-                    re.search(r'[A-Z][a-z]+', potential_authors)):
+                    # Accept Unicode names, including scripts without case.
+                    any(
+                        len(word) >= 2 and (word[0].isupper() or word.lower() == word.upper())
+                        for word in re.findall(r'[^\W\d_]+', potential_authors)
+                    )):
                     authors_text = potential_authors
                     break
     
@@ -476,14 +518,15 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     # Parse authors
     if authors_text:
         try:
-            authors = parse_authors_with_initials(authors_text)
+            corporate_authors = parse_corporate_author_list(authors_text, parse_authors_with_initials)
+            authors = corporate_authors if corporate_authors is not None else parse_authors_with_initials(authors_text)
             # Filter out overly long "authors" that are probably not just names
             authors = [a for a in authors if len(a) < 100 and not re.search(r'\b(http|www|doi|arxiv)\b', a.lower())]
             
             # Clean up "and" prefixes from authors (common in biblatex format)
             cleaned_authors = []
             for author in authors:
-                cleaned_author = re.sub(r'^and\s+', '', author.strip())
+                cleaned_author = re.sub(r'^and(?:\s+|(?=[A-Z]\.))', '', author.strip())
                 if cleaned_author and len(cleaned_author) > 2:
                     cleaned_authors.append(cleaned_author)
             
@@ -546,7 +589,13 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'([A-Z][^.]*(?:Conference|Workshop|Journal|Proceedings)[^.]*)',  # Conference/journal names
     ]
     
-    for pattern in journal_patterns:
+    if not publication.get('venue') and quoted_parts.title and not journal:
+        trailing_venue = _venue_before_year(tail)
+        if trailing_venue:
+            publication['venue'] = trailing_venue
+    if publication.get('venue'):
+        journal = publication['venue']
+    for pattern in ([] if publication.get('venue') else journal_patterns):
         journal_match = re.search(pattern, content)
         if journal_match:
             potential_journal = journal_match.group(1).strip()
@@ -579,6 +628,15 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     elif url or doi:
         ref_type = 'non-arxiv'
     
+    # A series note printed inside the title ("Title, ser. Series Name") and a
+    # thesis label in parentheses describe the work; neither is part of its title.
+    title, series_note = split_title_work_notes(title)
+    if series_note:
+        publication.setdefault('series', series_note)
+        if journal.casefold().startswith(series_note.casefold() + '.'):
+            journal = journal[len(series_note) + 1:].strip()
+    journal = ' '.join(journal.split())
+
     # Create structured reference (matching refchecker expected format)
     reference = {
         'title': title,
@@ -590,8 +648,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         'type': ref_type,
         'bibtex_key': f"ref{entry_num}",  # Generate key since biblatex doesn't have explicit keys
         'bibtex_type': 'biblatex',
-        'raw_text': f"[{entry_num}] {content}",
-        'entry_number': int(entry_num)
+        'raw_text': f"[{entry_num}] {raw_content}",
+        'entry_number': int(entry_num),
+        **{field: publication[field] for field in (*PUBLICATION_FIELDS, 'isbn') if field in publication},
     }
     
     return reference

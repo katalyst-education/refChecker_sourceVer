@@ -98,7 +98,6 @@ def test_completed_check_reconciles_total_to_real_count(tmp_path):
         results=results,
         status="completed",
         refs_with_suggestions_only=0,
-        hallucination_count=0,
     ))
 
     history_item = _run(db.get_history(limit=1))[0]

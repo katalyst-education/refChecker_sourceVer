@@ -1,9 +1,9 @@
-# RefChecker Docker Compose Configuration
+# SourceVerifier Docker Compose Configuration
 #
 # Usage:
-#   docker compose up              # Start RefChecker
+#   docker compose up              # Start SourceVerifier
 #   docker compose up -d           # Start in background
-#   docker compose down            # Stop RefChecker
+#   docker compose down            # Stop SourceVerifier
 #   docker compose logs -f         # View logs
 
 services:

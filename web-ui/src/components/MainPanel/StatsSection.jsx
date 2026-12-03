@@ -1,32 +1,11 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useStyleStore } from '../../stores/useStyleStore'
-import {
-  exportResultsAsMarkdown,
-  exportResultsAsPlainText,
-  exportResultsAsBibtex,
-  exportResultsAsJsonl,
-  exportResultsAsCsv,
-  exportResultsAsRIS,
-  exportDiffAsMarkdown,
-  exportDiffAsCsv,
-  sortReferencesForExport,
-  REFERENCE_SORT_MODES,
-  filterIssuesForStyle,
-  downloadAsFile,
-  plural,
-  countLabel
-} from '../../utils/formatters'
+import { filterIssuesForStyle, plural, countLabel } from '../../utils/formatters'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 
 /**
- * Per-stage extraction breakdown chip — Regex / LLM / Hallucination LLM.
- *
- * Reads `stats.regex_count` / `stats.llm_count` / `stats.hallucination_llm_count`
- * (emitted by the backend in summary_update events) when present, and falls
- * back to deriving the values from `references` for older check records
- * that don't carry the new fields. Hides when we have nothing useful to
- * show (zero refs, or a cache hit where the original stage is unknown).
+ * Per-stage extraction breakdown for deterministic and LLM extraction.
  */
 function PerStageChip({ stats, references }) {
   const refs = Array.isArray(references) ? references : []
@@ -41,12 +20,9 @@ function PerStageChip({ stats, references }) {
   const llm = typeof stats?.llm_count === 'number'
     ? stats.llm_count
     : (stats?.extraction_method === 'llm' ? total : 0)
-  const hallucLlm = typeof stats?.hallucination_llm_count === 'number'
-    ? stats.hallucination_llm_count
-    : refs.filter(r => r?.hallucination_assessment?.source).length
 
   if (total === 0) return null
-  if (regex === 0 && llm === 0 && hallucLlm === 0) return null
+  if (regex === 0 && llm === 0) return null
 
   return (
     <span
@@ -56,14 +32,7 @@ function PerStageChip({ stats, references }) {
         background: 'var(--color-bg-tertiary)',
         color: 'var(--color-text-secondary)',
       }}
-      title={
-        "Extraction: how many references the deterministic parser " +
-        "(BibTeX / .bbl / regex) handled vs the LLM extractor.\n\n" +
-        "Hallucination check: how many references the hallucination-" +
-        "verifier LLM actually ran on (only the ones flagged as " +
-        "possibly fabricated by the cheap pre-screen — verified refs " +
-        "skip this stage)."
-      }
+      title="References extracted by deterministic parsers versus the configured LLM."
     >
       <span style={{ color: 'var(--color-text-muted)' }}>Extracted:</span>
       <span>
@@ -75,11 +44,6 @@ function PerStageChip({ stats, references }) {
         <span style={{ color: 'var(--color-text-secondary)' }}>LLM </span>
         <span style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{llm}</span>
       </span>
-      <span style={{ opacity: 0.4, margin: '0 4px' }}>|</span>
-      <span>
-        <span style={{ color: 'var(--color-text-secondary)' }}>Halluc checked </span>
-        <span style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{hallucLlm}</span>
-      </span>
     </span>
   )
 }
@@ -88,77 +52,13 @@ function PerStageChip({ stats, references }) {
  * Stats section showing reference check summary with clickable filters
  * Compact design with refs summary and individual issue counts
  */
-export default function StatsSection({ stats, isComplete, references, paperTitle, paperSource, healthBadge, usageChip }) {
+export default function StatsSection({ stats, isComplete, references, healthBadge, usageChip }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const setStatusFilter = useCheckStore(s => s.setStatusFilter)
-  const [showExportMenu, setShowExportMenu] = useState(false)
-  const [sortMode, setSortMode] = useState('citation')
-  // 'original' = export references as RefChecker saw them (the "report" view)
-  // 'corrected' = apply every verifier suggestion before exporting
-  // 'diff' = side-by-side original-vs-corrected listing
-  const [exportMode, setExportMode] = useState('original')
   // Hovered filter chip id. Tracked in state (not imperative DOM writes) so a
   // chip never keeps a stale hover fill when the selection changes under the
   // cursor.
   const [hoveredChip, setHoveredChip] = useState(null)
-  const exportMenuRef = useRef(null)
-
-  // Close export menu when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
-        setShowExportMenu(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
-
-  // All filter types including verified.
-  // `noun` marks the count nouns ("1 Error" / "2 Errors"); filters without one
-  // are adjectives describing the reference ("1 Unverified") and never
-  // pluralize, so they carry only a fixed label.
-  const allFilters = {
-    verified: {
-      id: 'verified',
-      label: 'Verified',
-      color: 'var(--color-success)',
-      bgColor: 'var(--color-success-bg)',
-    },
-    error: {
-      id: 'error',
-      label: 'Errors',
-      noun: 'Error',
-      color: 'var(--color-error)',
-      bgColor: 'var(--color-error-bg)',
-    },
-    warning: {
-      id: 'warning',
-      label: 'Warnings',
-      noun: 'Warning',
-      color: 'var(--color-warning)',
-      bgColor: 'var(--color-warning-bg)',
-    },
-    suggestion: {
-      id: 'suggestion',
-      label: 'Suggestions',
-      noun: 'Suggestion',
-      color: 'var(--color-suggestion)',
-      bgColor: 'var(--color-suggestion-bg)',
-    },
-    unverified: {
-      id: 'unverified',
-      label: 'Unverified',
-      color: 'var(--color-text-muted)',
-      bgColor: 'var(--color-bg-tertiary)',
-    },
-    hallucination: {
-      id: 'hallucination',
-      label: 'Hallucinated',
-      color: 'var(--color-hallucination)',
-      bgColor: 'var(--color-hallucination-bg)',
-    },
-  }
 
   const handleFilterClick = (filterId) => {
     setStatusFilter(filterId)
@@ -227,103 +127,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   const refsWithSuggestionsOnly = summaryCounts.references.suggestions
   const refsVerified = summaryCounts.references.verified
   const refsUnverified = summaryCounts.references.unverified
-  const refsHallucinated = summaryCounts.references.hallucinated
   const processedRefs = summaryCounts.processedRefs
   const totalRefs = summaryCounts.totalRefs
 
-  // Count REFERENCES per issue type (not raw issue items) so these chips agree
-  // with the "References" status badges above — clicking a chip filters to
-  // references, so a ref with 2 errors is 1 filterable item, not 2. (Fixes the
-  // "1 vs 2" mismatch between the two summary rows.)
-  const issueFilters = [
-    { ...allFilters.error, value: refsWithErrors },
-    { ...allFilters.warning, value: refsWithWarningsOnly },
-    { ...allFilters.suggestion, value: refsWithSuggestionsOnly },
-    { ...allFilters.unverified, value: refsUnverified },
-    { ...allFilters.hallucination, value: refsHallucinated },
-  ]
   const isVerifiedSelected = statusFilter.includes('verified')
   const isErrorSelected = statusFilter.includes('error')
   const isWarningSelected = statusFilter.includes('warning')
   const isSuggestionSelected = statusFilter.includes('suggestion')
   const isUnverifiedSelected = statusFilter.includes('unverified')
-  const isHallucinationSelected = statusFilter.includes('hallucination')
-
-  // Base filename for exports
-  const baseFilename = `refchecker-${(paperTitle || 'report').replace(/[^a-z0-9]/gi, '_').substring(0, 50)}`
-
-  // Export handlers
-  const handleExport = (format) => {
-    setShowExportMenu(false)
-    // Export from the SAME style-filtered reference view that powers the GUI
-    // chips/cards so exported issue counts and rows match what users saw.
-    const sortedRefs = sortReferencesForExport(styleFilteredReferences, sortMode)
-    const exportStats = {
-      total_refs: summaryCounts.totalRefs ?? 0,
-      refs_verified: summaryCounts.references?.verified ?? 0,
-      refs_with_errors: summaryCounts.references?.errors ?? 0,
-      refs_with_warnings_only: summaryCounts.references?.warnings ?? 0,
-      refs_with_suggestions_only: summaryCounts.references?.suggestions ?? 0,
-      unverified_count: summaryCounts.references?.unverified ?? 0,
-      hallucination_count: summaryCounts.references?.hallucinated ?? 0,
-      errors_count: summaryCounts.issues?.errors ?? 0,
-      warnings_count: summaryCounts.issues?.warnings ?? 0,
-      suggestions_count: summaryCounts.issues?.suggestions ?? 0,
-    }
-
-    // 'diff' mode short-circuits format: there are only two file shapes
-    // (markdown and csv) that make sense for a side-by-side report.
-    if (exportMode === 'diff') {
-      if (format === 'csv') {
-        downloadAsFile(exportDiffAsCsv({ references: sortedRefs }), `${baseFilename}-diff.csv`, 'text/csv')
-      } else {
-        downloadAsFile(exportDiffAsMarkdown({ paperTitle, references: sortedRefs }), `${baseFilename}-diff.md`, 'text/markdown')
-      }
-      return
-    }
-
-    // 'corrected' mode rewrites each ref with the verifier's accepted
-    // suggestion before formatting in the chosen style.
-    const correctedRefs = exportMode === 'corrected'
-      ? sortedRefs.map(r => {
-          const c = r.corrected_reference
-          if (!c || typeof c !== 'object') return r
-          const next = { ...r }
-          for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-            if (c[k] != null && c[k] !== '') next[k] = c[k]
-          }
-          return next
-        })
-      : sortedRefs
-    const data = {
-      paperTitle,
-      paperSource,
-      stats: exportStats,
-      references: correctedRefs,
-      isCheckComplete: isComplete,
-    }
-
-    switch (format) {
-      case 'markdown':
-        downloadAsFile(exportResultsAsMarkdown(data), `${baseFilename}.md`, 'text/markdown')
-        break
-      case 'text':
-        downloadAsFile(exportResultsAsPlainText(data), `${baseFilename}.txt`, 'text/plain')
-        break
-      case 'bibtex':
-        downloadAsFile(exportResultsAsBibtex(data), `${baseFilename}.bib`, 'application/x-bibtex')
-        break
-      case 'ris':
-        downloadAsFile(exportResultsAsRIS(data), `${baseFilename}.ris`, 'application/x-research-info-systems')
-        break
-      case 'jsonl':
-        downloadAsFile(exportResultsAsJsonl(data), `${baseFilename}.jsonl`, 'application/x-ndjson')
-        break
-      case 'csv':
-        downloadAsFile(exportResultsAsCsv(data), `${baseFilename}.csv`, 'text/csv')
-        break
-    }
-  }
 
   return (
     <div 
@@ -333,13 +144,8 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         borderColor: 'var(--color-border)',
       }}
     >
-      {/* Header row. The right-hand controls are anchored: the left group takes
-          the slack and wraps within itself, and the right group never shrinks
-          or wraps to its own line. Without this, activating a filter widened
-          the right group enough to wrap it below the title (where
-          justify-between left-aligns it), so the Export button jumped. Items
-          are top-aligned so the button also can't drift vertically when the
-          left group wraps to a second line. */}
+      {/* Header row. The summary details wrap within the left group while the
+          filter reset remains anchored at the right. */}
       <div className="flex items-start justify-between mb-3 gap-2">
         <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1">
           <h3
@@ -358,10 +164,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           )}
           {healthBadge}
           {usageChip}
-          {/* Per-stage extraction breakdown — surfaces which stage of
-              the cascade produced the references and how many got the
-              hallucination LLM treatment. Hidden when we have no data
-              (cache hits / pre-#11 checks). */}
+          {/* Per-stage extraction breakdown. */}
           <PerStageChip stats={stats} references={references} />
         </div>
         {/* Right side controls */}
@@ -389,128 +192,6 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               </svg>
             </button>
           )}
-          {/* Export dropdown - only enabled when check is complete */}
-          <div className="relative" ref={exportMenuRef}>
-            <button
-              onClick={() => isComplete && setShowExportMenu(!showExportMenu)}
-              disabled={!isComplete}
-              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium transition-all ${
-                isComplete 
-                  ? 'cursor-pointer hover:opacity-80' 
-                  : 'cursor-not-allowed opacity-40'
-              }`}
-              style={{ 
-                backgroundColor: isComplete ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: isComplete ? 'white' : 'var(--color-text-muted)',
-                // Reserve the same 1px top/bottom border box the bordered
-                // "Filtered:" chip occupies so the header row height is constant
-                // whether or not a filter is active — otherwise selecting a
-                // filter makes that chip (the tallest header element) appear and
-                // shifts the whole Summary box down ~1px. Transparent so the
-                // button's own look is unchanged.
-                border: '1px solid transparent',
-              }}
-              title={isComplete ? 'Export results' : 'Export available when check completes'}
-            >
-              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" strokeLinecap="round" strokeLinejoin="round" />
-                <polyline points="7,10 12,15 17,10" strokeLinecap="round" strokeLinejoin="round" />
-                <line x1="12" y1="15" x2="12" y2="3" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Export</span>
-              <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            {showExportMenu && (
-              <div
-                className="absolute right-0 top-full mt-1 py-1 rounded-lg border shadow-lg z-50"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  minWidth: '220px',
-                }}
-              >
-                <div className="px-3 py-1 border-b space-y-2" style={{ borderColor: 'var(--color-border)' }}>
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-muted)' }}>
-                      What to export
-                    </div>
-                    <select
-                      value={exportMode}
-                      onChange={(e) => setExportMode(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full px-2 py-1 rounded text-xs border"
-                      style={{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-                    >
-                      <option value="original">Original bibliography (as cited)</option>
-                      <option value="corrected">Corrected bibliography (verifier-fixed)</option>
-                      <option value="diff">Side-by-side diff (cited vs corrected)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-muted)' }}>
-                      Sort
-                    </div>
-                    <select
-                      value={sortMode}
-                      onChange={(e) => setSortMode(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full px-2 py-1 rounded text-xs border"
-                      style={{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-                    >
-                      {REFERENCE_SORT_MODES.map(m => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <button
-                  onClick={() => handleExport('markdown')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📝 Markdown (.md)
-                </button>
-                <button
-                  onClick={() => handleExport('text')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📄 Plain Text (.txt)
-                </button>
-                <button
-                  onClick={() => handleExport('bibtex')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📚 BibTeX (.bib)
-                </button>
-                <button
-                  onClick={() => handleExport('ris')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                  title="Imports directly into Zotero, EndNote, Mendeley, Rayyan, Papers, RefWorks"
-                >
-                  🔖 RIS (.ris) — Zotero / EndNote / Rayyan
-                </button>
-                <button
-                  onClick={() => handleExport('jsonl')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  🧾 JSONL (.jsonl)
-                </button>
-                <button
-                  onClick={() => handleExport('csv')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📊 CSV (.csv)
-                </button>
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
@@ -627,84 +308,11 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           </button>
         )}
 
-        {/* Hallucinated - only show if > 0 */}
-        {refsHallucinated > 0 && (
-          <button
-            onClick={() => handleFilterClick('hallucination')}
-            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
-            style={{ 
-              backgroundColor: (isHallucinationSelected || hoveredChip === 'hallucination') ? 'var(--color-hallucination-bg)' : 'transparent',
-              borderColor: isHallucinationSelected ? 'var(--color-hallucination)' : 'transparent',
-            }}
-            onMouseEnter={() => setHoveredChip('hallucination')}
-            onMouseLeave={() => setHoveredChip(prev => (prev === 'hallucination' ? null : prev))}
-            title={`${countLabel(refsHallucinated, 'reference')} likely hallucinated`}
-          >
-            <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="10" fill="var(--color-hallucination)" />
-              <path d="M12 4v10M10 6l2-2 2 2" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="12" cy="17.5" r="1.2" fill="#fff" />
-            </svg>
-            <span className="text-sm font-bold" style={{ color: 'var(--color-hallucination)' }}>{refsHallucinated}</span>
-          </button>
-        )}
-
         {/* Separator and total */}
         <span className="text-xs px-1" style={{ color: 'var(--color-text-muted)' }}>of {processedRefs}</span>
       </div>
 
-      {/* Issue filter row - separate line. Each chip counts REFERENCES with
-          that issue type (same granularity as the References row above), so the
-          two rows agree — clicking a chip filters the list to those references. */}
-      {issueFilters.some(f => f.value > 0) && (
-        <div className="flex items-center gap-2 flex-wrap mt-2">
-          <span
-            className="text-xs font-medium"
-            style={{ color: 'var(--color-text-muted)' }}
-            title="References with each issue type — click to filter the list. Matches the References row above."
-          >
-            Filter by issue
-          </span>
-          {issueFilters.filter(f => f.value > 0).map(filter => {
-            const isSelected = statusFilter.includes(filter.id)
-            // Count nouns agree with the number ("1 Suggestion" / "2
-            // Suggestions"); adjectival filters ("Unverified") never change.
-            const chipLabel = filter.noun ? plural(filter.value, filter.noun, filter.label) : filter.label
-            const chipTitle = filter.noun
-              ? `${countLabel(filter.value, 'reference')} with ${filter.value === 1 ? 'a ' : ''}${chipLabel.toLowerCase()}`
-              : `${countLabel(filter.value, `${chipLabel.toLowerCase()} reference`)}`
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                onClick={() => handleFilterClick(filter.id)}
-                aria-pressed={isSelected}
-                // Filter chips read as part of the action-control family
-                // (BUTTON_DESIGN §1.0/§4.7 / R33): the ONE 8px radius, never
-                // 9999px. Click-state stability (R52/§1.3): selecting or
-                // hovering swaps ONLY the background/border colour — never
-                // scale, shadow, or a ring box — so the chip never reflows or
-                // jumps under the cursor. The 1px border is always present.
-                className="group flex items-center gap-1 px-2 py-0.5 transition-colors cursor-pointer border rc-control"
-                style={{
-                  fontSize: '14px',
-                  lineHeight: '1.25rem',
-                  borderRadius: 'var(--control-radius)',
-                  backgroundColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.bgColor : 'transparent',
-                  borderColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.color : 'var(--color-border)',
-                  color: filter.color,
-                }}
-                onMouseEnter={() => setHoveredChip(`issue:${filter.id}`)}
-                onMouseLeave={() => setHoveredChip(prev => (prev === `issue:${filter.id}` ? null : prev))}
-                title={chipTitle}
-              >
-                <span className="font-semibold">{filter.value}</span>
-                <span>{chipLabel}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
     </div>
   )
 }
+

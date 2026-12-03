@@ -40,6 +40,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 import re
 from io import BytesIO
 from typing import Any, Callable, Dict, List, Optional
@@ -47,7 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v5'
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v12'
 
 
 def cache_key_for_spec(input_spec: str) -> str:
@@ -300,6 +301,65 @@ def cache_llm_response(cache_dir: Optional[str], model: str, *prompt_parts: str,
 # External API response cache (Semantic Scholar, CrossRef, OpenAlex, etc.)
 # ---------------------------------------------------------------------------
 
+API_CACHE_TTL_ENV = 'REFCHECKER_API_CACHE_TTL_DAYS'
+DEFAULT_API_CACHE_TTL_DAYS = 30.0
+
+
+def api_cache_ttl_days() -> float:
+    """Days a stored provider response stays valid (0 or less: never expires)."""
+    raw = os.environ.get(API_CACHE_TTL_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_API_CACHE_TTL_DAYS
+    try:
+        return float(raw)
+    except ValueError:
+        return DEFAULT_API_CACHE_TTL_DAYS
+
+
+_CONFIRMED_EMPTY = '__refchecker_confirmed_empty__'
+API_CACHE_EMPTY_TTL_ENV = 'REFCHECKER_API_CACHE_EMPTY_TTL_DAYS'
+DEFAULT_API_CACHE_EMPTY_TTL_DAYS = 1.0
+
+
+def api_cache_empty_ttl_days() -> float:
+    """How long a confirmed "nothing found" answer is reused (default one day)."""
+    try:
+        return max(0.0, float(os.environ.get(API_CACHE_EMPTY_TTL_ENV, DEFAULT_API_CACHE_EMPTY_TTL_DAYS)))
+    except (TypeError, ValueError):
+        return DEFAULT_API_CACHE_EMPTY_TTL_DAYS
+
+
+def is_empty_api_response(response: Any) -> bool:
+    """True for a response that carries no candidates (None, [], {}, '')."""
+    return response is None or (isinstance(response, (list, tuple, dict, str)) and len(response) == 0)
+
+
+def trace_provider_search(trace_logger, tag: str, stage: str, *, cache_hit: bool, query: str,
+                          year: Any, results: Any) -> None:
+    """Log one provider search with its query and leading candidates.
+
+    Gives Crossref and OpenAlex the same per-request trail the other providers
+    write, so a "not found" can be traced to the query that produced it.
+    """
+    rows = results if isinstance(results, list) else []
+    candidates = []
+    for row in rows[:3]:
+        if not isinstance(row, dict):
+            continue
+        title = row.get('title') or row.get('display_name') or ''
+        if isinstance(title, list):
+            title = title[0] if title else ''
+        candidates.append({
+            'title': str(title)[:120],
+            'year': row.get('publication_year') or row.get('year'),
+            'doi': row.get('DOI') or row.get('doi'),
+        })
+    trace_logger.info(
+        "[%s] stage=%s cache_hit=%s query=%r year=%r result_count=%d candidates=%r",
+        tag, stage, cache_hit, str(query)[:300], year, len(rows), candidates,
+    )
+
+
 def _api_cache_key(service: str, method: str, query: str) -> str:
     """Derive a hex digest from service + method + exact query string."""
     h = hashlib.sha256()
@@ -332,19 +392,51 @@ def cached_api_response(cache_dir: Optional[str], service: str, method: str, que
     if not os.path.isfile(path):
         return None
     try:
+        ttl_days = api_cache_ttl_days()
+        if ttl_days > 0 and time.time() - os.path.getmtime(path) > ttl_days * 86400:
+            logger.debug("API cache entry expired: %s/%s %s", service, method, key[:12])
+            return None
         with open(path, 'r', encoding='utf-8') as f:
             data = json.load(f)
+        # An empty answer may be a rate-limited or failed request that an
+        # earlier version stored. It is never served: the provider is asked again.
+        if is_empty_api_response(data):
+            logger.debug("API cache entry is empty, asking again: %s/%s %s", service, method, key[:12])
+            return None
+        if isinstance(data, dict) and data.get(_CONFIRMED_EMPTY) is True:
+            # "The provider answered and found nothing" is trusted only briefly.
+            if time.time() - os.path.getmtime(path) > api_cache_empty_ttl_days() * 86400:
+                return None
+            data = data.get('value')
         logger.debug("API cache hit: %s/%s %s", service, method, key[:12])
+        try:
+            from refchecker.utils.provider_diagnostics import note_cache_hit
+            note_cache_hit(service)
+        except Exception:
+            pass
         return data
     except Exception as exc:
         logger.debug("API cache read error for %s: %s", key[:12], exc)
     return None
 
 
-def cache_api_response(cache_dir: Optional[str], service: str, method: str, query: str, response: Any) -> None:
-    """Save an API response (no-op when caching is disabled or response is None)."""
-    if not cache_dir or response is None:
+def cache_api_response(cache_dir: Optional[str], service: str, method: str, query: str, response: Any,
+                       *, confirmed_empty: bool = False) -> None:
+    """Save an API response (no-op when caching is disabled).
+
+    An empty response is stored only when the caller vouches for it with
+    ``confirmed_empty`` - that is, when its request raises on failure, so an
+    empty result really is the provider saying "nothing found". Such an answer
+    is kept for a short time only (see ``api_cache_empty_ttl_days``): the
+    provider may hold the record tomorrow. Other empty responses are not
+    stored, because they cannot be told apart from a throttled request.
+    """
+    if not cache_dir:
         return
+    if is_empty_api_response(response):
+        if not confirmed_empty:
+            return
+        response = {_CONFIRMED_EMPTY: True, 'value': response}
     key = _api_cache_key(service, method, query)
     resp_dir = os.path.join(cache_dir, 'api_cache', service)
     os.makedirs(resp_dir, exist_ok=True)

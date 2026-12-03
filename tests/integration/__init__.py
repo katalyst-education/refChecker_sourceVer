@@ -1,3 +1,3 @@
 """
-Integration tests for RefChecker API and service interactions.
+Integration tests for SourceVerifier API and service interactions.
 """

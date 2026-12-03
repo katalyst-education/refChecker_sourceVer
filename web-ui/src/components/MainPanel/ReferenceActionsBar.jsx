@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { openExternal } from '../../utils/tauriBridge'
 import { useStyleStore } from '../../stores/useStyleStore'
+import { patchCompletedReference } from '../../stores/useReferenceSearchStore'
 import {
   CITATION_STYLE_DEFAULTS,
   CITATION_STYLES,
@@ -10,9 +11,12 @@ import {
   beginAuthenticatedSourceSession,
   completeAuthenticatedSourceSession,
   resolveDoi,
+  getReferenceInvestigations,
+  investigateReferenceSuggestion,
 } from '../../utils/api'
 import ReferenceLinksList from '../ReferenceCard/ReferenceLinksList'
-import { collectCandidateLinks } from '../../utils/referenceLinks'
+import { collectCandidateLinks, collectReferenceLinks } from '../../utils/referenceLinks'
+import { getReviewList } from '../../utils/referenceStatus'
 
 const databaseStatusLabel = (status) => ({
   matched: 'Match',
@@ -270,135 +274,303 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
   )
 }
 
+
 export function SuggestAltPanel({ suggestFor, onClose }) {
-  // Render suggestions in the user's currently-selected citation style so
-  // the candidates can be copied straight into the bibliography without
-  // any further formatting work.
   const format = useStyleStore(s => s.format)
   const styleOptions = useStyleStore(s => s.styleOptions)
+  const [investigations, setInvestigations] = useState({})
+  const [history, setHistory] = useState({ status: 'idle', items: [] })
+  const [historyRefresh, setHistoryRefresh] = useState(0)
+  const generation = useRef(0)
+  const historyGeneration = useRef(0)
+  useEffect(() => {
+    generation.current += 1
+    setInvestigations({})
+    return () => { generation.current += 1 }
+  }, [suggestFor?.check_id, suggestFor?.api_ref_id])
+  useEffect(() => {
+    const currentGeneration = ++historyGeneration.current
+    if (!suggestFor?.check_id || !suggestFor?.api_ref_id) {
+      setHistory({ status: 'ready', items: [] })
+      return undefined
+    }
+    setHistory({ status: 'loading', items: [] })
+    getReferenceInvestigations(suggestFor.check_id, suggestFor.api_ref_id)
+      .then(response => {
+        if (currentGeneration === historyGeneration.current) {
+          setHistory({ status: 'ready', items: response.data?.investigations || [] })
+        }
+      })
+      .catch(error => {
+        if (currentGeneration === historyGeneration.current) {
+          setHistory({
+            status: 'failed',
+            items: [],
+            message: error?.response?.data?.detail || error?.message || 'Investigation history could not be loaded',
+          })
+        }
+      })
+    return () => { historyGeneration.current += 1 }
+  }, [suggestFor?.check_id, suggestFor?.api_ref_id, historyRefresh])
+  const investigate = async (candidate, index) => {
+    const currentGeneration = generation.current
+    setInvestigations(prev => ({ ...prev, [index]: { status: 'running' } }))
+    try {
+      const response = await investigateReferenceSuggestion(suggestFor.check_id, suggestFor.api_ref_id, candidate)
+      if (response.data?.saved && response.data?.updated_reference) {
+        patchCompletedReference({ check_id: suggestFor.check_id, reference_key: suggestFor.ref_id }, response.data.updated_reference)
+      }
+      if (currentGeneration === generation.current) {
+        setInvestigations(prev => ({ ...prev, [index]: { status: 'completed', ...response.data } }))
+        setHistoryRefresh(value => value + 1)
+      }
+    } catch (error) {
+      if (currentGeneration === generation.current) {
+        setInvestigations(prev => ({ ...prev, [index]: { status: 'failed', message: error?.response?.data?.detail || error?.message || 'Investigation failed' } }))
+        // A 409 can still have created an audit record for the concurrent edit.
+        // Reloading also keeps the panel authoritative after any server response.
+        setHistoryRefresh(value => value + 1)
+      }
+    }
+  }
   if (!suggestFor) return null
-  const styleLabel = CITATION_STYLES.find(s => s.id === format)?.label || (format.startsWith('custom:') ? 'Custom' : format)
-  const effectiveOpts = {
+
+  const styleLabel = CITATION_STYLES.find(s => s.id === format)?.label
+    || (format.startsWith('custom:') ? 'Custom' : format)
+  const effectiveOptions = {
     ...(CITATION_STYLE_DEFAULTS[format] || {}),
     ...(styleOptions || {}),
   }
-  const renderInStyle = (c, i) => {
+  const renderInStyle = (candidate, index) => {
     try {
-      return exportReferenceAsStyle(c, format, i, effectiveOpts)
+      return exportReferenceAsStyle(candidate, format, index, effectiveOptions)
     } catch {
-      return c.title || ''
+      return candidate.title || ''
     }
   }
   const copyToClipboard = async (text) => {
-    try { await navigator.clipboard.writeText(text) } catch { /* ignore */ }
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      // Clipboard access may be unavailable outside a secure browser context.
+    }
   }
+
   return (
-      <div
-          className="px-4 py-3 border-t text-sm"
-          style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)' }}
-      >
-        <div className="flex items-center justify-between mb-2">
-          <strong>Suggested alternatives for ref {suggestFor.ref_id}</strong>
-          <div className="flex items-center gap-2">
+    <div
+      className="px-4 py-3 border-t text-sm"
+      style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)' }}
+    >
+      <div className="flex items-center justify-between mb-2">
+        <strong>Suggested alternatives for ref {suggestFor.ref_id}</strong>
+        <div className="flex items-center gap-2">
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
             rendered as {styleLabel}
           </span>
-            <button
-                onClick={onClose}
-                className="text-xs px-2 py-0.5 rounded border"
-                style={{ borderColor: 'var(--color-border)' }}
-            >
-              Close
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs px-2 py-0.5 rounded border"
+            style={{ borderColor: 'var(--color-border)' }}
+          >
+            Close
+          </button>
         </div>
-        {(!suggestFor.candidates || suggestFor.candidates.length === 0) ? (
-            <div style={{ color: 'var(--color-text-muted)' }}>No alternatives found.</div>
-        ) : (
-            <ul className="space-y-2">
-              {suggestFor.candidates.map((c, i) => {
-                const styled = renderInStyle(c, i)
-                return (
-                    <li
-                        key={i}
-                        className="flex flex-col gap-1 rounded-md p-2"
-                        style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div
-                            className="flex-1 min-w-0"
-                            style={{
-                              color: 'var(--color-text-primary)',
-                              fontFamily: format === 'bibtex' || format === 'bibitem' ? 'ui-monospace, monospace' : undefined,
-                              fontSize: format === 'bibtex' || format === 'bibitem' ? '0.78rem' : undefined,
-                              whiteSpace: 'pre-wrap',
-                              wordBreak: 'break-word',
-                            }}
-                        >
-                          {styled}
-                        </div>
-                        <button
-                            onClick={() => copyToClipboard(styled)}
-                            className="text-xs px-2 py-0.5 rounded flex-shrink-0"
-                            style={{
-                              border: '1px solid var(--color-border)',
-                              background: 'var(--color-bg-primary)',
-                              color: 'var(--color-text-secondary)',
-                            }}
-                            title="Copy this citation"
-                        >
-                          Copy
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2 flex-wrap text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                        {c.source && (
-                            <span
-                                className="px-1.5 py-0.5 rounded"
-                                style={{
-                                  background: 'var(--color-bg-tertiary)',
-                                  border: '1px solid var(--color-border)',
-                                }}
-                            >
-                      {c.source === 'llm' ? 'LLM' : c.source === 'semantic_scholar' ? 'S2' : c.source}
-                    </span>
-                        )}
-                        {typeof c.overlap === 'number' && c.overlap > 0 && (
-                            <span
-                                className="px-1.5 py-0.5 rounded"
-                                style={{
-                                  background: 'rgba(34,197,94,0.12)',
-                                  color: 'var(--color-success, #16a34a)',
-                                  border: '1px solid rgba(34,197,94,0.35)',
-                                }}
-                                title="Shares N other references with this paper's bibliography (co-citation overlap)"
-                            >
-                      shares {c.overlap} ref{c.overlap === 1 ? '' : 's'}
-                              {c.overlap_winner ? ' · best match' : ''}
-                    </span>
-                        )}
-                        {c.url && (
-                            <a
-                                href={c.url}
-                                onClick={e => { e.preventDefault(); openExternal(c.url) }}
-                                style={{ color: 'var(--color-accent)' }}
-                            >
-                              {c.url.length > 80 ? `${c.url.slice(0, 80)}…` : c.url}
-                            </a>
-                        )}
-                      </div>
-                      {c.reason && (
-                          <div style={{ color: 'var(--color-text-muted)', fontSize: '0.8em', fontStyle: 'italic' }}>
-                            {c.reason}
-                          </div>
-                      )}
-                    </li>
-                )
-              })}
-            </ul>
-        )}
       </div>
+      {(!suggestFor.candidates || suggestFor.candidates.length === 0) ? (
+        <div style={{ color: 'var(--color-text-muted)' }}>No alternatives found.</div>
+      ) : (
+        <ul className="space-y-2">
+          {suggestFor.candidates.map((candidate, index) => {
+            const styled = renderInStyle(candidate, index)
+            const investigation = investigations[index]
+            const result = investigation?.reference
+            return (
+              <li
+                key={`${candidate.doi || candidate.arxiv_id || candidate.title || 'candidate'}-${index}`}
+                className="flex flex-col gap-1 rounded-md p-2"
+                style={{ background: 'var(--color-bg-secondary)', border: candidate.strong_fit ? '2px solid var(--color-accent)' : '1px solid var(--color-border)' }}
+              >
+                {candidate.strong_fit && (
+                  <div style={{ color: 'var(--color-accent)', fontWeight: 600 }}>
+                    Strong citation fit · {(candidate.fit_reasons || []).join(' · ')}
+                  </div>
+                )}
+                <div className="flex items-start justify-between gap-2">
+                  <div
+                    className="flex-1 min-w-0"
+                    style={{
+                      color: 'var(--color-text-primary)',
+                      fontFamily: format === 'bibtex' || format === 'bibitem' ? 'ui-monospace, monospace' : undefined,
+                      fontSize: format === 'bibtex' || format === 'bibitem' ? '0.78rem' : undefined,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {styled}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(styled)}
+                    className="text-xs px-2 py-0.5 rounded flex-shrink-0"
+                    style={{
+                      border: '1px solid var(--color-border)',
+                      background: 'var(--color-bg-primary)',
+                      color: 'var(--color-text-secondary)',
+                    }}
+                    title="Copy this citation"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap text-xs" style={{ color: 'var(--color-text-muted)' }}>
+                  {(candidate.sources || (candidate.source ? [candidate.source] : [])).map(source => (
+                    <span
+                      key={source}
+                      className="px-1.5 py-0.5 rounded"
+                      style={{ background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)' }}
+                    >
+                      {source === 'semantic_scholar' ? 'S2' : source}
+                    </span>
+                  ))}
+                  {!result && (candidate.discovery_status === 'llm_only' || (!candidate.discovery_status && candidate.source === 'llm')) && (
+                    <span>AI suggestion · not independently verified</span>
+                  )}
+                  {!result && candidate.discovery_status === 'database_candidate' && <span>Found in database search · verification pending</span>}
+                  {result && <span>Source check: {result.status || 'unverified'}</span>}
+                  {typeof candidate.overlap === 'number' && candidate.overlap > 0 && (
+                    <span
+                      className="px-1.5 py-0.5 rounded"
+                      style={{
+                        background: 'rgba(34,197,94,0.12)',
+                        color: 'var(--color-success, #16a34a)',
+                        border: '1px solid rgba(34,197,94,0.35)',
+                      }}
+                      title="Shares references with this paper's bibliography"
+                    >
+                      shares {candidate.overlap} ref{candidate.overlap === 1 ? '' : 's'}
+                      {candidate.overlap_winner ? ' · most shared references' : ''}
+                    </span>
+                  )}
+                  <ReferenceLinksList links={collectCandidateLinks(candidate)} summary="Source links" />
+                </div>
+                {candidate.reason && (
+                  <div style={{ color: 'var(--color-text-muted)', fontSize: '0.8em', fontStyle: 'italic' }}>
+                    {candidate.reason}
+                  </div>
+                )}
+                {suggestFor.check_id && suggestFor.api_ref_id && (
+                  <button
+                    type="button"
+                    className="text-xs px-2 py-1 rounded border self-start"
+                    disabled={Object.values(investigations).some(item => item.status === 'running')}
+                    onClick={() => investigate(candidate, index)}
+                  >
+                    {investigation?.status === 'running' ? 'Investigating…' : 'Investigate this suggestion'}
+                  </button>
+                )}
+                {investigation && (
+                  <div role="status" className="text-xs space-y-1">
+                    {investigation.status === 'running' && <p>Checking this candidate against the configured sources. A confirmation of the original citation will be saved automatically.</p>}
+                    {investigation.status === 'failed' && <p>{investigation.message}</p>}
+                    {result && <>
+                      <p>Investigation result: {result.status || 'unverified'}. {investigation.saved ? 'Original reference verified and saved.' : 'Original reference unchanged.'}</p>
+                      {investigation.saved && <p>{investigation.cache_saved ? 'Saved to the local reference database.' : 'The check was saved, but the local reference database could not be updated.'}</p>}
+                      {!investigation.saved && investigation.save_reason === 'retrieved_metadata_differs' && <p>The retrieved source differs from the original citation. Review the field comparison before applying any correction.</p>}
+                      {investigation.save_reason === 'insufficient_evidence' && <p>The retrieved source does not confirm every cited field.</p>}
+                      {investigation.save_reason === 'source_accessibility_only' && <p>The link's accessibility does not confirm the citation metadata. The original reference was not marked verified.</p>}
+                      {result.matched_database && <p>Matched source: {result.matched_database}</p>}
+                      {[...(result.errors || []), ...(result.warnings || [])].map((finding, i) => (
+                        <p key={i}>{finding.error_details || finding.warning_details}</p>
+                      ))}
+                      <ReferenceLinksList links={collectReferenceLinks(result)} />
+                      {investigation.original_comparison && (
+                        <details open>
+                          <summary>Original citation compared with retrieved metadata</summary>
+                          <table className="w-full text-left">
+                            <thead><tr><th>Field</th><th>Cited</th><th>Retrieved</th><th>Result</th></tr></thead>
+                            <tbody>{investigation.original_comparison.fields.filter(field => field.status !== 'not_cited').map(field => (
+                              <tr key={field.field}>
+                                <td>{field.field}</td>
+                                <td>{Array.isArray(field.cited) ? field.cited.join(', ') : String(field.cited ?? '—')}</td>
+                                <td>{Array.isArray(field.actual) ? field.actual.join(', ') : String(field.actual ?? 'Not reported')}</td>
+                                <td>{({ confirmed: 'Confirmed', different: 'Different', unknown: 'Not confirmed' })[field.status] || field.status}</td>
+                              </tr>
+                            ))}</tbody>
+                          </table>
+                        </details>
+                      )}
+                      {investigation.retrieved_at && <p>Evidence recorded: {new Date(investigation.retrieved_at).toLocaleString()}</p>}
+                      {(investigation.sources || []).length > 0 && (
+                        <details>
+                          <summary>Database evidence</summary>
+                          <ul>
+                            {investigation.sources.map(source => (
+                              <li key={source.database}>
+                                {source.label || source.database}: {databaseStatusLabel(source.status)}
+                                {source.reason ? ` — ${source.reason}` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </>}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {history.status === 'loading' && (
+        <p className="mt-3 text-xs" style={{ color: 'var(--color-text-muted)' }}>Loading investigation history…</p>
+      )}
+      {history.status === 'failed' && (
+        <p className="mt-3 text-xs" style={{ color: 'var(--color-text-muted)' }}>{history.message}</p>
+      )}
+      {history.items.length > 0 && (
+        <details className="mt-3 text-xs">
+          <summary>Investigation history ({history.items.length})</summary>
+          <ul className="mt-2 space-y-2">
+            {history.items.map(item => {
+              const evidence = item.evidence || {}
+              const comparison = evidence.comparison || {}
+              const candidate = evidence.selected_suggestion || {}
+              return (
+                <li key={item.id} className="rounded p-2" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+                  <p>
+                    {({ saved: 'Original citation confirmed', recorded: 'Investigation recorded', reference_changed: 'Reference changed during investigation' })[item.decision] || item.decision}
+                    {item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}
+                  </p>
+                  {candidate.title && <p>Candidate: {candidate.title}</p>}
+                  {evidence.matched_database && <p>Matched source: {evidence.matched_database}</p>}
+                  {evidence.source_url && <ReferenceLinksList links={[{ type: 'source', url: evidence.source_url }]} summary="Retrieved source" />}
+                  {(comparison.fields || []).some(field => field.status !== 'not_cited') && (
+                    <details className="mt-1">
+                      <summary>Field comparison</summary>
+                      <table className="w-full text-left mt-1">
+                        <thead><tr><th>Field</th><th>Cited</th><th>Retrieved</th><th>Result</th></tr></thead>
+                        <tbody>{comparison.fields.filter(field => field.status !== 'not_cited').map(field => (
+                          <tr key={field.field}>
+                            <td>{field.field}</td>
+                            <td>{Array.isArray(field.cited) ? field.cited.join(', ') : String(field.cited ?? '—')}</td>
+                            <td>{Array.isArray(field.actual) ? field.actual.join(', ') : String(field.actual ?? 'Not reported')}</td>
+                            <td>{({ confirmed: 'Confirmed', different: 'Different', unknown: 'Not confirmed' })[field.status] || field.status}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </details>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </details>
+      )}
+    </div>
   )
 }
+
 
 function isAuthenticationIssue(issue) {
   if (!issue) return false
@@ -427,19 +599,20 @@ export function ReferenceRowActions({
                                       onRemove,
                                       onReverify,
                                       onReverifyAllDatabases,
+                                      onMoveReviewList,
+                                      referenceLists = [],
                                       searchOperation = null,
                                       onCancelReferenceSearch,
                                       onEditMetadata,
                                       onRestoreExtractedMetadata,
-                                      // Per-action busy flags so Re-verify and Suggest-alternative can
-                                      // run in parallel on the same row without each disabling/clobbering
-                                      // the other's spinner (#18). globalBusy blocks every per-row action
-                                      // while Add or Restore is in flight so we don't race those state
-                                      // resets.
+                                      // Per-action busy flags keep row operations independent.
+                                      // globalBusy blocks per-row actions while Add or Restore
+                                      // changes the reference collection.
                                       reverifyBusy = false,
                                       reverifyAction = null,
                                       suggestBusy = false,
                                       removeBusy = false,
+                                      moveBusy = false,
                                       globalBusy = false,
                                     }) {
   const referenceAuthors = Array.isArray(reference?.authors)
@@ -522,6 +695,7 @@ export function ReferenceRowActions({
   })
   const activeSearch = activeOperation && searchOperation?.operation_type === 'search-all'
   const activeVerification = activeOperation && searchOperation?.operation_type !== 'search-all'
+  const reviewList = getReviewList(reference)
   const databaseSearchWaiting = activeSearch && ['queued', 'running'].includes(searchOperation?.status)
   const databaseSources = (() => {
     const sourceMap = searchOperation?.sources || {}
@@ -539,8 +713,7 @@ export function ReferenceRowActions({
       ...Object.values(sourceMap).filter(source => !configuredNames.has(source.database)),
     ]
   })()
-  const disableFor = (busy) => busy || activeOperation || !selectedCheckId || globalBusy || editing
-  const reextracting = (reverifyBusy && reverifyAction === 'reextract') || activeVerification
+  const disableFor = (busy) => busy || moveBusy || activeOperation || !selectedCheckId || globalBusy || editing
   const searchingAll = reverifyBusy && reverifyAction === 'all-databases'
   const savingEdit = reverifyBusy && reverifyAction === 'manual-edit'
   const restoringExtracted = reverifyBusy && reverifyAction === 'restore-extracted'
@@ -578,18 +751,8 @@ export function ReferenceRowActions({
     }
   }
   return (
-      <div className="px-4 pb-3 pt-1 text-xs" aria-busy={(reverifyBusy || activeOperation) || undefined}>
+      <div className="px-4 pb-3 pt-1 text-xs" aria-busy={(reverifyBusy || moveBusy || activeOperation) || undefined}>
         <div className="flex flex-wrap gap-1.5">
-          <button
-              type="button"
-              onClick={() => onReverify(reference, displayIndex)}
-              disabled={disableFor(reverifyBusy)}
-              className="px-2.5 py-1 rounded-md font-medium"
-              style={styleFor(reverifyBusy)}
-              title="Extract this reference again from the document, then verify it"
-          >
-            {reextracting ? 'Re-extracting…' : 'Re-extract & verify'}
-          </button>
           {authIssue && authenticationUrl && (
               <button
                   type="button"
@@ -617,10 +780,12 @@ export function ReferenceRowActions({
               onClick={() => activeSearch
                 ? onCancelReferenceSearch?.(searchOperation)
                 : onReverifyAllDatabases?.(reference, displayIndex)}
-              disabled={activeVerification || searchOperation?.status === 'cancelling' || reverifyBusy || !selectedCheckId || globalBusy || editing}
+              disabled={activeVerification || searchOperation?.status === 'cancelling' || reverifyBusy || moveBusy || !selectedCheckId || globalBusy || editing}
               className="px-2.5 py-1 rounded-md font-medium"
               style={styleFor(reverifyBusy)}
-              title={activeSearch ? 'Cancel this database search' : 'Keep the saved citation fields and search every configured database'}
+              title={activeSearch ? 'Cancel this database search'
+                : reviewList === 'automated' ? 'Search every configured database using the saved citation'
+                  : 'Search every configured database and return this reference to References'}
           >
             {searchOperation?.status === 'cancelling'
               ? 'Cancelling…'
@@ -628,6 +793,21 @@ export function ReferenceRowActions({
                 ? 'Cancel search'
                 : searchingAll ? 'Searching all DBs…' : 'Search all DBs'}
           </button>
+          {onMoveReviewList && (
+            <select
+              aria-label="Move reference to list"
+              value=""
+              onChange={event => onMoveReviewList(reference, displayIndex, event.target.value)}
+              disabled={disableFor(reverifyBusy || suggestBusy || removeBusy)}
+              className="px-2.5 py-1 rounded-md font-medium"
+              style={styleFor(moveBusy)}
+            >
+              <option value="" disabled>{moveBusy ? 'Moving…' : 'Move to…'}</option>
+              {referenceLists.filter(list => list.id !== reviewList)
+                .map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
+              {reviewList !== 'automated' && <option value="unverified">Unverified</option>}
+            </select>
+          )}
           <button
               type="button"
               onClick={openEditor}
@@ -652,11 +832,11 @@ export function ReferenceRowActions({
           )}
           <button
               type="button"
-              onClick={() => onSuggest(reference, displayIndex)}
-              disabled={disableFor(suggestBusy)}
+              onClick={() => onSuggest?.(reference, displayIndex)}
+              disabled={disableFor(suggestBusy) || !onSuggest}
               className="px-2.5 py-1 rounded-md font-medium"
               style={styleFor(suggestBusy)}
-              title="Suggest a real paper the author might have meant"
+              title="Search for real papers that may match this citation"
           >
             {suggestBusy ? '…' : 'Suggest alternative'}
           </button>
@@ -926,10 +1106,12 @@ export function ReferenceRowActions({
                   ? 'Saving the edited metadata, then verifying it…'
                   : restoringExtracted
                     ? 'Restoring the originally extracted metadata, then verifying it…'
-                    : 'Re-extracting this reference from the document, then verifying it…'}
+                    : 'Verifying this reference…'}
           </span>
             </div>
         )}
       </div>
   )
 }
+
+

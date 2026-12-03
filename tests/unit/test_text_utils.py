@@ -25,6 +25,31 @@ from refchecker.utils.text_utils import (
     compare_titles_with_latex_cleaning,
     compare_authors
 )
+
+
+def test_pdf_typography_keeps_real_hyphens_in_a_search_title():
+    from refchecker.utils.text_utils import clean_title_for_search, compare_titles_with_latex_cleaning
+
+    extracted = 'Classiﬁcation of amor\u00ad\nphous thin-\nfilm materials'
+    canonical = 'Classification of amorphous thin-film materials'
+    assert clean_title_for_search(extracted) == canonical
+    assert compare_titles_with_latex_cleaning(extracted, canonical) == 1.0
+
+
+def test_detached_accents_preserve_unrelated_word_boundaries():
+    from refchecker.utils.text_utils import normalize_diacritics_simple
+
+    assert normalize_diacritics_simple('A Study of R ´enyi Flow') == 'A Study of Renyi Flow'
+    assert normalize_diacritics_simple('The Łu\u0301na ﬂow') == 'The Łuna flow'
+
+
+def test_compact_initials_accent_and_line_wrap_in_author_name():
+    from refchecker.utils.text_utils import clean_author_name, enhanced_name_match
+
+    assert clean_author_name('É . -J .Tejada-\nRomero') == 'É.-J. Tejada-Romero'
+    assert enhanced_name_match('É . -J .Tejada-\nRomero', 'É.-J. Tejada-Romero')
+    assert enhanced_name_match('A.G.Agejbi', 'A. G. Agejbi')
+    assert not enhanced_name_match('A.G.Agejbi', 'T. P. Agejbi')
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
 
 
@@ -410,12 +435,12 @@ class TestAuthorNameProcessing:
         # These are cases where the "firstname" is a single name or name+initial
         single_author_cases = [
             ("Krathwohl, David R", ["Krathwohl, David R"]),  # first name + middle initial
-            ("Butler, Andrew C", ["Butler, Andrew C"]),     # first name + middle initial
+            ("Butler, Adftuz C", ["Butler, Adftuz C"]),     # first name + middle initial
             ("Towns, Marcy H", ["Towns, Marcy H"]),         # first name + middle initial
             ("Smith, John", ["Smith, John"]),               # single first name
             ("O'Connor, Sean", ["O'Connor, Sean"]),         # single first name with apostrophe
             ("Li, J.", ["Li, J."]),                         # single initial
-            ("Martinez, A. B.", ["Martinez, A. B."]),       # initials
+            ("Mizhoroj, A. B.", ["Mizhoroj, A. B."]),       # initials
         ]
         
         for input_author, expected in single_author_cases:
@@ -433,7 +458,7 @@ class TestAuthorNameProcessing:
         # Test cases that were failing due to author count mismatch
         comparison_cases = [
             (["Krathwohl, David R"], ["D. Krathwohl"]),
-            (["Butler, Andrew C"], ["A. C. Butler"]),
+            (["Butler, Adftuz C"], ["A. C. Butler"]),
             (["Towns, Marcy H"], ["M. Towns"]),
         ]
         
@@ -458,7 +483,7 @@ class TestAuthorNameProcessing:
             ("Smith, John and M{\"u}ller, Hans", ["Smith, John", "Muller, Hans"]),
             # Test plain Unicode (non-LaTeX) cases - these work better
             ("García, José and López, María", ["García, José", "López, María"]),
-            ("Müller, Hans and Schmidt, Jürgen", ["Müller, Hans", "Schmidt, Jürgen"]),
+            ("Müller, Hans and Sbhvacs, Jüpfol", ["Müller, Hans", "Sbhvacs, Jüpfol"]),
         ]
         
         for input_authors, expected in latex_cases:
@@ -763,7 +788,7 @@ class TestDiacriticHandling:
             ("J. Glück", "J. Gluck"),
             ("Müller", "Mueller"), 
             ("José García", "Jose Garcia"),
-            ("François", "Francois"),
+            ("Fbipçaak", "Francois"),
         ]
         
         for name_with_diacritics, name_without in test_cases:
@@ -847,7 +872,7 @@ class TestAndOthersHandling:
         test_cases = [
             # Author names that contain 'others' should not be converted
             ("Brothers, John and Sisters, Jane", ["Brothers, John", "Sisters, Jane"]),
-            ("Mothers, Mary and Fathers, Frank", ["Mothers, Mary", "Fathers, Frank"]),
+            ("Mothers, Mary and Fathers, Ftakv", ["Mothers, Mary", "Fathers, Ftakv"]),
             
             # Regular author lists without et al indicators
             ("Smith, John and Doe, Jane and Brown, Mike", ["Smith, John", "Doe, Jane", "Brown, Mike"]),
@@ -1043,7 +1068,7 @@ class TestAuthorComparisonBugFixes:
         correct_authors = [
             "Gemini Team",
             "Rohan Anil",
-            "Sebastian Borgeaud",
+            "Solacfouk Borgeaud",
         ]
 
         match_result, error_message = compare_authors(cited_authors, correct_authors)
@@ -1139,6 +1164,46 @@ class TestAuthorComparisonBugFixes:
         assert match_result, error_message
         assert "with et al" in error_message.lower()
 
+    def test_unicode_ellipsis_elided_author_list_matches(self):
+        """APA-style reference lists elide long author lists with a single
+        Unicode ellipsis glyph '\u2026' as its own list entry (e.g. OpenAI's
+        GPT-OSS/GEPA-style technical reports), not the ASCII '...'. This was
+        a concrete false-positive source identified in arXiv:2608.22693 —
+        the ellipsis wasn't recognized as an 'et al' marker, so the elided
+        entry was compared as literal text and the whole author list failed."""
+        from refchecker.utils.text_utils import compare_authors
+
+        cited_authors = ["OpenAI", "Agarwal, S.", "Ahmad, L.", "\u2026", "Zhu, W."]
+        correct_authors = [
+            "OpenAI",
+            "Sandhini Agarwal",
+            "Lama Ahmad",
+            "Ilge Akkaya",
+            "Zhu, W.",
+        ]
+
+        match_result, error_message = compare_authors(cited_authors, correct_authors)
+
+        assert match_result, error_message
+        assert "et al" in error_message.lower()
+
+    def test_unicode_ellipsis_trailing_author_entry_matches(self):
+        """The ellipsis may also trail the last named author in one entry
+        (e.g. 'Zhu, W. \u2026') rather than standing alone."""
+        from refchecker.utils.text_utils import compare_authors
+
+        cited_authors = ["OpenAI", "Agarwal, S.", "Ahmad, L. \u2026"]
+        correct_authors = [
+            "OpenAI",
+            "Sandhini Agarwal",
+            "Lama Ahmad",
+            "Ilge Akkaya",
+        ]
+
+        match_result, error_message = compare_authors(cited_authors, correct_authors)
+
+        assert match_result, error_message
+
     def test_team_author_et_al_handles_malformed_s2_surname(self):
         """The exact Gemma Team pattern should survive S2's malformed surname encoding."""
         from refchecker.utils.text_utils import compare_authors
@@ -1150,7 +1215,7 @@ class TestAuthorComparisonBugFixes:
             "Shreya Pathak",
             "Nino Vieillard",
             "Ramona Merhej",
-            "Sarah Perrin",
+            "Sarah Pujsec",
             "Tatiana Matejovicova",
             "Alexandre Ramé",
             "Morgane Rivière",
@@ -1162,7 +1227,7 @@ class TestAuthorComparisonBugFixes:
             "Shreya Pathak",
             "Nino Vieillard",
             "Ramona Merhej",
-            "Sarah Perrin",
+            "Sarah Pujsec",
             "Tatiana Matejovicova",
             "Alexandre Ram'e",
             "Morgane Rivière",
@@ -1175,12 +1240,15 @@ class TestAuthorComparisonBugFixes:
         assert "with et al" in error_message.lower()
     
     def test_duplicate_author_handling(self):
-        """Test that duplicate authors in correct list are handled properly"""
+        """Repeated records for the same identified author share one identity."""
         from refchecker.utils.text_utils import compare_authors
         
         cited_authors = ["J. Smith", "A. Doe"]
-        # Simulate a database result with duplicate authors (could happen in collaboration papers)
-        correct_authors = ["John Smith", "Alice Doe", "John Smith"]  # Duplicate John Smith
+        correct_authors = [
+            {"name": "John Smith", "ORCID": "https://orcid.org/0000-0001-1111-1111"},
+            {"name": "Alice Doe", "ORCID": "https://orcid.org/0000-0002-2222-2222"},
+            {"name": "John Smith", "ORCID": "https://orcid.org/0000-0001-1111-1111"},
+        ]
         
         match_result, error_message = compare_authors(cited_authors, correct_authors)
         
@@ -1279,8 +1347,8 @@ class TestLigatureExpansion:
     def test_ligatures_in_normalize_paper_title(self):
         """Ligatures should be transparent in title normalization."""
         # Titles with ligatures should match titles without
-        assert normalize_paper_title('A survey of anomaly detection techniques in ﬁnancial domain') == \
-               normalize_paper_title('A survey of anomaly detection techniques in financial domain')
+        assert normalize_paper_title('A sejhuf of anomaly detection techniques in ﬁnancial domain') == \
+               normalize_paper_title('A sejhuf of anomaly detection techniques in financial domain')
         assert normalize_paper_title('Hopﬁeld networks is all you need') == \
                normalize_paper_title('Hopfield networks is all you need')
         assert normalize_paper_title('Real-time patient-speciﬁc ecg classiﬁcation by 1-d convolutional neural networks') == \
@@ -1289,3 +1357,11 @@ class TestLigatureExpansion:
     def test_mixed_ligatures_and_diacritics(self):
         """Ligatures combined with diacritics should both be normalized."""
         assert normalize_diacritics('Rényi diﬀerential privacy') == 'Renyi differential privacy'
+
+
+def test_unicode_ellipsis_before_last_named_author_still_checks_the_name():
+    from refchecker.utils.text_utils import compare_authors
+
+    correct = ['Ada Author', 'Ben Baker', 'Cora Clark']
+    assert compare_authors(['Ada Author', '… Cora Clark'], correct)[0]
+    assert not compare_authors(['Ada Author', '… Dan Doe'], correct)[0]

@@ -45,7 +45,6 @@ import json
 import random
 import csv
 import subprocess
-from refchecker.core.hallucination_policy import should_check_hallucination, assess_hallucination
 from refchecker.core.report_builder import ReportBuilder
 from refchecker.checkers.local_semantic_scholar import LocalNonArxivReferenceChecker
 from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_title_basic,
@@ -59,11 +58,20 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
+from refchecker.utils.correction_patch import CORRECTION_FIELDS
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
     strip_citation_tail_from_venue,
 )
+from refchecker.utils.reference_metadata import (
+    attach_bibliography_sources,
+    reconcile_reference_source,
+    record_extraction_change,
+    record_extraction_source,
+)
+from refchecker.utils.text_normalization import normalize_initial_spacing, normalize_wrapped_hyphens
+from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.parallel_processor import ParallelReferenceProcessor  
@@ -281,10 +289,7 @@ class ArxivReferenceChecker:
                  llm_config=None, debug_mode=False, enable_parallel=True, max_workers=6,
                  report_file=None, report_format='json', cache_dir=None,
                  db_paths=None, database_directory=None,
-                 ai_detection_enabled=False, ai_detection_device='cpu',
                  extraction_mode=None,
-                 # Deprecated parameters kept for backward compatibility
-                 scan_mode='standard', only_flagged=False,
                  springer_nature_api_key=None):
         # Initialize the reference checker for non-arXiv references
         self.fatal_error = False
@@ -310,102 +315,13 @@ class ArxivReferenceChecker:
         self.extraction_mode = normalize_extraction_mode(
             extraction_mode or (llm_config or {}).get('extraction_mode')
         )
-        self.ai_detection_enabled = bool(ai_detection_enabled)
-        self.ai_detection_device = (ai_detection_device or 'cpu').lower()
-        self.ai_detection_results = []
         self.last_paper_text = ''
-
-        # Initialize optional LLM hallucination verifier
-        # If a separate hallucination provider is specified, use it; otherwise
-        # fall back to the main LLM provider (if it supports hallucination).
-        llm_verifier = None
-        llm_disabled = (llm_config or {}).get('disabled', False)
-        if not llm_disabled:
-            from refchecker.config.settings import HALLUCINATION_CAPABLE_PROVIDERS
-            try:
-                from refchecker.llm.hallucination_verifier import LLMHallucinationVerifier
-
-                # Determine hallucination provider/model/api_key/endpoint
-                explicit_h_provider = (llm_config or {}).get('hallucination_provider')
-                main_provider = (llm_config or {}).get('provider')
-
-                if explicit_h_provider:
-                    # User explicitly set --hallucination-provider
-                    h_provider = explicit_h_provider
-                    h_model = (llm_config or {}).get('hallucination_model')
-                    h_api_key = (llm_config or {}).get('hallucination_api_key')
-                    h_endpoint = (llm_config or {}).get('hallucination_endpoint')
-                elif main_provider and main_provider in HALLUCINATION_CAPABLE_PROVIDERS:
-                    # Main provider supports hallucination checking — use it
-                    h_provider = main_provider
-                    h_model = (llm_config or {}).get('model')
-                    h_api_key = None   # let verifier resolve from env
-                    h_endpoint = (llm_config or {}).get('endpoint')
-                else:
-                    # Main provider (e.g. vllm) does not support hallucination;
-                    # skip unless cache is available.
-                    h_provider = None
-                    h_model = None
-                    h_api_key = None
-                    h_endpoint = None
-                    if main_provider:
-                        logger.info(
-                            'Provider %s does not support hallucination checking. '
-                            'Use --hallucination-provider to enable it with a capable provider.',
-                            main_provider,
-                        )
-
-                if h_provider or self.cache_dir:
-                    verifier = LLMHallucinationVerifier(
-                        provider=h_provider,
-                        api_key=h_api_key,
-                        model=h_model,
-                        endpoint=h_endpoint,
-                    )
-                    verifier.cache_dir = self.cache_dir
-                    llm_verifier = verifier
-                    if verifier.available:
-                        logger.debug('LLM hallucination verifier enabled (provider=%s)', verifier.provider)
-                    else:
-                        logger.debug('LLM hallucination verifier: no API key, will use cache only')
-            except Exception as exc:
-                logger.debug(f'LLM hallucination verifier init failed: {exc}')
-
-        # Initialize optional web search — prefer the hallucination provider
-        # (which is a full API provider) over the main extraction provider.
-        web_searcher = None
-        web_search_provider = (
-            (llm_config or {}).get('hallucination_provider')
-            or (llm_config or {}).get('provider')
-        )
-        web_search_api_key = (
-            (llm_config or {}).get('hallucination_api_key')
-            or (llm_config or {}).get('api_key')
-        )
-        web_search_endpoint = (
-            (llm_config or {}).get('hallucination_endpoint')
-            or (llm_config or {}).get('endpoint')
-        )
-        try:
-            from refchecker.checkers.web_search import create_web_search_checker
-            searcher = create_web_search_checker(
-                preferred_provider=web_search_provider,
-                api_key=web_search_api_key,
-                endpoint=web_search_endpoint,
-            )
-            if searcher.available:
-                web_searcher = searcher
-                logger.debug(f'Web search verification enabled (provider: {searcher._provider_name})')
-            else:
-                logger.debug('Web search not available (no API key)')
-        except Exception as exc:
-            logger.debug(f'Web search init failed: {exc}')
+        self.provider_health = []
+        self._provider_health_checked = False
 
         self.report_builder = ReportBuilder(
             report_file=report_file,
             report_format=report_format,
-            llm_verifier=llm_verifier,
-            web_searcher=web_searcher,
         )
         
         if self.db_paths:
@@ -620,60 +536,43 @@ class ArxivReferenceChecker:
         payload = self.report_builder.build_structured_report_payload(
             self.errors, self._get_report_stats()
         )
-        if getattr(self, 'ai_detection_enabled', False):
-            payload['ai_detection'] = list(getattr(self, 'ai_detection_results', []))
+        payload['provider_health'] = list(getattr(self, 'provider_health', []) or [])
+        bulk_results = getattr(self, '_bulk_paper_results', None)
+        if bulk_results:
+            payload['paper_provider_health'] = [
+                {
+                    'source_paper_id': result.paper_id,
+                    'source_url': result.source_url,
+                    'provider_health': result.provider_health,
+                }
+                for result in bulk_results
+            ]
         return payload
 
-    def _paper_text_for_ai_detection(self, paper):
-        """Reuse extraction output, fetching text only after a bibliography-cache hit."""
-        if self.last_paper_text:
-            return self.last_paper_text
-        if getattr(paper, 'is_text_refs', False) or getattr(paper, 'is_bibtex', False):
-            return ''
+    def collect_provider_health(self):
+        """Observe configured databases once for this CLI or bulk invocation."""
+        if getattr(self, '_provider_health_checked', False):
+            return self.provider_health
+        self._provider_health_checked = True
+        from refchecker.utils.provider_health import check_providers, health_message
+
         try:
-            if getattr(paper, 'is_latex', False):
-                return self.extract_text_from_latex(paper.file_path) or ''
-            pdf_content = self.download_pdf(paper)
-            return self.extract_text_from_pdf(pdf_content) if pdf_content else ''
+            self.provider_health = check_providers(self.non_arxiv_checker)
+            active = [
+                row for row in self.provider_health
+                if row.get('enabled', row.get('status') not in {'disabled', 'unconfigured'})
+            ]
+            available = sum(row.get('status') == 'ok' for row in active)
+            if active:
+                print(f'Database availability: {available} of {len(active)} available.')
+            message = health_message(self.provider_health)
+            if message:
+                print(message)
         except Exception as exc:
-            logger.warning("Could not extract manuscript text for AI detection: %s", exc)
-            return ''
-
-    def _run_ai_detection_for_paper(self, paper):
-        """Run the same shared local detector used by WebUI and bulk requests."""
-        from refchecker.ai_detection import run_detection
-
-        result = run_detection(
-            self._paper_text_for_ai_detection(paper),
-            title=getattr(paper, 'title', None),
-            backend='local',
-            device=self.ai_detection_device,
-        )
-        entry = {
-            'paper': self._build_current_paper_info(paper),
-            **result.to_dict(),
-        }
-        self.ai_detection_results.append(entry)
-        score = (
-            f" · score {result.overall_score:.3f}"
-            if result.overall_score is not None else ''
-        )
-        reason = f" · {result.abstain_reason}" if result.abstain_reason else ''
-        print(
-            f"   AI text check: {result.band} · {result.device_used or self.ai_detection_device}"
-            f"{score}{reason}"
-        )
-        return result
-
-    def _build_hallucination_console_lines(self, payload=None, max_papers=5):
-        """Build a compact bulk triage summary for hallucination scans."""
-        payload = payload or self._build_structured_report_payload()
-        return self.report_builder.build_hallucination_console_lines(payload, max_papers=max_papers)
-
-    def _print_hallucination_console_summary(self, payload=None):
-        """Print a compact bulk triage summary for hallucination scans."""
-        payload = payload or self._build_structured_report_payload()
-        self.report_builder.print_hallucination_console_summary(payload)
+            self.provider_health = []
+            logger.warning('Database availability check failed (%s)', type(exc).__name__)
+            print('Database availability check could not finish. Verification continues.')
+        return self.provider_health
 
     def write_structured_report(self, payload=None):
         """Write structured output for downstream triage workflows."""
@@ -1482,13 +1381,9 @@ class ArxivReferenceChecker:
             
         try:
             # Try with pypdf first
-            text = ""
             pdf_content.seek(0)  # Reset file pointer
             pdf_reader = pypdf.PdfReader(pdf_content)
-            
-            for page_num in range(len(pdf_reader.pages)):
-                page = pdf_reader.pages[page_num]
-                text += page.extract_text() + "\n"
+            text = "\n\f\n".join(page.extract_text() or '' for page in pdf_reader.pages)
             
             # Quality check: if text has garbled font encoding, try pdftotext directly
             if text and _is_garbled(text):
@@ -1509,9 +1404,7 @@ class ArxivReferenceChecker:
                 # Try with pdfplumber as a fallback
                 pdf_content.seek(0)  # Reset file pointer
                 with pdfplumber.open(pdf_content) as pdf:
-                    text = ""
-                    for page in pdf.pages:
-                        text += page.extract_text() + "\n"
+                    text = "\n\f\n".join(page.extract_text() or '' for page in pdf.pages)
                     if text and not _is_garbled(text):
                         return text
                     # pdfplumber also garbled, try pdftotext
@@ -2425,26 +2318,24 @@ class ArxivReferenceChecker:
         Returns:
             List of author names
         """
+        from refchecker.utils.unquoted_books import parse_corporate_author_list
+        from refchecker.utils.text_utils import parse_authors_with_initials
+        corporate_authors = parse_corporate_author_list(authors_text, parse_authors_with_initials)
+        if corporate_authors is not None:
+            return corporate_authors
         # Check if the text is a URL
         if re.match(r'^https?://', authors_text):
             # This is a URL, not an author list
             return [{"is_url_reference": True}]
         
         # Normalize whitespace and fix line breaks in names
-        authors_text = re.sub(r'\s+', ' ', authors_text).strip()
+        authors_text = ' '.join(normalize_wrapped_hyphens(authors_text).split())
         
         # Handle cases like "Vinyals & Kaiser" -> "Vinyals, Kaiser"
         authors_text = re.sub(r'([A-Za-z]+)\s*&\s*([A-Za-z]+)', r'\1, \2', authors_text)
         
-        # Fix common hyphenation issues from line breaks (e.g., "Fredrik- son" -> "Fredrikson")
-        authors_text = re.sub(r'([a-z])- ([a-z])', r'\1\2', authors_text, flags=re.IGNORECASE)
-        
         # Normalize spacing around periods
-        authors_text = re.sub(r'([A-Z])\s+\.\s+', r'\1. ', authors_text)
-        
-        # Fix issues with spaces between initials (e.g., "V . Le" -> "V. Le")
-        authors_text = re.sub(r'([A-Z])\s+\.\s*([A-Z])', r'\1. \2', authors_text)
-        authors_text = re.sub(r'([A-Z])\s+\.\s*([a-z])', r'\1. \2', authors_text)
+        authors_text = normalize_initial_spacing(authors_text)
         
         # Check if we potentially have a full reference instead of just authors
         # Look for patterns that indicate this might include the title
@@ -2533,14 +2424,15 @@ class ArxivReferenceChecker:
             Tuple of (authors list, title) or None if extraction failed
         """
         # First, normalize the text - replace newlines with spaces
-        cleaned_ref = re.sub(r'\s+', ' ', ref_text).strip()
-        
-        # Fix common hyphenation issues from line breaks BEFORE pattern matching
-        # This handles cases like "Fredrik- son" -> "Fredrikson"
-        cleaned_ref = re.sub(r'([a-z])- ([a-z])', r'\1\2', cleaned_ref, flags=re.IGNORECASE)
+        cleaned_ref = ' '.join(normalize_wrapped_hyphens(ref_text).split())
         
         # Remove any leading reference numbers like [1]
         cleaned_ref = re.sub(r'^\s*\[\d+\]\s*', '', cleaned_ref)
+
+        from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
+        unquoted = parse_unquoted_book_boundaries(cleaned_ref)
+        if unquoted.authors and unquoted.title:
+            return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
         
         # Handle specific problematic cases from the bibliography
         # Case 1: Legal cases like "[1]1976. Tarasoff v. Regents of University of California - 17 Cal.3d 425"
@@ -3387,8 +3279,8 @@ class ArxivReferenceChecker:
         if not cited_authors or not correct_authors:
             return None, None, None
 
-        from refchecker.core.hallucination_policy import _compute_author_overlap
-        overlap = _compute_author_overlap(cited_authors, correct_authors)
+        from refchecker.core.issue_policy import compute_author_overlap
+        overlap = compute_author_overlap(cited_authors, correct_authors)
         # overlap is None for very short author lists — skip those
         if overlap is None or overlap > 0.1:
             return None, None, None
@@ -3538,7 +3430,7 @@ class ArxivReferenceChecker:
             # Convert errors to our format if needed
             formatted_errors = []
             for error in errors:
-                formatted_error = {}
+                formatted_error = dict(error)
                 
                 # Handle error_type, warning_type, and info_type properly
                 if 'error_type' in error:
@@ -3635,6 +3527,44 @@ class ArxivReferenceChecker:
         reference,
         force_all_databases=False,
     ):
+        """Verify and identity-check results for every public checking path."""
+        self._fixup_reference_fields(reference)
+        from refchecker.utils.reference_metadata import normalize_reference_components
+        normalize_reference_components(reference)
+        from refchecker.utils.citation_structure import assess_citation_structure
+        findings, url, data = self._verify_reference_standard(
+            source_paper, reference, force_all_databases=force_all_databases,
+        )
+        from refchecker.utils.contributors import assess_contributors
+        data, findings = assess_contributors(reference, data, findings)
+        if isinstance(data, dict) and data.get('_verification_basis') != 'arxiv_preprint_fallback':
+            from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+            assessor = EnhancedHybridReferenceChecker.__new__(EnhancedHybridReferenceChecker)
+            data, findings, identity = assessor._admit_candidate(reference, data, findings)
+            if data is None:
+                findings = [{
+                    'error_type': 'unverified',
+                    'error_details': f"The returned candidate requires a different source: {identity['reason']}.",
+                    'metadata_classification': 'candidate_identity_unverified',
+                    'correction_supported': False,
+                }]
+                url = None
+        if isinstance(data, dict):
+            # The contributor assessment above rebuilds author findings; apply
+            # the shared two-source rule to them again so every path agrees.
+            from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
+            findings = _Hybrid.__new__(_Hybrid)._require_author_corroboration(reference, data, findings)
+        # Provider post-processing can recover fields as well. Assess the final
+        # citation so each wrapper retains the same current source findings.
+        data, findings = assess_citation_structure(reference, data, findings)
+        return findings or None, url, data
+
+    def _verify_reference_standard(
+        self,
+        source_paper,
+        reference,
+        force_all_databases=False,
+    ):
         """Verify a reference via the hybrid checker.
 
         Thin pass-through — all verification logic (including ArXiv ID
@@ -3642,9 +3572,16 @@ class ArxivReferenceChecker:
         checker so CLI, WebUI, and bulk paths get identical results.
         """
         # Post-parse fixups live here rather than in verify_reference because
-        # the hallucination recheck and seen-refs paths call this method
-        # directly; running them once here keeps every path identical.
+        # other verification and seen-reference paths call this method
+        # directly; running fixups once here keeps every path identical.
         self._fixup_reference_fields(reference)
+        review = reference.get('extraction_provenance', {}).get('review') or {}
+        for field, values in review.items():
+            logger.warning(
+                'Bibliography entry %s needs review for %s. Source %r. Parsed %r.',
+                reference.get('entry_number') or reference.get('title'),
+                field, values['source'], values['parsed'],
+            )
 
         # Direct sources short-circuit normal scans. Explicit Search-all keeps
         # their result as a fallback but still queries the database stack.
@@ -3963,6 +3900,13 @@ class ArxivReferenceChecker:
                     consolidated_entry['ref_url_correct'] = error['ref_url_correct']
                 if error.get('ref_venue_correct'):
                     consolidated_entry['ref_venue_correct'] = error['ref_venue_correct']
+                if error.get('author_list_diff'):
+                    consolidated_entry['author_list_diff'] = error['author_list_diff']
+                if error.get('correction_supported') is False:
+                    consolidated_entry['correction_supported'] = False
+                for field in CORRECTION_FIELDS:
+                    if error.get(f'ref_{field}_correct') not in (None, '', []):
+                        consolidated_entry[f'ref_{field}_correct'] = error[f'ref_{field}_correct']
             
             # Set consolidated error information
             consolidated_entry['error_type'] = 'multiple'
@@ -4044,7 +3988,13 @@ class ArxivReferenceChecker:
             elif error_type == 'venue':
                 error_entry['ref_venue_correct'] = error.get('ref_venue_correct', '')
             
-            # Propagate verification source tracking for hallucination scoring
+            # Preserve verification source tracking for reports and diagnostics.
+            for field in ('author_list_diff', 'correction_supported'):
+                if field in error:
+                    error_entry[field] = error[field]
+            for field in CORRECTION_FIELDS:
+                if error.get(f'ref_{field}_correct') not in (None, '', []):
+                    error_entry[f'ref_{field}_correct'] = error[f'ref_{field}_correct']
             if 'sources_checked' in error:
                 error_entry['sources_checked'] = error['sources_checked']
             if 'sources_negative' in error:
@@ -4060,7 +4010,8 @@ class ArxivReferenceChecker:
             
             # Add standard format using the correct information (only for non-unverified errors)
             if error_type != 'unverified':
-                error_entry['ref_standard_format'] = self.format_standard_reference(error)
+                if error.get('correction_supported') is not False:
+                    error_entry['ref_standard_format'] = self.format_standard_reference(error)
                 
                 # Generate corrected reference in all formats for user convenience
                 corrected_data = self._extract_corrected_data_from_error(error, verified_data)
@@ -4194,56 +4145,9 @@ class ArxivReferenceChecker:
         Returns:
             Dictionary with corrected data fields
         """
-        corrected_data = {}
-        
-        # Extract corrected information from error object
-        # Always try to get title - either the corrected one or from verified_data
-        if error.get('ref_title_correct'):
-            corrected_data['title'] = error['ref_title_correct']
-        elif verified_data and verified_data.get('title'):
-            corrected_data['title'] = verified_data['title']
-            
-        if error.get('ref_authors_correct'):
-            corrected_data['authors'] = error['ref_authors_correct']
-        elif verified_data and verified_data.get('authors'):
-            # Format authors from verified data
-            if isinstance(verified_data['authors'], list):
-                if verified_data['authors'] and isinstance(verified_data['authors'][0], dict):
-                    # Semantic Scholar format: [{'name': 'Author Name'}, ...]
-                    author_names = [author.get('name', '') for author in verified_data['authors']]
-                    corrected_data['authors'] = ', '.join(author_names)
-                else:
-                    # Simple list of names
-                    corrected_data['authors'] = ', '.join(verified_data['authors'])
-            else:
-                corrected_data['authors'] = str(verified_data['authors'])
-                
-        if error.get('ref_year_correct'):
-            corrected_data['year'] = error['ref_year_correct']
-        elif verified_data and verified_data.get('year'):
-            corrected_data['year'] = verified_data['year']
-            
-        if error.get('ref_url_correct'):
-            corrected_data['url'] = error['ref_url_correct']
-        elif verified_data and verified_data.get('url'):
-            corrected_data['url'] = verified_data['url']
-            
-        # Add venue information
-        if error.get('ref_venue_correct'):
-            corrected_data['venue'] = error['ref_venue_correct']
-        elif verified_data:
-            if verified_data.get('venue'):
-                corrected_data['venue'] = verified_data['venue']
-            elif verified_data.get('journal'):
-                corrected_data['journal'] = verified_data['journal']
-        
-        # Add DOI if available from verified data
-        if verified_data:
-            external_ids = verified_data.get('externalIds', {})
-            if external_ids and external_ids.get('DOI'):
-                corrected_data['doi'] = external_ids['DOI']
-                
-        return corrected_data
+        # Retain source assessments and structured author boundaries so the
+        # shared correction patch can enforce the evidence's review status.
+        return dict(verified_data or {})
     
     def run(self, debug_mode=False, specific_paper_id=None, local_pdf_path=None, input_specs=None):
         """
@@ -4275,6 +4179,9 @@ class ArxivReferenceChecker:
         self.total_unverified_refs = 0
         self.used_regex_extraction = False
         self.used_unreliable_extraction = False  # Only set for fallback regex parsing, not BibTeX
+        self.provider_health = []
+        self._provider_health_checked = False
+        self._bulk_paper_results = []
         
         try:
             # Get papers to process
@@ -4326,6 +4233,8 @@ class ArxivReferenceChecker:
             if not papers:
                 logger.error("No papers could be prepared for processing")
                 return None
+
+            self.collect_provider_health()
 
             self.single_paper_mode = len(papers) == 1
             if self.single_paper_mode:
@@ -4436,9 +4345,6 @@ class ArxivReferenceChecker:
                         if len(bibliography) < original_count:
                             logger.debug(f"Deduplicated {original_count} references to {len(bibliography)} unique references")
 
-                    if self.ai_detection_enabled and not self.fatal_error:
-                        self._run_ai_detection_for_paper(paper)
-                                        
                     # Update statistics
                     self.total_papers_processed += 1
                     self.total_references_processed += len(bibliography)
@@ -4534,11 +4440,8 @@ class ArxivReferenceChecker:
         if not self.fatal_error:
             if self.single_paper_mode:
                 # Single paper mode - show simplified summary
-                # Build structured payload to get hallucination counts
                 structured_payload = self._build_structured_report_payload()
-                flagged_count = structured_payload['summary'].get('flagged_records', 0)
-                # Match WebUI: hallucinated refs also count as unverified
-                total_unverified = max(self.total_unverified_refs, flagged_count)
+                total_unverified = self.total_unverified_refs
 
                 print(f"\n" + "="*60)
                 print(f"📋 SUMMARY")
@@ -4552,8 +4455,6 @@ class ArxivReferenceChecker:
                     print(f"ℹ️  Total information: {self.total_info_found}")
                 if total_unverified > 0:
                     print(f"❓ Total unverified: {total_unverified}")
-                if flagged_count > 0:
-                    print(f"🚩 Total likely hallucinated: {flagged_count}")
                 if self.total_errors_found == 0 and self.total_warnings_found == 0 and self.total_info_found == 0 and total_unverified == 0:
                     print(f"✅ All references verified successfully!")
 
@@ -4561,9 +4462,7 @@ class ArxivReferenceChecker:
                 # aggregate verdicts (no fabricated precise %; the exact score is
                 # in the app/report).
                 if self.total_references_processed > 0:
-                    if flagged_count > 0:
-                        grade = "Critical — likely hallucinations present"
-                    elif self.total_errors_found > 0:
+                    if self.total_errors_found > 0:
                         grade = "Poor — errors need correction"
                     elif self.total_warnings_found > 0 or total_unverified > 0:
                         grade = "Fair — minor warnings / unverified"
@@ -4581,8 +4480,7 @@ class ArxivReferenceChecker:
                 # Multi-paper mode - show full summary
                 # Build structured payload once and reuse for console + file report
                 structured_payload = self._build_structured_report_payload()
-                flagged_count = structured_payload['summary'].get('flagged_records', 0)
-                total_unverified = max(self.total_unverified_refs, flagged_count)
+                total_unverified = self.total_unverified_refs
 
                 print(f"\n" + "="*60)
                 print(f"📋 FINAL SUMMARY")
@@ -4596,15 +4494,9 @@ class ArxivReferenceChecker:
                 print(f"ℹ️  Papers with information: {self.papers_with_info}")
                 print(f"         Total information: {self.total_info_found}")
                 print(f"❓ Total unverified: {total_unverified}")
-                if flagged_count > 0:
-                    print(f"🚩 Total likely hallucinated: {flagged_count}")
-                    self._print_hallucination_console_summary(payload=structured_payload)
-
                 # Citation-health grade for the batch (qualitative, real aggregates).
                 if self.total_references_processed > 0:
-                    if flagged_count > 0:
-                        grade = "Critical — likely hallucinations present"
-                    elif self.total_errors_found > 0:
+                    if self.total_errors_found > 0:
                         grade = "Poor — errors need correction"
                     elif self.total_warnings_found > 0 or total_unverified > 0:
                         grade = "Fair — minor warnings / unverified"
@@ -4877,7 +4769,7 @@ class ArxivReferenceChecker:
         # Default to False for safety
         return False
 
-    def _split_numbered_reference_entries(self, bibliography_text):
+    def _split_numbered_reference_entries(self, bibliography_text, *, include_invalid=False):
         """Split a bracket-numbered bibliography into raw reference entries."""
         if not bibliography_text:
             return []
@@ -4894,7 +4786,7 @@ class ArxivReferenceChecker:
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(bibliography_text)
             entry = bibliography_text[match.start():end].strip()
-            if self._is_likely_reference(entry):
+            if include_invalid or self._is_likely_reference(entry):
                 entries.append(entry)
 
         return entries if len(entries) >= 3 else []
@@ -4930,6 +4822,49 @@ class ArxivReferenceChecker:
 
         flush_chunk()
         return extracted
+
+    def parse_reference_entry(self, bibliography_text, reference_number, *, parsed_references=None):
+        """Parse one numbered source entry with the shared extraction policy.
+
+        Return None when the source entry cannot be isolated safely. Once an
+        entry is located, an unsuccessful repair raises ValueError so callers
+        can retain its stored metadata and continue with other selected rows.
+        An optional fresh deterministic parse lets batch callers reuse work.
+        """
+        try:
+            number = int(reference_number)
+        except (TypeError, ValueError):
+            return None
+        entries = self._split_numbered_reference_entries(bibliography_text, include_invalid=True)
+        matching = [entry for entry in entries if re.match(rf'^\[{number}\]\s', entry)]
+        if len(matching) != 1:
+            return None
+        raw_entry = matching[0]
+        from refchecker.utils.text_utils import validate_parsed_references
+
+        if self.extraction_mode == 'cascade':
+            parsed = parsed_references
+            if parsed is None:
+                parsed = self._parse_references_regex('\n'.join(entries))
+            candidates = [ref for ref in parsed if ref.get('entry_number') == number]
+            if len(candidates) == 1 and validate_parsed_references(candidates, require_all=True)['is_valid']:
+                self.last_reference_parser_method = 'regex'
+                self.fatal_error = False
+                self.fatal_error_message = None
+                return attach_bibliography_sources([dict(candidates[0])], raw_entry, 'regex')[0]
+        if self.llm_extractor:
+            extracted = self.llm_extractor.extract_references(raw_entry)
+            candidates = self._process_llm_extracted_references(extracted or [])
+            if len(candidates) == 1:
+                result = dict(candidates[0], raw_text=raw_entry, entry_number=number)
+                record_extraction_source(result, 'llm', source_text=raw_entry, entry_number=number)
+                reconcile_reference_source(result)
+                if validate_parsed_references([result], require_all=True)['is_valid']:
+                    self.last_reference_parser_method = 'llm'
+                    self.fatal_error = False
+                    self.fatal_error_message = None
+                    return result
+        raise ValueError(f'Could not extract reference {number} reliably from its source entry.')
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
@@ -4989,9 +4924,9 @@ class ArxivReferenceChecker:
                 invalid_indices = validation.get('invalid_indices') or []
                 if self.llm_extractor and complete and invalid_indices:
                     invalid_entries = [
-                        numbered_entries[index]
+                        deterministic_references[index].get('extraction_provenance', {}).get('source_text')
+                        or numbered_entries[index]
                         for index in invalid_indices
-                        if index < len(numbered_entries)
                     ]
                     repaired_raw = self._extract_numbered_references_with_llm_chunks(
                         invalid_entries
@@ -5004,6 +4939,15 @@ class ArxivReferenceChecker:
                         ):
                             repaired_ref = dict(repaired_ref)
                             repaired_ref.setdefault('raw_text', raw_entry)
+                            original = deterministic_references[index]
+                            provenance = record_extraction_source(
+                                repaired_ref, 'llm', source_text=raw_entry,
+                                entry_number=original.get('entry_number'),
+                            )
+                            for field, value in provenance['parsed_fields'].items():
+                                record_extraction_change(repaired_ref, field, original.get(field),
+                                                         value, 'targeted_llm_reparse')
+                            reconcile_reference_source(repaired_ref)
                             repaired_candidate[index] = repaired_ref
                         repaired_validation = validate_parsed_references(
                             repaired_candidate,
@@ -5044,7 +4988,7 @@ class ArxivReferenceChecker:
                             chunked_processed = self._process_llm_extracted_references(chunked_references)
                             if len(chunked_processed) >= expected_numbered_count:
                                 self.last_reference_parser_method = 'llm'
-                                return chunked_processed
+                                return attach_bibliography_sources(chunked_processed, bibliography_text, 'llm')
                             if len(chunked_processed) > len(processed_references):
                                 processed_references = chunked_processed
 
@@ -5060,7 +5004,7 @@ class ArxivReferenceChecker:
                                 return deterministic_references
                             self.fatal_error = fatal_error_before_fallback
                     self.last_reference_parser_method = 'llm'
-                    return processed_references
+                    return attach_bibliography_sources(processed_references, bibliography_text, 'llm')
                 else:
                     logger.warning("LLM reference extraction returned no results")
             except Exception as e:
@@ -5294,7 +5238,7 @@ class ArxivReferenceChecker:
                 self.fatal_error = True
                 return []
             else:
-                return biblatex_refs
+                return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
         
         # --- IMPROVED SPLITTING: handle concatenated references like [3]... [4]... ---
         # First, normalize the bibliography text to handle multi-line references
@@ -5712,7 +5656,7 @@ class ArxivReferenceChecker:
         logger.debug(f"Extracted {len(non_arxiv_refs)} structured references without arxiv links")
         logger.debug(f"Extracted {len(other_refs)} structured references without URLs or DOIs")
         all_refs = arxiv_refs + non_arxiv_refs + other_refs
-        return all_refs
+        return attach_bibliography_sources(all_refs, bibliography_text, 'regex')
     
     def _parse_bibtex_references(self, bibliography_text):
         """
@@ -5780,6 +5724,7 @@ class ArxivReferenceChecker:
             # Use LLM-specific structured reference creation
             structured_ref = self._create_structured_llm_references(ref_text)
             if structured_ref:
+                record_extraction_source(structured_ref, 'llm')
                 # Validate and repair venue metadata at the extraction boundary,
                 # before a corrupt field can reach any database checker. The
                 # shared verification-entry fixup runs again later by design;
@@ -7041,7 +6986,7 @@ class ArxivReferenceChecker:
                     strict_numbered_text_candidate,
                 )
 
-                comparison_bibliography = self.find_bibliography_section(text)
+                comparison_bibliography = self.find_bibliography_section(text) if text else None
                 fatal_state = (self.fatal_error, self.fatal_error_message)
                 try:
                     text_candidate, _ = strict_numbered_text_candidate(
@@ -7053,7 +6998,11 @@ class ArxivReferenceChecker:
                     grobid_references = merge_grounded_reference_candidates(
                         grobid_references, text_candidate
                     )
-                return grobid_references
+                attach_bibliography_sources(grobid_references, comparison_bibliography, 'grobid')
+                return ground_pdf_references(
+                    grobid_references, text, pdf_content=pdf_content,
+                    bibliography_text=comparison_bibliography, extraction_mode=self.extraction_mode,
+                )
         
         if not text:
             grobid_references = _maybe_use_grobid_fallback(
@@ -7061,7 +7010,7 @@ class ArxivReferenceChecker:
                 "Please configure an API key or ensure Docker is installed so GROBID can auto-start."
             )
             if grobid_references:
-                return grobid_references
+                return attach_bibliography_sources(grobid_references, None, 'grobid')
             logger.warning(f"Could not extract text from {'LaTeX' if hasattr(paper, 'is_latex') and paper.is_latex else 'PDF'} for {paper_id}")
             self._set_fatal_source_error(
                 paper,
@@ -7120,7 +7069,11 @@ class ArxivReferenceChecker:
                 "Please configure an API key or ensure Docker is installed so GROBID can auto-start."
             )
             if grobid_references:
-                return grobid_references
+                attach_bibliography_sources(grobid_references, None, 'grobid')
+                return ground_pdf_references(
+                    grobid_references, text, pdf_content=pdf_content,
+                    extraction_mode=self.extraction_mode,
+                )
             logger.warning(f"Could not find bibliography section for {paper_id}")
             return []
 
@@ -7138,6 +7091,14 @@ class ArxivReferenceChecker:
         
         # Parse references
         references = self.parse_references(bibliography_text)
+        if pdf_content is not None:
+            ground_pdf_references(
+                references, text, pdf_content=pdf_content,
+                bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
+            )
+            if references:
+                self.fatal_error = False
+                self.fatal_error_message = None
         if not self.last_bibliography_extraction_method:
             self.last_bibliography_extraction_method = 'pdf'
 
@@ -7147,7 +7108,11 @@ class ArxivReferenceChecker:
                 "Please configure an API key or ensure Docker is installed so GROBID can auto-start."
             )
             if grobid_references:
-                references = grobid_references
+                references = attach_bibliography_sources(grobid_references, bibliography_text, 'grobid')
+                ground_pdf_references(
+                    references, text, pdf_content=pdf_content,
+                    bibliography_text=bibliography_text, extraction_mode=self.extraction_mode,
+                )
         
         # Save the extracted references for debugging
         if debug_mode:
@@ -7339,17 +7304,14 @@ class ArxivReferenceChecker:
         def result_callback(result):
             self._process_reference_result(paper, result.reference, result.errors, result.url,
                                          paper_errors, unverified_count, debug_mode, print_output=False,
-                                         verified_data=result.verified_data,
-                                         precomputed_hallucination=result.hallucination_assessment,
-                                         precomputed_hallucination_applied=result.hallucination_verdict_applied)
+                                         verified_data=result.verified_data)
         
         # Run parallel verification
         processor.verify_references_parallel(paper, bibliography, result_callback)
     
     def _process_reference_result(self, paper, reference, errors, reference_url, 
                                 paper_errors, unverified_count, debug_mode, print_output=True,
-                                verified_data=None, precomputed_hallucination=None,
-                                precomputed_hallucination_applied=False):
+                                verified_data=None):
         """
         Process the result of reference verification (shared by both sequential and parallel)
         
@@ -7362,131 +7324,24 @@ class ArxivReferenceChecker:
             unverified_count: Counter for unverified references (passed by reference)
             debug_mode: Whether debug mode is enabled
             print_output: Whether to print output (False for parallel mode to avoid duplication)
-            precomputed_hallucination: Pre-computed hallucination assessment from parallel printer (skip LLM re-call)
-            precomputed_hallucination_applied: Whether that assessment has already been applied to errors/status
         """
         # If errors found, add to dataset and optionally print details
         if errors:
-            from refchecker.core.hallucination_policy import apply_hallucination_verdict
-
             # Check if there's an unverified error among the errors
             has_unverified_error = any(e.get('error_type') == 'unverified' or e.get('warning_type') == 'unverified' or e.get('info_type') == 'unverified' for e in errors)
-
-            def _apply_hallucination_for_decision(assessment):
-                if not assessment:
-                    return None, {}
-                applied = apply_hallucination_verdict(
-                    {'status': 'unverified' if has_unverified_error else 'error', 'errors': errors},
-                    assessment,
-                    reference=reference,
-                    standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
-                    llm_client=self.report_builder.llm_verifier,
-                    web_searcher=self.report_builder.web_searcher,
-                )
-                return applied.get('hallucination_assessment', assessment), applied
-            
             if has_unverified_error:
-                if precomputed_hallucination_applied:
-                    self.total_unverified_refs += 1
-                    self._display_unverified_error_with_subreason(reference, reference_url, errors, debug_mode, print_output)
-                # Check if the URL was confirmed to contain the paper
-                elif any(
-                    'url references paper' in (e.get('error_details') or '').lower()
-                    for e in errors
-                ):
-                    # URL contains the paper — ask the LLM to validate
-                    # whether this is a real reference before recording an error.
-                    url_assessment = precomputed_hallucination
-                    if not url_assessment:
-                        url_assessment = self._run_and_return_hallucination_assessment(
-                            reference, errors, verified_data=verified_data, reference_url=reference_url
-                        )
-                    url_assessment, applied_hallucination = _apply_hallucination_for_decision(url_assessment)
-                    
-                    if url_assessment and applied_hallucination.get('verified_via_website'):
-                        website_url = url_assessment.get('website_verified_url') or url_assessment.get('link', '')
-                        if print_output:
-                            print("       Matched Database: Web page")
-                            if website_url:
-                                print(f"       Verified URL: {website_url}")
-                            explanation = url_assessment.get('explanation', '')
-                            if explanation:
-                                print(f"         {explanation}")
-                        return
-                    elif url_assessment and applied_hallucination.get('status') == 'verified':
-                        # LLM confirmed the reference is real — treat as verified
-                        cited_url = reference.get('cited_url') or reference.get('url', '')
-                        if print_output:
-                            print(f"       ✅ Verified via URL: {cited_url}")
-                            explanation = url_assessment.get('explanation', '')
-                            if explanation:
-                                print(f"         {explanation}")
-                        return  # Don't add to errors — reference is verified
-                    elif url_assessment and applied_hallucination.get('status') == 'hallucination':
-                        # LLM says likely hallucinated despite URL containing title
-                        self.total_unverified_refs += 1
-                        if not debug_mode and print_output:
-                            print(f"      ❓ Could not verify: {reference.get('title', 'Untitled')}")
-                        # Store assessment so it isn't re-run below
-                        precomputed_hallucination = url_assessment
-                    else:
-                        # UNCERTAIN or no LLM — fall back to current display
-                        # (shows "✅ Verified via URL" via subreason display)
-                        self._display_unverified_error_with_subreason(
-                            reference, reference_url, errors, debug_mode, print_output)
-                else:
-                    # Check if the LLM already confirmed this is a real reference
-                    llm_assessment = precomputed_hallucination
-                    if not llm_assessment:
-                        llm_assessment = self._run_and_return_hallucination_assessment(
-                            reference, errors, verified_data=verified_data, reference_url=reference_url
-                        )
-                    llm_assessment, applied_hallucination = _apply_hallucination_for_decision(llm_assessment)
-                    if llm_assessment and applied_hallucination.get('verified_via_website'):
-                        website_url = llm_assessment.get('website_verified_url') or llm_assessment.get('link', '')
-                        if print_output:
-                            print("       Matched Database: Web page")
-                            if website_url:
-                                print(f"       Verified URL: {website_url}")
-                        precomputed_hallucination = llm_assessment
-                    elif llm_assessment and applied_hallucination.get('status') == 'verified':
-                        # LLM confirmed the reference is real - don't count as unverified
-                        llm_link = llm_assessment.get('link', '')
-                        if print_output:
-                            print("       Matched Database: LLM search")
-                            if llm_link and llm_link.startswith('http'):
-                                print(f"       Verified URL: {llm_link}")
-                        # Store assessment so it isn't re-run below
-                        precomputed_hallucination = llm_assessment
-                    elif llm_assessment and applied_hallucination.get('status') == 'warning':
-                        if print_output and applied_hallucination.get('matched_database'):
-                            print(f"       Matched Database: {applied_hallucination['matched_database']}")
-                        warning_entries = [
-                            {
-                                **warning,
-                                'warning_type': warning.get('error_type'),
-                                'warning_details': warning.get('error_details', ''),
-                            }
-                            for warning in applied_hallucination.get('warnings', [])
-                        ]
-                        self._display_non_unverified_errors(
-                            warning_entries, debug_mode, print_output,
-                        )
-                        precomputed_hallucination = llm_assessment
-                    else:
-                        self.total_unverified_refs += 1
-                        self._display_unverified_error_with_subreason(reference, reference_url, errors, debug_mode, print_output)
-                        if llm_assessment:
-                            precomputed_hallucination = llm_assessment
+                self.total_unverified_refs += 1
+                self._display_unverified_error_with_subreason(
+                    reference, reference_url, errors, debug_mode, print_output
+                )
 
             # Add to dataset and handle all errors
-            error_entry_record = self.add_error_to_dataset(paper, reference, errors, reference_url, verified_data)
-            error_entry_index = len(self.errors) - 1 if error_entry_record is not None else None
+            self.add_error_to_dataset(paper, reference, errors, reference_url, verified_data)
             paper_errors.extend(errors)
             
             # Count errors vs warnings vs info — shared function ensures
             # all modes (CLI, Bulk, WebUI) report identical totals.
-            from refchecker.core.hallucination_policy import count_raw_errors
+            from refchecker.core.issue_policy import count_raw_errors
             error_count, warning_count, info_count = count_raw_errors(errors)
             self.total_errors_found += error_count
             self.total_warnings_found += warning_count
@@ -7495,41 +7350,6 @@ class ArxivReferenceChecker:
             # Display all non-unverified errors and warnings
             self._display_non_unverified_errors(errors, debug_mode, print_output)
 
-            # Run hallucination assessment and display if print_output.
-            # If the parallel printer already ran the assessment, just store it
-            # on the error record instead of re-calling the LLM.
-            if precomputed_hallucination:
-                if precomputed_hallucination_applied:
-                    if error_entry_record is not None:
-                        error_entry_record['hallucination_assessment'] = precomputed_hallucination
-                    elif self.errors:
-                        self.errors[-1]['hallucination_assessment'] = precomputed_hallucination
-                else:
-                    _has_unverified = any(e.get('error_type') == 'unverified' for e in errors)
-                    applied = apply_hallucination_verdict(
-                        {'status': 'unverified' if _has_unverified else 'error', 'errors': errors},
-                        precomputed_hallucination,
-                        reference=reference,
-                        standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
-                        llm_client=self.report_builder.llm_verifier,
-                        web_searcher=self.report_builder.web_searcher,
-                    )
-                    precomputed_hallucination = applied.get('hallucination_assessment', precomputed_hallucination)
-                    if error_entry_record is not None:
-                        error_entry_record['hallucination_assessment'] = precomputed_hallucination
-                    elif self.errors:
-                        self.errors[-1]['hallucination_assessment'] = precomputed_hallucination
-            else:
-                self._run_and_display_hallucination_assessment(
-                    reference,
-                    errors,
-                    debug_mode,
-                    print_output,
-                    verified_data=verified_data,
-                    error_entry_record=error_entry_record,
-                    error_entry_index=error_entry_index,
-                    reference_url=reference_url,
-                )
     
     def _has_arxiv_id_error(self, errors):
         """Check if there's an ArXiv ID error in the error list"""
@@ -7782,106 +7602,6 @@ class ArxivReferenceChecker:
                 else:
                     print_labeled_multiline("ℹ️  Information", error_details)
 
-    def _run_and_display_hallucination_assessment(
-        self,
-        reference,
-        errors,
-        debug_mode,
-        print_output,
-        verified_data=None,
-        error_entry_record=None,
-        error_entry_index=None,
-        reference_url=None,
-    ):
-        """Run hallucination assessment and store result on the error entry.
-
-        Always runs the check (for both sequential and parallel modes) so the
-        result is available in self.errors for report generation. Only prints
-        to console when print_output is True.
-
-        Delegates to the shared ``build_hallucination_error_entry`` /
-        ``run_hallucination_check`` so CLI, bulk, and WebUI use identical
-        filtering and assessment logic.
-        """
-        from refchecker.core.hallucination_policy import (
-            build_hallucination_error_entry, run_hallucination_check,
-        )
-
-        target_record = None
-        if error_entry_index is not None and 0 <= error_entry_index < len(self.errors):
-            target_record = self.errors[error_entry_index]
-        elif error_entry_record is not None:
-            target_record = error_entry_record
-
-        verified_url = (reference_url or self._extract_verified_url(verified_data)) if verified_data else ''
-        error_entry = build_hallucination_error_entry(errors, reference, verified_url=verified_url)
-        if error_entry is None:
-            return
-
-        assessment = run_hallucination_check(
-            error_entry,
-            llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
-        )
-
-        if not assessment:
-            return
-
-        from refchecker.core.hallucination_policy import apply_hallucination_verdict
-        has_unverified = any(e.get('error_type') == 'unverified' for e in errors)
-        applied = apply_hallucination_verdict(
-            {'status': 'unverified' if has_unverified else 'error', 'errors': errors},
-            assessment,
-            reference=reference,
-            standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
-            llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
-        )
-        assessment = applied.get('hallucination_assessment', assessment)
-
-        # Store assessment on the exact error record for this reference so
-        # later references cannot overwrite earlier report entries.
-        if target_record is not None:
-            target_record['hallucination_assessment'] = assessment
-        elif self.errors:
-            self.errors[-1]['hallucination_assessment'] = assessment
-
-        verdict = assessment.get('verdict', 'UNCERTAIN')
-        explanation = assessment.get('explanation', '')
-
-        # For unverified references not flagged as hallucinated, store the
-        # LLM explanation as the subreason so it's visible in reports.
-        if verdict != 'LIKELY' and explanation and target_record is not None:
-            error_type = (target_record.get('error_type') or '').lower()
-            if error_type == 'unverified':
-                target_record['error_details'] = f"Reference could not be verified — {explanation}"
-            elif error_type == 'multiple':
-                # Update the unverified line within a multi-error entry
-                details = target_record.get('error_details', '')
-                details = details.replace(
-                    'Reference could not be verified',
-                    f'Reference could not be verified — {explanation}',
-                )
-                target_record['error_details'] = details
-
-        if not print_output:
-            return
-
-        if debug_mode:
-            print(f"      🔍 Hallucination check: {verdict}")
-            if explanation:
-                print(f"         {explanation}")
-        elif verdict == 'LIKELY':
-            print(f"      🚩 Likely hallucinated: {explanation}")
-        elif verdict in ('UNLIKELY', 'UNCERTAIN') and explanation:
-            # Show why an unverified reference was not flagged as hallucinated
-            has_unverified = any(
-                e.get('error_type') == 'unverified'
-                for e in errors
-            )
-            if has_unverified:
-                print(f"         Not flagged: {explanation}")
-
     @staticmethod
     def _extract_verified_url(verified_data):
         """Extract the best verified URL from verification result data."""
@@ -7893,38 +7613,6 @@ class ArxivReferenceChecker:
             or verified_data.get('arxiv_url', '')
             or verified_data.get('doi_url', '')
         )
-
-    def _run_and_return_hallucination_assessment(self, reference, errors, verified_data=None, reference_url=None):
-        """Run hallucination assessment and return the result without printing or storing.
-
-        Used by the parallel processor to get the assessment before
-        add_error_to_dataset has been called.  Delegates to the shared
-        ``build_hallucination_error_entry`` / ``run_hallucination_check``
-        so CLI, bulk, and WebUI use identical filtering and assessment logic.
-        """
-        from refchecker.core.hallucination_policy import (
-            build_hallucination_error_entry, run_hallucination_check,
-        )
-
-        verified_url = (reference_url or self._extract_verified_url(verified_data)) if verified_data else ''
-        error_entry = build_hallucination_error_entry(errors, reference, verified_url=verified_url)
-        if error_entry is None:
-            logger.debug("Hallucination skip (no real errors): %s", reference.get('title', '')[:60])
-            return None
-
-        result = run_hallucination_check(
-            error_entry,
-            llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
-        )
-        if result:
-            logger.debug(
-                "Hallucination assessment: title='%s' verdict=%s explanation=%s",
-                reference.get('title', ''), result.get('verdict'), result.get('explanation') or '',
-            )
-        else:
-            logger.debug("Hallucination assessment returned None for: %s", reference.get('title', ''))
-        return result
 
     def _output_reference_errors(self, reference, errors, url):
         """
@@ -8041,9 +7729,9 @@ def main():
     parser = argparse.ArgumentParser(
         prog="academic-refchecker",
         description=(
-            "RefChecker — verify the references in an academic paper against "
+            "SourceVerifier — verify the references in an academic paper against "
             "Semantic Scholar / OpenAlex / Crossref / DBLP / ACL / arXiv / "
-            "OpenReview, and optionally screen the manuscript for AI-generated text."
+            "OpenReview, and produce structured verification reports."
         ),
         epilog=(
             "examples:\n"
@@ -8051,9 +7739,7 @@ def main():
             "  academic-refchecker --paper https://arxiv.org/abs/2406.01234\n"
             "  academic-refchecker --paper ./paper.pdf --report-format json\n"
             "  academic-refchecker --paper ./refs.bib --output-file errors.txt\n"
-            "  academic-refchecker --paper-list papers.txt\n\n"
-            "AI-text detection is opt-in and ADVISORY ONLY — never proof of "
-            "misconduct. See the README for the full options and the desktop app."
+            "  academic-refchecker --paper-list papers.txt"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -8144,13 +7830,6 @@ def main():
                         help="Disable parallel processing of LLM chunks")
     parser.add_argument("--llm-max-chunk-workers", type=int,
                         help="Maximum number of workers for parallel LLM chunk processing (default: 4)")
-    parser.add_argument("--hallucination-provider", type=str,
-                        choices=["openai", "anthropic", "google", "azure"],
-                        help="Separate LLM provider for hallucination checking (defaults to --llm-provider if it supports hallucination)")
-    parser.add_argument("--hallucination-model", type=str,
-                        help="Model to use for hallucination checking (defaults to provider's default)")
-    parser.add_argument("--hallucination-endpoint", type=str,
-                        help="Endpoint for the hallucination LLM provider")
     parser.add_argument("--cache", type=str, metavar="DIR",
                         help="Cache PDFs and extracted bibliographies in DIR to speed up repeated runs")
     parser.add_argument("--disable-parallel", action="store_true",
@@ -8165,10 +7844,6 @@ def main():
             "The WebUI creates profile 'local'; credentials and cookies are never printed."
         ),
     )
-    parser.add_argument("--ai-detection", action="store_true",
-                        help="Also run advisory local AI-generated-text detection on each paper")
-    parser.add_argument("--ai-detection-device", choices=["cpu", "cuda"], default="cpu",
-                        help="Compute device for local AI detection (default: cpu)")
 
     args = parser.parse_args()
 
@@ -8299,16 +7974,6 @@ def main():
         if args.llm_max_chunk_workers is not None:
             llm_config['max_chunk_workers'] = args.llm_max_chunk_workers
 
-        # Handle separate hallucination provider
-        if args.hallucination_provider:
-            h_api_key = get_llm_api_key_interactive(args.hallucination_provider)
-            if h_api_key is None:
-                print(f"Error: API key is required for hallucination provider {args.hallucination_provider}.")
-                return 1
-            llm_config['hallucination_provider'] = args.hallucination_provider
-            llm_config['hallucination_model'] = args.hallucination_model
-            llm_config['hallucination_api_key'] = h_api_key
-            llm_config['hallucination_endpoint'] = args.hallucination_endpoint
     
     # Get Semantic Scholar API key from command line or environment variable
     semantic_scholar_api_key = args.semantic_scholar_api_key or os.getenv('SEMANTIC_SCHOLAR_API_KEY')
@@ -8334,8 +7999,6 @@ def main():
             report_file=args.report_file,
             report_format=report_format,
             cache_dir=args.cache,
-            ai_detection_enabled=args.ai_detection,
-            ai_detection_device=args.ai_detection_device,
             extraction_mode=args.extraction_mode,
         )
         

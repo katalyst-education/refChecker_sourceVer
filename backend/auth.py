@@ -1,5 +1,5 @@
 """
-Auth module for RefChecker multi-user web app.
+Auth module for SourceVerifier multi-user web app.
 - JWT via python-jose stored as HttpOnly cookies
 - OAuth flows: Google, GitHub, Microsoft
 - No AUTH_ENABLED toggle - auth always required

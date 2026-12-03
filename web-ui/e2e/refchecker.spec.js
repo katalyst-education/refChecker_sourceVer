@@ -120,13 +120,13 @@ async function setupApiMock(page, serverState) {
   });
 }
 
-test.describe('RefChecker Web UI', () => {
+test.describe('SourceVerifier Web UI', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
 
   test('should load the homepage', async ({ page }) => {
-    await expect(page.locator('h1')).toContainText('RefChecker');
+    await expect(page.locator('h1')).toContainText('SourceVerifier');
     // Check main panel is visible
     await expect(page.getByText('Check Paper References')).toBeVisible();
   });
@@ -244,7 +244,7 @@ test.describe('RefChecker Web UI', () => {
     await expect(sidebar.getByText(/\d+\/\d+|Extracting/)).toBeVisible({ timeout: 10000 });
 
     // Start second check while first is in progress
-    await page.getByRole('button', { name: 'New refcheck' }).click();
+    await page.getByRole('button', { name: 'New SourceVerify' }).click();
     await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://paper-two.example');
     await page.getByRole('button', { name: 'Check References' }).click();
 
@@ -458,9 +458,11 @@ test.describe('RefChecker Web UI', () => {
     // so Ref 3 (which has an error AND a warning) is an error reference, leaving
     // exactly 1 warning-only reference (Ref 2). 1 error ref, 1 warning-only ref,
     // 1 suggestion-only ref.
-    await expect(page.getByRole('button', { name: '1 Errors', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '1 Warnings', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '1 Suggestions', exact: true })).toBeVisible();
+    // The chips show only the number; their tooltip says what is counted.
+    await expect(page.getByTitle('2 references fully verified', { exact: true })).toHaveText('2');
+    await expect(page.getByTitle('1 reference with an error', { exact: true })).toHaveText('1');
+    await expect(page.getByTitle('1 reference with a warning only', { exact: true })).toHaveText('1');
+    await expect(page.getByTitle('1 reference with a suggestion only', { exact: true })).toHaveText('1');
     
     // Verify suggestion is displayed as "Suggestion:" not "Error:"
     await expect(page.getByText('Suggestion Ref', { exact: true })).toBeVisible();

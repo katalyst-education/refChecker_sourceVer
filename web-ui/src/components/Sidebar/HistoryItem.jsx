@@ -33,7 +33,7 @@ function expandArxivId(source) {
  * @param {boolean} [props.compact=false] - Whether to show in compact mode (for batch groups)
  */
 const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false }) {
-  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress } = useHistoryStore()
+  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress, selectedCheckId, selectedCheck } = useHistoryStore()
   // Only subscribe to the specific values we need to minimize re-renders
   const currentSessionId = useCheckStore(state => state.sessionId)
   const storeCancelCheck = useCheckStore(state => state.cancelCheck)
@@ -52,14 +52,16 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
   const liveReferences = useCheckStore(state => (isCurrentCheck ? state.references : null))
   const liveStats = useCheckStore(state => (isCurrentCheck ? state.stats : null))
   const liveStatus = useCheckStore(state => (isCurrentCheck ? state.status : null))
+  const useLiveCheckStore = isCurrentCheck && ['checking', 'in_progress'].includes(liveStatus)
+  const savedCheck = selectedCheckId === item.id && selectedCheck?.id === item.id ? selectedCheck : item
   // Subscribe to the active citation style so the per-history-item
   // counters re-evaluate when the user flips the style dropdown — the
   // sidebar otherwise lagged behind the main view's style-aware counts.
   const activeStyle = useStyleStore(s => s.format)
   const summaryCounts = useMemo(() => {
-    const rawRefs = Array.isArray(liveReferences) && liveReferences.length > 0
+    const rawRefs = useLiveCheckStore && Array.isArray(liveReferences) && liveReferences.length > 0
       ? liveReferences
-      : (Array.isArray(item.results) ? item.results : [])
+      : (Array.isArray(savedCheck.results) ? savedCheck.results : [])
     // Apply the same style filter the main Summary chips and Corrections
     // tab use, so the sidebar badge never reads "⚠1" while the main
     // view shows 0 warnings (which happens when the only warning is a
@@ -71,12 +73,12 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
       if (filteredErrors === r.errors && filteredWarnings === r.warnings) return r
       return { ...r, errors: filteredErrors, warnings: filteredWarnings }
     })
-    const stats = isCurrentCheck && liveStats ? liveStats : item
-    const summaryIsComplete = isCurrentCheck
+    const stats = useLiveCheckStore && liveStats ? liveStats : savedCheck
+    const summaryIsComplete = useLiveCheckStore
       ? ['completed', 'cancelled', 'error'].includes(liveStatus)
-      : isComplete
+      : ['completed', 'cancelled', 'error'].includes(savedCheck.status)
     return buildReferenceSummary({ stats, references: refs, isComplete: summaryIsComplete })
-  }, [isCurrentCheck, liveStats, liveStatus, liveReferences, item, isComplete, activeStyle])
+  }, [useLiveCheckStore, liveStats, liveStatus, liveReferences, savedCheck, activeStyle])
 
   const totalRefs = summaryCounts.totalRefs
   const processedRefs = summaryCounts.processedRefs
@@ -86,7 +88,6 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
   const refsWithWarningsOnly = summaryCounts.references.warnings
   const refsWithSuggestionsOnly = summaryCounts.references.suggestions
   const unverifiedCount = summaryCounts.references.unverified
-  const hallucinationCount = summaryCounts.references.hallucinated
 
   const handleClick = () => {
     if (!isEditing && !isSelected) {
@@ -190,10 +191,6 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
     // Build combined status from all issue types
     const parts = []
     let color = 'var(--color-success)'
-    if (hallucinationCount > 0) {
-      parts.push(`${hallucinationCount} hallucinated`)
-      color = 'var(--color-hallucination)'
-    }
     if (refsWithErrors > 0) {
       parts.push(`${countLabel(refsWithErrors, 'ref')} with errors`)
       if (color === 'var(--color-success)') color = 'var(--color-error)'
@@ -349,18 +346,8 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
                     <span className="ml-0.5">{unverifiedCount}</span>
                   </span>
                 )}
-                {hallucinationCount > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-hallucination)' }} title={countLabel(hallucinationCount, 'likely hallucinated ref')}>
-                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor">
-                      <circle cx="12" cy="12" r="10" />
-                      <path d="M12 4v10M10 6l2-2 2 2" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                      <circle cx="12" cy="17.5" r="1.2" fill="#fff" />
-                    </svg>
-                    <span className="ml-0.5">{hallucinationCount}</span>
-                  </span>
-                )}
                 {/* Green check only when completed with no issues at all */}
-                {!isInProgress && refsWithErrors === 0 && refsWithWarningsOnly === 0 && refsWithSuggestionsOnly === 0 && unverifiedCount === 0 && hallucinationCount === 0 && item.status === 'completed' && (
+                {!isInProgress && refsWithErrors === 0 && refsWithWarningsOnly === 0 && refsWithSuggestionsOnly === 0 && unverifiedCount === 0 && item.status === 'completed' && (
                   <svg className="w-3 h-3 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-success)' }} title="All references verified">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                   </svg>

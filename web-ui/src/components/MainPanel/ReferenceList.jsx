@@ -1,10 +1,14 @@
 import { useMemo } from 'react'
 import ReferenceCard from '../ReferenceCard/ReferenceCard'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from '../../utils/referenceStatus'
+import { applyStatusFilter, getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import { useStyleStore } from '../../stores/useStyleStore'
-import { CITATION_STYLES, listCustomCitationStyles, filterIssuesForStyle } from '../../utils/formatters'
+import {
+  CITATION_STYLES,
+  filterIssuesForStyle,
+  listCustomCitationStyles,
+} from '../../utils/formatters'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import {
   AddReferencePanel,
@@ -24,7 +28,9 @@ const computeDerivedStatus = (ref, isCheckComplete = false) => {
 /**
  * List of references being checked
  */
-export default function ReferenceList({ references, isLoading, isCheckComplete = false }) {
+export default function ReferenceList({
+  references, isLoading, isCheckComplete = false, referenceLists = [], activeList = null,
+}) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const {
     selectedCheckId,
@@ -41,6 +47,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
     handleSuggestAlt,
     handleReverify,
     handleReverifyAllDatabases,
+    handleMoveReviewList,
     getReferenceSearchOperation,
     handleCancelReferenceSearch,
     handleEditMetadata,
@@ -52,15 +59,16 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
     isReverifying,
     isSuggesting,
     isRemoving,
+    isMoving,
   } = useReferenceActions()
 
   const activeStyle = useStyleStore(s => s.format)
+  const listId = activeList?.id || 'automated'
+  const canMoveReference = selectedCheckId > 0 && isCheckComplete && referenceLists.length > 0
 
   // Memoize all derived data to ensure consistency within a render
   const { sortedReferences, filteredReferences } = useMemo(() => {
-    const filters = statusFilter.map(f => f.toLowerCase())
-
-    const sorted = (references || []).slice().sort((a, b) => {
+    const sorted = (references || []).filter(ref => getReviewList(ref) === listId).sort((a, b) => {
       const aIndex = typeof a?.index === 'number' ? a.index : Number.MAX_SAFE_INTEGER
       const bIndex = typeof b?.index === 'number' ? b.index : Number.MAX_SAFE_INTEGER
       return aIndex - bIndex
@@ -89,59 +97,14 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
       warnings: Array.isArray(ref.warnings) ? ref.warnings : [],
     }))
 
-    const filtered = normalized.filter(ref => {
-      const status = (ref.status || '').toLowerCase()
-      // If no filter, show all references including pending/checking/unchecked
-      if (filters.length === 0) {
-        return true
-      }
-
-      // Inclusive filtering: show refs that HAVE the selected issue type
-      // (even if they also have other issues)
-      return filters.some(filter => {
-        switch (filter) {
-          case 'verified':
-            // Verified includes both pure verified AND those with only suggestions
-            // (suggestions are for verified papers that could be improved)
-            return status === 'verified' || status === 'suggestion'
-          case 'error':
-            // Has any error (non-unverified), but exclude refs already
-            // classified as hallucinated — those errors are evidence of
-            // the hallucination, displayed under the hallucinated card.
-            if (status === 'hallucination') return false
-            if (llmFoundMetadataMatchesCitation(ref)) return false
-            return ref.errors?.some(e => e.error_type !== 'unverified')
-          case 'warning':
-            // Has any warning, excluding hallucinated refs.
-            if (status === 'hallucination') return false
-            if (llmFoundMetadataMatchesCitation(ref)) return false
-            return ref.warnings?.length > 0
-          case 'suggestion':
-            // Has any suggestion
-            return ref.suggestions?.length > 0
-          case 'unverified':
-            // Don't match refs currently showing as 'checking' (awaiting LLM check)
-            if (status === 'checking') return false
-            if (status === 'unverified' || status === 'hallucination') return true
-            if (ref.errors?.some(e => e.error_type === 'unverified')) return true
-            // Also include refs flagged LIKELY by the hallucination LLM, even when
-            // error precedence would otherwise hide them, but skip cases where the
-            // LLM-found metadata actually matches the citation.
-            return ref.hallucination_assessment?.verdict === 'LIKELY' &&
-                !llmFoundMetadataMatchesCitation(ref)
-          case 'hallucination':
-            if (status === 'hallucination') return true
-            return ref.hallucination_assessment?.verdict === 'LIKELY' &&
-                !llmFoundMetadataMatchesCitation(ref)
-          default:
-            // For other statuses (pending, checking, unchecked), match exactly
-            return status === filter
-        }
-      })
-    })
+    // Keep the list filter and the Summary chips on the same shared status
+    // contract. In particular, a reference verified from a website is part of
+    // the verified bucket even though it has a distinct display icon.
+    const filtered = listId === 'automated'
+      ? applyStatusFilter(normalized, statusFilter, isCheckComplete) : normalized
 
     return { sortedReferences: sorted, filteredReferences: filtered }
-  }, [references, statusFilter, isCheckComplete, activeStyle])
+  }, [references, statusFilter, isCheckComplete, activeStyle, listId])
 
   if (isLoading) {
     return (
@@ -168,7 +131,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
     )
   }
 
-  if (!references || references.length === 0) {
+  if (!activeList && !references?.length) {
     // Differentiate "still extracting" from "extractor finished and found
     // nothing" — the latter case used to look identical to a working check
     // mid-extraction, which confused users into thinking the tool had hung.
@@ -218,17 +181,17 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
           }}
       >
         <div
-            className="px-4 py-3 border-b flex items-center justify-between relative"
+            className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2"
             style={{ borderColor: 'var(--color-border)', minHeight: '48px' }}
         >
           <h3
-              className="font-semibold"
+              className="min-w-0 break-words font-semibold"
               style={{ color: 'var(--color-text-primary)' }}
           >
-            References ({sortedReferences.length})
+            {activeList?.name || 'References'} ({sortedReferences.length})
           </h3>
-          <div className="flex items-center gap-3 absolute right-4">
-            {statusFilter.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            {!activeList && statusFilter.length > 0 && (
                 <span
                     className="text-sm px-2 py-1 rounded"
                     style={{
@@ -239,10 +202,8 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
               Showing {filteredReferences.length} ({statusFilter.join(', ')})
             </span>
             )}
-            {selectedCheckId && (
-                <SuggestionStylePicker />
-            )}
-            {selectedCheckId && (
+            {selectedCheckId && <SuggestionStylePicker />}
+            {selectedCheckId && !activeList && (
                 <button
                     onClick={() => setShowAdd(v => !v)}
                     className="text-xs px-2 py-1 rounded"
@@ -259,7 +220,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
           </div>
         </div>
 
-        {showAdd && (
+        {showAdd && !activeList && (
             <AddReferencePanel
                 newRef={newRef}
                 setNewRef={setNewRef}
@@ -268,8 +229,6 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
                 onCancel={() => setShowAdd(false)}
             />
         )}
-
-        <SuggestAltPanel suggestFor={suggestFor} onClose={() => setSuggestFor(null)} />
 
         <RemovedRefsStrip
             removedRefs={removedRefs}
@@ -282,13 +241,19 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
             className="divide-y"
             style={{ borderColor: 'var(--color-border)' }}
         >
+          {!filteredReferences.length && (
+            <p className="p-4 text-sm" style={{ color: 'var(--color-text-muted)' }}>
+              {activeList ? 'No references in this list.'
+                : statusFilter.length ? 'No references match the selected filters.' : 'No references in this view.'}
+            </p>
+          )}
           {filteredReferences.map((ref, displayIndex) => (
               <div key={referenceRowIdentity(ref, displayIndex)}>
                 <ReferenceCard
                     reference={ref}
                     index={ref.index ?? displayIndex}
                     displayIndex={displayIndex}
-                    totalRefs={sortedReferences.length}
+                    totalRefs={references?.length || 0}
                     isCheckComplete={isCheckComplete}
                 />
                 {selectedCheckId && (() => {
@@ -302,6 +267,8 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
                           onRemove={handleRemoveRef}
                           onReverify={handleReverify}
                           onReverifyAllDatabases={handleReverifyAllDatabases}
+                          onMoveReviewList={canMoveReference ? handleMoveReviewList : undefined}
+                          referenceLists={referenceLists}
                           searchOperation={getReferenceSearchOperation(ref, displayIndex)}
                           onCancelReferenceSearch={handleCancelReferenceSearch}
                           onEditMetadata={handleEditMetadata}
@@ -310,14 +277,54 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
                           reverifyAction={getReverifyAction(ident)}
                           suggestBusy={isSuggesting(ident)}
                           removeBusy={isRemoving(ident)}
+                          moveBusy={isMoving(ident)}
                           globalBusy={!!globalBusy}
                       />
                   )
                 })()}
+                {suggestFor?.ref_id === referenceRowIdentity(ref, displayIndex) && (
+                    <SuggestAltPanel
+                        suggestFor={suggestFor}
+                        onClose={() => setSuggestFor(null)}
+                    />
+                )}
               </div>
           ))}
         </div>
       </div>
+  )
+}
+
+function SuggestionStylePicker() {
+  const format = useStyleStore(s => s.format)
+  const setFormat = useStyleStore(s => s.setFormat)
+  const customs = listCustomCitationStyles()
+
+  return (
+      <select
+          value={format}
+          onChange={(event) => setFormat(event.target.value, { userSelected: true })}
+          className="text-xs px-2 py-1 rounded border"
+          style={{
+            background: 'var(--color-bg-tertiary)',
+            borderColor: 'var(--color-border)',
+            color: 'var(--color-text-secondary)',
+          }}
+          title="Citation style used to render suggested alternatives"
+      >
+        {CITATION_STYLES.map(style => (
+            <option key={style.id} value={style.id}>{style.label}</option>
+        ))}
+        {customs.length > 0 && (
+            <optgroup label="Custom">
+              {customs.map(style => (
+                  <option key={style.id} value={`custom:${style.id}`}>
+                    {style.label || style.id}
+                  </option>
+              ))}
+            </optgroup>
+        )}
+      </select>
   )
 }
 
@@ -331,7 +338,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
 function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
   if (!removedRefs || removedRefs.length === 0) return null
   // Block Undo only while another global action (Add / Restore) is in
-  // flight. Per-row actions (Re-verify / Suggest / Remove) live in
+  // flight. Per-row actions (Re-verify / Remove) live in
   // their own sets and don't conflict with the global busy slot, so
   // Undo can run in parallel with them. Clear stays enabled — it's
   // purely local.
@@ -392,37 +399,5 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
           </button>
         </div>
       </div>
-  )
-}
-
-/**
- * Tiny inline style picker that lives in the References-tab header.
- * Writes to the shared useStyleStore so the Suggest-alternative panel
- * (and anything else that reads from the store) renders candidates in
- * whatever format the user picked here.
- */
-function SuggestionStylePicker() {
-  const format = useStyleStore(s => s.format)
-  const setFormat = useStyleStore(s => s.setFormat)
-  const customs = listCustomCitationStyles()
-  return (
-      <select
-          value={format}
-          onChange={(e) => setFormat(e.target.value, { userSelected: true })}
-          className="text-xs px-2 py-1 rounded border"
-          style={{
-            background: 'var(--color-bg-tertiary)',
-            borderColor: 'var(--color-border)',
-            color: 'var(--color-text-secondary)',
-          }}
-          title="Citation style used to render Suggest-alternative results"
-      >
-        {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
-        {customs.length > 0 && (
-            <optgroup label="Custom">
-              {customs.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
-            </optgroup>
-        )}
-      </select>
   )
 }

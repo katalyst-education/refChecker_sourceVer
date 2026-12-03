@@ -86,6 +86,7 @@ def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
         # Parse the entry content
         parsed_entry = parse_bibtex_entry_content(entry_type, entry_key, entry_content)
         if parsed_entry:
+            parsed_entry['raw_text'] = bib_content[start_pos:end_pos]
             entries.append(parsed_entry)
     
     return entries
@@ -170,6 +171,13 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
             if i < len(content):
                 field_value = content[value_start:i]
                 i += 1  # Skip closing brace
+        else:
+            value_start = i
+            while i < len(content) and content[i] not in ',}':
+                i += 1
+            numeric_value = content[value_start:i].strip()
+            if numeric_value.isdecimal():
+                field_value = numeric_value
         
         if field_value:
             field_value = field_value.strip()
@@ -390,7 +398,7 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
             'type': ref_type,
             'bibtex_key': entry['key'],
             'bibtex_type': entry_type,
-            'raw_text': f"@{entry_type}{{{entry['key']}, ...}}"  # Simplified raw text
+            'raw_text': entry['raw_text'],
         }
         
         # Add additional fields based on entry type
@@ -404,7 +412,15 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         elif entry_type == 'book':
             reference['publisher'] = fields.get('publisher', '')
             reference['isbn'] = fields.get('isbn', '')
+
+        publication = {key: fields.get(key) for key in ('volume', 'publisher', 'pages', 'series', 'edition', 'isbn')}
+        publication['issue'] = (reference.get('number') if entry_type == 'article' else None) or fields.get('issue')
+        publication['article_number'] = fields.get('eid') or fields.get('articlenumber')
+        reference.update({key: value for key, value in publication.items() if value})
         
+        from refchecker.utils.reference_metadata import record_extraction_source
+
+        record_extraction_source(reference, 'bib', source_text=entry['raw_text'])
         references.append(reference)
     
     logger.debug(f"Extracted {len(references)} BibTeX references")

@@ -18,6 +18,45 @@ Both callers now share the implementation below.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+
+_ACADEMIC_DOMAINS = frozenset({
+    'arxiv.org',
+    'semanticscholar.org',
+    'scholar.google.com',
+    'openreview.net',
+    'aclanthology.org',
+    'proceedings.mlr.press',
+    'papers.nips.cc',
+    'proceedings.neurips.cc',
+    'ieee.org',
+    'ieeexplore.ieee.org',
+    'acm.org',
+    'dl.acm.org',
+    'springer.com',
+    'link.springer.com',
+    'sciencedirect.com',
+    'nature.com',
+    'wiley.com',
+    'onlinelibrary.wiley.com',
+    'plos.org',
+    'biorxiv.org',
+    'medrxiv.org',
+    'dblp.org',
+    'researchgate.net',
+    'academic.oup.com',
+    'pubmed.ncbi.nlm.nih.gov',
+})
+
+
+def _is_academic_url(url: str) -> bool:
+    """Return whether a URL belongs to a known scholarly source domain."""
+    try:
+        domain = (urlparse(url).hostname or '').removeprefix('www.').lower()
+        return any(domain == item or domain.endswith(f'.{item}') for item in _ACADEMIC_DOMAINS)
+    except (TypeError, ValueError):
+        return False
 
 
 def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -40,7 +79,7 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         # its dedicated info section. Other legacy info entries retain the
         # existing suggestion behavior.
         is_metadata_info = is_info and e_type in {
-            'publication_year_discrepancy', 'metadata_conflict',
+            'publication_year_discrepancy', 'metadata_conflict', 'book_publication_dates',
         }
         is_warning = 'warning_type' in err
         # Backfill actual_value from the typed correction fields: "missing"
@@ -51,7 +90,10 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         if not _actual:
             _actual = (err.get('ref_year_correct') or err.get('ref_venue_correct')
                        or err.get('ref_title_correct') or err.get('ref_authors_correct')
-                       or err.get('ref_doi_correct'))
+                       or err.get('ref_doi_correct') or err.get('ref_volume_correct')
+                       or err.get('ref_issue_correct') or err.get('ref_pages_correct')
+                       or err.get('ref_article_number_correct') or err.get('ref_edition_correct')
+                       or err.get('ref_publisher_correct') or err.get('ref_series_correct'))
         _san = {
             # Map 'timeout' to 'unverified' since timeouts mean we couldn't verify.
             "error_type": 'unverified' if e_type == 'timeout' else (e_type or 'unknown'),
@@ -66,6 +108,9 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
             _san['source_years'] = err.get('source_years')
         if err.get('metadata_classification'):
             _san['metadata_classification'] = err.get('metadata_classification')
+        for field in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
+            if field in err:
+                _san[field] = err[field]
         if err.get('requires_user_confirmation'):
             _san['requires_user_confirmation'] = True
         if err.get('requires_authentication'):
@@ -90,7 +135,9 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         # builder can recover year/venue/title/authors even when the checker
         # only set the typed field.
         for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct",
-                   "ref_authors_correct", "ref_doi_correct"):
+                   "ref_authors_correct", "ref_doi_correct", "ref_volume_correct",
+                   "ref_issue_correct", "ref_pages_correct", "ref_article_number_correct",
+                   "ref_edition_correct", "ref_publisher_correct", "ref_series_correct"):
             if err.get(_k):
                 _san[_k] = err.get(_k)
         sanitized.append(_san)
@@ -114,6 +161,8 @@ def classify_verification_result(
     """Return `(status, sanitized_errors)` for one verified reference.
 
     `status` is one of: error, warning, suggestion, verified, unverified.
+    Precedence: error, then unverified when no record was matched, then
+    warning, suggestion, verified.
     """
     sanitized = sanitize_errors(errors)
 
@@ -137,8 +186,6 @@ def classify_verification_result(
     )
 
     if is_unverified:
-        from refchecker.checkers.web_search import is_academic_url
-
         cited_url = reference.get('cited_url') or reference.get('url') or url or ''
         real_errors = [
             e for e in sanitized
@@ -152,14 +199,21 @@ def classify_verification_result(
         if (
             real_errors
             and all(e.get('error_type') == 'url' for e in real_errors)
-            and not is_academic_url(cited_url)
+            and not _is_academic_url(cited_url)
             and (not is_direct_pdf or 'openai.com' in cited_url_lower)
         ):
             sanitized = [e for e in sanitized if e.get('error_type') != 'url']
             has_errors = False
 
+    # Nothing was matched: the search outcome is the headline. A drafting note or
+    # a malformed author abbreviation is still listed as a warning on the row,
+    # but it must not make an unfound reference read as "found, minor issue".
+    nothing_matched = is_unverified and not verified_data and not url_references_paper
+
     if has_errors:
         status = 'error'
+    elif nothing_matched:
+        status = 'unverified'
     elif has_warnings:
         status = 'warning'
     elif has_suggestions:
@@ -188,7 +242,7 @@ def split_errors_and_warnings(
     """Split a sanitized list into the `errors` / `warnings` fields of a row.
 
     Keeping warnings out of `errors` matters for display as well as counts: the
-    status-icon precedence is hallucination > error > warning, so a warning left
+    status-icon precedence is error > warning, so a warning left
     sitting in `errors` renders an error icon that contradicts the row's own
     status. Unverified findings remain in `errors`: the UI excludes them from
     error severity/counts but needs their details for the "Subreason" line.

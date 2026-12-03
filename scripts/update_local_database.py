@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convenience wrapper for building or refreshing local RefChecker databases."""
+"""Convenience wrapper for building or refreshing local SourceVerifier databases."""
 
 import argparse
 import os

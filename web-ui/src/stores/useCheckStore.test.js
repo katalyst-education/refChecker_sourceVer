@@ -141,4 +141,23 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references.map(row => row.title)).toEqual(['First', 'Second'])
     expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['verified', 'warning'])
   })
+
+  it('keeps availability with the correct run across concurrent sessions and later progress', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const { useHistoryStore } = await import('./useHistoryStore')
+    const current = [{ provider: 'crossref', status: 'ok' }]
+    const other = [{ provider: 'dblp', status: 'timeout' }]
+    useCheckStore.getState().startCheck('current-session', 7)
+    useCheckStore.getState().registerSession('other-session', 8)
+    useHistoryStore.setState({ history: [{ id: 7 }, { id: 8 }], selectedCheckId: 7, selectedCheck: { id: 7 } })
+    useCheckStore.getState().handleWebSocketMessage({ type: 'provider_health', session_id: 'current-session', providers: current })
+    useCheckStore.getState().handleWebSocketMessage({ type: 'provider_health', session_id: 'other-session', providers: other })
+    useCheckStore.getState().handleWebSocketMessage({ type: 'progress', session_id: 'current-session', message: 'Verifying references', percent: 30 })
+    expect(useCheckStore.getState().providerHealth).toEqual(current)
+    expect(useHistoryStore.getState().history.find(row => row.id === 8).provider_health).toEqual(other)
+    expect(useHistoryStore.getState().selectedCheck.provider_health).toEqual(current)
+    expect(useCheckStore.getState().statusMessage).toBe('Verifying references')
+    useCheckStore.getState().reset()
+    expect(useCheckStore.getState().providerHealth).toBeNull()
+  })
 })

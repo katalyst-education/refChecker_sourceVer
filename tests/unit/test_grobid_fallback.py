@@ -4,7 +4,30 @@ from unittest.mock import patch
 import pytest
 
 from refchecker.core.refchecker import ArxivReferenceChecker
-from refchecker.utils.grobid import extract_pdf_references_with_grobid_fallback
+from refchecker.utils.grobid import extract_pdf_references_with_grobid_fallback, extract_refs_via_grobid
+
+
+def test_grobid_preserves_imprint_fields(tmp_path, monkeypatch):
+    pdf_path = tmp_path / 'paper.pdf'
+    pdf_path.write_bytes(b'%PDF-1.4 fake')
+    tei = '''<TEI xmlns="http://www.tei-c.org/ns/1.0"><biblStruct>
+        <analytic><title>Experimental results</title></analytic>
+        <monogr><title>Materials Journal</title><imprint>
+            <publisher>University Press</publisher><date when="2001" />
+            <biblScope unit="volume">65</biblScope><biblScope unit="issue">1-4</biblScope>
+            <biblScope unit="page" from="239" to="248" />
+        </imprint></monogr>
+    </biblStruct></TEI>'''
+    monkeypatch.setattr('refchecker.utils.grobid.ensure_grobid_running', lambda: True)
+    with patch('requests.post') as post:
+        post.return_value.status_code = 200
+        post.return_value.text = tei
+        [reference] = extract_refs_via_grobid(str(pdf_path))
+
+    assert reference['volume'] == '65'
+    assert reference['issue'] == '1–4'
+    assert reference['pages'] == '239–248'
+    assert reference['publisher'] == 'University Press'
 
 
 def test_grobid_cascade_runs_when_llm_is_available(tmp_path):
@@ -126,16 +149,20 @@ def test_extract_bibliography_uses_grobid_when_text_extraction_fails(tmp_path):
     pdf_path = tmp_path / 'paper.pdf'
     pdf_path.write_bytes(b'%PDF-1.4 fake')
     paper = checker._create_local_file_paper(str(pdf_path))
+    raw = 'A. Author. GROBID Ref.\nJournal, 2024.'
 
     with patch.object(checker, 'download_pdf', return_value=io.BytesIO(b'%PDF-1.4 fake')):
         with patch.object(checker, 'extract_text_from_pdf', return_value=''):
             with patch(
                 'refchecker.utils.grobid.extract_pdf_references_with_grobid_fallback',
-                return_value=([{'title': 'GROBID Ref', 'authors': ['A. Author']}], 'grobid'),
+                return_value=([{'title': 'GROBID Ref', 'authors': ['A. Author'], 'raw_text': raw}], 'grobid'),
             ) as helper_mock:
                 references = checker.extract_bibliography(paper, debug_mode=True, input_spec=str(pdf_path))
 
-    assert references == [{'title': 'GROBID Ref', 'authors': ['A. Author']}]
+    [reference] = references
+    assert reference['title'] == 'GROBID Ref'
+    assert reference['authors'] == ['A. Author']
+    assert reference['extraction_provenance']['source_text'] == raw
     helper_mock.assert_called_once()
 
 
@@ -155,7 +182,9 @@ def test_extract_bibliography_cascade_tries_grobid_before_text_parser(tmp_path):
                     ) as helper_mock:
                         references = checker.extract_bibliography(paper, debug_mode=True, input_spec=str(pdf_path))
 
-    assert references == [{'title': 'GROBID Ref'}]
+    [reference] = references
+    assert reference['title'] == 'GROBID Ref'
+    assert reference['extraction_provenance']['parser'] == 'grobid'
     helper_mock.assert_called_once()
     find_mock.assert_called_once()
     parse_mock.assert_not_called()
@@ -176,6 +205,9 @@ def test_extract_bibliography_llm_only_skips_grobid(tmp_path):
                     with patch('refchecker.utils.grobid.extract_pdf_references_with_grobid_fallback') as helper_mock:
                         references = checker.extract_bibliography(paper, input_spec=str(pdf_path))
 
-    assert references == [{'title': 'LLM Ref'}]
+    [reference] = references
+    assert reference['title'] == 'LLM Ref'
+    assert reference['extraction_provenance']['parser'] == 'llm'
+    assert reference['extraction_provenance']['review']['source'] == {'parsed': 'LLM Ref', 'source': None}
     parse_mock.assert_called_once()
     helper_mock.assert_not_called()

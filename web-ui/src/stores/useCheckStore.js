@@ -1,8 +1,10 @@
 import { create } from 'zustand'
 import { logger } from '../utils/logger'
-import { countLabel } from '../utils/formatters'
+import { countLabel, getCorrectionCandidate } from '../utils/formatters'
+import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 import { useHistoryStore } from './useHistoryStore'
-import { referenceRowIdentity } from '../utils/referenceIdentity'
+import { referenceMatchesIdentity, referenceRowIdentity } from '../utils/referenceIdentity'
+import { healthProviders } from '../utils/databaseHealth'
 
 /**
  * Store for current check state management
@@ -18,11 +20,9 @@ export const useCheckStore = create((set, get) => ({
   paperSource: null, // URL or filename being checked
   sourceType: null, // 'url', 'file', or 'text'
   statusMessage: '',
+  providerHealth: null,
   progress: 0,
   references: [],
-  // Document-level AI-generated-text detection result for the current check
-  // (null = not run). Set by the 'ai_detection_result' WS event.
-  aiDetection: null,
   stats: {
     total_refs: 0,
     processed_refs: 0,
@@ -31,7 +31,6 @@ export const useCheckStore = create((set, get) => ({
     warnings_count: 0,
     suggestions_count: 0,
     unverified_count: 0,
-    hallucination_count: 0,
     refs_with_issues: 0,
     refs_with_errors: 0,
     refs_with_warnings_only: 0,
@@ -66,9 +65,9 @@ export const useCheckStore = create((set, get) => ({
       paperSource,
       sourceType,
       statusMessage: 'Starting check...',
+      providerHealth: null,
       progress: 0,
       references: [],
-      aiDetection: null,
       stats: {
         total_refs: 0,
         processed_refs: 0,
@@ -77,7 +76,6 @@ export const useCheckStore = create((set, get) => ({
         warnings_count: 0,
         suggestions_count: 0,
         unverified_count: 0,
-        hallucination_count: 0,
         refs_with_issues: 0,
         refs_with_errors: 0,
         refs_with_warnings_only: 0,
@@ -121,13 +119,13 @@ export const useCheckStore = create((set, get) => ({
       id,
       paper_title,
       paper_source,
+      provider_health = null,
       results = [],
       total_refs = 0,
       errors_count = 0,
       warnings_count = 0,
       suggestions_count = 0,
       unverified_count = 0,
-      hallucination_count = 0,
       refs_with_issues = 0,
       refs_with_errors: payloadRefsWithErrors,
       refs_with_warnings_only: payloadRefsWithWarningsOnly,
@@ -174,6 +172,7 @@ export const useCheckStore = create((set, get) => ({
       paperTitle: paper_title,
       paperSource: paper_source,
       statusMessage: 'Reconnected to in-progress check',
+      providerHealth: provider_health,
       progress: progress_percent,
       references: Array.isArray(results)
         ? results.map((ref, index) => ({ ...ref, index, status: ref.status || 'pending' }))
@@ -186,7 +185,6 @@ export const useCheckStore = create((set, get) => ({
         warnings_count,
         suggestions_count,
         unverified_count,
-        hallucination_count,
         refs_with_issues,
         refs_with_errors,
         refs_with_warnings_only,
@@ -269,57 +267,28 @@ export const useCheckStore = create((set, get) => ({
     set({ references: mappedRefs })
   },
 
-  updateReference: (index, data) => {
+  updateReference: (index, data, { replace = false } = {}) => {
     logger.debug('CheckStore', `Reference ${index} updated`, data)
     const normalizedStatus = data?.status ? data.status.toLowerCase() : null
     // Extract data fields but preserve the local 0-based index
     const { index: _backendIndex, ...dataWithoutIndex } = data
     set(state => ({
       references: state.references.map((ref, i) =>
-        i === index ? { ...ref, ...dataWithoutIndex, index: i, ...(normalizedStatus ? { status: normalizedStatus } : {}) } : ref
+        i === index ? { ...(replace ? {} : ref), ...dataWithoutIndex, index: i, ...(normalizedStatus ? { status: normalizedStatus } : {}) } : ref
       )
     }))
   },
 
-  // Optimistically flip a reference to verified + clear errors/warnings
-  // in the live checkStore. Mirrors useHistoryStore.optimisticApplyCorrection
-  // but on the per-check feed, which is what displayRefs renders from
-  // while a check is current — without this, Apply Fix only moves the
-  // HealthBadge after the network roundtrip lands (and only for
-  // historical-view checks).
+  // Preview the accepted values while the server determines their verdict.
   applyCorrectionInStore: (refId) => {
-    const idStr = String(refId)
     set(state => {
       const list = state.references || []
       let touched = false
       const next = list.map((r, i) => {
-        const matches =
-          String(r?.id ?? '') === idStr ||
-          String(r?.index ?? '') === idStr ||
-          String(i) === idStr
+        const matches = referenceMatchesIdentity(r, i, refId)
         if (!matches) return r
         touched = true
-        const corrected = r.corrected_reference || {}
-        const merged = { ...r }
-        // Snapshot the pre-correction state ONCE so revertCorrectionInStore can
-        // roll the badge back (the badge reads this store; without a snapshot
-        // "Restore"/"Reset" could not move it back).
-        if (!merged._pre_correction) {
-          merged._pre_correction = {
-            status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-            title: r.title, authors: r.authors, year: r.year,
-            venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-          }
-        }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-            merged[k] = corrected[k]
-          }
-        }
-        merged.status = 'verified'
-        merged.errors = []
-        merged.warnings = []
-        return merged
+        return previewCorrection(r, getCorrectionCandidate(r))
       })
       return touched ? { references: next } : {}
     })
@@ -329,27 +298,14 @@ export const useCheckStore = create((set, get) => ({
   // HealthBadge / list react instantly when the user clicks Restore / Reset
   // (mirrors applyCorrectionInStore in reverse).
   revertCorrectionInStore: (refId) => {
-    const idStr = String(refId)
     set(state => {
       const list = state.references || []
       let touched = false
       const next = list.map((r, i) => {
-        const matches =
-          String(r?.id ?? '') === idStr ||
-          String(r?.index ?? '') === idStr ||
-          String(i) === idStr
+        const matches = referenceMatchesIdentity(r, i, refId)
         if (!matches || !r?._pre_correction) return r
         touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
+        return revertCorrectionPreview(r)
       })
       return touched ? { references: next } : {}
     })
@@ -364,16 +320,7 @@ export const useCheckStore = create((set, get) => ({
       const next = list.map(r => {
         if (!r?._pre_correction) return r
         touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
+        return revertCorrectionPreview(r)
       })
       return touched ? { references: next } : {}
     })
@@ -385,14 +332,10 @@ export const useCheckStore = create((set, get) => ({
   // currently-running check, displayRefs comes from this array, not
   // from selectedCheck.results.
   removeReference: (refId) => {
-    const id = String(refId)
     set(state => {
       const before = state.references || []
       const after = before.filter((r, i) => {
-        const matches =
-          String(r?.id ?? '') === id ||
-          String(r?.index ?? '') === id ||
-          String(i) === id
+        const matches = referenceMatchesIdentity(r, i, refId)
         return !matches
       })
       return { references: after }
@@ -474,9 +417,9 @@ export const useCheckStore = create((set, get) => ({
       paperTitle: null,
       paperSource: null,
       statusMessage: '',
+      providerHealth: null,
       progress: 0,
       references: [],
-      aiDetection: null,
       stats: {
         total_refs: 0,
         processed_refs: 0,
@@ -485,7 +428,6 @@ export const useCheckStore = create((set, get) => ({
         warnings_count: 0,
         suggestions_count: 0,
         unverified_count: 0,
-        hallucination_count: 0,
         refs_with_issues: 0,
         refs_with_errors: 0,
         refs_with_warnings_only: 0,
@@ -507,6 +449,15 @@ export const useCheckStore = create((set, get) => ({
 
     // Determine which check_id this message belongs to
     const checkIdForMessage = messageCheckId || store.sessionToCheckMap[messageSessionId] || store.currentCheckId
+
+    // Keep availability with its run, including concurrent sessions. Progress
+    // messages can replace statusMessage while the saved observation remains.
+    if (type === 'provider_health') {
+      const providers = healthProviders(data)
+      if (checkIdForMessage) historyStore.updateHistoryProgress(checkIdForMessage, { provider_health: providers })
+      if (checkIdForMessage === store.currentCheckId) set({ providerHealth: providers })
+      return
+    }
 
     // If this message is for a different session than the current one, route updates to history only
     const isOtherSession = messageSessionId && store.sessionId && messageSessionId !== store.sessionId
@@ -576,7 +527,6 @@ export const useCheckStore = create((set, get) => ({
             warnings_count: data.warnings_count,
             suggestions_count: data.suggestions_count,
             unverified_count: data.unverified_count,
-            hallucination_count: data.hallucination_count || 0,
             verified_count: data.verified_count,
             refs_with_errors: data.refs_with_errors,
             refs_with_warnings_only: data.refs_with_warnings_only,
@@ -597,7 +547,6 @@ export const useCheckStore = create((set, get) => ({
             warnings_count: data.warnings_count,
             suggestions_count: data.suggestions_count,
             unverified_count: data.unverified_count,
-            hallucination_count: data.hallucination_count || 0,
             verified_count: data.verified_count,
             refs_with_errors: data.refs_with_errors,
             refs_with_warnings_only: data.refs_with_warnings_only,
@@ -625,14 +574,6 @@ export const useCheckStore = create((set, get) => ({
           })
           store.unregisterSession(messageSessionId)
           break
-        case 'ai_detection_result': {
-          // Mirror the AI-likelihood result into the peer check's history
-          // entry so a focused batch child reflects its band the moment it
-          // lands, not only after a refetch. (Parallels reference_result.)
-          const { check_id: _cid, ...detection } = data
-          historyStore.updateHistoryProgress(checkIdForMessage, { ai_detection: detection })
-          break
-        }
         default:
           // Other message types for concurrent sessions - ignore
           break
@@ -734,7 +675,7 @@ export const useCheckStore = create((set, get) => ({
           stats: data,
           progress: data.progress_percent || 0,
           statusMessage: data.processed_refs >= data.total_refs && data.total_refs > 0
-            ? 'Finishing hallucination check...'
+            ? 'Finalizing check...'
             : `Processed ${data.processed_refs} of ${countLabel(data.total_refs, 'reference')}...`,
         })
         useHistoryStore.getState().updateHistoryProgress(store.currentCheckId, {
@@ -745,7 +686,6 @@ export const useCheckStore = create((set, get) => ({
           warnings_count: data.warnings_count,
           suggestions_count: data.suggestions_count,
           unverified_count: data.unverified_count,
-            hallucination_count: data.hallucination_count || 0,
           verified_count: data.verified_count,
           refs_with_errors: data.refs_with_errors,
           refs_with_warnings_only: data.refs_with_warnings_only,
@@ -770,22 +710,6 @@ export const useCheckStore = create((set, get) => ({
           store.setStatusMessage(data.message)
         }
         break
-        
-      case 'ai_detection_result':
-        // Document-level AI-likelihood result for the manuscript body. Stored
-        // separately from per-reference results (it has no reference index).
-        // Only apply when the event belongs to the displayed check, so a late
-        // result for a now-background check can't overwrite what's on screen.
-        {
-          const { check_id: _cid, ...detection } = data
-          if (!checkIdForMessage || checkIdForMessage === store.currentCheckId) {
-            set({ aiDetection: detection })
-          }
-          if (checkIdForMessage) {
-            useHistoryStore.getState().updateHistoryProgress(checkIdForMessage, { ai_detection: detection })
-          }
-        }
-        break
 
       case 'completed':
         store.completeCheck(data.check_id || store.currentCheckId)
@@ -797,7 +721,6 @@ export const useCheckStore = create((set, get) => ({
           warnings_count: data.warnings_count,
           suggestions_count: data.suggestions_count,
           unverified_count: data.unverified_count,
-            hallucination_count: data.hallucination_count || 0,
           verified_count: data.verified_count,
           refs_with_errors: data.refs_with_errors,
           refs_with_warnings_only: data.refs_with_warnings_only,
@@ -892,7 +815,7 @@ export const useCheckStore = create((set, get) => ({
           latestStats = data
           latestProgress = data.progress_percent || 0
           latestStatusMessage = data.processed_refs >= data.total_refs && data.total_refs > 0
-            ? 'Finishing hallucination check...'
+            ? 'Finalizing check...'
             : `Processed ${data.processed_refs} of ${countLabel(data.total_refs, 'reference')}...`
           historyPayload = {
             status: 'in_progress',
@@ -902,7 +825,6 @@ export const useCheckStore = create((set, get) => ({
             warnings_count: data.warnings_count,
             suggestions_count: data.suggestions_count,
             unverified_count: data.unverified_count,
-            hallucination_count: data.hallucination_count || 0,
             verified_count: data.verified_count,
             refs_with_errors: data.refs_with_errors,
             refs_with_warnings_only: data.refs_with_warnings_only,
@@ -962,3 +884,5 @@ export const useCheckStore = create((set, get) => ({
     }
   },
 }))
+
+

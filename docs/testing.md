@@ -1,4 +1,4 @@
-# RefChecker Testing Guide
+# SourceVerifier Testing Guide
 
 This is the canonical test guide for the repository.
 

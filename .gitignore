@@ -107,6 +107,7 @@ dmypy.json
 
 # Project specific
 logs/
+/backend-logs/
 debug/
 output/
 _workspace/
@@ -120,7 +121,8 @@ semantic_scholar_db/
 !web-ui/package.json
 !web-ui/package-lock.json
 !tests/fixtures/test_cache/**
-!tests/fixtures/hallucination_llm_benchmark/**
+!tests/fixtures/correction_safety_cases.json
+!tests/fixtures/corporate_report_frontmatter.json
 backend/uploads/
 
 # Tauri desktop wrapper — needs to be tracked despite globs above

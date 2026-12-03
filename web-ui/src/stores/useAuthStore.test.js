@@ -86,6 +86,9 @@ describe('useAuthStore', () => {
 
   it('should handle auth_error in URL', async () => {
     window.location.search = '?auth_error=access_denied'
+    const { getAuthProviders, getAuthMe } = await import('../utils/api')
+    getAuthProviders.mockResolvedValueOnce({ data: { providers: ['github'], multiuser: true } })
+    getAuthMe.mockRejectedValueOnce({ response: { status: 401 } })
 
     const { useAuthStore } = await import('./useAuthStore')
     const { result } = renderHook(() => useAuthStore())
@@ -97,6 +100,9 @@ describe('useAuthStore', () => {
     expect(result.current.error).toContain('access_denied')
     expect(result.current.isLoading).toBe(false)
     expect(window.history.replaceState).toHaveBeenCalled()
+    // The error is shown on the login page, so the login must still be required.
+    expect(result.current.authRequired).toBe(true)
+    expect(result.current.providers).toEqual(['github'])
   })
 
   it('should clear user state on logout', async () => {

@@ -1,0 +1,45 @@
+.database-availability-panel{border:1px solid var(--color-border);border-radius:var(--radius-md,10px);background:var(--color-bg-primary);margin:0 0 16px;min-width:0}
+.database-availability-content{padding:16px;min-width:0;color:var(--color-text-primary);font-size:12px}
+.database-availability-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.database-availability-heading h3{margin:0;font-size:13px;font-weight:600;flex:1;min-width:0}
+.database-availability-summary{font-size:11px}
+.database-availability-description{margin:10px 0 0;color:var(--color-text-secondary);font-size:12px;line-height:1.55}
+.database-availability-success{color:var(--color-success)}
+.database-availability-warning{color:var(--color-warning)}
+.database-availability-error{color:var(--color-error)}
+.database-availability-muted{color:var(--color-text-secondary)}
+.database-availability-list{padding:0;margin:13px 0 0;list-style:none}
+.database-availability-provider{border-top:1px solid var(--color-border);margin:0}
+.database-availability-provider>details>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:42px;padding:9px 0;cursor:pointer;list-style:none}
+.database-availability-provider>details>summary::-webkit-details-marker{display:none}
+.database-availability-provider>details>summary:focus-visible{outline:2px solid var(--color-accent);outline-offset:3px;border-radius:4px}
+.database-availability-provider-name{font-weight:500;min-width:0;overflow-wrap:anywhere;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.database-availability-provider-name::after{content:'⌄';color:var(--color-text-secondary);font-size:11px}
+.database-availability-provider>details[open] .database-availability-provider-name::after{content:'⌃'}
+.database-availability-local{font-size:10px;font-weight:400;color:var(--color-text-secondary)}
+.database-availability-status{display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;font-size:11px;text-align:right;max-width:52%;flex-shrink:0}
+.database-availability-status>span:first-child{width:12px;text-align:center;flex-shrink:0}
+.database-availability-provider-detail{background:var(--color-bg-secondary);border-radius:6px;padding:10px 12px;margin:0 0 10px;color:var(--color-text-secondary);font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.database-availability-provider-detail p{margin:0 0 4px}
+.database-availability-provider-detail p:last-child{margin:0}
+.database-availability-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
+.database-availability-actions>.rc-control:last-child{margin-left:auto}
+.database-availability-text-button{border:0;background:transparent;color:var(--color-text-secondary);padding:4px 0;font:inherit;display:flex;gap:6px;align-items:center;text-align:left}
+.database-availability-text-button:hover{color:var(--color-accent)}
+.database-availability-time{font-size:11px;color:var(--color-text-secondary);margin:12px 0 0}
+.database-availability-inactive{margin:13px 0 0;font-size:11px;color:var(--color-text-secondary)}
+.database-availability-inactive>summary{cursor:pointer}
+.database-availability-indicator{position:relative;min-width:0;flex-shrink:0}
+.database-availability-trigger{display:flex;align-items:center;gap:5px;min-height:28px;padding:5px 8px;border:1px solid var(--color-border);border-radius:8px;background:var(--color-bg-primary);font-size:11px;white-space:nowrap}
+.database-availability-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}
+.database-availability-popover{position:absolute;top:calc(100% + 10px);right:0;width:355px;max-width:calc(100vw - 24px);z-index:45;border:1px solid var(--color-border);border-radius:var(--radius-lg,14px);background:var(--color-bg-primary);box-shadow:var(--shadow-card);max-height:calc(100dvh - 90px);overflow-y:auto;overscroll-behavior:contain}
+.database-availability-compact .database-availability-heading h3{flex:1}
+.database-availability-compact .database-availability-summary{flex-basis:100%}
+.database-availability-close{border:0;background:transparent;color:var(--color-text-secondary);font-size:19px;padding:1px 5px;min-width:24px;min-height:24px}
+.database-availability-run-notice{border:1px solid var(--color-border);border-radius:8px;padding:11px 13px;background:var(--color-warning-bg);color:var(--color-text-primary);font-size:12px}
+.database-availability-run-notice>summary{cursor:pointer;font-weight:500}
+.database-availability-run-notice p,.database-availability-run-notice ul{margin:8px 0 0;color:var(--color-text-secondary)}
+.database-availability-run-notice ul{padding-left:18px;overflow-wrap:anywhere}
+@media(max-width:639px){.database-availability-trigger-label{display:none}.database-availability-trigger{padding-inline:6px;font-size:10px}.database-availability-popover{position:fixed;top:62px;left:12px;right:12px;width:auto;max-width:none}.database-availability-heading{align-items:flex-start}.database-availability-summary{font-size:11px}}
+@media(max-width:639px){header:has(.database-availability-indicator) .header-title-text{display:none}}
+@media(pointer:coarse){.database-availability-provider>details>summary{min-height:44px}.database-availability-trigger,.database-availability-close,.database-availability-text-button{min-height:44px}}

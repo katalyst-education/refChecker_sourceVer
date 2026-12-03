@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """
-ACL Anthology API Client for Reference Verification
+ACL Anthology Client for Reference Verification
 
 ACL Anthology is the definitive bibliography for computational linguistics and
 NLP papers — ACL, EMNLP, NAACL, EACL, COLING, TACL, and many more venues.
-The search endpoint is free and requires no API key.
+
+Titles are looked up in a local copy of the Anthology's metadata, read through
+the Anthology's own ``acl-anthology`` library (see
+``refchecker.utils.acl_anthology_index``). The website's search page cannot be
+used: its results are Google Custom Search output drawn by the browser, so a
+downloaded page never contained any, and this checker found nothing.
 
 See: https://aclanthology.org/
 
-Approach inspired by the hallucinator project (https://github.com/gianlucasb/hallucinator).
+Uses normalized bibliographic matching against ACL Anthology records.
 """
 
 import logging
 import re
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import requests
-
-from refchecker.__version__ import __version__
+from refchecker.utils.acl_anthology_index import AnthologyIndex, AnthologyUnavailable
 from refchecker.utils.text_utils import (
     clean_title_for_search,
     normalize_text,
@@ -96,87 +98,14 @@ def _parse_acl_id(paper_id: str) -> Tuple[Optional[int], Optional[str]]:
 class ACLAnthologyReferenceChecker:
     """Verify references against the ACL Anthology bibliography."""
 
-    SEARCH_URL = 'https://aclanthology.org/search/'
-    REQUEST_TIMEOUT = 15
-    # Be polite — space requests to ~0.9 per second (1.1s interval)
-    MIN_REQUEST_INTERVAL = 1.1
-
     def __init__(self, email: Optional[str] = None):
-        self.session = requests.Session()
-        self.session.headers.update({
-            'Accept': 'text/html,application/xhtml+xml',
-            'User-Agent': f'RefChecker/{__version__} (https://github.com/markrussinovich/refchecker)',
-        })
-        self._last_request_time = 0.0
-
-    def _throttle(self) -> None:
-        elapsed = time.time() - self._last_request_time
-        if elapsed < self.MIN_REQUEST_INTERVAL:
-            time.sleep(self.MIN_REQUEST_INTERVAL - elapsed)
+        # No address and no request pacing: lookups are answered from the
+        # local index, not by the website.
+        self.email = email
 
     def _search(self, query: str) -> List[Dict[str, Any]]:
-        from refchecker.utils.cache_utils import cached_api_response, cache_api_response
-        hit = cached_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search', query)
-        if hit is not None:
-            return hit
-        result = self._search_uncached(query)
-        cache_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search', query, result)
-        return result
-
-    def _search_uncached(self, query: str) -> List[Dict[str, Any]]:
-        self._throttle()
-        params = {'q': query}
-        last_exc: Optional[Exception] = None
-        for attempt in range(2):
-            try:
-                resp = self.session.get(self.SEARCH_URL, params=params, timeout=self.REQUEST_TIMEOUT)
-                self._last_request_time = time.time()
-                resp.raise_for_status()
-                return self._parse_results(resp.text)
-            except requests.exceptions.RequestException as exc:
-                last_exc = exc
-                if attempt == 0:
-                    logger.debug(f'ACL Anthology: search attempt {attempt + 1} failed ({exc}), retrying…')
-                    time.sleep(2)
-        logger.debug(f'ACL Anthology: search failed after retries: {last_exc}')
-        raise last_exc  # type: ignore[misc]
-
-    def _parse_results(self, html: str) -> List[Dict[str, Any]]:
-        """Parse ACL Anthology search result HTML into a list of paper dicts."""
-        from bs4 import BeautifulSoup
-
-        results: List[Dict[str, Any]] = []
-        soup = BeautifulSoup(html, 'html.parser')
-
-        for entry in soup.select('.d-sm-flex.align-items-stretch.p-2'):
-            title_tag = entry.select_one('h5')
-            if not title_tag:
-                continue
-            title = title_tag.get_text(strip=True)
-
-            author_tags = entry.select('span.badge.badge-light')
-            authors = [a.get_text(strip=True) for a in author_tags]
-
-            link_tag = entry.select_one('a[href*="/papers/"]') or entry.select_one('a[href]')
-            paper_url: Optional[str] = None
-            paper_id: Optional[str] = None
-            if link_tag and link_tag.get('href'):
-                href = str(link_tag['href'])
-                paper_url = f'https://aclanthology.org{href}' if href.startswith('/') else href
-                id_match = re.search(r'/(\w[\w.\-]+?)/?$', href)
-                if id_match:
-                    paper_id = id_match.group(1)
-
-            year, venue = _parse_acl_id(paper_id) if paper_id else (None, None)
-            results.append({
-                'title': title,
-                'authors': authors,
-                'year': year,
-                'venue': venue,
-                'url': paper_url,
-            })
-
-        return results
+        """Papers with a similar title, best first. Raises AnthologyUnavailable."""
+        return AnthologyIndex.get().search(query)
 
     def verify_reference(
         self, reference: Dict[str, Any]
@@ -193,10 +122,10 @@ class ACLAnthologyReferenceChecker:
         search_title = clean_title_for_search(title)
 
         try:
-            results = self._search(search_title)
-        except requests.exceptions.RequestException:
+            results = self._search(search_title) or self._search(title)
+        except AnthologyUnavailable as exc:
             return None, [{'error_type': 'api_failure',
-                           'error_details': 'ACL Anthology API request failed'}], None
+                           'error_details': f'ACL Anthology data unavailable: {exc}'}], None
 
         if not results:
             logger.debug(f'ACL Anthology: no results for "{search_title}"')
@@ -236,6 +165,8 @@ class ACLAnthologyReferenceChecker:
             'url': hit_url,
             'source': 'acl_anthology',
         }
+        if best_match.get('doi'):
+            verified_data['doi'] = best_match['doi']
 
         errors: List[Dict[str, Any]] = []
         cited_year = reference.get('year')

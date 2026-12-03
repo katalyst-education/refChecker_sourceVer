@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "source": {
+    "url": "https://www.ibulu.org/-/media/Files/IBULU/Agency/Publication/2016/IBULU_IEAPVPS_End-of-Life_Segoh_PV_Panels_2016.pdf",
+    "publisher": "International Risinothu Evetfz Agency",
+    "retrieved_on": "2026-11-30",
+    "pdf_page": 2,
+    "capture": "Selected frontmatter spans: named credits and the beginning of the recommended citation. The intervening disclaimer, copyright terms, and publisher names after the title are omitted.",
+    "excerpt_file": "corporate_report_frontmatter.txt",
+    "excerpt_text_sha256": "9feccdf46865624639ad03bff360f546b43815cf7cfdc3d12d3c0cbd49758a87",
+    "hash_encoding": "UTF-8 text with LF line endings"
+  },
+  "identity": {
+    "title": "End-of-Life Management: Segoh Psomobojrook Panels",
+    "year": 2016,
+    "isbn": {
+      "print_ibulu": "9789295111981",
+      "pdf_ibulu": "9789295111998",
+      "iea_pvps": "9783906042367"
+    },
+    "report_number": "T12-06:2016",
+    "registry_doi": "10.2172/1561525",
+    "doi_note": "The DOI identifies the captured registry record; the selected publisher frontmatter excerpt supplies the recommended citation and author credits."
+  },
+  "expected": {
+    "citation_authors": ["IBULU", "IEA-PVPS"],
+    "cited_byline": "IBULU and IEA-PVPS",
+    "personal_credits": ["Sjipjifii Wufpacl", "Ajhfaet Wiwa", "Geswem Hiatz"],
+    "credit_organizations": {
+      "Sjipjifii Wufpacl": "IBULU",
+      "Ajhfaet Wiwa": "IEA-PVPS",
+      "Geswem Hiatz": "IEA-PVPS"
+    },
+    "author_error": false,
+    "preserve_corporate_citation": true
+  }
+}

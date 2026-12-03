@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { logger } from './logger'
+import { useKeyStore } from '../stores/useKeyStore'
 
 const api = axios.create({
   baseURL: '/api',
@@ -15,7 +16,8 @@ const api = axios.create({
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
-    logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`, config.data)
+    logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`,
+      config.url === '/databases/health' ? { force: config.data?.force === true } : config.data)
     return config
   },
   (error) => {
@@ -48,6 +50,17 @@ export const setAuthToken = (_token) => {}
 // fail-fast, not hang for the 90 s default. 5 s for liveness probes,
 // 8 s for auth bootstrap.
 export const health = () => api.get('/health', { timeout: 5000 })
+
+// The same browser-scoped provider credentials accompany reference checks.
+export const checkDatabaseHealth = ({ force = false } = {}) => {
+  const keys = useKeyStore.getState()
+  const credentials = Object.fromEntries(
+    ['semantic_scholar', 'google_books', 'springer_nature', 'paperclip']
+      .map(provider => [`${provider}_api_key`, keys.getKey(provider)])
+      .filter(([, value]) => value),
+  )
+  return api.post('/databases/health', { force, ...credentials }, { timeout: 35000 })
+}
 
 // -----------------------------------------------------------------------
 // Auth endpoints
@@ -186,33 +199,6 @@ export const cancelDatabaseDownload = (database) => api.post('/databases/downloa
 // the only view of the local DB in multi-user mode, where db_path is hidden.
 export const getDatabaseStatus = () => api.get('/databases/status')
 
-// AI-generated-text detection: local model management
-export const getAIDetectionModelStatus = () => api.get('/ai-detection/model/status')
-// Explicit (off the status-poll hot path) check for a newer model revision on HF.
-export const checkAIDetectionModelUpdate = () => api.get('/ai-detection/model/update-check', { timeout: 20000 })
-export const downloadAIDetectionModel = () => api.post('/ai-detection/model/download')
-export const deleteAIDetectionModel = () => api.delete('/ai-detection/model')
-export const getAIDetectionRuntimeStatus = () => api.get('/ai-detection/runtime/status')
-export const installAIDetectionRuntime = (variant = 'torch') =>
-  api.post('/ai-detection/runtime/install', null, { params: { variant } })
-export const getAIDetectionDiagnostics = () => api.get('/ai-detection/diagnostics')
-
-// R61 (I1 endpoints) — multi-detector registry. The backend lands in parallel;
-// these talk to the §14-item-2 endpoint shapes. The registry lists every
-// detector in DETECTOR_REGISTRY with real size/license/tier + per-detector
-// install state; install/remove mirror the existing on-demand HF download
-// lifecycle (returns the refreshed registry row(s)). HONESTY: an uninstalled
-// detector is reported as installed:false so the FE can abstain — it never
-// fabricates a number for a detector that isn't downloaded.
-export const getDetectors = () => api.get('/ai-detection/detectors')
-// Install (download) a single detector by key. No timeout — Tier-2 heavy
-// detectors are large multi-GB downloads handled by a background job the FE
-// polls via getDetectors().
-export const installDetector = (key) =>
-  api.post(`/ai-detection/detectors/${encodeURIComponent(key)}/install`, null, { timeout: 0 })
-export const removeDetector = (key) =>
-  api.delete(`/ai-detection/detectors/${encodeURIComponent(key)}`)
-
 // OpenReview venue scanning
 export const fetchOpenReviewList = (venue, status = 'accepted') =>
   api.post('/openreview/list', { venue, status })
@@ -248,17 +234,14 @@ export const findSimilarPapers = ({ references, paper_title, paper_id, limit = 5
   api.post('/papers/similar', { references, paper_title, paper_id, limit, mode }, { timeout: 120000 })
 
 // Real inter-reference citation graph via Semantic Scholar
-export const fetchCitationGraph = ({ references, paper_title, ai_detection = false }) =>
-  // Backend now fans the S2 lookups out concurrently, so this is far faster;
-  // the generous ceiling covers a 60-ref bibliography plus the optional
-  // offline AI-gen pass under slow networks without the old 120s cutoff.
-  api.post('/papers/citation-graph', { references, paper_title, ai_detection }, { timeout: 180000 })
+export const fetchCitationGraph = ({ references, paper_title }) =>
+  api.post('/papers/citation-graph', { references, paper_title }, { timeout: 180000 })
 
 // One-hop expand: a paper's outgoing references for the graph view.
 // `title` is optional — the backend uses it to do a title-search
 // fallback when /paper/<id>/references returns nothing for the DOI.
-export const expandPaper = ({ paper_id, limit = 8, title = null, ai_detection = false, ai_detection_device = 'cpu' }) =>
-  api.post('/papers/expand', { paper_id, limit, title, ai_detection, ai_detection_device })
+export const expandPaper = ({ paper_id, limit = 8, title = null }) =>
+  api.post('/papers/expand', { paper_id, limit, title })
 
 // Enriched Semantic Scholar author profile for the hover card (cached server-side).
 // Author profile for the hover card. Accepts a Semantic Scholar id (string) or
@@ -283,7 +266,7 @@ export const findAuthorProfile = ({ name, title = null, year = null } = {}) =>
 export const fetchReferenceLibraryGraph = ({ limit = 400, min_times_seen = 1, edge_strategy = 'shared-authors' } = {}) =>
   api.get('/references/library/graph', { params: { limit, min_times_seen, edge_strategy }, timeout: 60000 })
 
-// Locate target texts (AI-flagged passages / citation contexts) in the native
+// Locate target texts (citation contexts / find queries) in the native
 // PDF -> per-target page + normalized rects, for highlight overlays.
 export const locatePdfSpans = (checkId, targets) =>
   api.post(`/preview/${checkId}/locate`, { targets }, { timeout: 30000 })
@@ -297,9 +280,11 @@ export const exportCheckHtml = (checkId) =>
 // makes the exported counts + citation-health byte-identical to the in-app
 // Summary badge / report card (the server otherwise recomputes them and a
 // style-suppressed warning could drift the verified/warning boundary).
-const _exportParams = ({ fmt = 'html', corrections = false, include, summary } = {}) => {
+const _exportParams = ({ fmt = 'html', corrections = false, include, summary, statuses, review_lists } = {}) => {
   const p = new URLSearchParams({ fmt, corrections: corrections ? 'true' : 'false' })
   if (Array.isArray(include) && include.length) p.set('include', include.join(','))
+  if (Array.isArray(statuses)) p.set('statuses', statuses.join(','))
+  if (Array.isArray(review_lists)) p.set('review_lists', review_lists.join(','))
   if (summary && typeof summary === 'object') {
     try { p.set('summary', JSON.stringify(summary)) } catch { /* skip on cycles */ }
   }
@@ -309,8 +294,8 @@ export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>
   api.get(`/export/batch/${batchId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 120000 })
-export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary } = {}) =>
-  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic, include, corrections, summary }, { timeout: 30000 })
+export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary, statuses, review_lists } = {}) =>
+  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic, include, corrections, summary, statuses: statuses?.join(','), review_lists: review_lists?.join(',') }, { timeout: 30000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })
@@ -355,8 +340,20 @@ export const addReferenceToCheck = (checkId, payload) =>
   api.post(`/history/${checkId}/references`, payload)
 export const removeReferenceFromCheck = (checkId, refId) =>
   api.delete(`/history/${checkId}/references/${encodeURIComponent(refId)}`)
+export const moveReferenceReviewList = (checkId, refId, destination) =>
+  api.patch(`/history/${checkId}/references/${encodeURIComponent(refId)}/review-list`, { destination })
+export const createReferenceList = (checkId, name) =>
+  api.post(`/history/${checkId}/reference-lists`, { name })
+export const renameReferenceList = (checkId, listId, name) =>
+  api.patch(`/history/${checkId}/reference-lists/${encodeURIComponent(listId)}`, { name })
+export const deleteReferenceList = (checkId, listId) =>
+  api.delete(`/history/${checkId}/reference-lists/${encodeURIComponent(listId)}`)
 export const suggestAlternativeReference = (checkId, refId) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/suggest-alternative`)
+export const investigateReferenceSuggestion = (checkId, refId, candidate) =>
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/investigate-suggestion`, candidate, { timeout: 0 })
+export const getReferenceInvestigations = (checkId, refId) =>
+  api.get(`/history/${checkId}/references/${encodeURIComponent(refId)}/investigations`)
 export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
   api.post(
     `/history/${checkId}/references/${encodeURIComponent(refId)}/verify`,
@@ -371,22 +368,29 @@ export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
 // only waits for the job record; ReferenceSearchManager receives completion.
 export const startReferenceVerification = (checkId, refId, opts = {}) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify-async`, opts)
+export const startReferenceReextraction = (checkId) =>
+  api.post(`/history/${checkId}/reextract-errors`)
+export const getReferenceReextractions = (checkId) =>
+  api.get(`/history/${checkId}/reextract-errors`, { timeout: 10000 })
 export const startReferenceSearch = (checkId, refId, payload = {}) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/search-all`, payload)
 export const getReferenceSearch = (operationId) =>
   api.get(`/reference-searches/${encodeURIComponent(operationId)}`)
-export const getActiveReferenceSearches = () => api.get('/reference-searches/active')
+export const getActiveReferenceSearches = () => api.get('/reference-searches/active', { timeout: 10000 })
 export const cancelReferenceSearch = (operationId) =>
   api.post(`/reference-searches/${encodeURIComponent(operationId)}/cancel`)
 export const decideReferenceWarning = (checkId, refId, payload) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/warning-decision`, payload)
+
+export const getCitationComparisons = (checkId, refId) =>
+  api.get(`/history/${checkId}/references/${encodeURIComponent(refId)}/citation-comparison`)
 
 // Per-check LLM token + cost accumulator for the $ badge
 export const getLLMUsage = (checkId) =>
   api.get(`/history/${checkId}/llm-usage`)
 
 // Extracted body text of a check's source document — used by the in-document
-// highlighter to show AI-detection flagged passages in context. Larger papers
+// highlighter to show citation contexts in the source document. Larger papers
 // can take a moment to extract, so give it a generous budget.
 export const getPaperText = (checkId) =>
   api.get(`/paper-text/${checkId}`, { timeout: 60000 })
@@ -536,3 +540,4 @@ export default {
   clearCache,
   clearCachedFiles,
 }
+

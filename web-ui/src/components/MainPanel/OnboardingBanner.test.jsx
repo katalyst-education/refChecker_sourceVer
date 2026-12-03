@@ -10,8 +10,6 @@ const mocks = vi.hoisted(() => ({
   hasKey: vi.fn(() => false),
   getSemanticScholarKeyStatus: vi.fn(),
   getPaperclipKeyStatus: vi.fn(),
-  aiDetectionEnabled: false,
-  aiDetectionBackend: 'local',
   keys: {},
 }))
 
@@ -32,13 +30,6 @@ vi.mock('../../stores/useAuthStore', () => ({
 
 vi.mock('../../stores/useKeyStore', () => ({
   useKeyStore: (selector) => selector({ hasKey: mocks.hasKey, keys: mocks.keys }),
-}))
-
-vi.mock('../../stores/useAiDetectionStore', () => ({
-  useAiDetectionStore: (selector) => selector({
-    enabled: mocks.aiDetectionEnabled,
-    backend: mocks.aiDetectionBackend,
-  }),
 }))
 
 vi.mock('../../utils/api', () => ({
@@ -62,17 +53,15 @@ describe('OnboardingBanner', () => {
     mocks.multiuser = false
     mocks.hasKey.mockReturnValue(false)
     mocks.keys = {}
-    mocks.aiDetectionEnabled = false
-    mocks.aiDetectionBackend = 'local'
     mocks.getSemanticScholarKeyStatus.mockResolvedValue({ data: { has_key: false } })
     mocks.getPaperclipKeyStatus.mockResolvedValue({ data: { has_key: false } })
   })
 
-  it('uses a neutral RefChecker heading in single-user mode', () => {
+  it('uses a neutral SourceVerifier heading in single-user mode', () => {
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
-    expect(screen.queryByText(/RefChecker Desktop/)).not.toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
+    expect(screen.queryByText(/SourceVerifier Desktop/)).not.toBeInTheDocument()
     expect(screen.getByText(/Download the offline database pack/)).toBeInTheDocument()
   })
 
@@ -81,7 +70,7 @@ describe('OnboardingBanner', () => {
 
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
     expect(screen.queryByText(/Download the offline database pack/)).not.toBeInTheDocument()
     expect(screen.queryByText(/local vLLM server/)).not.toBeInTheDocument()
     expect(screen.getByText(/OpenAI, Anthropic, Google, or Azure are supported/)).toBeInTheDocument()
@@ -98,7 +87,7 @@ describe('OnboardingBanner', () => {
 
     render(<OnboardingBanner onOpenSettings={vi.fn()} />)
 
-    expect(screen.getByText('Welcome to RefChecker')).toBeInTheDocument()
+    expect(screen.getByText('Welcome to SourceVerifier')).toBeInTheDocument()
   })
 
   it('hides only when explicitly dismissed via localStorage', () => {
@@ -120,24 +109,4 @@ describe('OnboardingBanner', () => {
     expect(await screen.findAllByText('— configured')).toHaveLength(2)
   })
 
-  it('marks AI detection as enabled and describes LLM judge model source', () => {
-    mocks.aiDetectionEnabled = true
-    mocks.aiDetectionBackend = 'llm-judge'
-
-    render(<OnboardingBanner onOpenSettings={vi.fn()} />)
-
-    expect(screen.getByText('— enabled')).toBeInTheDocument()
-    expect(screen.getByText(/LLM judge mode uses the same provider and model selected for hallucination checks/)).toBeInTheDocument()
-  })
-
-  it('updates the AI detection row when preferences change', () => {
-    const { rerender } = render(<OnboardingBanner onOpenSettings={vi.fn()} />)
-
-    expect(screen.queryByText('— enabled')).not.toBeInTheDocument()
-
-    mocks.aiDetectionEnabled = true
-    rerender(<OnboardingBanner onOpenSettings={vi.fn()} />)
-
-    expect(screen.getByText('— enabled')).toBeInTheDocument()
-  })
 })

@@ -1,6 +1,6 @@
 @echo off
 echo ===============================================
-echo RefChecker Web UI - Startup Script
+echo SourceVerifier Web UI - Startup Script
 echo ===============================================
 echo.
 
@@ -17,7 +17,7 @@ if "%ANTHROPIC_API_KEY%"=="" (
 
 echo Starting Backend Server...
 echo.
-start "RefChecker Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+start "SourceVerifier Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
 
 echo Waiting for backend to start...
 timeout /t 5 /nobreak > nul
@@ -25,7 +25,7 @@ timeout /t 5 /nobreak > nul
 echo.
 echo Starting Frontend Server...
 echo.
-start "RefChecker Frontend" cmd /k "cd web-ui && npm run dev"
+start "SourceVerifier Frontend" cmd /k "cd web-ui && npm run dev"
 
 echo.
 echo ===============================================
@@ -40,8 +40,8 @@ echo.
 echo Press any key to stop both servers...
 pause > nul
 
-taskkill /FI "WindowTitle eq RefChecker Backend*" /T /F > nul 2>&1
-taskkill /FI "WindowTitle eq RefChecker Frontend*" /T /F > nul 2>&1
+taskkill /FI "WindowTitle eq SourceVerifier Backend*" /T /F > nul 2>&1
+taskkill /FI "WindowTitle eq SourceVerifier Frontend*" /T /F > nul 2>&1
 
 echo.
 echo Servers stopped.

@@ -12,6 +12,28 @@ vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () =
 import AdditionalInfoBar from './AdditionalInfoBar'
 
 describe('AdditionalInfoBar real-data gating', () => {
+  it('places the yellow comparison pill and warning icon immediately before Remove from library', () => {
+    const citation = { title: 'Paper', venue: 'Journal' }
+    const reference = { ...citation, warnings: [{
+      warning_type: 'cache_inconsistency', cached_identity: 'earlier',
+      current_citation: citation, previous_citation: { ...citation, venue: 'Another journal' },
+    }] }
+    render(<AdditionalInfoBar reference={reference} checkId={42} index={0} />)
+    const compare = screen.getByRole('button', { name: 'Compare citations' })
+    const remove = screen.getByRole('button', { name: 'Remove from library' })
+    expect(compare.nextElementSibling).toBe(remove)
+    expect(compare.style.color).toBe('var(--color-warning)')
+    expect(compare.style.borderRadius).toBe(remove.style.borderRadius)
+    expect(compare.style.padding).toBe(remove.style.padding)
+    expect(compare.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.queryByRole('table')).toBeNull()
+    fireEvent.click(compare)
+    expect(compare).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('table', { name: 'Citation versions' })).toBeInTheDocument()
+    expect(screen.getByText('1 field differs')).toBeInTheDocument()
+    fireEvent.click(compare)
+    expect(screen.queryByRole('table')).toBeNull()
+  })
   it('renders nothing when there is no enrichment signal and nothing cacheable', () => {
     // No enrichment fields and no doi/arxiv/title -> canCache is false too,
     // so the whole bar must collapse to null.

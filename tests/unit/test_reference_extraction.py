@@ -33,7 +33,8 @@ class TestCitationKeyExtraction:
         
         assert 'smith2023deep' in corrected, "Citation key should be preserved"
         assert '@article{smith2023deep' in corrected, "Should use original citation key and type"
-        assert 'John Smith and Jane Doe' in corrected, "Should properly format authors"
+        assert 'author = {Old Author}' in corrected, "A title correction preserves the cited author list"
+        assert 'title = {Corrected Title}' in corrected
     
     def test_bibitem_citation_key_preservation(self):
         """Test that LaTeX bibitem citation keys are preserved"""

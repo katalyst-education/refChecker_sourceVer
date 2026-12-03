@@ -49,18 +49,9 @@ def compare_authors(cited_authors, correct_authors, threshold=0.8):
     Returns:
         Dictionary with comparison results
     """
-    # Normalize author lists to strings (handle dict format from APIs)
-    def normalize_author_list(authors):
-        result = []
-        for a in authors:
-            if isinstance(a, dict):
-                result.append(a.get('name', str(a)))
-            else:
-                result.append(str(a))
-        return result
-    
-    cited_authors = normalize_author_list(cited_authors) if cited_authors else []
-    correct_authors = normalize_author_list(correct_authors) if correct_authors else []
+    from refchecker.utils.contributors import author_names
+    cited_authors = author_names({'authors': cited_authors})
+    correct_authors = author_names({'authors': correct_authors})
     
     if not cited_authors or not correct_authors:
         return {

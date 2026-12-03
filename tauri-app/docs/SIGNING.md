@@ -138,17 +138,17 @@ npx tauri build --target aarch64-apple-darwin
 ## Verifying a signed macOS build locally
 
 ```bash
-codesign --verify --deep --strict --verbose=2 /Applications/RefChecker.app
-spctl --assess -vv /Applications/RefChecker.app                # → "accepted"
+codesign --verify --deep --strict --verbose=2 /Applications/SourceVerifier.app
+spctl --assess -vv /Applications/SourceVerifier.app                # → "accepted"
 ```
 
 ## Verifying an updater signature locally
 
 ```bash
-# After downloading RefChecker_0.1.0_aarch64.app.tar.gz and .sig from a release:
+# After downloading SourceVerifier_0.1.0_aarch64.app.tar.gz and .sig from a release:
 npx --yes @tauri-apps/cli@2 signer sign \
   --verify \
   -k tauri-app/refchecker-updater.key.pub \
-  -s RefChecker_0.1.0_aarch64.app.tar.gz.sig \
-  RefChecker_0.1.0_aarch64.app.tar.gz
+  -s SourceVerifier_0.1.0_aarch64.app.tar.gz.sig \
+  SourceVerifier_0.1.0_aarch64.app.tar.gz
 ```

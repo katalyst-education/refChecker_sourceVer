@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Main entry point for RefChecker CLI
+Main entry point for SourceVerifier CLI
 
 This is a wrapper that imports and runs the core refchecker functionality
 with the proper package structure.
