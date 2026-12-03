@@ -97,6 +97,9 @@ def _track_openai_usage(response, model: str) -> None:
     """Pull token counts off an OpenAI/Azure ChatCompletion response and
     record them. Safe against missing / partial usage objects so the
     badge never crashes the actual extraction call."""
+    # Debug evidence: finish reason and reasoning text of the call in progress.
+    from refchecker.utils import run_context
+    run_context.note_openai_choice(response)
     try:
         usage = getattr(response, "usage", None)
         if usage is None:
@@ -190,6 +193,14 @@ class LLMProviderMixin:
     # Set by the checker when --cache is used; None means disabled.
     cache_dir: str = None
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Record every live LLM call of an active run (debug evidence), for
+        # all providers and all callers, cached wrapper or direct.
+        if '_call_llm' in cls.__dict__:
+            from refchecker.utils import run_context
+            cls._call_llm = run_context.wrap_llm_call(cls.__dict__['_call_llm'], cls.__name__)
+
     def _call_llm_cached(self, prompt: str, cache_predicate=None) -> str:
         """Wrapper around _call_llm that checks/saves the LLM response cache."""
         logger.debug("Raw bibliography text passed to LLM (%d chars):\n%s",
@@ -204,6 +215,13 @@ class LLMProviderMixin:
                              len(hit['text']), hit['text'])
                 if cache_predicate is None or cache_predicate(hit['text']):
                     _log_doi_trace("llm_output", self.model, hit['text'], "cache")
+                    from refchecker.utils import run_context
+                    from refchecker.utils.cache_utils import llm_cache_key
+                    run_context.record(
+                        "llm", "call", origin="cache", provider=type(self).__name__,
+                        model=self.model, cache_key=llm_cache_key(self.model, system, prompt),
+                        system_prompt=system, prompt=prompt, response=hit['text'],
+                    )
                     return hit['text']
                 logger.info("Ignoring cached LLM extraction response that parses to zero references")
             result = self._call_llm(prompt)
@@ -633,6 +651,8 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
             )
             _record_provider_usage("anthropic", _model, response, "extraction")
             _track_anthropic_usage(response, _model)
+            from refchecker.utils import run_context
+            run_context.note_llm_meta(finish_reason=getattr(response, "stop_reason", None))
             logger.debug(f"Anthropic response type: {type(response.content)}")
             logger.debug(f"Anthropic response content: {response.content}")
             
@@ -701,6 +721,11 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
             )
             _record_provider_usage("google", _model, response, "extraction")
             _track_google_usage(response, _model)
+            from refchecker.utils import run_context
+            try:
+                run_context.note_llm_meta(finish_reason=str(response.candidates[0].finish_reason))
+            except Exception:
+                pass
             # Handle empty responses (content safety filter or other issues)
             if not response.candidates:
                 logger.warning("Google API returned empty candidates (possibly content filtered)")

@@ -244,6 +244,11 @@ def cache_pdf(cache_dir: Optional[str], input_spec: Optional[str], pdf_content: 
 # LLM response cache
 # ---------------------------------------------------------------------------
 
+def llm_cache_key(model: str, *prompt_parts: str) -> str:
+    """Public name of the LLM cache key (used in debug evidence)."""
+    return _llm_cache_key(model, *prompt_parts)
+
+
 def _llm_cache_key(model: str, *prompt_parts: str) -> str:
     """Derive a hex digest from the model name and all prompt parts."""
     h = hashlib.sha256()
@@ -371,6 +376,17 @@ def _api_cache_key(service: str, method: str, query: str) -> str:
     return h.hexdigest()
 
 
+def _record_api_response(origin: str, service: str, method: str, query: str, key: str,
+                         response: Any, **extra: Any) -> None:
+    """Debug evidence: the provider answer a lookup used (from cache or live)."""
+    try:
+        from refchecker.utils import run_context
+        run_context.record('databases', 'api_response', origin=origin, service=service,
+                           method=method, query=query, cache_key=key, response=response, **extra)
+    except Exception:
+        pass
+
+
 def cached_api_response(cache_dir: Optional[str], service: str, method: str, query: str) -> Optional[Any]:
     """Return a cached API response, or None on miss/disabled.
 
@@ -414,6 +430,8 @@ def cached_api_response(cache_dir: Optional[str], service: str, method: str, que
             note_cache_hit(service)
         except Exception:
             pass
+        _record_api_response('cache', service, method, query, key, data,
+                             age_seconds=round(time.time() - os.path.getmtime(path)))
         return data
     except Exception as exc:
         logger.debug("API cache read error for %s: %s", key[:12], exc)
@@ -433,11 +451,13 @@ def cache_api_response(cache_dir: Optional[str], service: str, method: str, quer
     """
     if not cache_dir:
         return
+    key = _api_cache_key(service, method, query)
+    _record_api_response('live', service, method, query, key, response,
+                         confirmed_empty=confirmed_empty if is_empty_api_response(response) else None)
     if is_empty_api_response(response):
         if not confirmed_empty:
             return
         response = {_CONFIRMED_EMPTY: True, 'value': response}
-    key = _api_cache_key(service, method, query)
     resp_dir = os.path.join(cache_dir, 'api_cache', service)
     os.makedirs(resp_dir, exist_ok=True)
     path = os.path.join(resp_dir, f'{key}.json')

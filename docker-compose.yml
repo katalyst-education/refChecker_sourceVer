@@ -11,6 +11,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # e.g. REFCHECKER_GIT_SHA=$(git rev-parse HEAD) docker compose build
+        - REFCHECKER_GIT_SHA=${REFCHECKER_GIT_SHA:-}
     image: ghcr.io/markrussinovich/refchecker:latest
     container_name: refchecker
     ports:

@@ -208,7 +208,11 @@ async def test_apply_fix_cannot_use_a_saved_membership_warning_as_an_author_repl
         "corrected_reference": {"authors": ["Marvin J. Wawit", "M. J. Wawit", "et al."]},
     }
     monkeypatch.setattr(main.db, "get_check_references", AsyncMock(return_value=[reference]))
-    monkeypatch.setattr(main.db, "lookup_verified_reference", AsyncMock(return_value={"result": reference}))
+    from refchecker.utils.verification_cache import build_verification_cache_key
+    # Cached judgments replay only with a matching fingerprint of the cited
+    # fields (cached_verification_matches); the cited authors are unchanged.
+    cached = {**reference, "verification_cache_key": build_verification_cache_key(reference)}
+    monkeypatch.setattr(main.db, "lookup_verified_reference", AsyncMock(return_value={"result": cached}))
     monkeypatch.setattr(main.db, "replace_check_reference_if_unchanged", AsyncMock(return_value="saved"))
     user = main.UserInfo(id=0, name="Local", provider="local", is_admin=True)
 

@@ -22,13 +22,15 @@ httpx>=0.28.1
 fastapi>=0.136.1
 pydantic>=2.13.3
 anthropic>=0.97.0
+# OpenAI-compatible client: the LM Studio provider and article-chat tests import it
+openai>=2.33.0
 
 # Testing dependencies
 pytest>=9.0.3
 pytest-cov>=7.1.0
 
 # Note: The following are NOT included to save disk space in CI:
-# - openai, google-generativeai (LLM providers - imported lazily)
+# - google-generativeai (LLM provider - imported lazily)
 # - torch, vllm (local model inference - very large)
 # - scikit-learn, nltk, joblib (optional ML features)
 # - black, isort, flake8, mypy (linting - not needed for tests)

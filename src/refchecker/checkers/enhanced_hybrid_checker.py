@@ -36,7 +36,8 @@ import re
 import requests
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
 
@@ -1675,7 +1676,9 @@ class EnhancedHybridReferenceChecker:
             return None, [], None, False, 'none', ''
         answers = self._answers_of_call(reference)
         if answers is None:
-            return self._try_api_live(api_name, api_instance, reference, is_retry)
+            result = self._try_api_live(api_name, api_instance, reference, is_retry)
+            self._record_attempt(api_name, reference, result, is_retry)
+            return result
         # One verification can run twice (see verify_reference). The second run
         # reuses the first run's answers; a retry after a failure asks again.
         key = (api_name, self._request_key(reference))
@@ -1684,8 +1687,26 @@ class EnhancedHybridReferenceChecker:
         public = {name: value for name, value in reference.items()
                   if name not in (self._CALL_KEY, self._WITHOUT_S2_KEY)}
         result = self._try_api_live(api_name, api_instance, public, is_retry)
+        self._record_attempt(api_name, public, result, is_retry)
         answers[key] = self._own_copy(result)
         return result
+
+    @staticmethod
+    def _record_attempt(api_name: str, reference: Dict[str, Any], result: Tuple, is_retry: bool) -> None:
+        """Debug evidence: one database attempt with its full outcome."""
+        try:
+            from refchecker.utils import run_context
+            verified_data, errors, url, success, failure_type, failure_detail = result
+            run_context.record(
+                'databases', 'attempt', database=api_name, retry=is_retry,
+                cited={field: reference.get(field) for field in
+                       ('title', 'authors', 'year', 'doi', 'venue', 'journal', 'url')
+                       if reference.get(field) not in (None, '', [])},
+                success=success, failure_type=failure_type, failure_detail=failure_detail,
+                url=url, candidate=verified_data, findings=errors,
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _own_copy(answer):
@@ -1841,6 +1862,12 @@ class EnhancedHybridReferenceChecker:
                     reference, verified_data, errors,
                 )
                 if original_candidate is not None and verified_data is None:
+                    from refchecker.utils import run_context
+                    run_context.record(
+                        'databases', 'rejected_candidate', database=api_name,
+                        cited_title=reference.get('title'), reason=identity.get('reason'),
+                        identity=identity, candidate=original_candidate, findings=errors, url=url,
+                    )
                     logger.info(
                         "[DATABASE_TRACE] stage=result database=%s status=rejected_wrong_paper "
                         "duration_ms=%d candidate=%r errors=%r",
