@@ -362,6 +362,137 @@ def _alnum_key(venue: Optional[str]) -> str:
     return ''.join(char for char in text if char.isalnum())
 
 
+# Book series cited by their customary abbreviation (ACM/Scopus exports write
+# 'Vol. 2694 CCIS') and long official titles whose registry record carries a
+# shorter form. Keys are _alnum_key values.
+_SERIES_NAMES = {
+    'ccis': 'Communications in Computer and Information Science',
+    'lncs': 'Lecture Notes in Computer Science',
+    'lnai': 'Lecture Notes in Artificial Intelligence',
+    'lnbi': 'Lecture Notes in Bioinformatics',
+}
+_VENUE_IDENTITY_ALIASES = {
+    'nationalacademyofsciencesoftheunitedstatesofamerica': 'nationalacademyofsciences',
+}
+# LNAI and LNBI are subseries of LNCS; Crossref files their volumes under
+# the LNCS container title. Only this parent pair is accepted (LNAI vs LNBI
+# stays distinct).
+_LNCS_KEY = 'lecturenotesincomputerscience'
+_SUBSERIES_PARENT = {
+    'lecturenotesinartificialintelligence': _LNCS_KEY,
+    'lecturenotesinbioinformatics': _LNCS_KEY,
+}
+# A cited venue naming ONLY a publishing house. Deliberately narrow and
+# case-sensitive: named houses plus legal suffix and place ('Cham: ...',
+# '..., Cham'). Unlike candidate_identity.looks_like_publisher, it has no
+# generic '... Publishing/Press/Books' branch, so journals such as 'Learned
+# Publishing' or 'The New York Review of Books' are still compared.
+_PLACE = r'[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}'
+_PUBLISHER_ONLY_VENUE = re.compile(
+    r'^(?:' + _PLACE + r':\s*)?'
+    r'(?:Springer(?:[-\s]Verlag)?(?:\s+(?:Science\s*(?:\+|and)\s*Business\s+Media(?:\s+Deutschland)?'
+    r'|International\s+Publishing|Nature(?:\s+Switzerland)?))?'
+    r'|Elsevier(?:\s+Science)?'
+    r'|(?:John\s+)?Wiley(?:\s*(?:&|and)\s*Sons)?'
+    r'|IEEE(?:\s+Computer\s+Society)?\s+(?:Press|Inc\.?)'
+    r'|ACM\s+Press|Association\s+for\s+Computing\s+Machinery'
+    r'|Kluwer(?:\s+Academic\s+Publishers)?|Taylor\s*(?:&|and)\s*Francis|Routledge'
+    r'|(?:Walter\s+)?de\s+Gruyter|De\s+Gruyter|World\s+Scientific|Morgan\s+Kaufmann'
+    r'|IOS\s+Press|MIT\s+Press|(?:Cambridge|Oxford|Princeton)\s+University\s+Press)'
+    r'(?:,?\s+(?:Inc|Ltd|LLC|GmbH|AG|Co|Pte|B\.\s?V)\.?)*'
+    r'(?:,\s*' + _PLACE + r'){0,2}\.?$')
+_SERIES_VOLUME = re.compile(r'^Vol(?:ume)?\.?\s*\d+\s+([A-Za-z]{3,5})\b')
+_SUBSERIES_NOTE = re.compile(r'\s*\(including\s+subseries\b[^)]*\)\s*$', re.I)
+_PROCEEDINGS_HEAD = re.compile(r'^(?:in\s*:?\s+)?(?:proceedings\s+of\s+(?:the\s+)?)?', re.I)
+_EDITION_HEAD = re.compile(r'^(?:((?:19|20)\d{2})|(\d{1,3})(?:st|nd|rd|th))\s+', re.I)
+_ACRONYM_TAIL = re.compile(r'\s*\(([A-Za-z][A-Za-z0-9&-]{1,14})\)\s*$')
+# '(2024)' edition year and '(Volume 1: Long Papers)' proceedings part label.
+_YEAR_PARENS = re.compile(r'\s*\(((?:19|20)\d{2})\)')
+_PROCEEDINGS_VOLUME_LABEL = re.compile(r'\s*\(vol(?:ume)?\.?\s*\d+\b[^)]*\)\s*$', re.I)
+# Volume/issue locator appended to a journal name: 'Nature 650',
+# 'Social Science Information 22, 2', 'Sensors 21(3)', 'Vol. 5'.
+_LOCATOR_TAIL = re.compile(
+    r'\s*,?\s+(?:vol(?:ume)?\.?\s*)?\d+(?:\s*,\s*\d+|\s*\(\d+\))?\s*$', re.I)
+_NUMBERED_PART = re.compile(r'\b(?:part|series|section|sect|no|number)\.?\s*$', re.I)
+
+
+def container_title_candidate(value: Optional[str]) -> str:
+    """The venue/container a cited string names, or '' for a publisher only.
+
+    'Vol. 2694 CCIS. Springer ...' names the CCIS series; 'Springer
+    International Publishing, Cham' names no container at all. Empty means
+    *no evidence*, never agreement with a particular venue.
+    """
+    text = ' '.join(str(value or '').split())
+    series = _SERIES_VOLUME.match(text)
+    if series and series[1].casefold() in _SERIES_NAMES:
+        return _SERIES_NAMES[series[1].casefold()]
+    if _PUBLISHER_ONLY_VENUE.match(text.strip(' ,;')):
+        return ''
+    text = _SUBSERIES_NOTE.sub('', text)
+    return _SERIES_NAMES.get(_alnum_key(text), text)
+
+
+def _venue_identity_parts(venue: Optional[str]):
+    """Split a venue into its title and its dressing: edition years (head or
+    '(YYYY)'), edition ordinal and trailing acronym. The proceedings wrapper
+    and a '(Volume N: ...)' part label are dropped."""
+    text = _PROCEEDINGS_HEAD.sub('', container_title_candidate(venue), count=1)
+    years, ordinal, acronym = set(), None, None
+    head = _EDITION_HEAD.match(text)
+    if head:
+        if head[1]:
+            years.add(head[1])
+        else:
+            ordinal = int(head[2])
+        text = text[head.end():]
+    years.update(_YEAR_PARENS.findall(text))
+    text = _YEAR_PARENS.sub('', text)
+    text = _PROCEEDINGS_VOLUME_LABEL.sub('', text)
+    tail = _ACRONYM_TAIL.search(text)
+    if tail:
+        acronym, text = tail[1].casefold(), text[:tail.start()]
+    return text, frozenset(years), ordinal, acronym
+
+
+def _identity_key(text: str, *, drop_locator: bool) -> str:
+    if drop_locator:
+        tail = _LOCATOR_TAIL.search(text)
+        # 'Journal Part 2' / 'Series 1' are distinct venues, not locators.
+        if tail and tail.start() and not _NUMBERED_PART.search(text[:tail.start()]):
+            text = text[:tail.start()]
+    key = _alnum_key(text)
+    return _VENUE_IDENTITY_ALIASES.get(key, key)
+
+
+def venues_identity_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
+    """Same venue up to citation dressing, compared by exact identity.
+
+    Dressing is dropped only ONE-SIDEDLY: a volume/issue locator, an edition
+    year/ordinal or an acronym is ignored when the other side has none (or
+    the same one), so 'Nature 650' <-> 'Nature' and '18th EACL (2024)' <->
+    '18th EACL' match while 'Physical Review 12' <-> 'Physical Review A',
+    'EMNLP 2023' <-> 'EMNLP 2022' and '17th' <-> '18th' stay distinct.
+    No fuzzy/abbreviation matching happens here.
+    """
+    (text1, years1, ord1, acr1), (text2, years2, ord2, acr2) = (
+        _venue_identity_parts(venue1), _venue_identity_parts(venue2))
+
+    def compatible(left, right):
+        return not left or not right or left == right
+
+    if not (compatible(years1, years2) and compatible(ord1, ord2) and compatible(acr1, acr2)):
+        return False
+    plain = [_identity_key(text, drop_locator=False) for text in (text1, text2)]
+    if not all(plain):
+        return False
+    if plain[0] == plain[1] or _SUBSERIES_PARENT.get(plain[0]) == plain[1] \
+            or _SUBSERIES_PARENT.get(plain[1]) == plain[0]:
+        return True
+    return (_identity_key(text1, drop_locator=True) == plain[1]
+            or plain[0] == _identity_key(text2, drop_locator=True))
+
+
 def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     """Style-independent: do two venue strings name the same journal, allowing
     a ':' subtitle on either side and NLM-style word abbreviations?
@@ -377,6 +508,8 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     # ("Journal of ap-plied physics" ↔ "Journal of Applied Physics").
     key1, key2 = _alnum_key(venue1), _alnum_key(venue2)
     if key1 and key1 == key2:
+        return True
+    if venues_identity_match(venue1, venue2):
         return True
 
     c1, c2 = _venue_core(venue1), _venue_core(venue2)

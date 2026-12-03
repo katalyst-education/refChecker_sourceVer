@@ -90,8 +90,15 @@ History:
         card-detail and publication-year lookups with the check's key through
         the same queue, and ask Semantic Scholar only when the other
         databases do not verify a reference cleanly with at least two matches.
+   37 - accept a cited venue that differs from the record only by a
+        volume/issue tail, a proceedings wrapper, edition year or acronym, a
+        'Vol. N CCIS/LNCS' series label, an LNAI/LNBI subseries of LNCS or a
+        named publishing house; replay cached matches with the same strict
+        venue comparison as the fresh Crossref check; and keep a
+        parsed title instead of a volume fragment after an organisation name
+        inside a venue was read as part of the author list.
 """
 
-VERIFICATION_LOGIC_VERSION = 36
+VERIFICATION_LOGIC_VERSION = 37
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
