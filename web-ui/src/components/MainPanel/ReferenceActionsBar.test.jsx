@@ -306,7 +306,9 @@ describe('ReferenceRowActions metadata editor', () => {
         cited_url: 'https://example.org/book',
       }),
     ))
-    expect(screen.queryByText('Edit extracted metadata')).not.toBeInTheDocument()
+    // The editor closes only after onEditMetadata's promise settles, which can
+    // be a tick after the call itself was recorded.
+    await waitFor(() => expect(screen.queryByText('Edit extracted metadata')).not.toBeInTheDocument())
   })
 
   it('offers a persistent undo action for user-edited metadata', () => {

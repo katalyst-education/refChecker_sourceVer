@@ -1,5 +1,12 @@
+// The server stores each observation for 24 hours and shares it with every
+// user of the same connection; it only probes the databases again after that
+// or on "Check again". Asking it is cheap, so the browser keeps an answer
+// only briefly (to merge views opening together) and asks again on opening
+// a view, returning to the window, and every few minutes while one is open,
+// so another user's newer check shows up here too.
 export const DATABASE_HEALTH_TTL_MS = 60 * 1000
-export const DATABASE_HEALTH_STALE_MS = 5 * 60 * 1000
+export const DATABASE_HEALTH_POLL_MS = 5 * 60 * 1000
+export const DATABASE_HEALTH_STALE_MS = 24 * 60 * 60 * 1000
 
 export function healthProviders(value) {
   if (typeof value === 'string') {

@@ -54,8 +54,8 @@ def test_health_endpoint_uses_effective_scan_settings_and_private_response(api, 
     monkeypatch.setattr(main, "_get_database_health_paths", AsyncMock(return_value={"s2": "missing.db"}))
     calls = []
 
-    def check(configuration, *, force=False):
-        calls.append((configuration, force))
+    def check(configuration, *, force=False, max_age=None):
+        calls.append((configuration, force, max_age))
         return snapshot()
 
     monkeypatch.setattr(provider_health, "check_configured_providers", check)
@@ -71,10 +71,10 @@ def test_health_endpoint_uses_effective_scan_settings_and_private_response(api, 
         "paperclip_api_key": "stored-paperclip", "springer_nature_api_key": "server-springer",
         "contact_email": "operator@example.com", "db_paths": {"s2": "missing.db"},
         "cache_dir": cache_dir,
-    }, True)]
+    }, True, provider_health.STORED_OBSERVATION_TTL_SECONDS)]
     body = response.json()
     assert body["providers"] == snapshot()
-    assert datetime.fromisoformat(body["expires_at"]) - datetime.fromisoformat(body["checked_at"]) == timedelta(seconds=provider_health.DEFAULT_CACHE_TTL_SECONDS)
+    assert datetime.fromisoformat(body["expires_at"]) - datetime.fromisoformat(body["checked_at"]) == timedelta(seconds=provider_health.STORED_OBSERVATION_TTL_SECONDS)
     assert "no-store" in response.headers["cache-control"]
     assert "browser-ss" not in response.text
     assert "missing.db" not in response.text
@@ -89,7 +89,7 @@ def test_multiuser_health_uses_shared_env_and_request_credentials(api, monkeypat
     monkeypatch.setattr(main, "_get_database_health_paths", AsyncMock(return_value={}))
     calls = []
 
-    def check(configuration, *, force=False):
+    def check(configuration, *, force=False, max_age=None):
         calls.append(configuration)
         return []
 
