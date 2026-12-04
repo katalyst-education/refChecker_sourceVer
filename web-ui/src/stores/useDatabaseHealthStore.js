@@ -27,6 +27,11 @@ function contextSignature() {
   ])
 }
 
+// Observations are stored on the server (24 hours, shared by every user of
+// the same connection); the browser keeps only the last answer in memory.
+// An earlier version saved one in localStorage; remove it.
+try { localStorage.removeItem('refchecker.databaseHealth') } catch { /* storage unavailable */ }
+
 export const useDatabaseHealthStore = create((set, get) => ({
   providers: [],
   checkedAt: null,
@@ -47,7 +52,8 @@ export const useDatabaseHealthStore = create((set, get) => ({
       return Promise.resolve(get().providers)
     }
     const version = ++requestVersion
-    set({ loading: true, error: null })
+    // A background re-ask keeps the shown result instead of flashing "Checking…".
+    if (force || !get().receivedAt) set({ loading: true, error: null })
     pending = Promise.resolve().then(() => api.checkDatabaseHealth({ force }))
       .then(response => {
         if (version !== requestVersion) return []

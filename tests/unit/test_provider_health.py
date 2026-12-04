@@ -210,6 +210,75 @@ def test_refresh_reuses_cooldown_and_ordinary_checks_reuse_fresh_observation(mon
     assert repeated['retry_after_seconds'] == limited['retry_after_seconds']
 
 
+def age_observations(seconds):
+    for scope, (observed, result) in list(health._CACHE.items()):
+        health._CACHE[scope] = (observed - seconds, result)
+
+
+def test_availability_view_reuses_stored_observation_for_24_hours_and_scans_refresh_it(monkeypatch):
+    calls = []
+    monkeypatch.setattr(health, '_request', lambda *args: calls.append(1) or provider_response('crossref'))
+    view = health.STORED_OBSERVATION_TTL_SECONDS
+    health.check_providers(one_provider(CrossRefReferenceChecker()), max_age=view)
+    age_observations(23 * 3600)
+    # Another user's view (new adapter, same connection) reuses it.
+    assert health.check_providers(one_provider(CrossRefReferenceChecker()), max_age=view)[0]['cached']
+    assert len(calls) == 1
+    # A scan wants an observation at most a minute old and stores its newer one,
+    # which every view then shows.
+    scan = health.check_providers(one_provider(CrossRefReferenceChecker()))[0]
+    assert not scan['cached'] and len(calls) == 2
+    shown = health.check_providers(one_provider(CrossRefReferenceChecker()), max_age=view)[0]
+    assert shown['cached'] and shown['checked_at'] == scan['checked_at']
+    age_observations(24 * 3600)
+    assert not health.check_providers(one_provider(CrossRefReferenceChecker()), max_age=view)[0]['cached']
+    assert len(calls) == 3
+    # "Check again" probes even when the stored observation is fresh.
+    health.check_providers(one_provider(CrossRefReferenceChecker()), max_age=view, force=True)
+    assert len(calls) == 4
+
+
+def test_stored_observations_survive_restart_without_credentials(monkeypatch, tmp_path):
+    from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
+    store = tmp_path / 'provider_health.json'
+    calls = []
+    monkeypatch.setattr(health, '_request', lambda instance, name, *args: calls.append(name) or provider_response(name))
+    view = health.STORED_OBSERVATION_TTL_SECONDS
+    try:
+        health.configure_persistence(store)
+        health.check_providers(one_provider(NonArxivReferenceChecker(api_key='SECRET-KEY'), 'semantic_scholar'), max_age=view)
+        assert 'SECRET-KEY' not in store.read_text(encoding='utf-8')
+        with health._LOCK:
+            health._CACHE.clear()  # a restart loses the memory, not the file
+        health.configure_persistence(store)
+        row = health.check_providers(one_provider(NonArxivReferenceChecker(api_key='SECRET-KEY'), 'semantic_scholar'), max_age=view)[0]
+        assert row['cached'] and calls == ['semantic_scholar']
+        # Another key is another connection: it is probed, not restored.
+        health.check_providers(one_provider(NonArxivReferenceChecker(api_key='OTHER'), 'semantic_scholar'), max_age=view)
+        assert calls == ['semantic_scholar', 'semantic_scholar']
+    finally:
+        health.configure_persistence(None)
+
+
+def test_expired_or_damaged_store_is_not_restored(tmp_path):
+    store = tmp_path / 'provider_health.json'
+    old = time.time() - health.STORED_OBSERVATION_TTL_SECONDS - 1
+    store.write_text(json.dumps({'observations': {
+        'expired': {'observed': old, 'result': {'status': 'ok'}},
+        'broken': {'observed': 'never'},
+        'current': {'observed': time.time(), 'result': {'status': 'ok'}},
+    }}), encoding='utf-8')
+    try:
+        health.configure_persistence(store)
+        assert set(health._CACHE) == {'current'}
+        health.clear_health_cache()
+        store.write_text('{not json', encoding='utf-8')
+        health.configure_persistence(store)
+        assert health._CACHE == {}
+    finally:
+        health.configure_persistence(None)
+
+
 def test_distinct_credentials_have_independent_observations(monkeypatch):
     from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
     calls = []

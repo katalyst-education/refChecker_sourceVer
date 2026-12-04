@@ -1604,6 +1604,14 @@ async def _run_startup_tasks() -> None:
             logger.info(f"Initialized Semantic Scholar rate limiter with delay={stored_delay}s")
     except Exception as e:
         logger.warning(f"Failed to load SS rate limit setting, using default: {e}")
+
+    # Database availability observations are shared by every user and kept
+    # for 24 hours, also across restarts.
+    try:
+        from refchecker.utils.provider_health import configure_persistence
+        await asyncio.to_thread(configure_persistence, get_data_dir() / "provider_health.json")
+    except Exception as e:
+        logger.warning(f"Database availability observations will not survive a restart: {e}")
     logger.info("Database initialized")
 
 
@@ -1926,7 +1934,7 @@ async def database_health(
 ):
     """Check real provider lookups from the server with the effective scan configuration."""
     from refchecker.utils.provider_health import (
-        DEFAULT_CACHE_TTL_SECONDS,
+        STORED_OBSERVATION_TTL_SECONDS,
         check_configured_providers,
     )
 
@@ -1942,7 +1950,10 @@ async def database_health(
     }
     try:
         providers = await asyncio.to_thread(
+            # Every user shares the stored observations for the same connection;
+            # they are reused for 24 hours unless "Check again" forces a probe.
             check_configured_providers, configuration, force=data.force,
+            max_age=STORED_OBSERVATION_TTL_SECONDS,
         )
     except Exception:
         logger.warning("Database availability check could not complete", exc_info=True)
@@ -1962,8 +1973,8 @@ async def database_health(
     return {
         "providers": providers,
         "checked_at": checked_at.isoformat(),
-        "expires_at": (checked_at + timedelta(seconds=DEFAULT_CACHE_TTL_SECONDS)).isoformat(),
-        "cache_ttl_seconds": DEFAULT_CACHE_TTL_SECONDS,
+        "expires_at": (checked_at + timedelta(seconds=STORED_OBSERVATION_TTL_SECONDS)).isoformat(),
+        "cache_ttl_seconds": STORED_OBSERVATION_TTL_SECONDS,
     }
 
 

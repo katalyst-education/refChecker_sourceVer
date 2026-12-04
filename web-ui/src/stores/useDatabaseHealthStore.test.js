@@ -25,12 +25,30 @@ describe('shared database availability requests', () => {
     const first = useDatabaseHealthStore.getState().refresh()
     const second = useDatabaseHealthStore.getState().refresh()
     expect(second).toBe(first)
-    await Promise.resolve()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
     finish(snapshot([available]))
     await first
     await useDatabaseHealthStore.getState().refresh()
     expect(api.checkDatabaseHealth).toHaveBeenCalledTimes(1)
     expect(useDatabaseHealthStore.getState().providers).toEqual([available])
+  })
+
+  it('asks the server again after a minute without forcing a probe', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      api.checkDatabaseHealth.mockResolvedValue(snapshot([available]))
+      await useDatabaseHealthStore.getState().refresh()
+      vi.setSystemTime(Date.now() + 59 * 1000)
+      await useDatabaseHealthStore.getState().refresh()
+      expect(api.checkDatabaseHealth).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + 1000)
+      await useDatabaseHealthStore.getState().refresh()
+      expect(api.checkDatabaseHealth).toHaveBeenCalledTimes(2)
+      expect(api.checkDatabaseHealth).toHaveBeenLastCalledWith({ force: false })
+      expect(useDatabaseHealthStore.getState().loading).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('performs an explicit refresh while preserving the previous observation', async () => {
@@ -45,7 +63,7 @@ describe('shared database availability requests', () => {
     let finishOld
     api.checkDatabaseHealth.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
     const old = useDatabaseHealthStore.getState().refresh()
-    await Promise.resolve()
+    await vi.waitFor(() => expect(finishOld).toBeTypeOf('function'))
     useKeyStore.setState({ keys: { semantic_scholar: 'replacement-credential' } })
     api.checkDatabaseHealth.mockResolvedValueOnce(snapshot([{ ...available, status: 'rate_limited' }]))
     await useDatabaseHealthStore.getState().refresh()

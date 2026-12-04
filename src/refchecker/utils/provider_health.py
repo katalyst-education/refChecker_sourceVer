@@ -3,8 +3,12 @@
 Each online check asks for a known record using the configured adapter's
 endpoint, credentials, pacing and parser. Requests bypass reference caches and
 bibliographic scoring. Local probes use SQLite read-only connections.
-Observations are cached briefly by effective connection settings; explicit
-refreshes respect rate-limit cooldowns.
+Observations are stored by effective connection settings (endpoint, credentials,
+transport), so every user with the same connection sees the latest one.
+The availability view reuses an observation for 24 hours; scans accept one
+that is at most a minute old, and a scan's newer observation replaces the
+stored one. Explicit refreshes respect rate-limit cooldowns. A server can keep
+the observations across restarts with ``configure_persistence``.
 """
 
 from __future__ import annotations
@@ -15,6 +19,8 @@ import inspect
 import json
 import logging
 import math
+import os
+import tempfile
 import re
 import sqlite3
 import threading
@@ -35,7 +41,10 @@ from refchecker.utils.doi_utils import normalize_doi
 
 logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT_SECONDS = 25.0
+# How old an observation a scan accepts; also the fallback rate-limit delay.
 DEFAULT_CACHE_TTL_SECONDS = 60.0
+# How long an observation is stored and reused by the availability view.
+STORED_OBSERVATION_TTL_SECONDS = 24 * 60 * 60.0
 REQUEST_TIMEOUT_SECONDS = 5.0
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_WORKERS = 6
@@ -100,7 +109,11 @@ PROVIDERS = (
 )
 
 _LOCK = threading.Lock()
+# scope -> (wall-clock time observed, result). Wall-clock so that persisted
+# observations keep their age across restarts.
 _CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_MAX_STORED = 512
+_STORE_PATH: Optional[Path] = None
 _IN_FLIGHT: Dict[str, Future] = {}
 _POOL = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix='ProviderHealth')
 _CROSSREF_PUBLIC_GATE = threading.BoundedSemaphore(1)
@@ -112,7 +125,7 @@ def _base_result(status: str, detail: str, **extra: Any) -> Dict[str, Any]:
     return {
         'status': status, 'detail': detail, 'duration_ms': 0,
         'checked_at': checked_at.isoformat(),
-        'expires_at': (checked_at + timedelta(seconds=DEFAULT_CACHE_TTL_SECONDS)).isoformat(),
+        'expires_at': (checked_at + timedelta(seconds=STORED_OBSERVATION_TTL_SECONDS)).isoformat(),
         'cached': False, **extra,
     }
 
@@ -161,6 +174,61 @@ def clear_health_cache() -> None:
     """Clear completed observations after configuration changes or in tests."""
     with _LOCK:
         _CACHE.clear()
+        _save_locked()
+
+
+def configure_persistence(path: Optional[os.PathLike | str]) -> None:
+    """Keep observations in ``path`` (JSON) and load the ones still valid.
+
+    Only scope fingerprints (SHA-256) and probe results are written, never
+    credentials. Pass None to keep observations in memory only.
+    """
+    global _STORE_PATH
+    with _LOCK:
+        _STORE_PATH = Path(path) if path else None
+        if _STORE_PATH is None:
+            return
+        try:
+            saved = json.loads(_STORE_PATH.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            logger.warning('Saved database availability could not be read; starting empty')
+            return
+        cutoff = time.time() - STORED_OBSERVATION_TTL_SECONDS
+        for scope, entry in (saved.get('observations') or {}).items() if isinstance(saved, dict) else ():
+            try:
+                observed, result = float(entry['observed']), entry['result']
+            except (KeyError, TypeError, ValueError):
+                continue
+            if isinstance(result, dict) and observed > cutoff and scope not in _CACHE:
+                _CACHE[scope] = (observed, result)
+
+
+def _save_locked() -> None:
+    """Write the stored observations; the caller holds _LOCK."""
+    if _STORE_PATH is None:
+        return
+    cutoff = time.time() - STORED_OBSERVATION_TTL_SECONDS
+    payload = {'version': 1, 'observations': {
+        scope: {'observed': observed, 'result': result}
+        for scope, (observed, result) in _CACHE.items() if observed > cutoff
+    }}
+    try:
+        _STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=_STORE_PATH.parent, prefix='.provider_health.', suffix='.tmp')
+        try:
+            with os.fdopen(handle, 'w', encoding='utf-8') as stream:
+                json.dump(payload, stream)
+            os.replace(temporary, _STORE_PATH)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        logger.warning('Database availability could not be saved', exc_info=True)
 
 
 def _remaining(deadline: float) -> float:
@@ -615,37 +683,44 @@ def _run_probe(name: str, instance: Any, reference: dict, deadline: float) -> Di
     return result
 
 
-def _cached_or_submit(name: str, instance: Any, reference: dict, deadline: float, force: bool) -> tuple[Optional[dict], Optional[Future]]:
+def _cached_or_submit(name: str, instance: Any, reference: dict, deadline: float, force: bool,
+                      max_age: float = DEFAULT_CACHE_TTL_SECONDS) -> tuple[Optional[dict], Optional[Future]]:
     scope = _scope_key(name, instance)
     with _LOCK:
         entry = _CACHE.get(scope)
-        now = time.monotonic()
         if entry:
-            expires, result = entry
+            observed, result = entry
+            age = time.time() - observed
             retry_at = result.get('retry_at')
-            cooldown = max(0, (datetime.fromisoformat(retry_at) - datetime.now(timezone.utc)).total_seconds()) if retry_at else 0
-            if (not force and expires > now) or cooldown > 0:
+            try:
+                cooldown = max(0, (datetime.fromisoformat(retry_at) - datetime.now(timezone.utc)).total_seconds()) if retry_at else 0
+            except (TypeError, ValueError):
+                cooldown = 0
+            if (not force and 0 <= age < min(max_age, STORED_OBSERVATION_TTL_SECONDS)) or cooldown > 0:
                 cached = dict(result, cached=True)
                 return cached, None
         pending = _IN_FLIGHT.get(scope)
-        is_new = pending is None
-        if is_new:
-            pending = _POOL.submit(_run_probe, name, instance, reference, deadline)
+        if pending is None:
+            pending = _POOL.submit(_probe_and_store, scope, name, instance, reference, deadline)
             _IN_FLIGHT[scope] = pending
-    if is_new:
-        def finish(future):
-            try:
-                result = future.result()
-            except Exception:
-                result = _base_result('failed', 'Availability check could not complete.')
-            with _LOCK:
-                _CACHE[scope] = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, result)
-                _IN_FLIGHT.pop(scope, None)
-                if len(_CACHE) > 512:
-                    for old in list(_CACHE)[:128]:
-                        _CACHE.pop(old, None)
-        pending.add_done_callback(finish)
     return None, pending
+
+
+def _probe_and_store(scope: str, name: str, instance: Any, reference: dict, deadline: float) -> Dict[str, Any]:
+    """Probe, then store the observation before anyone waiting sees it."""
+    try:
+        result = _run_probe(name, instance, reference, deadline)
+    except Exception:
+        result = _base_result('failed', 'Availability check could not complete.')
+    with _LOCK:
+        _CACHE.pop(scope, None)  # re-insert so the newest observation is evicted last
+        _CACHE[scope] = (time.time(), result)
+        _IN_FLIGHT.pop(scope, None)
+        if len(_CACHE) > _MAX_STORED:
+            for old in list(_CACHE)[:128]:
+                _CACHE.pop(old, None)
+        _save_locked()
+    return result
 
 
 def _local_health(key: str, path_value: Optional[str], deadline: float) -> Dict[str, Any]:
@@ -699,8 +774,14 @@ def _local_health(key: str, path_value: Optional[str], deadline: float) -> Dict[
         return {**base, **_base_result('failed', 'The local snapshot could not be read.', reason='local_read')}
 
 
-def check_providers(hybrid: Any, timeout: float = DEFAULT_TIMEOUT_SECONDS, *, force: bool = False) -> List[Dict[str, Any]]:
-    """Return a stable availability snapshot without changing scan verdicts."""
+def check_providers(hybrid: Any, timeout: float = DEFAULT_TIMEOUT_SECONDS, *, force: bool = False,
+                    max_age: float = DEFAULT_CACHE_TTL_SECONDS) -> List[Dict[str, Any]]:
+    """Return a stable availability snapshot without changing scan verdicts.
+
+    A stored observation younger than ``max_age`` seconds is reused (scans use
+    the default minute; the availability view passes the 24-hour TTL).
+    ``force`` probes again unless a provider's rate-limit cooldown is running.
+    """
     deadline = time.monotonic() + max(0.01, float(timeout))
     results: List[Dict[str, Any]] = []
     pending = []
@@ -728,7 +809,7 @@ def check_providers(hybrid: Any, timeout: float = DEFAULT_TIMEOUT_SECONDS, *, fo
             if configured:
                 results.append({**meta, **result})
             continue
-        cached, future = _cached_or_submit(name, instance, reference, deadline, force)
+        cached, future = _cached_or_submit(name, instance, reference, deadline, force, max_age)
         if cached is not None:
             results.append({**meta, **cached})
         else:
@@ -747,7 +828,8 @@ def check_providers(hybrid: Any, timeout: float = DEFAULT_TIMEOUT_SECONDS, *, fo
 
 
 def check_configured_providers(configuration: Optional[Mapping[str, Any]] = None, *, force: bool = False,
-                               timeout: float = DEFAULT_TIMEOUT_SECONDS) -> List[Dict[str, Any]]:
+                               timeout: float = DEFAULT_TIMEOUT_SECONDS,
+                               max_age: float = DEFAULT_CACHE_TTL_SECONDS) -> List[Dict[str, Any]]:
     """Initialize shared remote adapters and diagnose local paths read-only.
 
     Configuration accepts the hybrid constructor's keywords. Local paths are
@@ -765,7 +847,7 @@ def check_configured_providers(configuration: Optional[Mapping[str, Any]] = None
     checker.db_paths = db_paths
     checker.health_db_paths = db_paths
     try:
-        return check_providers(checker, timeout=timeout, force=force)
+        return check_providers(checker, timeout=timeout, force=force, max_age=max_age)
     finally:
         for name, _, _ in PROVIDERS:
             instance = getattr(checker, name, None)

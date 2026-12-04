@@ -38,8 +38,14 @@ describe('database availability views', () => {
     expect(screen.getByText('1 optional source disabled or unconfigured')).toBeVisible()
   })
 
+  it('keeps a same-day observation current', () => {
+    mock.health.checkedAt = Date.now() - 23 * 60 * 60 * 1000
+    render(<DatabaseAvailabilityPanel />)
+    expect(screen.queryByText('Availability observation expired')).toBeNull()
+  })
+
   it('gives a stale observation an explicit label', () => {
-    mock.health.checkedAt = Date.now() - 6 * 60 * 1000
+    mock.health.checkedAt = Date.now() - 25 * 60 * 60 * 1000
     render(<DatabaseAvailabilityPanel />)
     expect(screen.getByText('Availability observation expired')).toBeVisible()
     expect(screen.getByText(/previous results appear below/)).toBeVisible()
