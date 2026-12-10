@@ -28,7 +28,7 @@ import {
 import { referenceRowIdentity, toApiReferenceId } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
-import { previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../../utils/correctionFields'
+import { correctionDisplayNumber, previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../../utils/correctionFields'
 
 /**
  * Mirrors the chip ids exposed by the Summary panel above the tab.
@@ -140,15 +140,6 @@ const findReferencePosition = (list, target, fallbackPos = -1) => {
     if (hits.length === 1) return hits[0].pos
   }
   return fallbackPos >= 0 && fallbackPos < refs.length ? fallbackPos : -1
-}
-
-// The number printed beside a correction is the one the reader sees in the
-// References list and in the paper: the bibliography entry number when the
-// extractor recorded it, otherwise the zero-based row index plus one.
-export function correctionDisplayNumber(ref) {
-  const entry = ref?.extraction_provenance?.entry_number ?? ref?.entry_number
-  if (entry != null && String(entry) !== '') return entry
-  return typeof ref?.index === 'number' ? ref.index + 1 : '?'
 }
 
 export default function CorrectionsView({ references, isCheckComplete = false }) {
@@ -379,8 +370,6 @@ export default function CorrectionsView({ references, isCheckComplete = false })
       } finally {
         setCorrectionPending(prev => ({ ...prev, [k]: false }))
       }
-      // The re-verify may have spent tokens — refresh the usage badge now.
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
     }
   }
 
@@ -496,7 +485,6 @@ export default function CorrectionsView({ references, isCheckComplete = false })
         }
       }
       await Promise.all([worker(), worker(), worker(), worker()])
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
     }
   }
   const resetDecisions = async () => {

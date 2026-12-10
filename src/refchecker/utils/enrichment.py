@@ -26,7 +26,7 @@ Fields produced:
     has_affiliation      bool  — at least one author has an institution
     biblio               dict  — {volume, issue, first_page, last_page}
     links                dict  — {doi, libkey, worldcat, openalex}
-    authors              list  — [{name, orcid, openalex_id, institutions}]
+    authors              list  — [{name, openalex_id, s2_author_id, institutions}]
     source_label         str   — which checker produced the match
 
 Anything we can't extract is left out of the dict — the UI treats
@@ -122,39 +122,21 @@ def _openalex_work_id(value: Optional[str]) -> Optional[str]:
     return f"W{short_id[1:]}"
 
 
-def _extract_authors_with_orcid(authorships: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _extract_author_profiles(authorships: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for auth in authorships or []:
         author = auth.get('author') or {}
         name = author.get('display_name') or author.get('name')
         if not name:
-            # Crossref author shape: {given, family, ORCID}
+            # Crossref stores given and family names separately.
             given = auth.get('given')
             family = auth.get('family')
             name = (f"{given} {family}".strip() if given or family else None)
         if not name:
             continue
         entry: Dict[str, Any] = {'name': name}
-        # S2 author-id passthrough (from the synthetic shape built in
-        # build_enrichment). Lets the FE link to semanticscholar.org
-        # /author/<id> even when ORCID/OpenAlex IDs aren't available.
         if auth.get('s2_author_id'):
             entry['s2_author_id'] = str(auth['s2_author_id'])
-        orcid = (
-            author.get('orcid')
-            or auth.get('ORCID')
-            or auth.get('orcid')
-        )
-        if orcid:
-            # Canonicalise to a bare 0000-0000-0000-0000 form regardless
-            # of input shape (https://orcid.org/…, http://…, or already
-            # bare). The UI builds the orcid.org link itself.
-            bare = str(orcid)
-            for prefix in ('https://orcid.org/', 'http://orcid.org/', 'orcid.org/'):
-                if bare.startswith(prefix):
-                    bare = bare[len(prefix):]
-                    break
-            entry['orcid'] = bare
         oa_id = _short_id(author.get('id'))
         if oa_id:
             entry['openalex_id'] = oa_id
@@ -445,11 +427,9 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         enrichment['fields_of_study'] = fos
 
     # Authors — multi-shape adapter. OpenAlex returns `authorships` with
-    # author.{display_name, orcid, institutions}. Crossref returns
-    # `author` with {given, family, ORCID}. Semantic Scholar returns
-    # `authors` with {authorId, name} (no ORCID in the basic /paper
-    # response; the dedicated /author endpoint has more but we don't
-    # fetch it). We surface SOMETHING in all three cases so the FE's
+    # author name, ID, and institutions. Crossref returns `author` with
+    # {given, family}. Semantic Scholar returns `authors` with {authorId, name}.
+    # We keep author names from all three sources so the
     # AuthorsLine renders a hover for the cited name even when the
     # backing DB doesn't expose author profile IDs.
     def _s2_authors_to_authorships(raw: Any) -> List[Dict[str, Any]]:
@@ -473,7 +453,7 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     # Semantic Scholar `authors`). Rather than stopping at the first
     # non-empty key, normalise EACH present shape and keep the richest
     # result — the list with the most names, breaking ties toward whichever
-    # carries the most ORCID/OpenAlex IDs. That way a payload whose primary
+    # carries the most OpenAlex or Semantic Scholar IDs. A payload whose primary
     # author key is empty/sparse still shows the fullest real author list
     # another source provided. Never fabricated.
     candidate_author_lists: List[List[Dict[str, Any]]] = []
@@ -482,10 +462,10 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         verified_data.get('author') if isinstance(verified_data.get('author'), list) else None,
     ):
         if isinstance(raw, list) and raw:
-            candidate_author_lists.append(_extract_authors_with_orcid(raw))
+            candidate_author_lists.append(_extract_author_profiles(raw))
     s2_shaped = _s2_authors_to_authorships(verified_data.get('authors'))
     if s2_shaped:
-        candidate_author_lists.append(_extract_authors_with_orcid(s2_shaped))
+        candidate_author_lists.append(_extract_author_profiles(s2_shaped))
 
     enriched_authors: List[Dict[str, Any]] = []
     for cand in candidate_author_lists:
@@ -496,8 +476,8 @@ def build_enrichment(verified_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                 enhanced_name_match(person.get('name', ''), name) for name in known)]
         if not cand:
             continue
-        cand_ids = sum(1 for a in cand if a.get('orcid') or a.get('openalex_id'))
-        best_ids = sum(1 for a in enriched_authors if a.get('orcid') or a.get('openalex_id'))
+        cand_ids = sum(1 for a in cand if a.get('openalex_id') or a.get('s2_author_id'))
+        best_ids = sum(1 for a in enriched_authors if a.get('openalex_id') or a.get('s2_author_id'))
         if (len(cand), cand_ids) > (len(enriched_authors), best_ids):
             enriched_authors = cand
     if enriched_authors:

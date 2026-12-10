@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { cancelReferenceSearch, getReferenceReextractions, startReferenceReextraction } from '../../utils/api'
 import { referenceSearchKey, useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
 import { getReviewList } from '../../utils/referenceStatus'
+import Button from '../common/Button'
 
-export default function ReferenceReextractionButton({ checkId, references, disabled = false }) {
+export default function ReferenceReextractionButton({ checkId, references, disabled = false, children }) {
   const operation = useReferenceSearchStore(s => s.operations[referenceSearchKey(checkId, 'check:reextract-errors')])
   const register = useReferenceSearchStore(s => s.register)
   const [starting, setStarting] = useState(false)
@@ -72,23 +73,26 @@ export default function ReferenceReextractionButton({ checkId, references, disab
   }
 
   if (!checkId || checkId < 1) return null
-  return (
-    <div className="text-xs space-y-2" style={{ color: 'var(--color-text-secondary)' }}>
-      <div className="flex items-center flex-wrap gap-2">
-        <button type="button" onClick={start}
-          disabled={disabled || starting || active || recovering || !!recoveryError || count === 0}
-          className="px-3 py-1.5 rounded-md border font-medium disabled:opacity-50"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-accent)', background: 'var(--color-bg-secondary)' }}
-          title="Read the document once and re-extract error and unverified references. Changed citation data triggers a search across all databases; unchanged entries retain their current results.">
-          {starting || active ? 'Re-extracting references…' : `Re-extract errors & unverified (${count})`}
-        </button>
-        {active && <button type="button" onClick={cancel} disabled={operation.status === 'cancelling'}
-          className="underline disabled:opacity-50">{operation.status === 'cancelling' ? 'Cancelling…' : 'Cancel'}</button>}
-        {(recovering || active || operation?.status) && <span role="status" aria-live="polite">
-          {operation?.error_message || progress.message || (recovering ? 'Restoring re-extraction status…' : 'Waiting to re-extract references…')}
-          {active && progress.total > 0 ? ` (${progress.completed || 0}/${progress.total})` : ''}
-        </span>}
-      </div>
+  const controls = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" size="pill" onClick={start}
+        disabled={disabled || starting || active || recovering || !!recoveryError || count === 0}
+        title="Read the document once and re-extract error and unverified references. Changed citation data triggers a search across all databases; unchanged entries retain their current results.">
+        {starting || active ? 'Re-extracting references…' : `Re-extract errors & unverified (${count})`}
+      </Button>
+      {active && <Button type="button" variant="ghost" size="pill" onClick={cancel} disabled={operation.status === 'cancelling'}>
+        {operation.status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
+      </Button>}
+    </div>
+  )
+  const showStatus = recovering || active || operation?.status
+  const feedback = (showStatus || error || recoveryError || failures.length > 0 || previousRuns.length > 0) ? (
+    <section aria-label="Reference re-extraction results" className="space-y-2 break-words text-xs"
+      style={{ color: 'var(--color-text-secondary)' }}>
+      {showStatus && <p role="status" aria-live="polite">
+        {operation?.error_message || progress.message || (recovering ? 'Restoring re-extraction status…' : 'Waiting to re-extract references…')}
+        {active && progress.total > 0 ? ` (${progress.completed || 0}/${progress.total})` : ''}
+      </p>}
       {error && <p role="alert" style={{ color: 'var(--color-error)' }}>{error}</p>}
       {recoveryError && <p role="alert" style={{ color: 'var(--color-error)' }}>
         {recoveryError} <button type="button" className="underline" onClick={() => setRecoveryAttempt(value => value + 1)}>Retry connection</button>
@@ -104,6 +108,8 @@ export default function ReferenceReextractionButton({ checkId, references, disab
           {run.status === 'completed' ? 'Completed' : run.status === 'cancelled' ? 'Cancelled' : 'Interrupted'}: {run.error_message || run.progress?.message}
         </li>)}</ul>
       </details>}
-    </div>
-  )
+    </section>
+  ) : null
+
+  return children ? children({ controls, feedback }) : <div className="space-y-2">{controls}{feedback}</div>
 }

@@ -43,7 +43,8 @@ from refchecker.utils.publication_fields import (
     journal_citation_locator, publication_value_key,
 )
 from refchecker.utils.locator_recovery import LocatorRecovery
-from refchecker.utils.venue_abbreviations import container_title_candidate, venues_core_match
+from refchecker.utils.venue_abbreviations import container_title_candidate, matches_cited_venue, venues_core_match
+from refchecker.utils.venue_utils import crossref_container_titles
 from refchecker.utils.provider_diagnostics import note_exception, note_response
 from refchecker.config.settings import get_config
 
@@ -72,6 +73,8 @@ def _normalize_crossref_work(work: Optional[Dict[str, Any]]) -> Optional[Dict[st
     for key in ('title', 'container-title', 'short-container-title', 'subtitle'):
         value = normalized.get(key)
         if isinstance(value, list):
+            if key in {'container-title', 'short-container-title'} and len(value) > 1:
+                normalized['_' + key.replace('-', '_') + 's'] = value.copy()
             normalized[key] = str(value[0]) if value else ''
     return normalized
 
@@ -316,7 +319,7 @@ class CrossRefReferenceChecker:
     @staticmethod
     def _compare_journal_locator(locator, work):
         """Return True for confirmed coordinates, False for conflicts, or None for gaps."""
-        venues = [work[field] for field in ('container-title', 'short-container-title') if work.get(field)]
+        venues = crossref_container_titles(work, include_short=True)
         venue_match = any(venues_core_match(locator.venue, venue) for venue in venues)
         volume = publication_value_key('volume', work.get('volume')).casefold()
         issue = publication_value_key('issue', work.get('issue')).casefold()
@@ -986,15 +989,22 @@ class CrossRefReferenceChecker:
         errors.extend(finding for finding in publication['findings'] if finding.get('warning_type'))
         work_data = dict(work_data, _publication_field_assessment=publication['fields'])
         cited_venue = reference.get('venue') or reference.get('journal')
-        venues = [work_data[key] for key in ('container-title', 'short-container-title') if work_data.get(key)]
+        venues = crossref_container_titles(work_data, include_short=True)
         # A publisher-only cited venue ('Springer International Publishing,
         # Cham') names no container that the record could contradict.
         if (cited_venue and venues and container_title_candidate(cited_venue)
-                and not any(venues_core_match(cited_venue, actual) for actual in venues)):
-            errors.append({
-                'warning_type': 'venue', 'warning_details': format_venue_mismatch(cited_venue, venues[0]),
-                'cited_value': cited_venue, 'actual_value': venues[0], 'ref_venue_correct': venues[0],
-            })
+                and not matches_cited_venue(cited_venue, venues)):
+            containers = crossref_container_titles(work_data) or venues
+            actual_venue = ' / '.join(containers)
+            finding = {
+                'warning_type': 'venue', 'warning_details': format_venue_mismatch(cited_venue, actual_venue),
+                'cited_value': cited_venue, 'actual_value': actual_venue,
+            }
+            if len(containers) == 1:
+                finding['ref_venue_correct'] = containers[0]
+            else:
+                finding['correction_supported'] = False
+            errors.append(finding)
 
         # Extract URL from work data
         work_url = self.extract_url_from_work(work_data)

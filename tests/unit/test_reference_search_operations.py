@@ -78,7 +78,8 @@ def test_reference_search_limit_is_atomic_per_user(tmp_path):
 
 
 def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, monkeypatch):
-    from backend import export, main
+    from backend import export, main, retraction_screening
+    from refchecker.core.retraction import retraction_report
 
     database = Database(str(tmp_path / 'history.db'))
     mismatch = {'error_type': 'author', 'error_details': 'no matching authors'}
@@ -86,31 +87,53 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
 
     class Checker:
         findings = [mismatch]
+        corrected_doi = None
 
         def _configured_database_names(self):
             return []
 
         def verify_reference(self, reference, force_all_databases=False):
             assert force_all_databases
-            return {**match, 'title': reference['title']}, self.findings, None
+            result = {**match, 'title': reference['title']}
+            if self.corrected_doi:
+                result['externalIds'] = {'DOI': self.corrected_doi}
+            return result, self.findings, None
 
     checker = Checker()
     monkeypatch.setattr(main, 'db', database)
     monkeypatch.setattr(main, '_create_reference_search_checker', AsyncMock(return_value=checker))
     send = AsyncMock()
     monkeypatch.setattr(main.manager, 'send_message', send)
+    tasks = []
+    looked_up = []
+    schedule = retraction_screening.schedule_retraction_screening
+
+    def track_task(*args):
+        task = schedule(*args)
+        tasks.append(task)
+        return task
+
+    def lookup(dois):
+        looked_up.append(dois)
+        return {doi: {'is_retracted': True} for doi in dois}
+
+    monkeypatch.setattr(retraction_screening, 'schedule_retraction_screening', track_task)
+    monkeypatch.setattr(retraction_screening, 'lookup_retractions', lookup)
 
     async def check():
         await database.init_db()
         citations = [
             {'index': 139, 'title': match['title'], 'authors': ['M. Hugtes']},
-            {'index': 140, 'title': 'A study of ondatah cuiramhw', 'authors': ['A. Example']},
+            {'index': 140, 'title': 'A study of ondatah cuiramhw', 'authors': ['A. Example'], 'doi': '10.1000/unchanged'},
         ]
         scanned = [
             project_verification_result(citation, {**match, 'title': citation['title']}, findings, None, enrich_enabled=False)
             for citation, findings in zip(citations, ([mismatch], []))
         ]
         check_id = await database.save_check('Test paper', '', 'file', 2, 1, 0, 0, 0, 1, 0, 1, scanned)
+        await database.merge_check_retraction_lookup(check_id, {
+            '10.1000/unchanged': {'is_retracted': False},
+        })
         initial = await database.get_check_by_id(check_id)
         assert initial['errors_count'] == initial['refs_with_errors'] == 1
         assert initial['results'][0]['errors'][0]['error_details'] == mismatch['error_details']
@@ -133,6 +156,7 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
             return operation['reference']
 
         results = await asyncio.gather(search(0, 1), search(1, 1))
+        assert tasks == []
         reopened = await database.get_check_by_id(check_id)
         assert reopened['results'] == results
         assert [ref['status'] for ref in reopened['results']] == ['error', 'error']
@@ -141,8 +165,16 @@ def test_search_and_reopened_check_keep_the_same_findings_and_counts(tmp_path, m
         assert mismatch['error_details'] in report
 
         checker.findings = []
+        checker.corrected_doi = '10.1000/corrected'
         corrected = await search(0, 2)
+        assert len(tasks) == 1
+        await tasks[0]
         reopened = await database.get_check_by_id(check_id)
+        report = retraction_report(reopened['results'], reopened['retraction_lookup'])
+        assert [(row['doi'], row['status']) for row in report['results']] == [
+            ('10.1000/corrected', 'retracted'), ('10.1000/unchanged', 'clean'),
+        ]
+        assert looked_up == [['10.1000/corrected']]
         assert reopened['results'][0] == corrected
         assert corrected['status'] == 'verified'
         assert corrected['errors'] == []

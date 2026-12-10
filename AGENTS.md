@@ -37,6 +37,12 @@ If you observe a discrepancy across paths that is **not** explainable by LLM non
 
 When rendering a per-reference status icon, errors take precedence over warnings, followed by the verified or unverified status. This precedence must remain consistent across bulk, CLI, and WebUI paths.
 
+## Code Quality
+
+- Follow [docs/clean-code-guidelines.md](docs/clean-code-guidelines.md) for design, implementation, and refactoring; read it before designing new code or restructuring existing code.
+- If these guidelines conflict with this document's Path Parity requirements, Path Parity takes precedence.
+- Apply the guidelines to new and changed code; do not rewrite existing code indiscriminately.
+
 ## Guidance for Changes
 
 When modifying this repo:

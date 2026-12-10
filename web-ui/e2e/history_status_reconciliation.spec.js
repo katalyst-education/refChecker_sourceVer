@@ -13,6 +13,7 @@ test('reconciles in-progress history with completed detail on load', async ({ pa
     if (path === '/api/llm-configs') return route.fulfill(json(200, []))
     if (path === '/api/settings/semantic-scholar') return route.fulfill(json(200, { enabled: false }))
     if (path === '/api/health') return route.fulfill(json(200, { status: 'ok' }))
+    if (path === '/api/check/99/retractions') return route.fulfill(json(200, { pending: 0, results: [] }))
 
     if (path === '/api/history' && route.request().method() === 'GET') {
       return route.fulfill(json(200, [

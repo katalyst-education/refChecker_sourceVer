@@ -86,21 +86,22 @@ def unpaced_semantic_scholar(request):
 
 
 @pytest.fixture(autouse=True)
-def fresh_provider_queues():
-    """A test's first DBLP request does not wait for an earlier test's, and no
-    test downloads the ACL Anthology: its index must be given by the test."""
+def fresh_provider_queues(monkeypatch):
+    """Start each test with fresh provider pacing, retries, and ACL index state."""
     from refchecker.checkers.dblp import DBLPReferenceChecker
+    from refchecker.checkers.provider_retry import ProviderRetryPolicy
+    from refchecker.checkers.springer_nature import SpringerNatureReferenceChecker
     from refchecker.utils import acl_anthology_index
-    DBLPReferenceChecker._next_request_at = 0.0
+    monkeypatch.setattr(DBLPReferenceChecker, '_next_request_at', 0.0)
+    monkeypatch.setattr(DBLPReferenceChecker, '_retry_policy', ProviderRetryPolicy())
+    monkeypatch.setattr(SpringerNatureReferenceChecker, '_retry_policy', ProviderRetryPolicy())
     acl_anthology_index.AnthologyIndex.reset()
-    original = acl_anthology_index._records_from_library
 
     def no_download(_directory):
         raise acl_anthology_index.AnthologyUnavailable('not available in tests')
 
-    acl_anthology_index._records_from_library = no_download
+    monkeypatch.setattr(acl_anthology_index, '_records_from_library', no_download)
     yield
-    acl_anthology_index._records_from_library = original
     acl_anthology_index.AnthologyIndex.reset()
 
 

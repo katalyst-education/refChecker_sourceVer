@@ -27,7 +27,6 @@ An unverified reference is not classified beyond the available evidence.
 | Citation corrections and exports | Yes | Yes | Yes | Yes |
 | Suggested alternative references | Yes | Yes | No | Yes |
 | Interactive document views | Yes | Yes | No | No |
-| Citation and library graphs | Yes | Yes | No | API data |
 
 All execution paths call the same modules in `src/refchecker`. Configuration, prompts, thresholds, error categories, and report fields must remain aligned.
 

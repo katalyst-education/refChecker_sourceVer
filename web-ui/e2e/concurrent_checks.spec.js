@@ -1,5 +1,6 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
+import { startUrlCheck } from './helpers.js';
 
 /**
  * Tests for concurrent paper checks - verifying that:
@@ -48,14 +49,10 @@ test.describe('Concurrent Paper Checks @backend', () => {
       await page.waitForTimeout(300);
     }
 
-    const input = page.locator('input[placeholder*="Enter"]').first();
-    await expect(input).toBeVisible({ timeout: 5000 });
     
     // Use a paper with many references so it takes a while
-    await input.fill('https://arxiv.org/abs/2311.12022');
+    await startUrlCheck(page, 'https://arxiv.org/abs/2311.12022');
     
-    const checkBtn = page.locator('button').filter({ hasText: 'Check' }).first();
-    await checkBtn.click();
     
     // Wait for first check to start and show progress
     await page.waitForTimeout(3000);
@@ -75,11 +72,9 @@ test.describe('Concurrent Paper Checks @backend', () => {
     await page.waitForTimeout(500);
 
     // Input should be visible again for new check
-    await expect(input).toBeVisible({ timeout: 5000 });
     
     // Start second check with a different paper
-    await input.fill('https://arxiv.org/abs/1706.03762');  // Attention paper
-    await checkBtn.click();
+    await startUrlCheck(page, 'https://arxiv.org/abs/1706.03762');  // Attention paper
     
     // Wait for second check to start
     await page.waitForTimeout(3000);
@@ -139,9 +134,8 @@ test.describe('Concurrent Paper Checks @backend', () => {
       await page.waitForTimeout(500);
       
       // Check the summary section for reference counts
-      const summary = page.locator('text=Summary').first();
-      if (await summary.isVisible()) {
-        const summarySection = summary.locator('..').locator('..');
+      const summarySection = page.getByRole('region', { name: 'Reference counts' });
+      if (await summarySection.isVisible()) {
         const summaryText = await summarySection.textContent();
         console.log(`Summary ${i}: ${summaryText?.substring(0, 100)}`);
       }
@@ -157,12 +151,8 @@ test.describe('Concurrent Paper Checks @backend', () => {
       await page.waitForTimeout(300);
     }
 
-    const input = page.locator('input[placeholder*="Enter"]').first();
-    await expect(input).toBeVisible({ timeout: 5000 });
-    await input.fill('https://arxiv.org/abs/2311.12022');
+    await startUrlCheck(page, 'https://arxiv.org/abs/2311.12022');
     
-    const checkBtn = page.locator('button').filter({ hasText: 'Check' }).first();
-    await checkBtn.click();
     
     // Wait for extraction to start
     await page.waitForTimeout(5000);
@@ -231,11 +221,8 @@ test.describe('Concurrent Paper Checks @backend', () => {
       await page.waitForTimeout(300);
     }
 
-    const input = page.locator('input[placeholder*="Enter"]').first();
-    await input.fill('https://arxiv.org/abs/2311.12022');
+    await startUrlCheck(page, 'https://arxiv.org/abs/2311.12022');
     
-    const checkBtn = page.locator('button').filter({ hasText: 'Check' }).first();
-    await checkBtn.click();
     
     // Wait a bit for first check to start
     await page.waitForTimeout(2000);
@@ -245,8 +232,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
     await newRefcheckBtn.click();
     await page.waitForTimeout(500);
     
-    await input.fill('https://arxiv.org/abs/1706.03762');
-    await checkBtn.click();
+    await startUrlCheck(page, 'https://arxiv.org/abs/1706.03762');
     
     // Wait for second check to complete (Attention paper is smaller)
     console.log('=== Waiting for completion ===');

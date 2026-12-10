@@ -281,17 +281,30 @@ def test_keep_prunes_only_matching_folders(tmp_path, logs_dir, root_logger_info)
     foreign = [debug / "notes", debug / "20260101-120000_check-1", debug / "keep-me.txt",
                debug / "20260101-120000_check-x_paper"]
     foreign[0].mkdir(); foreign[1].mkdir(); foreign[2].write_text("x"); foreign[3].mkdir()
-    outside = tmp_path / "20250101-000000_check-1_outside"
-    outside.mkdir()
-    link = debug / "20250101-000000_check-9_link"
-    link.symlink_to(outside, target_is_directory=True)
-
     run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(debug), "REFCHECKER_DEBUG_KEEP": "3"}, logs_dir)
     _run(run.finish("completed"))
 
     remaining = sorted(p.name for p in debug.iterdir() if RUN_DIR_PATTERN.match(p.name) and not p.is_symlink())
     assert remaining == [old[2].name, old[3].name, run.run_dir.name]
     assert all(p.exists() for p in foreign)
+
+
+def test_keep_leaves_symlink_and_its_target_alone(tmp_path, logs_dir, root_logger_info):
+    debug = tmp_path / "d"
+    debug.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = debug / "20250101-000000_check-9_link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Windows does not grant this process permission to create symbolic links")
+
+    run = _start(tmp_path, {"REFCHECKER_DEBUG_DIR": str(debug), "REFCHECKER_DEBUG_KEEP": "1"}, logs_dir)
+    _run(run.finish("completed"))
+
     assert link.is_symlink() and outside.is_dir()
 
 

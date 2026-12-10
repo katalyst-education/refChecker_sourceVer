@@ -8,8 +8,7 @@ appears on a work whose title matches the supplied one. Otherwise it ABSTAINS
 author profile is worse than none.
 
 ``backend.main`` cannot be imported wholesale here (it pulls in the full
-refchecker stack + Python-3.10-only union syntax), so — exactly like
-``tests/unit/test_similar_mode_dispatch.py`` — we load ONLY the author-find
+refchecker stack + Python-3.10-only union syntax), so we load ONLY the author-find
 functions out of ``backend/main.py`` via ``ast`` and exec them into an isolated
 namespace wired to an offline ``httpx.MockTransport``. The logic under test is
 the real shipped code; only its OpenAlex HTTP calls are doubled.
@@ -239,7 +238,7 @@ def test_confident_single_match_returns_id_and_metrics():
     assert out["hIndex"] == 21
     assert out["citationCount"] == 1500
     assert out["paperCount"] == 42
-    assert out["orcid"] == "0000-0002-1825-0097"
+    assert "orcid" not in out
 
 
 def test_ambiguous_same_surname_authors_abstains():

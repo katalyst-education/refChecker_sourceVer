@@ -12,7 +12,6 @@ vi.mock('../../stores/useHistoryStore', () => ({
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
 vi.mock('./AdditionalInfoBar', () => ({ default: () => null }))
 vi.mock('./ReferenceEnrichmentStrip', () => ({ default: () => null }))
-vi.mock('../MainPanel/ArticleAssistant', () => ({ default: () => null }))
 
 afterEach(cleanup)
 const corporate = 'IBULU and IEA-PVPS'

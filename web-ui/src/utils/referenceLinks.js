@@ -1,4 +1,5 @@
 const HTTP_URL = /^https?:\/\//i
+const DOI_URL = /^https?:\/\/(dx\.)?doi\.org\//i
 
 const addLink = (links, seen, type, value) => {
   if (typeof value !== 'string') return
@@ -26,6 +27,8 @@ export const formatReferenceLinkType = (type) => ({
   doi: 'DOI',
   openalex: 'OpenAlex',
   openreview: 'OpenReview',
+  libkey: 'LibKey',
+  worldcat: 'WorldCat',
   oa_pdf: 'Open-access PDF',
   pdf: 'PDF',
   source: 'Source',
@@ -49,6 +52,12 @@ export function collectReferenceLinks(reference = {}) {
     Object.entries(enrichmentLinks).forEach(([type, value]) => {
       addLinkValue(links, seen, type, value)
     })
+  }
+
+  const doi = reference.doi || reference.verified_doi
+  if (typeof doi === 'string' && !links.some(link => link.type === 'doi' || DOI_URL.test(link.url))) {
+    const doiId = doi.trim().replace(DOI_URL, '')
+    if (doiId) addLink(links, seen, 'doi', `https://doi.org/${doiId}`)
   }
   return links
 }

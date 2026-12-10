@@ -9,7 +9,6 @@ const fetchAuthorProfile = vi.hoisted(() => vi.fn())
 vi.mock('../../utils/api', () => ({
   getVenueProfile,
   fetchAuthorProfile,
-  addSeenReference: vi.fn(),
 }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
 
@@ -25,7 +24,7 @@ const baseRef = {
     venue: 'Nature Methods',
     venue_id: 'S123456',
     authors: [
-      { name: 'Per Buchwald', orcid: '0000-0002-1825-0097', openalex_id: 'A111' },
+      { name: 'Per Buchwald', openalex_id: 'A111' },
     ],
   },
   errors: [],
@@ -38,9 +37,8 @@ describe('ReferenceCard VenueLine + author backfill (mount)', () => {
     render(<ReferenceCard reference={baseRef} index={0} />)
     // Cited venue is the source-of-truth display string.
     expect(screen.getByText('Nat. Methods')).toBeInTheDocument()
-    // Backfilled author with an ORCID becomes a profile link.
     const author = screen.getByRole('link', { name: 'Per Buchwald' })
-    expect(author).toHaveAttribute('href', 'https://orcid.org/0000-0002-1825-0097')
+    expect(author).toHaveAttribute('href', 'https://openalex.org/A111')
   })
 
   it('mounts with no enrichment payload at all (graceful fallback)', () => {

@@ -2,10 +2,7 @@ import { useState } from 'react'
 
 /**
  * Reusable button component with variants — the SINGLE SOURCE OF TRUTH for the
- * article-level action controls (BUTTON_DESIGN §1.2). The five action panels
- * (RetractionCheck, GapFinder, CitationIntegrity, ArticleAssistant, etc.) all
- * render through this component plus its IconButton /
- * SplitButton siblings, so they read as ONE family.
+ * article-level action controls (BUTTON_DESIGN §1.2).
  *
  * Click-state stability (R52 / BUTTON_DESIGN §1.3): no state changes a control's
  * width, height, border-radius, or border. Hover swaps ONLY the background to an
@@ -65,24 +62,6 @@ export default function Button({
       color: 'var(--color-text-primary)',
       border: 'var(--control-border)',
       hoverBg: 'var(--outline-fill-hover)',
-    },
-    'status-success': {
-      backgroundColor: 'var(--status-success-fill)',
-      color: 'var(--color-success)',
-      border: '1px solid var(--color-success)',
-      hoverBg: 'var(--status-success-fill-hover)',
-    },
-    'status-warning': {
-      backgroundColor: 'var(--status-warning-fill)',
-      color: 'var(--color-warning)',
-      border: '1px solid var(--color-warning)',
-      hoverBg: 'var(--status-warning-fill-hover)',
-    },
-    'status-error': {
-      backgroundColor: 'var(--status-error-fill)',
-      color: 'var(--color-error)',
-      border: '1px solid var(--color-error)',
-      hoverBg: 'var(--status-error-fill-hover)',
     },
   }
 

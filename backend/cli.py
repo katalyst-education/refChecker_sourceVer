@@ -9,18 +9,16 @@ Two subcommands:
                  starts the server so existing invocations keep working).
   * ``check``  — run the SAME reference-checking pipeline the web app uses
                  (``ProgressRefChecker``) against a single paper from the
-                 terminal, with feature-parity flags for inline-citation numbering/ordering,
-                 retraction screening, gap-finder / co-citation suggestions,
+                 terminal, with automatic inline-citation numbering and retraction screening,
                  and cross-source enrichment backfill. Emits a human report
                  and, with ``--json``, a structured JSON document.
 
 The ``check`` subcommand reuses the real backend implementations — it never
-forks or re-implements verification, retraction, gap-finder, inline-citation,
+forks or re-implements verification, retraction, inline-citation,
 and enrichment logic. It calls exactly the code
 the web/API layer calls (``backend.refchecker_wrapper.ProgressRefChecker``,
-``backend.retraction.check_retractions``,
-``backend.inline_citation_checker.inline_citation_report``,
-``backend.gap_finder.find_gaps``).
+``refchecker.core.retraction.check_retractions`` and
+``backend.inline_citation_checker.inline_citation_report``).
 """
 
 import sys
@@ -138,20 +136,17 @@ CHECK_EPILOG = """\
 examples:
   refchecker-webui check --paper 2406.01234
   refchecker-webui check --paper ./paper.pdf --json
-  refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
+  refchecker-webui check --paper ./refs.bib
 
 structured output:
   --json prints a single JSON document to stdout with keys:
     paper_title, paper_source, source_type, summary, references, provider_health,
-    and (when the corresponding flag is set) citation_order, retractions,
-    and suggestions. Progress logging goes to stderr so stdout
+    citation_order, and retractions. Progress logging goes to stderr so stdout
     stays machine-readable.
 
 web/desktop-only features (NOT available from the CLI):
-  Native in-app PDF viewers + in-PDF citation hyperlinks, the seen-library /
-  similar-papers 3D graphs, the shareable per-check "video", and the author
-  hover/pin profile cards are interactive UI surfaces. They are exposed only in
-  the web app and the desktop (Tauri) build, not on the command line.
+  Native PDF viewers, document citation links, animated report previews, and
+  author profile cards are available in the Web and desktop interfaces.
 
 honesty notes:
   * No fabrication — every author / paper / DOI / count shown comes from a real
@@ -166,7 +161,7 @@ def build_check_parser(subparsers=None):
     kwargs = dict(
         description=(
             "Verify a paper's references using the same pipeline as the web app, "
-            "with optional inline-citation, retraction, gap-finder, and "
+            "with inline-citation and retraction screening, and optional "
             "enrichment checks."
         ),
         epilog=CHECK_EPILOG,
@@ -235,19 +230,11 @@ def build_check_parser(subparsers=None):
         ),
     )
 
-    # --- inline-citation numbering / ordering (R56) ------------------------
-    parser.add_argument("--check-citation-order", action="store_true",
-                        help="Audit inline-citation numbering/ordering "
-                             "(gaps / out-of-order / duplicates / undefined / uncited; abstains when unclear)")
+    # Accept the old option for scripts. The audit now runs for every check.
+    parser.add_argument("--check-citation-order", action="store_true", help=argparse.SUPPRESS)
 
-    # --- retraction check (R56) --------------------------------------------
-    parser.add_argument("--check-retractions", action="store_true",
-                        help="Flag cited references that OpenAlex reports as retracted (real signal only)")
-
-    # --- gap-finder / co-citation suggestions (R56) ------------------------
-    parser.add_argument("--suggest-missing", action="store_true",
-                        help="Suggest frequently co-cited works missing from the bibliography "
-                             "(OpenAlex-resolved real works only)")
+    # Accept the previous option for scripts. Screening now runs automatically.
+    parser.add_argument("--check-retractions", action="store_true", help=argparse.SUPPRESS)
 
     # --- enrichment backfill (on by default; R56) --------------------------
     parser.add_argument("--no-enrich", action="store_true",
@@ -346,6 +333,7 @@ async def _analyze_paper(args):
     result = await checker.check_paper(paper_source, source_type)
 
     refs = _references_of(result)
+    from refchecker.core.retraction import check_retractions
 
     output = {
         "paper_title": result.get("paper_title"),
@@ -354,34 +342,10 @@ async def _analyze_paper(args):
         "extraction_method": result.get("extraction_method"),
         "summary": result.get("summary", {}),
         "references": refs,
+        "citation_order": result.get("citation_order"),
+        "retractions": await asyncio.to_thread(check_retractions, refs),
         "provider_health": result.get("provider_health") or [],
     }
-
-    # --- inline-citation numbering/ordering --------------------------------
-    if args.check_citation_order:
-        from backend.inline_citation_checker import inline_citation_report
-        paper_text = ""
-        if source_type == "file" and os.path.exists(paper_source):
-            try:
-                if paper_source.lower().endswith(".pdf"):
-                    from backend.refchecker_wrapper import _extract_pdf_text_cli_style
-                    paper_text = _extract_pdf_text_cli_style(paper_source, None)
-                else:
-                    with open(paper_source, "r", encoding="utf-8", errors="replace") as fh:
-                        paper_text = fh.read()
-            except Exception:
-                paper_text = ""
-        output["citation_order"] = inline_citation_report(paper_text or "", refs)
-
-    # --- retraction screening ----------------------------------------------
-    if args.check_retractions:
-        from backend.retraction import check_retractions
-        output["retractions"] = check_retractions(refs)
-
-    # --- gap-finder / co-citation suggestions ------------------------------
-    if args.suggest_missing:
-        from backend.gap_finder import find_gaps
-        output["suggestions"] = find_gaps(refs)
 
     return output
 
@@ -417,34 +381,22 @@ def _print_human_report(output):
 
     co = output.get("citation_order")
     if co is not None:
-        badge = (co.get("badge") or {}).get("label") or co.get("scheme") or "n/a"
-        status = "ABSTAINED" if co.get("abstained") else "checked"
+        from refchecker.core.inline_citation_checker import citation_numbering_summary
+
         print()
-        print(f"Inline-citation order: {status} (scheme={co.get('scheme')}, {badge})")
+        print(citation_numbering_summary(co))
         for issue in (co.get("issues") or [])[:20]:
             print(f"  - [{issue.get('severity')}] {issue.get('type')}: {issue.get('detail')}")
 
     rt = output.get("retractions")
     if rt is not None:
+        from refchecker.core.retraction import retraction_summary
+
         print()
-        print(f"Retractions: {rt.get('retracted', 0)} retracted of "
-              f"{rt.get('with_doi', 0)} with DOI ({rt.get('checked', 0)} checked, "
-              f"source={rt.get('source')})")
+        print(retraction_summary(rt))
         for item in (rt.get("results") or []):
             if item.get("status") == "retracted":
                 print(f"  - RETRACTED [{item.get('index')}]: {item.get('title')}")
-
-    sg = output.get("suggestions")
-    if sg is not None:
-        print()
-        sugg = sg.get("suggestions") or []
-        print(f"Suggested missing works (co-citation): {len(sugg)} "
-              f"(analyzed {sg.get('analyzed', 0)} of {sg.get('checked', 0)} DOIs, "
-              f"source={sg.get('source')})")
-        for c in sugg[:20]:
-            print(f"  - x{c.get('co_citations')}  {c.get('title')}  {c.get('openalex_url')}")
-        if sg.get("note"):
-            print(f"  note: {sg['note']}")
 
 
 def run_check(args):

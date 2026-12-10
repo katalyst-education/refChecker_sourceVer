@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choosePaperFile } from './helpers.js';
 
 async function setupWebSocketMock(page) {
   await page.addInitScript(() => {
@@ -65,6 +66,7 @@ async function setupApiMock(page, serverState) {
     if (path === '/api/llm-configs') return json(200, []);
     if (path === '/api/settings/semantic-scholar') return json(200, { enabled: false });
     if (path === '/api/health') return json(200, { status: 'ok' });
+    if (/^\/api\/check\/\d+\/retractions$/.test(path)) return json(200, { pending: 0, results: [] });
 
     if (path === '/api/check' && route.request().method() === 'POST') {
       const next = serverState.startQueue.shift();
@@ -131,12 +133,10 @@ test.describe('SourceVerifier Web UI', () => {
     await expect(page.getByText('Check Paper References')).toBeVisible();
   });
 
-  test('should show URL input by default', async ({ page }) => {
-    const urlButton = page.getByRole('button', { name: 'URL / ArXiv ID' });
-    await expect(urlButton).toBeVisible();
-
-    const input = page.getByPlaceholder(/Enter ArXiv ID/i);
-    await expect(input).toBeVisible();
+  test('should show file upload by default and no URL field', async ({ page }) => {
+    await expect(page.getByText(/Click to upload/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'URL / ArXiv ID' })).toHaveCount(0);
+    await expect(page.getByPlaceholder(/Enter ArXiv ID/i)).toHaveCount(0);
   });
 
   test('should switch to file upload mode', async ({ page }) => {
@@ -147,36 +147,33 @@ test.describe('SourceVerifier Web UI', () => {
     await expect(page.getByText(/Click to upload/i)).toBeVisible();
   });
 
-  test('should disable submit button when URL is empty', async ({ page }) => {
+  test('should disable submit button when no file is chosen', async ({ page }) => {
     const submitButton = page.getByRole('button', { name: 'Check References' });
-    // Button should be disabled when no URL entered
+    // Button should be disabled when no file is chosen
     await expect(submitButton).toBeDisabled();
   });
 
-  test('should submit ArXiv ID and show processing state', async ({ page }) => {
-    // Mock backend response
-    await page.route('**/api/check', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          session_id: 'test-session-123',
-          check_id: 42,
-          message: 'Check started'
-        })
-      });
+  test('should submit an uploaded file and show processing state', async ({ page }) => {
+    // Mock the whole backend, as the other check tests do. Answering only
+    // POST /api/check let the real test backend report that check 42 does not
+    // exist, which reset the page before the Cancel button could be seen.
+    await setupApiMock(page, {
+      startQueue: [{ sessionId: 'test-session-123', checkId: 42, paperTitle: 'attention.txt', paperSource: 'attention.txt', totalRefs: 0 }],
+      history: [],
+      details: {},
     });
+    await setupWebSocketMock(page);
+    await page.goto('/');
 
-    // Enter ArXiv ID
-    const input = page.getByPlaceholder(/Enter ArXiv ID/i);
-    await input.fill('1706.03762');
+    // Choose a file
+    await choosePaperFile(page, 'attention.txt');
 
     // Submit form
     const submitButton = page.getByRole('button', { name: 'Check References' });
     await submitButton.click();
 
     // Should show cancel button (indicating checking state)
-    await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
   });
 
   test('isolates concurrent sessions, history clicks, and per-paper references', async ({ page }) => {
@@ -236,7 +233,7 @@ test.describe('SourceVerifier Web UI', () => {
     // Start first check
     const sidebar = page.locator('aside.sidebar-desktop');
 
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://paper-one.example');
+    await choosePaperFile(page, 'paper-one.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
     await expect(sidebar.getByText('Paper One', { exact: true })).toBeVisible();
@@ -245,7 +242,7 @@ test.describe('SourceVerifier Web UI', () => {
 
     // Start second check while first is in progress
     await page.getByRole('button', { name: 'New SourceVerify' }).click();
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://paper-two.example');
+    await choosePaperFile(page, 'paper-two.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
     await expect(sidebar.getByText('Paper Two', { exact: true })).toBeVisible();
@@ -274,85 +271,46 @@ test.describe('SourceVerifier Web UI', () => {
     await expect(page.locator('aside.sidebar-desktop').getByRole('heading', { name: 'History' })).toBeVisible();
   });
 
-  test('summary section height stays constant when filter is toggled', async ({ page }) => {
-    // Set up a completed check with some warnings so we have filter buttons
-    const serverState = {
-      startQueue: [
-        {
-          sessionId: 'sess-height-test',
-          checkId: 999,
-          paperTitle: 'Height Test Paper',
-          paperSource: 'height-test.pdf',
-          totalRefs: 3,
-          stats: { 
-            errors_count: 1, 
-            warnings_count: 1, 
-            unverified_count: 0,
-            refs_with_errors: 1,
-            refs_with_warnings_only: 1,
-            refs_verified: 1
-          },
-          results: [
-            { index: 1, title: 'Ref A', status: 'verified', errors: [], warnings: [], suggestions: [], authoritative_urls: [] },
-            { index: 2, title: 'Ref B', status: 'warning', errors: [], warnings: [{ warning_type: 'year', warning_details: 'Year mismatch' }], suggestions: [], authoritative_urls: [] },
-            { index: 3, title: 'Ref C', status: 'error', errors: [{ error_type: 'title', error_details: 'Title mismatch' }], warnings: [], suggestions: [], authoritative_urls: [] },
-          ],
-        },
+  test('citation health sits to the right of the reference counts', async ({ page }) => {
+    const check = {
+      id: 999,
+      paper_title: 'Height Test Paper',
+      paper_source: 'height-test.pdf',
+      status: 'completed',
+      timestamp: '2026-01-01T10:00:00Z',
+      total_refs: 3,
+      processed_refs: 3,
+      results: [
+        { index: 1, title: 'Ref A', status: 'verified', errors: [], warnings: [] },
+        { index: 2, title: 'Ref B', status: 'warning', errors: [], warnings: [{ warning_type: 'year', warning_details: 'Year mismatch' }] },
+        { index: 3, title: 'Ref C', status: 'error', errors: [{ error_type: 'title', error_details: 'Title mismatch' }], warnings: [] },
       ],
-      history: [],
-      details: {},
     };
 
-    await setupApiMock(page, serverState);
-    await setupWebSocketMock(page);
-
+    await setupApiMock(page, { history: [check], details: { [check.id]: check } });
     await page.goto('/');
+    await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
 
-    // Start check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://height-test.example');
-    await page.getByRole('button', { name: 'Check References' }).click();
+    const counts = page.getByRole('region', { name: 'Reference counts' });
+    const total = counts.getByText('of 3', { exact: true });
+    const health = counts.getByText('Citation health', { exact: true });
+    await expect(total).toBeVisible();
+    await expect(health).toBeVisible();
+    await expect(counts.getByText('Summary', { exact: true })).toHaveCount(0);
 
-    // Wait for completion - summary should be visible
-    await expect(page.getByText('Summary')).toBeVisible();
-    
-    // Find the summary section container and measure its height
-    const summarySection = page.locator('.rounded-lg.border.p-3').first();
-    await expect(summarySection).toBeVisible();
-    
-    const initialBoundingBox = await summarySection.boundingBox();
-    const initialHeight = initialBoundingBox.height;
+    const totalBounds = await total.boundingBox();
+    const healthBounds = await health.boundingBox();
+    expect(healthBounds.x).toBeGreaterThan(totalBounds.x + totalBounds.width);
+    expect(healthBounds.y).toBeLessThan(totalBounds.y + totalBounds.height);
+    expect(healthBounds.y + healthBounds.height).toBeGreaterThan(totalBounds.y);
 
-    // Click on the warnings filter to activate it
-    const warningsButton = page.getByTitle('Filter by warnings only');
-    if (await warningsButton.isVisible()) {
-      await warningsButton.click();
-      
-      // Wait a moment for any re-render
-      await page.waitForTimeout(100);
-      
-      // Filter indicator should be visible
-      await expect(page.getByText(/Showing warnings/i)).toBeVisible();
-      
-      // Measure height again
-      const filteredBoundingBox = await summarySection.boundingBox();
-      const filteredHeight = filteredBoundingBox.height;
-      
-      // Height should remain constant (within 2px tolerance for sub-pixel rendering)
-      expect(Math.abs(filteredHeight - initialHeight)).toBeLessThanOrEqual(2);
-      
-      // Click again to toggle off
-      await page.getByText(/Showing warnings/i).click();
-      
-      // Wait a moment
-      await page.waitForTimeout(100);
-      
-      // Measure height after clearing filter
-      const clearedBoundingBox = await summarySection.boundingBox();
-      const clearedHeight = clearedBoundingBox.height;
-      
-      // Height should still be constant
-      expect(Math.abs(clearedHeight - initialHeight)).toBeLessThanOrEqual(2);
-    }
+    const { height } = await counts.boundingBox();
+    await counts.getByTitle('1 reference with a warning only', { exact: true }).click();
+    const clearFilters = counts.getByTitle('Clear all active filters');
+    await expect(clearFilters).toHaveText('Filtered: warning');
+    expect(Math.abs((await counts.boundingBox()).height - height)).toBeLessThanOrEqual(2);
+    await clearFilters.click();
+    await expect(clearFilters).toHaveCount(0);
   });
 
   test('paper-level counts are correct and suggestions display properly', async ({ page }) => {
@@ -392,7 +350,7 @@ test.describe('SourceVerifier Web UI', () => {
     await page.goto('/');
 
     // Start check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://counts-test.example');
+    await choosePaperFile(page, 'counts-test.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
     // Wait for check to start - use the Cancel button in main panel, not sidebar
@@ -450,8 +408,7 @@ test.describe('SourceVerifier Web UI', () => {
       refs_verified: 2,
     });
 
-    // Wait for summary to be visible
-    await expect(page.getByText('Summary')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Reference counts' })).toBeVisible();
     
     // Verify the issue chips show correct counts. These chips count REFERENCES
     // per issue type (matching the References status row), NOT raw issue items —
@@ -481,4 +438,250 @@ test.describe('SourceVerifier Web UI', () => {
     // The arXiv text should not be labeled as "Error" in this card
     await expect(suggestionCard.locator('text=/^Error:.*arXiv/i')).not.toBeVisible();
   });
+});
+
+test('completed scans show citation numbering and only surface actual retractions', async ({ page }) => {
+  const checkId = 401;
+  const paperTitle = 'Numbered Citation Study';
+  const reference = {
+    index: 1, title: 'Cited Study', status: 'verified', doi: '10.1000/retracted',
+    errors: [], warnings: [], suggestions: [],
+  };
+  const counts = { total_refs: 1, processed_refs: 1, errors_count: 0, warnings_count: 0, unverified_count: 0, refs_verified: 1 };
+  const state = {
+    startQueue: [{ checkId, sessionId: 'numbered-scan', paperTitle, paperSource: 'https://example.com/study', totalRefs: 1 }],
+    history: [],
+    details: {},
+  };
+  await setupApiMock(page, state);
+  const { emit } = await setupWebSocketMock(page);
+
+  let retractionFound = false;
+  const lookup = new RegExp(`/api/check/${checkId}/retractions\\?wait=false$`);
+  await page.route(lookup, route => route.fulfill({ json: retractionFound
+    ? { pending: 0, results: [{ ...reference, status: 'retracted' }] }
+    : { pending: 1, results: [] },
+  }));
+  const usageRequests = [];
+  page.on('request', request => {
+    if (/\/llm-usage|\/usage\/totals/.test(request.url())) usageRequests.push(request.url());
+  });
+
+  await page.goto('/');
+  await choosePaperFile(page, 'example.com-study.txt');
+  await page.getByRole('button', { name: 'Check References' }).click();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+
+  const completed = {
+    ...state.details[checkId],
+    ...counts,
+    status: 'completed',
+    results: [reference],
+    citation_order: {
+      has_text: true,
+      scheme: 'bracket',
+      badge: { label: '1 issue' },
+      issues: [{ type: 'duplicate', severity: 'medium', marker: '[1]', detail: 'Reference index 1 is used by two entries.' }],
+    },
+  };
+  state.details[checkId] = completed;
+  state.history = [completed];
+  const firstLookup = page.waitForResponse(response => lookup.test(response.url()));
+  await emit('numbered-scan', { type: 'completed', check_id: checkId, ...counts });
+  await firstLookup;
+
+  const main = page.getByRole('main');
+  await expect(main.getByRole('region', { name: 'Citation numbering' })).toContainText('Reference index 1 is used by two entries.');
+  const paperCard = main.getByRole('region', { name: 'Paper status' });
+  const share = paperCard.getByRole('button', { name: 'Share results', exact: true });
+  const assistant = paperCard.getByRole('button', { name: 'Chat & Summarize', exact: true });
+  const status = paperCard.getByText(/Completed • .* checked|Check completed/);
+  await expect(share).toBeVisible();
+  await expect(assistant).toBeVisible();
+  await expect(status).toBeVisible();
+  const statusBounds = await status.boundingBox();
+  const assistantBounds = await assistant.boundingBox();
+  expect(assistantBounds.y).toBeGreaterThanOrEqual(statusBounds.y + statusBounds.height);
+  expect(Math.abs(assistantBounds.x - statusBounds.x)).toBeLessThanOrEqual(1);
+  await assistant.click();
+  await expect(paperCard.getByRole('tab', { name: 'Summarize', exact: true })).toBeVisible();
+  await expect(paperCard.getByRole('tab', { name: 'Chat', exact: true })).toBeVisible();
+  await expect(share).toBeVisible();
+  await paperCard.getByRole('button', { name: 'Close assistant' }).click();
+  await expect(paperCard.getByRole('button', { name: 'Close assistant' })).toHaveCount(0);
+  await expect(main.getByRole('button', { name: /check citation numbering|check for retractions|gap finder|similar papers/i })).toHaveCount(0);
+  await expect(main.getByRole('tab', { name: /similar papers|related papers|citation graph/i })).toHaveCount(0);
+  await expect(main.getByRole('region', { name: 'Retracted references' })).toHaveCount(0);
+  await expect(main.getByText(/Checking DOIs in OpenAlex|Retraction screening/)).toHaveCount(0);
+
+  retractionFound = true;
+  const alert = main.getByRole('region', { name: 'Retracted references' });
+  await expect(alert).toContainText('1 reference flagged as retracted by OpenAlex.');
+  await expect(alert).toContainText('Cited Study');
+  await expect(alert.getByRole('link')).toHaveAttribute('href', 'https://doi.org/10.1000/retracted');
+  expect(usageRequests).toEqual([]);
+});
+
+test('reference chat sits with Additional Info and opens below its buttons', async ({ page }) => {
+  const check = {
+    id: 403,
+    paper_title: 'Paper With Reference Chat',
+    paper_source: 'https://example.com/reference-chat',
+    status: 'completed',
+    total_refs: 1,
+    results: [{
+      index: 1,
+      title: 'Reference With An Abstract',
+      status: 'verified',
+      errors: [],
+      warnings: [],
+      enrichment: { abstract: 'An example abstract.', tldr: 'An example claim.' },
+    }],
+  };
+  await setupApiMock(page, { history: [check], details: { [check.id]: check } });
+  await page.route('**/api/check/403/reference-fulltext', route => (
+    route.fulfill({ json: { source: 'tldr', grounding: null } })
+  ));
+  await page.goto('/');
+  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+
+  const abstract = page.getByRole('button', { name: 'Abstract', exact: true });
+  const claim = page.getByRole('button', { name: 'Claim', exact: true });
+  const chat = page.getByRole('button', { name: 'Chat about this reference' });
+  await expect(abstract).toBeVisible();
+  await expect(claim).toBeVisible();
+  await expect(chat).toBeVisible();
+  const abstractBox = await abstract.boundingBox();
+  const claimBox = await claim.boundingBox();
+  const chatBox = await chat.boundingBox();
+  expect(claimBox.x).toBeGreaterThan(abstractBox.x + abstractBox.width);
+  const gapAfterClaim = chatBox.x - claimBox.x - claimBox.width;
+  expect(gapAfterClaim).toBeGreaterThan(0);
+  expect(gapAfterClaim).toBeLessThan(8);
+  expect(Math.abs(chatBox.y + chatBox.height / 2 - abstractBox.y - abstractBox.height / 2)).toBeLessThan(2);
+  const buttonColors = button => button.evaluate(element => {
+    const { color, backgroundColor, borderColor } = getComputedStyle(element);
+    return { color, backgroundColor, borderColor };
+  });
+  expect(await buttonColors(chat)).toEqual(await buttonColors(abstract));
+
+  await chat.click();
+  const details = page.getByRole('tablist').filter({ has: page.getByRole('tab', { name: 'Chat', exact: true }) });
+  await expect(details).toBeVisible();
+  const updatedAbstractBox = await abstract.boundingBox();
+  const detailsBox = await details.boundingBox();
+  expect(detailsBox.y).toBeGreaterThan(updatedAbstractBox.y + updatedAbstractBox.height);
+  expect(detailsBox.x).toBeLessThan(updatedAbstractBox.x);
+  expect(detailsBox.x + detailsBox.width).toBeGreaterThan(chatBox.x + chatBox.width);
+  await page.getByRole('button', { name: 'Close assistant' }).click();
+  await expect(chat).toBeVisible();
+});
+
+test('re-extraction sits next to Chat & Summarize with results in the card footer', async ({ page }) => {
+  const check = {
+    id: 405,
+    paper_title: 'Paper With Re-extraction History',
+    paper_source: 'https://example.com/re-extraction',
+    status: 'completed',
+    total_refs: 1,
+    unverified_count: 1,
+    results: [{ index: 1, title: 'Unverified Reference', status: 'unverified', errors: [], warnings: [] }],
+  };
+  const completion = 'Re-extracted 2 references. Searched all databases for 2 changed references; 0 unchanged.';
+  const previous = 'Re-extracted 1 reference. Searched all databases for 1 changed reference; 0 unchanged.';
+  await setupApiMock(page, { history: [check], details: { [check.id]: check } });
+  await page.route(`**/api/history/${check.id}/reextract-errors`, route => route.fulfill({ json: {
+    operations: [completion, previous].map((message, index) => ({
+      operation_id: `re-extraction-${index}`,
+      check_id: check.id,
+      reference_key: 'check:reextract-errors',
+      status: 'completed',
+      progress: { message },
+    })),
+  } }));
+
+  await page.goto('/');
+  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  const card = page.getByRole('region', { name: 'Paper status' });
+  const share = card.getByRole('button', { name: 'Share results', exact: true });
+  const assistant = card.getByRole('button', { name: 'Chat & Summarize', exact: true });
+  const action = card.getByRole('button', { name: 'Re-extract errors & unverified (1)' });
+  const feedback = card.getByRole('region', { name: 'Reference re-extraction results' });
+  const history = feedback.getByText('Previous re-extractions (1)', { exact: true });
+
+  await expect(share).toBeVisible();
+  await expect(action).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Re-extract errors & unverified (1)' })).toHaveCount(1);
+  await expect(feedback.getByRole('status')).toHaveText(completion);
+  const assistantBounds = await assistant.boundingBox();
+  const actionBounds = await action.boundingBox();
+  const feedbackBounds = await feedback.boundingBox();
+  expect(actionBounds.x).toBeGreaterThanOrEqual(assistantBounds.x + assistantBounds.width);
+  expect(actionBounds.y).toBeLessThan(assistantBounds.y + assistantBounds.height);
+  expect(feedbackBounds.y).toBeGreaterThan(actionBounds.y + actionBounds.height);
+
+  const priorRun = feedback.getByText(`Completed: ${previous}`, { exact: true });
+  await expect(priorRun).toBeHidden();
+  await history.click();
+  await expect(priorRun).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(share).toBeVisible();
+  await expect(action).toBeVisible();
+  expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+test('Share results downloads the full list or selected custom lists', async ({ page }) => {
+  const check = {
+    id: 402,
+    paper_title: 'Custom List Paper',
+    paper_source: 'https://example.com/custom',
+    status: 'completed',
+    timestamp: '2026-01-01T10:00:00Z',
+    total_refs: 1,
+    results: [{ index: 1, title: 'Selected Reference', status: 'verified', errors: [], warnings: [] }],
+    reference_lists: [
+      { id: 'further_checks', name: 'Further Checks' },
+      { id: 'librarian', name: 'Ask the librarian' },
+      { id: 'follow-up', name: 'Follow-up' },
+    ],
+  };
+  await setupApiMock(page, { history: [check], details: { [check.id]: check } });
+  const exports = [];
+  await page.route(/\/api\/export\/402\/file\?/, route => {
+    exports.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({ contentType: 'text/html', body: '<html><body>SourceVerifier report</body></html>' });
+  });
+  await page.goto('/');
+  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await page.getByRole('button', { name: 'Share results', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: 'Share results', exact: true })).toBeVisible();
+  await expect(page.getByText('Includes the summary, verdict, and selected references.')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /summary|verdict|issues to address/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
+  const lists = page.getByRole('group', { name: 'References to download' });
+  await expect(lists.getByRole('checkbox')).toHaveCount(3);
+  const fullList = lists.getByRole('checkbox', { name: 'Full Reference List' });
+  const librarian = lists.getByRole('checkbox', { name: 'Ask the librarian' });
+  const followUp = lists.getByRole('checkbox', { name: 'Follow-up' });
+  await expect(fullList).toBeChecked();
+  await expect(librarian).not.toBeChecked();
+  await expect(followUp).not.toBeChecked();
+
+  const download = page.getByRole('button', { name: /^Download / });
+  await expect(download).toHaveCount(1);
+  const fullDownload = page.waitForEvent('download');
+  await download.click();
+  expect((await fullDownload).suggestedFilename()).toBe('Custom-List-Paper.html');
+  expect(exports[0].has('review_lists')).toBe(false);
+  expect(exports[0].get('fmt')).toBe('html');
+
+  await librarian.check();
+  await followUp.check();
+  await expect(fullList).not.toBeChecked();
+  const customDownload = page.waitForEvent('download');
+  await download.click();
+  expect((await customDownload).suggestedFilename()).toBe('Custom-List-Paper.html');
+  expect(exports[1].get('review_lists')).toBe('librarian,follow-up');
 });

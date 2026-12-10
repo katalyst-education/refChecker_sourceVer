@@ -92,7 +92,7 @@ def test_book_edition_results_match_through_cli_bulk_web_and_search_all(monkeypa
     cited = _printed_citation()
 
     findings, url, data = cli.verify_reference(None, dict(cited))
-    assert web._verify_reference_body(dict(cited)) == (data, findings, url)
+    assert web._verify_reference(dict(cited)) == (data, findings, url)
     search_data, search_findings, search_url = hybrid.verify_reference(dict(cited), force_all_databases=True)
     assert search_data["_book_edition_assessment"] == data["_book_edition_assessment"]
     assert search_findings == (findings or [])

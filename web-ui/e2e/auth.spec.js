@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import path from 'path';
 
 // The throw-away multi-user backend that playwright.config.js starts for
@@ -17,7 +17,8 @@ if (!BASE || !APP || !AUTH_DATA_DIR) {
 // ---------------------------------------------------------------------------
 function getTestUserToken() {
   const projectRoot = path.resolve(import.meta.dirname, '..', '..');
-  const result = execSync('python web-ui/e2e/seed_test_user.py', {
+  const python = process.env.E2E_PYTHON || 'python';
+  const result = execFileSync(python, ['web-ui/e2e/seed_test_user.py'], {
     cwd: projectRoot,
     encoding: 'utf-8',
     env: {

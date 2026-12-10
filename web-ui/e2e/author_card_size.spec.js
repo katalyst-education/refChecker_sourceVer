@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choosePaperFile } from './helpers.js';
 
 // The author hover card must not (a) grow under the pointer after it opens, or
 // (b) reserve blank space for sections it doesn't have. Those two pull against
@@ -46,12 +47,11 @@ const PROFILES = {
   [SPARSE_ID]: {
     available: true, name: 'Sparse Author', affiliations: ['Institute of Nothing Much'],
     hIndex: 61, i10Index: 180, citationCount: 40000, paperCount: 643,
-    orcid: '0000-0002-1825-0097', papers: [],
+    papers: [],
   },
   [RICH_ID]: {
     available: true, name: 'Rich Author', affiliations: ['University of Plenty'],
     hIndex: 30, i10Index: 44, citationCount: 9000, paperCount: 120,
-    orcid: '0000-0001-5109-3700',
     papers: [
       { title: 'The First Of Several Recent Works', year: 2024 },
       { title: 'The Second Of Several Recent Works', year: 2023 },
@@ -70,6 +70,7 @@ async function setupApiMock(page, serverState) {
     if (path === '/api/llm-configs') return json(200, []);
     if (path === '/api/settings/semantic-scholar') return json(200, { enabled: false });
     if (path === '/api/health') return json(200, { status: 'ok' });
+    if (/^\/api\/check\/\d+\/retractions$/.test(path)) return json(200, { pending: 0, results: [] });
     if (path === '/api/authors/profile') {
       const body = req.postDataJSON() || {};
       serverState.profileCalls.push(body.author_id);
@@ -92,7 +93,7 @@ async function setupApiMock(page, serverState) {
 
 // One reference whose two authors are linked to the two profiles above.
 async function runCheckWithAuthors(page, emit, sessionId, checkId) {
-  await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://authors.example');
+  await choosePaperFile(page, 'authors.txt');
   await page.getByRole('button', { name: 'Check References' }).click();
 
   const authors = ['Sparse Author', 'Rich Author'];
@@ -145,7 +146,7 @@ test('the author card fits its content and does not grow after it opens', async 
 
   // --- The author with no recent work ---
   let card = await openCard(page, 'Sparse Author');
-  await expect(card.getByText(/0000-0002-1825-0097/)).toBeVisible();
+  await expect(card.getByText('Institute of Nothing Much')).toBeVisible();
   const sparseOnOpen = await card.boundingBox();
   await page.waitForTimeout(600);
   const sparseSettled = await card.boundingBox();

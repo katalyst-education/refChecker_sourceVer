@@ -1,12 +1,9 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-// Mock the API + Tauri bridge so the bar renders in isolation. The bar calls
-// addSeenReference (confirm) and removeSeenReference (remove-from-library) on
-// click; mounting must never hit the network.
-const addSeenReference = vi.hoisted(() => vi.fn())
+// Mock the API and Tauri bridge so the bar renders in isolation.
 const removeSeenReference = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
-vi.mock('../../utils/api', () => ({ addSeenReference, removeSeenReference }))
+vi.mock('../../utils/api', () => ({ removeSeenReference }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
 
 import AdditionalInfoBar from './AdditionalInfoBar'
@@ -35,8 +32,6 @@ describe('AdditionalInfoBar real-data gating', () => {
     expect(screen.queryByRole('table')).toBeNull()
   })
   it('renders nothing when there is no enrichment signal and nothing cacheable', () => {
-    // No enrichment fields and no doi/arxiv/title -> canCache is false too,
-    // so the whole bar must collapse to null.
     const { container } = render(<AdditionalInfoBar reference={{}} />)
     expect(container).toBeEmptyDOMElement()
   })
@@ -65,11 +60,10 @@ describe('AdditionalInfoBar real-data gating', () => {
     expect(link).toHaveAttribute('href', 'https://ex.com/p.pdf')
   })
 
-  it('renders the In-Library pill when the reference is cacheable (has a title)', () => {
+  it('offers only the library removal action for a reference with a title', () => {
     render(<AdditionalInfoBar reference={{ title: 'A real paper' }} />)
-    // Checked refs are auto-saved, so the resting label is the honest "✓ In Library"
-    // (the old misleading "+ Add to Library" was removed).
-    expect(screen.getByRole('button', { name: '✓ In Library' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+    expect(screen.queryByText(/in library/i)).toBeNull()
     // No enrichment -> none of the info pills appear.
     expect(screen.queryByRole('button', { name: 'Abstract' })).toBeNull()
     expect(screen.queryByText(/^Published /)).toBeNull()
@@ -152,8 +146,6 @@ describe('AdditionalInfoBar real-data gating', () => {
     expect(removeBtn).toBeInTheDocument()
     fireEvent.click(removeBtn)
     expect(removeSeenReference).toHaveBeenCalledTimes(1)
-    expect(addSeenReference).not.toHaveBeenCalled()
-    // State settles to the honest "Removed" pill (no stale "✓ In Library").
     await screen.findByText('Removed')
   })
 

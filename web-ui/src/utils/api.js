@@ -157,9 +157,7 @@ export const startBatchFileCheck = (formData) => api.post('/check/batch/files', 
 
 export const cancelCheck = (sessionId) => api.post(`/cancel/${sessionId}`)
 export const cancelBatch = (batchId) => api.post(`/cancel/batch/${batchId}`)
-// Batch summary + aggregated LLM usage (v0.7.45)
 export const getBatch = (batchId) => api.get(`/batch/${batchId}`)
-export const getBatchLLMUsage = (batchId) => api.get(`/batch/${batchId}/llm-usage`)
 
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
@@ -199,10 +197,6 @@ export const cancelDatabaseDownload = (database) => api.post('/databases/downloa
 // the only view of the local DB in multi-user mode, where db_path is hidden.
 export const getDatabaseStatus = () => api.get('/databases/status')
 
-// OpenReview venue scanning
-export const fetchOpenReviewList = (venue, status = 'accepted') =>
-  api.post('/openreview/list', { venue, status })
-
 // One-click "use default location" for cache_dir / db_path
 export const autoCreatePath = (setting) =>
   api.post('/settings/auto-create-path', { setting })
@@ -214,39 +208,15 @@ export const listLLMModels = (provider, api_key, endpoint) =>
 // Global identity-keyed reference cache ("Seen References" tab)
 export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
   api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}) } })
-// "Add to Library": persist a single reference (+ its enrichment) into the
-// global Seen-References cache. Idempotent; returns {added, times_seen}.
-export const addSeenReference = (reference, checkId = null, paperTitle = null) =>
-  api.post('/references/seen', { reference, check_id: checkId, paper_title: paperTitle })
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>
   api.post('/venues/profile', { venue_id, issn, venue_name }, { timeout: 12000 })
 
-// Related-papers discovery via real OpenAlex bibliography overlap. Resolving
-// the source paper + walking its citation neighbourhood can take a while, so
-// keep the generous 2-minute budget.
-// `mode`: 'references' (papers that share REFERENCES with this paper —
-// bibliography overlap), 'citations' (papers that share CITATIONS / are
-// co-cited with it), or 'both' (the union). Legacy values ('similar',
-// 'cites_refs') are accepted and mapped server-side.
-export const findSimilarPapers = ({ references, paper_title, paper_id, limit = 5, mode = 'both' }) =>
-  api.post('/papers/similar', { references, paper_title, paper_id, limit, mode }, { timeout: 120000 })
-
-// Real inter-reference citation graph via Semantic Scholar
-export const fetchCitationGraph = ({ references, paper_title }) =>
-  api.post('/papers/citation-graph', { references, paper_title }, { timeout: 180000 })
-
-// One-hop expand: a paper's outgoing references for the graph view.
-// `title` is optional — the backend uses it to do a title-search
-// fallback when /paper/<id>/references returns nothing for the DOI.
-export const expandPaper = ({ paper_id, limit = 8, title = null }) =>
-  api.post('/papers/expand', { paper_id, limit, title })
-
 // Enriched Semantic Scholar author profile for the hover card (cached server-side).
 // Author profile for the hover card. Accepts a Semantic Scholar id (string) or
 // { author_id, openalex_id } — OpenAlex is the fallback for non-S2 authors so
-// h-index / citations / ORCID still appear.
+// h-index and citation counts are available.
 export const fetchAuthorProfile = (idOrOpts) => {
   const body = typeof idOrOpts === 'string'
     ? { author_id: String(idOrOpts) }
@@ -262,10 +232,6 @@ export const fetchAuthorProfile = (idOrOpts) => {
 export const findAuthorProfile = ({ name, title = null, year = null } = {}) =>
   api.post('/authors/find', { name, title, year }, { timeout: 15000 })
 
-// Nodes + edges for the 3D Seen-References library graph.
-export const fetchReferenceLibraryGraph = ({ limit = 400, min_times_seen = 1, edge_strategy = 'shared-authors' } = {}) =>
-  api.get('/references/library/graph', { params: { limit, min_times_seen, edge_strategy }, timeout: 60000 })
-
 // Locate target texts (citation contexts / find queries) in the native
 // PDF -> per-target page + normalized rects, for highlight overlays.
 export const locatePdfSpans = (checkId, targets) =>
@@ -275,16 +241,14 @@ export const locatePdfSpans = (checkId, targets) =>
 export const exportCheckHtml = (checkId) =>
   api.get(`/export/${checkId}/html`, { responseType: 'blob', timeout: 30000 })
 // Multi-format export: fmt ∈ html|pdf|md|docx; corrections toggles suggested
-// fixes; include = array of sections (summary,ai,issues,references) to keep.
+// fixes in the reference list.
 // summary (R48) = the FE's canonical buildReferenceSummary result; passing it
 // makes the exported counts + citation-health byte-identical to the in-app
 // Summary badge / report card (the server otherwise recomputes them and a
 // style-suppressed warning could drift the verified/warning boundary).
-const _exportParams = ({ fmt = 'html', corrections = false, include, summary, statuses, review_lists } = {}) => {
+const _exportParams = ({ fmt = 'html', corrections = false, summary, review_lists } = {}) => {
   const p = new URLSearchParams({ fmt, corrections: corrections ? 'true' : 'false' })
-  if (Array.isArray(include) && include.length) p.set('include', include.join(','))
-  if (Array.isArray(statuses)) p.set('statuses', statuses.join(','))
-  if (Array.isArray(review_lists)) p.set('review_lists', review_lists.join(','))
+  if (review_lists?.length) p.set('review_lists', review_lists.join(','))
   if (summary && typeof summary === 'object') {
     try { p.set('summary', JSON.stringify(summary)) } catch { /* skip on cycles */ }
   }
@@ -294,12 +258,9 @@ export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>
   api.get(`/export/batch/${batchId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 120000 })
-export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary, statuses, review_lists } = {}) =>
-  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic, include, corrections, summary, statuses: statuses?.join(','), review_lists: review_lists?.join(',') }, { timeout: 30000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
-export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })
-export const getCheckGaps = (checkId) => api.get(`/check/${checkId}/gaps`, { timeout: 60000 })
+export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { params: { wait: false } })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The
@@ -322,19 +283,6 @@ export const postReferenceFulltext = (checkId, reference) =>
     title: reference?.title || null,
     enrichment: reference?.enrichment || null,
   }, { timeout: 90000 })
-// Read-only preview of how inline numeric markers would renumber if a new
-// reference were inserted at the given 1-based printed position (omit to append).
-// Abstains (empty shifts) whenever the inline-citation checker abstains.
-export const getCitationRenumberPreview = (checkId, insertAt) =>
-  api.get(`/check/${checkId}/citation-renumber-preview`, { params: insertAt != null ? { insert_at: insertAt } : {}, timeout: 60000 })
-
-// R18 (G1) — the full reference list re-serialized in a citation style with new
-// contiguous numbers (1..N) after an Add/renumber. Backs the "Download new
-// reference list" button. `renumber=1` numbers by list position; a chosen
-// `style` selects the citation format (defaults to plaintext server-side).
-export const getCorrectedReferenceList = (checkId, { style = 'plaintext', renumber = true } = {}) =>
-  api.get(`/check/${checkId}/corrected-reference-list`, { params: { style, renumber: renumber ? 1 : 0 }, timeout: 60000 })
-
 // Per-check edit endpoints (Add/Remove citation, regenerate health stats)
 export const addReferenceToCheck = (checkId, payload) =>
   api.post(`/history/${checkId}/references`, payload)
@@ -385,10 +333,6 @@ export const decideReferenceWarning = (checkId, refId, payload) =>
 export const getCitationComparisons = (checkId, refId) =>
   api.get(`/history/${checkId}/references/${encodeURIComponent(refId)}/citation-comparison`)
 
-// Per-check LLM token + cost accumulator for the $ badge
-export const getLLMUsage = (checkId) =>
-  api.get(`/history/${checkId}/llm-usage`)
-
 // Extracted body text of a check's source document — used by the in-document
 // highlighter to show citation contexts in the source document. Larger papers
 // can take a moment to extract, so give it a generous budget.
@@ -416,7 +360,7 @@ export const clearSeenReferences = () =>
   api.delete('/references/seen')
 
 // "Remove from Library": drop a single reference from the global
-// Seen-References cache. Counterpart to addSeenReference. When the ref
+// Seen-References cache. When the ref
 // already carries an `identity_key` (Seen-Refs library rows do), delete by
 // path; otherwise POST the reference body so the server resolves the same
 // identity key the add/upsert path computes. Returns { removed: bool }.
@@ -437,10 +381,6 @@ export const removeSeenReference = (reference) => {
 // budget than the default 30s.
 export const backfillSeenReferences = () =>
   api.post('/references/seen/backfill', null, { timeout: 120000 })
-
-// Per-provider LLM token + cost totals
-export const fetchUsageTotals = () => api.get('/usage/totals')
-export const resetUsageTotals = () => api.delete('/usage/totals')
 
 // Presence WebSocket factory (issue #67) — connects to a shared room
 // (batch/check id) so team members viewing the same batch see each other.

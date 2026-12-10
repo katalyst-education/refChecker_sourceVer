@@ -1,7 +1,9 @@
-"""Regression tests for authoritative DOI lookup in the local checker."""
+"""Regression tests for metadata lookups in the local checker."""
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from refchecker.checkers.local_semantic_scholar import LocalNonArxivReferenceChecker
 
@@ -96,3 +98,25 @@ def test_explicit_doi_is_looked_up_before_same_title_arxiv_record(tmp_path):
         issue.get("error_type") == "doi" or issue.get("warning_type") == "doi"
         for issue in errors
     )
+
+
+def test_parallel_title_lookups_return_complete_rows(tmp_path):
+    db_path = tmp_path / "papers.db"
+    title = _create_database(db_path)
+    checker = LocalNonArxivReferenceChecker(db_path=str(db_path))
+    workers = 8
+    ready = Barrier(workers)
+
+    def read_titles():
+        ready.wait(timeout=10)
+        for _ in range(25):
+            matches = checker.search_papers_by_title(title)
+            assert {match["paperId"] for match in matches} == {"arxiv-record", "proceedings-record"}
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = [pool.submit(read_titles) for _ in range(workers)]
+            for result in pending:
+                result.result()
+    finally:
+        checker.close()

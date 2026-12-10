@@ -12,11 +12,6 @@ import logging
 
 from .base import LLMProvider
 from .google_retry import call_google_with_retry, extract_google_response_text
-# Per-check token tracker (FlowScope tagging) — drives the $ badge's
-# per-flow breakdown (extract / verify / suggest /
-# graph / reverify). Distinct from backend/usage_tracker.py, which
-# tracks cumulative process-wide totals.
-from . import usage_tracker as _check_usage_tracker
 from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
 logger = logging.getLogger(__name__)
@@ -59,112 +54,6 @@ def _log_doi_trace(stage: str, model: str, text: str, origin: str) -> None:
             len(contexts),
             json.dumps(contexts, ensure_ascii=False),
         )
-
-# Soft import — usage tracker only exists when running under the WebUI/desktop
-# backend. The CLI is unaffected; tracker calls become no-ops.
-try:
-    from backend import usage_tracker as _usage_tracker
-except Exception:  # pragma: no cover
-    _usage_tracker = None
-
-
-def _record_provider_usage(provider: str, model: str, response, kind: str):
-    if _usage_tracker is None:
-        return
-    try:
-        if provider in {"openai", "azure", "vllm", "lmstudio"}:
-            u = _usage_tracker.extract_openai_usage(response)
-        elif provider == "anthropic":
-            u = _usage_tracker.extract_anthropic_usage(response)
-        elif provider in ("google", "gemini"):
-            u = _usage_tracker.extract_gemini_usage(response)
-        else:
-            return
-        _usage_tracker.record_usage(provider, model, u["input_tokens"], u["output_tokens"], kind)
-    except Exception as e:
-        logger.debug("usage tracking failed for %s: %s", provider, e)
-
-
-def _safe_int(v) -> int:
-    try:
-        n = int(v)
-        return n if n >= 0 else 0
-    except (TypeError, ValueError):
-        return 0
-
-
-def _track_openai_usage(response, model: str) -> None:
-    """Pull token counts off an OpenAI/Azure ChatCompletion response and
-    record them. Safe against missing / partial usage objects so the
-    badge never crashes the actual extraction call."""
-    # Debug evidence: finish reason and reasoning text of the call in progress.
-    from refchecker.utils import run_context
-    run_context.note_openai_choice(response)
-    try:
-        usage = getattr(response, "usage", None)
-        if usage is None:
-            return
-        prompt_t = _safe_int(getattr(usage, "prompt_tokens", 0))
-        out_t = _safe_int(getattr(usage, "completion_tokens", 0))
-        _check_usage_tracker.record(
-            model=model,
-            input_tokens=prompt_t,
-            output_tokens=out_t,
-            flow=_check_usage_tracker.get_current_flow(),
-        )
-    except Exception as e:  # pragma: no cover - never break the call path
-        logger.debug(f"usage_tracker (openai) skipped: {e}")
-
-
-def _track_anthropic_usage(response, model: str) -> None:
-    """Pull input/output token counts off an Anthropic Messages response.
-
-    Anthropic separates `input_tokens` from `cache_creation_input_tokens`
-    and `cache_read_input_tokens`. All three are billed, so the per-check
-    badge must add them — otherwise a prompt-cached request under-counts
-    by 10x or more relative to what the provider dashboard shows.
-    """
-    try:
-        usage = getattr(response, "usage", None)
-        if usage is None:
-            return
-        in_t = _safe_int(getattr(usage, "input_tokens", 0))
-        cache_w = _safe_int(getattr(usage, "cache_creation_input_tokens", 0))
-        cache_r = _safe_int(getattr(usage, "cache_read_input_tokens", 0))
-        out_t = _safe_int(getattr(usage, "output_tokens", 0))
-        _check_usage_tracker.record(
-            model=model,
-            input_tokens=in_t + cache_w + cache_r,
-            output_tokens=out_t,
-            flow=_check_usage_tracker.get_current_flow(),
-        )
-    except Exception as e:  # pragma: no cover
-        logger.debug(f"usage_tracker (anthropic) skipped: {e}")
-
-
-def _track_google_usage(response, model: str) -> None:
-    """Pull prompt/candidates token counts off a Google GenAI response."""
-    try:
-        meta = getattr(response, "usage_metadata", None)
-        if meta is None:
-            return
-        in_t = _safe_int(getattr(meta, "prompt_token_count", 0))
-        candidates = _safe_int(getattr(meta, "candidates_token_count", 0))
-        # Gemini 2.5+ thinking models report reasoning tokens separately
-        # under `thoughts_token_count`. Google bills them as output tokens
-        # so the badge has to add them — otherwise reasoning-heavy calls
-        # under-count by ~2-3x vs the provider dashboard.
-        thoughts = _safe_int(getattr(meta, "thoughts_token_count", 0))
-        out_t = candidates + thoughts
-        _check_usage_tracker.record(
-            model=model,
-            input_tokens=in_t,
-            output_tokens=out_t,
-            flow=_check_usage_tracker.get_current_flow(),
-        )
-    except Exception as e:  # pragma: no cover
-        logger.debug(f"usage_tracker (google) skipped: {e}")
-
 
 def _openai_token_kwargs(model: str, max_tokens: int) -> dict:
     """Return the right max-token kwarg for OpenAI models.
@@ -602,8 +491,6 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
             if not _is_openai_reasoning_model(_model):
                 kwargs['temperature'] = self.temperature
             response = self.client.chat.completions.create(**kwargs)
-            _record_provider_usage("openai", _model, response, "extraction")
-            _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
 
         except Exception as e:
@@ -649,8 +536,6 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
                     {"role": "user", "content": prompt}
                 ]
             )
-            _record_provider_usage("anthropic", _model, response, "extraction")
-            _track_anthropic_usage(response, _model)
             from refchecker.utils import run_context
             run_context.note_llm_meta(finish_reason=getattr(response, "stop_reason", None))
             logger.debug(f"Anthropic response type: {type(response.content)}")
@@ -719,8 +604,6 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
                 ),
                 purpose='reference extraction',
             )
-            _record_provider_usage("google", _model, response, "extraction")
-            _track_google_usage(response, _model)
             from refchecker.utils import run_context
             try:
                 run_context.note_llm_meta(finish_reason=str(response.candidates[0].finish_reason))
@@ -787,8 +670,6 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
             if not _is_openai_reasoning_model(_model):
                 kwargs['temperature'] = self.temperature
             response = self.client.chat.completions.create(**kwargs)
-            _record_provider_usage("openai", _model, response, "extraction")
-            _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
 
         except Exception as e:
@@ -1259,10 +1140,6 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
                 stop=None  # Let the model use its default stop tokens
             )
 
-            # vLLM exposes the same `usage` shape as OpenAI when running in
-            # OpenAI-compatible server mode, so the same helper works.
-            _record_provider_usage("openai", self.model_name, response, "extraction")
-            _track_openai_usage(response, self.model_name)
 
             choice = response.choices[0]
             content = choice.message.content or ""
@@ -1552,8 +1429,6 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
                     }
 
                 response = self.client.chat.completions.create(**kwargs)
-                _record_provider_usage("lmstudio", self.model_name, response, "extraction")
-                _track_openai_usage(response, self.model_name)
                 return response
 
             response = make_request(self.reasoning_effort)

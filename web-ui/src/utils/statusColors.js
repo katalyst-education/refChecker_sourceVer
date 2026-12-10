@@ -1,5 +1,5 @@
 /**
- * Shared status-to-colour map for document and graph highlights.
+ * Shared status-to-colour map for document highlights.
  */
 export const STATUS_COLORS = Object.freeze({
   verified: { fill: 'rgba(16,185,129,0.30)', stroke: 'rgba(16,185,129,0.95)' },

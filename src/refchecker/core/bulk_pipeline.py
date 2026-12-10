@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass, field
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
+from refchecker.core.inline_citation_checker import citation_numbering_summary
+from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
@@ -146,6 +148,8 @@ class BulkPaperResult:
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
     provider_health: List[Dict[str, Any]] = field(default_factory=list)
+    citation_order: Optional[Dict[str, Any]] = None
+    retractions: Optional[Dict[str, Any]] = None
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -507,6 +511,11 @@ class BulkProgressReporter:
                     f'({elapsed})'
                 )
 
+                if result.citation_order is not None:
+                    _safe_print(f'   {citation_numbering_summary(result.citation_order)}')
+                if result.retractions is not None:
+                    _safe_print(f'   {retraction_summary(result.retractions)}')
+
                 # ── Show all references with errors/warnings ──
                 for ref_idx, error_entry in enumerate(result.errors, 1):
                     _safe_print('')
@@ -765,6 +774,8 @@ def _process_bulk_paper_job(
         if checker.fatal_error:
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
 
+        checker.citation_order = checker.audit_paper_citations(paper, bibliography)
+
         if len(bibliography) > 1:
             bibliography = checker._deduplicate_bibliography_entries(bibliography)
 
@@ -783,8 +794,14 @@ def _process_bulk_paper_job(
         phase_times['prefetch_ss'] = time.perf_counter() - _t
 
         _t = time.perf_counter()
-        _verify_bibliography_silent(checker, paper, bibliography, debug_mode=debug_mode, verification_cache=verification_cache)
+        screening_refs = _verify_bibliography_silent(
+            checker, paper, bibliography, debug_mode=debug_mode, verification_cache=verification_cache,
+        )
         phase_times['verify_refs'] = time.perf_counter() - _t
+
+        _t = time.perf_counter()
+        checker.retractions = check_retractions(screening_refs)
+        phase_times['screen_retractions'] = time.perf_counter() - _t
 
         # Print phase timing and API stats for this paper
         total_elapsed = time.perf_counter() - start_time
@@ -852,6 +869,8 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
         provider_health=list(getattr(checker, 'provider_health', []) or []),
+        citation_order=checker.citation_order,
+        retractions=checker.retractions,
     )
 
 
@@ -859,6 +878,9 @@ def _reset_worker_state(checker: Any) -> None:
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_download_error = None
+    checker.last_paper_text = ''
+    checker.citation_order = None
+    checker.retractions = None
     checker.total_papers_processed = 0
     checker.total_references_processed = 0
     checker.papers_with_errors = 0
@@ -902,6 +924,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
 
     if hasattr(paper, 'is_latex') and paper.is_latex:
         text = checker.extract_text_from_latex(paper.file_path)
+        checker.last_paper_text = text or ''
         latex_format = detect_latex_bibliography_format(text)
         if latex_format['is_latex']:
             latex_references = extract_latex_references(text, paper.file_path)
@@ -1420,10 +1443,13 @@ def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], pap
     return errors if errors else None
 
 
-def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence[Dict[str, Any]], debug_mode: bool, verification_cache: Optional[BulkVerificationCache] = None) -> None:
+def _verify_bibliography_silent(
+    checker: Any, paper: Any, bibliography: Sequence[Dict[str, Any]],
+    debug_mode: bool, verification_cache: Optional[BulkVerificationCache] = None,
+) -> List[Dict[str, Any]]:
     paper_errors: List[Dict[str, Any]] = []
     if not bibliography:
-        return
+        return []
 
     # No global semaphore needed — per-API semaphores inside
     # EnhancedHybridChecker limit concurrent calls to each API independently,
@@ -1477,8 +1503,10 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
         else:
             ordered_results.append(fresh_results[index])
 
-    for reference, result in zip(bibliography, ordered_results):
+    screening_refs = []
+    for index, (reference, result) in enumerate(zip(bibliography, ordered_results), start=1):
         errors, reference_url, verified_data = result
+        screening_refs.append(retraction_reference(reference, verified_data, index))
         _record_reference_result_silent(
             checker,
             paper,
@@ -1489,6 +1517,7 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
             debug_mode,
             verified_data=verified_data,
         )
+    return screening_refs
 
 
 def _record_reference_result_silent(

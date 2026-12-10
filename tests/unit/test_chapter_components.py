@@ -242,7 +242,7 @@ def test_in_journal_citations_keep_their_journal_identity_across_checking_paths(
     assert findings is None or findings == []
     assert data['type'] == 'journal-article'
     assert data['_candidate_identity_assessment']['status'] == 'same_work'
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     record = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', record)
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(cited)], False, BulkVerificationCache())
@@ -322,7 +322,7 @@ def test_chapter_and_host_findings_have_cli_web_search_all_and_bulk_parity(monke
     web.checker = hybrid
 
     findings, url, data = cli.verify_reference(None, deepcopy(cited))
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     assert hybrid.verify_reference(deepcopy(cited), force_all_databases=True) == (data, findings, url)
     assert {item.get('warning_type') for item in findings} >= {'pages', 'host_book_title'}
     record = Mock()

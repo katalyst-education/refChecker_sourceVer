@@ -97,8 +97,10 @@ History:
         venue comparison as the fresh Crossref check; and keep a
         parsed title instead of a volume fragment after an organisation name
         inside a venue was read as part of the author list.
+   38 - keep all deposited Crossref container titles and accept a citation
+        that names both its proceedings and its series.
 """
 
-VERIFICATION_LOGIC_VERSION = 37
+VERIFICATION_LOGIC_VERSION = 38
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

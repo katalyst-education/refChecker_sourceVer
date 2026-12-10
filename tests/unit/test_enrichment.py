@@ -105,6 +105,25 @@ def test_build_enrichment_funders_from_grants():
     assert e["funders"] == ["NIH", "NSF"]
 
 
+def test_author_enrichment_keeps_openalex_profile_and_omits_orcid():
+    enrichment = build_enrichment({
+        "authorships": [{
+            "author": {
+                "display_name": "Jane Doe",
+                "id": "https://openalex.org/A1234",
+                "orcid": "https://orcid.org/0000-0001-1111-1111",
+            },
+            "institutions": [{"display_name": "Example University"}],
+        }],
+    })
+
+    assert enrichment["authors"] == [{
+        "name": "Jane Doe",
+        "openalex_id": "A1234",
+        "institutions": ["Example University"],
+    }]
+
+
 def test_build_enrichment_funders_from_crossref_s2_funders_list():
     # Crossref/S2-shaped `funder[]`/`funders[]` (name key, or plain strings).
     e = build_enrichment({"funder": [{"name": "Wellcome Trust"}, {"name": "ERC"}]})

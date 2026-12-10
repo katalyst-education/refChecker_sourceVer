@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
 // The author popover is lazy — mock api.js so the profile fetch is
@@ -7,7 +7,6 @@ const fetchAuthorProfile = vi.hoisted(() => vi.fn())
 vi.mock('../../utils/api', () => ({
   getVenueProfile: vi.fn().mockResolvedValue({ data: { available: false } }),
   fetchAuthorProfile,
-  addSeenReference: vi.fn(),
 }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
 
@@ -21,7 +20,7 @@ const REF = {
   year: 2021,
   enrichment: {
     authors: [
-      { name: 'Per Buchwald', orcid: '0000-0002-1825-0097', openalex_id: 'A111' },
+      { name: 'Per Buchwald', openalex_id: 'A111' },
     ],
   },
   errors: [],
@@ -91,17 +90,17 @@ describe('ReferenceCard author popover — dismissal', () => {
   })
 
   it('closes when a document-level mousemove lands outside both elements', async () => {
+    vi.useFakeTimers()
     render(<ReferenceCard reference={REF} index={3} />)
 
     fireEvent.mouseEnter(authorEl())
-    await screen.findByRole('tooltip', {}, { timeout: 1500 })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(screen.getByRole('tooltip')).toBeInTheDocument()
 
     // Safety net for a mouseleave that never fires (fast pointer, re-render,
     // anchor scrolled out from under the cursor).
     fireEvent.mouseMove(document.body)
-    await waitFor(
-      () => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
-      { timeout: 1500 },
-    )
+    await act(() => vi.advanceTimersByTimeAsync(180))
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 })

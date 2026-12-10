@@ -56,7 +56,7 @@ def test_webui_uses_shared_source_first_reference_dispatch():
         "backend.refchecker_wrapper.ArxivReferenceChecker.verify_reference_standard",
         return_value=(source_errors, reference["url"], None),
     ) as verify_standard:
-        verified_data, errors, url = wrapper._verify_reference_body(reference)
+        verified_data, errors, url = wrapper._verify_reference(reference)
 
     assert verified_data is None
     assert errors == source_errors

@@ -1,12 +1,4 @@
-import { useState, useEffect, useId, useRef } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
-import { lookupOclc } from '../../utils/api'
-
-// Module-level cache for DOI → OCLC promises. The backend already
-// caches the answer on disk; this dedupes in-flight requests across
-// ReferenceCard mounts so reopening the same check doesn't re-fire
-// the lookup until the answer lands.
-const _oclcLookupCache = new Map()
 
 /**
  * Display-only strip rendered under each verified reference showing
@@ -16,7 +8,7 @@ const _oclcLookupCache = new Map()
  *
  *   [Journal Article]  Venue, Volume: 32, Issue: 10, Pages: 2541-2556. Oct 1, 2021
  *   Citing Patents: 0 · Citing Scholarly Works: 0 · Reference Count: 51
- *   [DOI 10.1109/…] [OpenAlex W…] [LibKey] [WorldCat]
+ *   [OpenAlex W…] [PMID] [PMC]
  *   Additional Info: [Funding] [Affiliation] [Field of Study]
  *
  * Quiet: when nothing useful is present (e.g. references that
@@ -38,14 +30,10 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
     venue,
     publication_date,
     fields_of_study = [],
-    authors = [],
-    source_label,
-    verified_by = [],
     has_funding,
     funders = [],
     has_affiliation,
     biblio,
-    links = {},
   } = enrichment
 
   // Honest publication date: a display-ready string from the backend.
@@ -65,13 +53,9 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
     venue ||
     hasPubDate ||
     (Array.isArray(fields_of_study) && fields_of_study.length > 0) ||
-    (Array.isArray(authors) && authors.some(a => a?.orcid || a?.openalex_id)) ||
     has_funding ||
     has_affiliation ||
-    (biblio && (biblio.volume || biblio.issue || biblio.first_page)) ||
-    links.libkey || links.worldcat || links.doi ||
-    (Array.isArray(verified_by) && verified_by.length > 0) ||
-    !!source_label
+    (biblio && (biblio.volume || biblio.issue || biblio.first_page))
   )
   if (!hasAnyBadge) return null
 
@@ -143,21 +127,7 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
     })
   }
 
-  // DOI excluded — rendered above by the Verification block; pills row
-  // shows OpenAlex / PMID / PMC / LibKey / WorldCat / ORCID instead.
-  // The authors popover and the "via <source>" attribution are independent
-  // signals: they must render whenever present even when NO external-ID
-  // pill is — otherwise a reference that resolved only an author list (or
-  // only a source label) would silently drop that real data. So the row is
-  // shown if ANY of its members has something to display, and each member
-  // self-guards below.
-  const hasAuthors = Array.isArray(authors) && authors.some(a => a?.orcid || a?.openalex_id)
-  const hasSource = !!(verified_by?.length || source_label)
-  const hasIdRow = !!(
-    openalex_id || pubmed_id || pmc_id || mag_id ||
-    links.libkey || links.worldcat ||
-    hasAuthors || hasSource
-  )
+  const hasIdRow = !!(openalex_id || pubmed_id || pmc_id || mag_id)
   const hasAdditional = has_funding || has_affiliation || (Array.isArray(fields_of_study) && fields_of_study.length > 0)
 
   return (
@@ -204,52 +174,27 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
         </div>
       )}
 
-      {/* Row 3: external ID and reader pills. DOI is intentionally NOT
-          repeated here — the ReferenceCard's Verification block above
-          already renders the DOI URL prominently, and the user flagged
-          the duplicate-DOI display as visual noise. LibKey + WorldCat
-          still use the DOI internally (passed via links), they just
-          don't get their own redundant DOI pill alongside. */}
+      {/* Row 3: external identifiers. */}
       {hasIdRow && (
         <div className="flex flex-wrap items-center gap-1.5">
           {openalex_id && (
-            <PillLink href={`https://openalex.org/${openalex_id}`} variant="primary" icon="🅾" title="Open in OpenAlex">
+            <PillLink href={`https://openalex.org/${openalex_id}`} icon="🅾" title="Open in OpenAlex">
               {openalex_id}
             </PillLink>
           )}
           {pubmed_id && (
-            <PillLink href={`https://pubmed.ncbi.nlm.nih.gov/${pubmed_id}/`} variant="primary" icon="🅿" title="Open in PubMed">
+            <PillLink href={`https://pubmed.ncbi.nlm.nih.gov/${pubmed_id}/`} icon="🅿" title="Open in PubMed">
               PMID {pubmed_id}
             </PillLink>
           )}
           {pmc_id && (
             <PillLink
               href={`https://www.ncbi.nlm.nih.gov/pmc/articles/PMC${pmc_id.replace(/^PMC/i, '')}/`}
-              variant="primary"
               icon="📄"
               title="Open in PubMed Central"
             >
               PMC {pmc_id.replace(/^PMC/i, '')}
             </PillLink>
-          )}
-          {links.libkey && (
-            <PillLink href={links.libkey} variant="libkey" icon="🔥" title="Open in LibKey (free public DOI resolver)">
-              LibKey
-            </PillLink>
-          )}
-          {links.worldcat && (
-            <WorldCatPill searchUrl={links.worldcat} doi={links.doi} />
-          )}
-          {hasAuthors && <AuthorsPopover authors={authors} />}
-          {/* Source attribution. Prefer the multi-source list when a
-              future cross-check phase populates `verified_by` — that
-              way "via Semantic Scholar + Paperclip + Wikipedia"
-              renders without needing FE changes. Falls back to the
-              single source_label. */}
-          {(verified_by?.length || source_label) && (
-            <span className="ml-1 text-[10px]" style={{ color: 'var(--color-text-muted)' }}>
-              via {verified_by?.length ? verified_by.join(' + ') : source_label}
-            </span>
           )}
         </div>
       )}
@@ -337,44 +282,11 @@ function CountValue({ value, href, linkTitle }) {
   )
 }
 
-/**
- * Colored pill link. Variants:
- *   - primary: blue, used for DOI / OpenAlex / PMID / PMC
- *   - libkey:  orange flame, matches the LibKey brand colour
- *   - worldcat: blue book, matches the WorldCat brand colour
- */
-function PillLink({ href, children, variant = 'primary', icon, title }) {
+function PillLink({ href, children, icon, title }) {
   const handleClick = (e) => {
     if (!isTauri()) return
     e.preventDefault()
     try { openExternal(href) } catch { /* fall through */ }
-  }
-  // Theme-friendly palette. `primary` uses the app's info palette
-  // so PMC / OpenAlex / PMID share the same blue accent. `libkey`
-  // and `worldcat` keep their brand-ish hue but at semi-transparent
-  // tint so the chips don't fight the rest of the theme — matches
-  // the user's reference screenshot (light tinted backgrounds,
-  // coloured text).
-  const palette = {
-    primary: {
-      fg: 'var(--color-link, #3b82f6)',
-      bg: 'var(--color-info-bg)',
-      border: 'var(--color-info, #3b82f6)',
-    },
-    libkey: {
-      fg: '#ea580c',
-      bg: 'rgba(234, 88, 12, 0.10)',
-      border: 'rgba(234, 88, 12, 0.45)',
-    },
-    worldcat: {
-      fg: '#16a34a',
-      bg: 'rgba(22, 163, 74, 0.10)',
-      border: 'rgba(22, 163, 74, 0.45)',
-    },
-  }[variant] || {
-    fg: 'var(--color-link, #3b82f6)',
-    bg: 'var(--color-info-bg)',
-    border: 'var(--color-info, #3b82f6)',
   }
   return (
     <a
@@ -384,9 +296,9 @@ function PillLink({ href, children, variant = 'primary', icon, title }) {
       rel="noopener noreferrer"
       className="px-2 py-0.5 rounded-full inline-flex items-center gap-1 hover:opacity-80 font-medium transition-opacity"
       style={{
-        background: palette.bg,
-        color: palette.fg,
-        border: `1px solid ${palette.border}`,
+        background: 'var(--color-info-bg)',
+        color: 'var(--color-link, #3b82f6)',
+        border: '1px solid var(--color-info, #3b82f6)',
         whiteSpace: 'nowrap',
         textDecoration: 'none',
       }}
@@ -421,153 +333,5 @@ function InfoPill({ children, title, variant = 'warning' }) {
     >
       {children}
     </span>
-  )
-}
-
-/**
- * WorldCat pill with lazy OCLC resolution. The pre-built link is a
- * `worldcat.org/search?q={doi}` search URL — always works but lands
- * on a results page. On first hover we ask the backend for an OCLC
- * via Wikidata SPARQL; if one comes back, the pill rewrites to
- * `worldcat.org/oclc/{number}` (a direct work link). Cached so the
- * lookup runs at most once per DOI per session.
- */
-function WorldCatPill({ searchUrl, doi }) {
-  const [resolvedUrl, setResolvedUrl] = useState(null)
-  const [resolving, setResolving] = useState(false)
-  const startedRef = useRef(false)
-
-  const triggerLookup = () => {
-    if (!doi || startedRef.current || resolvedUrl) return
-    startedRef.current = true
-    let promise = _oclcLookupCache.get(doi)
-    if (!promise) {
-      promise = lookupOclc(doi)
-        .then(r => r?.data?.worldcat_url || null)
-        .catch(() => null)
-      _oclcLookupCache.set(doi, promise)
-    }
-    setResolving(true)
-    promise.then(url => {
-      if (url) setResolvedUrl(url)
-      setResolving(false)
-    })
-  }
-
-  const href = resolvedUrl || searchUrl
-  const isDirect = !!resolvedUrl
-  const title = isDirect
-    ? 'Open this work in WorldCat (resolved via Wikidata OCLC)'
-    : resolving
-      ? 'Looking up OCLC…'
-      : 'Search WorldCat for this work (hover to look up exact OCLC)'
-  return (
-    <span onMouseEnter={triggerLookup} className="inline-flex">
-      <PillLink href={href} variant="worldcat" icon="📚" title={title}>
-        WorldCat {resolving ? '…' : (isDirect ? '' : '')}
-      </PillLink>
-    </span>
-  )
-}
-
-function AuthorsPopover({ authors }) {
-  const [open, setOpen] = useState(false)
-  const [align, setAlign] = useState('left')
-  const wrapperRef = useRef(null)
-  const popoverRef = useRef(null)
-  const baseId = useId()
-  const triggerId = `${baseId}-trigger`
-  const menuId = `${baseId}-menu`
-  const withIds = authors.filter(a => a?.orcid || a?.openalex_id)
-
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (e) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
-        setOpen(false)
-      }
-    }
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !popoverRef.current) return
-    const rect = popoverRef.current.getBoundingClientRect()
-    if (rect.right > window.innerWidth - 8) setAlign('right')
-  }, [open])
-
-  if (withIds.length === 0) return null
-
-  const popoverStyle = {
-    top: '100%',
-    minWidth: 260,
-    maxWidth: 360,
-    background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)',
-    ...(align === 'right' ? { right: 0 } : { left: 0 }),
-  }
-
-  return (
-    <div ref={wrapperRef} className="relative inline-block">
-      <button
-        id={triggerId}
-        onClick={() => setOpen(v => !v)}
-        className="px-2 py-0.5 rounded-full font-medium"
-        style={{
-          background: 'var(--color-info-bg)',
-          border: '1px solid var(--color-info)33',
-          color: 'var(--color-info)',
-          whiteSpace: 'nowrap',
-        }}
-        title="Authors with ORCID / OpenAlex profiles"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-controls={menuId}
-      >
-        🆔 ORCID ({withIds.length})
-      </button>
-      {open && (
-        <div
-          ref={popoverRef}
-          id={menuId}
-          role="menu"
-          aria-labelledby={triggerId}
-          className="absolute z-50 mt-1 p-2 rounded-md shadow-lg"
-          style={popoverStyle}
-        >
-          <div className="text-[11px] font-semibold mb-1.5" style={{ color: 'var(--color-text-primary)' }}>
-            Author profiles
-          </div>
-          {authors.map((a, i) => (
-            <div key={`${a.name || i}`} className="py-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>
-                {a.name}
-              </span>
-              {a.orcid && (
-                <PillLink href={`https://orcid.org/${a.orcid}`} variant="primary" title="Open ORCID profile">
-                  ORCID {a.orcid}
-                </PillLink>
-              )}
-              {a.openalex_id && (
-                <PillLink href={`https://openalex.org/${a.openalex_id}`} variant="primary" title="Open OpenAlex author profile">
-                  OpenAlex {a.openalex_id}
-                </PillLink>
-              )}
-              {Array.isArray(a.institutions) && a.institutions.length > 0 && (
-                <span className="text-[10px]" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
-                  {a.institutions.slice(0, 2).join(', ')}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
   )
 }

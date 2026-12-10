@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, renderHook, screen, fireEvent, within } from '@testing-library/react'
 import { createPortal } from 'react-dom'
 import { describe, expect, it } from 'vitest'
 import ActionPanelGrid, { useActionGrid } from './ActionPanelGrid'
@@ -66,9 +66,7 @@ describe('ActionPanelGrid coordinator (2×2 accordion, full-width details)', () 
   it('standalone panels (no provider) see a null grid — legacy mode', () => {
     // Outside the provider, useActionGrid() is null so a real panel falls back
     // to its stacked layout. We assert the hook returns null here.
-    let captured = 'unset'
-    function Probe() { captured = useActionGrid(); return null }
-    render(<Probe />)
-    expect(captured).toBeNull()
+    const { result } = renderHook(() => useActionGrid())
+    expect(result.current).toBeNull()
   })
 })

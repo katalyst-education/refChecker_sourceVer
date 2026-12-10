@@ -153,7 +153,7 @@ def test_cli_bulk_and_webui_preserve_same_diagnostics(monkeypatch, failure):
     findings, url, data = core.verify_reference_standard(None, dict(REFERENCE))
     wrapper = ProgressRefChecker.__new__(ProgressRefChecker)
     wrapper.checker = None
-    web_data, web_findings, web_url = wrapper._verify_reference_body(dict(REFERENCE))
+    web_data, web_findings, web_url = wrapper._verify_reference(dict(REFERENCE))
     assert (web_findings, web_url, web_data) == (findings, url, data)
     result = project_verification_result(REFERENCE, web_data, web_findings, web_url, enrich_enabled=False)
     displayed = result['warnings'] if failure == 401 else result['errors']

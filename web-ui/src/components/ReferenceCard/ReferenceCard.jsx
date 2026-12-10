@@ -29,7 +29,6 @@ import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
 import ReferenceLinksList from './ReferenceLinksList'
 import ReferenceSourceDetails from './ReferenceSourceDetails'
-import ArticleAssistant from '../MainPanel/ArticleAssistant'
 import { collectReferenceLinks } from '../../utils/referenceLinks'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
@@ -276,8 +275,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const activeFormat = useStyleStore(s => s.format)
   const activeStyleOptions = useStyleStore(s => s.styleOptions)
 
-  // Active check for the currently-viewed article. The per-reference Chat and
-  // the "In Library" confirm both need a real check id to ground/upsert against.
+  // Per-reference Chat uses the active check to access the article.
   // `reference.last_seen_check_id` is only populated for refs already persisted
   // in the Seen-References cache — it's frequently 0/undefined for the refs of
   // the article you're looking at right now, which wrongly hid the Chat button.
@@ -536,8 +534,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       : reference.matched_database || (
         reference.status === 'verified' && reference.cited_url && !reference.authoritative_urls?.length
           ? 'Web page'
-          : null
+          : reference.enrichment?.source_label
       )
+  const verifiedBy = reference.enrichment?.verified_by
+  const supportingSources = Array.isArray(verifiedBy)
+    ? verifiedBy.filter(source => source && source !== matchedDatabase)
+    : []
 
   const displayUrls = collectReferenceLinks(reference)
 
@@ -756,10 +758,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               styled preview block above already contains all this. */}
           {(activeFormat === 'plaintext' || !activeFormat) && (
             <div className="mt-1 space-y-1">
-              {/* Authors — per-name hover surfaces ORCID + OpenAlex
-                  profile links when the enrichment payload has them.
-                  Falls back to a plain comma-joined string when no
-                  enrichment is available (extractor-only refs). */}
+              {/* Authors with enriched profile links and affiliations. */}
               {normalizeAuthors(reference.authors).length > 0 && (
                 <AuthorsLine
                   authors={reference.authors}
@@ -819,30 +818,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
 
           <ReferenceSourceDetails reference={reference} checkId={activeCheckId} />
 
-          {/* Per-reference Chat & Summarize — placed in the reference area,
-              above the Verification section. Grounded on THIS reference (its
-              title / identifiers / abstract / claim) rather than the host
-              paper. Reuses the grounded chat backend via the shared
-              ArticleAssistant in reference mode; it self-omits when there's no
-              real reference text to ground on (no fabrication) and honestly
-              states when it can only use the abstract/title.
-
-              Gated on `activeCheckId` (the live selected check, falling back to
-              the ref's own last_seen_check_id) rather than ONLY
-              last_seen_check_id — the latter is unset for the current article's
-              freshly-checked refs, which wrongly hid the button. */}
-          {activeCheckId > 0 && (
-            <div className="mt-3">
-              <ArticleAssistant
-                checkId={activeCheckId}
-                reference={reference}
-                label="Chat about this reference"
-              />
-            </div>
-          )}
-
           {/* Divider before verification results */}
-          {(displayUrls.length > 0 ||
+          {(matchedDatabase || supportingSources.length > 0 || displayUrls.length > 0 ||
             displayErrors.length > 0 ||
             displayWarnings.length > 0 ||
             reference.status === 'unverified') && (
@@ -859,8 +836,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               <span
                 className="flex-shrink-0"
                 style={{ color: 'var(--color-text-secondary)', width: '120px' }}
+                title="Source used to match this reference. Additional metadata can come from other databases."
               >
-                Matched DB:
+                Match source
               </span>
               <span style={{ color: 'var(--color-text)' }}>
                 {matchedDatabase}
@@ -870,6 +848,15 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   </span>
                 )}
               </span>
+            </div>
+          )}
+
+          {supportingSources.length > 0 && (
+            <div className="flex mb-1">
+              <span className="flex-shrink-0" style={{ color: 'var(--color-text-secondary)', width: '120px' }}>
+                {matchedDatabase ? 'Also matched' : 'Matched in'}
+              </span>
+              <span>{supportingSources.join(', ')}</span>
             </div>
           )}
 
@@ -1047,15 +1034,17 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             summary="Links"
             className="mb-2"
             onLinkClick={handleExternalClick}
+            worldCatDoi={reference.enrichment?.links?.doi}
           />
 
-          {/* Display-ready enrichment from OpenAlex / Crossref / S2 —
-              cited-by count, refs count, OA, external IDs, FoS chips,
-              per-author ORCID popover. Renders nothing when no
-              enrichment data is available. */}
+          {/* Citation counts and publication metadata. */}
           <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
-          {/* Additional Info: abstract / claim / preprint / full text + Add to Library */}
-          <AdditionalInfoBar reference={reference} checkId={selectedCheckId || activeCheckId} index={numberToShow} />
+          <AdditionalInfoBar
+            reference={reference}
+            checkId={selectedCheckId || activeCheckId}
+            chatCheckId={activeCheckId}
+            index={numberToShow}
+          />
 
           {/* Unverified message */}
           {reference.status === 'unverified' && (
@@ -1295,9 +1284,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
 
 /**
  * Authors line with per-name hover. Matches each surface-string token
- * back to an enrichment record (by surname) so authors that have an
- * ORCID or OpenAlex profile in the OpenAlex/Crossref enrichment
- * payload get a clickable name; others render as plain text.
+ * back to an enrichment record so authors with an OpenAlex or Semantic Scholar
+ * profile get a clickable name.
  *
  * Hover surfaces the author's profile link + first known affiliation.
  * Falls back gracefully when no enrichment was returned (e.g. the
@@ -1472,26 +1460,22 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
       } : undefined}>
       {list.map((name, i) => {
         const e = lookupEnrichment(name)
-        const profileHref = e?.orcid
-          ? `https://orcid.org/${e.orcid}`
-          : e?.openalex_id
-            ? `https://openalex.org/${e.openalex_id}`
-            : e?.s2_author_id
-              ? `https://www.semanticscholar.org/author/${e.s2_author_id}`
-              : null
+        const href = e?.openalex_id
+          ? `https://openalex.org/${e.openalex_id}`
+          : e?.s2_author_id
+            ? `https://www.semanticscholar.org/author/${e.s2_author_id}`
+            : null
         const tooltip = e
           ? [
               e.name && e.name !== name ? `Full name: ${e.name}` : null,
-              e.orcid ? `ORCID: ${e.orcid}` : null,
               e.openalex_id ? `OpenAlex: ${e.openalex_id}` : null,
-              !e.orcid && !e.openalex_id && e.s2_author_id ? `Semantic Scholar author: ${e.s2_author_id}` : null,
+              !e.openalex_id && e.s2_author_id ? `Semantic Scholar author: ${e.s2_author_id}` : null,
               Array.isArray(e.institutions) && e.institutions.length > 0
                 ? `Affiliation: ${e.institutions.slice(0, 2).join(', ')}`
                 : null,
-              profileHref ? '(click to open profile)' : null,
+              href ? '(click to open profile)' : null,
             ].filter(Boolean).join('\n')
           : null
-        const href = profileHref
         const handle = (ev) => {
           if (!href) return
           if (!isTauri()) return
@@ -1562,9 +1546,7 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
 /**
  * Single author chip with hover popover. Renders the name inline with
  * a dotted underline (matching the rest of the card), and on hover
- * pops up a small card with the author's full name, ORCID, OpenAlex
- * / Semantic Scholar author IDs, and first affiliation. Click opens
- * the profile link in the system browser.
+ * opens a card with the author's full name, profile links, and affiliation.
  */
 // Session-scoped cache of S2 author profiles so re-hovering the same author
 // (common across a bibliography) never refetches.
@@ -1620,14 +1602,6 @@ function ProfileLinkIcon({ icon }) {
     return (
       <svg {...common} fill="currentColor">
         <path d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3zM5 13.18v3.5L12 20l7-3.32v-3.5L12 17l-7-3.82z" />
-      </svg>
-    )
-  }
-  if (icon === 'orcid') {
-    // ORCID — its circular "iD" mark as a simple monogram.
-    return (
-      <svg {...common} fill="currentColor">
-        <path d="M12 2a10 10 0 100 20 10 10 0 000-20zM8.3 7.2a1 1 0 110 2 1 1 0 010-2zM7.4 10.6h1.8v6.6H7.4v-6.6zm3.4 0h3.3c2.1 0 3.6 1.5 3.6 3.3s-1.5 3.3-3.6 3.3h-3.3v-6.6zm1.8 1.6v3.4h1.3c1.2 0 1.9-.7 1.9-1.7s-.7-1.7-1.9-1.7h-1.3z" />
       </svg>
     )
   }
@@ -1705,13 +1679,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       .catch(() => { /* keep basic card */ })
   }
 
-  // Name/title resolution against OpenAlex, which is what surfaces an ORCID for
-  // an author whose enrichment record carries none. Calls the
-  // corroboration-gated backend; a confident hit becomes the popover profile,
-  // a miss flips to a quiet "no confident match". Real-data gated end-to-end —
-  // nothing is shown unless the backend confirmed a single matching author.
-  // Runs automatically when the card opens (see the effect below); the cache
-  // keeps a re-hover free, and a miss is remembered so it never re-requests.
+  // Resolve a missing OpenAlex profile using the author name and paper title.
   const runFindProfile = () => {
     if (findState === 'loading' || findState === 'found') return
     const fkey = `${name}|${paperTitle || ''}`
@@ -1791,7 +1759,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       window.removeEventListener('blur', onWindowOut)
       document.removeEventListener('mouseleave', onWindowOut)
     }
-  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open])
 
   // Dismiss on outside-click (mousedown) or Escape while pinned — mirrors
   // the export-menu outside-click pattern elsewhere in this file.
@@ -1866,41 +1834,14 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
     }
   }, [open])
 
-  // R10: a confident "Find profile" hit becomes the effective profile so the
-  // popover renders the resolved author's real metrics / ORCID / id. By-id
-  // profiles (R11/R36) take precedence when present; otherwise the corroborated
-  // found profile drives the card. Real-data gated: foundProfile is only set
-  // after the backend confirmed a single matching author.
+  // Use the corroborated OpenAlex profile when the author lacks a profile ID.
   const effectiveProfile = (profile?.available ? profile : null) || foundProfile || profile
-  // R36: honour an ORCID surfaced by the fetched S2/OpenAlex profile too,
-  // not just the one carried on the enrichment record `e`. A corroborated
-  // found profile counts as well: Semantic Scholar's author API returns no
-  // ORCID at all, so for an S2-only author the name/title lookup is the ONLY
-  // way one ever resolves. Real-data gated: resolves to a real id or null,
-  // never a guess.
-  const resolvedOrcid = (effectiveProfile?.available && effectiveProfile?.orcid)
-    || (foundProfile?.available && foundProfile?.orcid)
-    || e?.orcid
-    || null
-  const orcidUrl = resolvedOrcid ? `https://orcid.org/${resolvedOrcid}` : null
 
-  // Resolve the ORCID automatically when the card opens rather than making the
-  // reader click "Find profile" for it. Two cases reach here:
-  //   * an ID-less author, where the lookup is the whole profile; and
-  //   * an author with only a Semantic Scholar id, whose by-id profile can
-  //     never carry an ORCID because S2 doesn't publish one.
-  // Gated on `paperTitle` because the backend corroborates the name against a
-  // work with this title — without it the lookup would have to guess, so it is
-  // simply not made. Deliberately waits for the by-id profile to land first, so
-  // an author whose ORCID arrives that way costs no extra request. Results
-  // (including misses) are cached per name+title, so re-hovering is free.
   useEffect(() => {
-    if (!open || !e || !paperTitle) return
-    if (resolvedOrcid) return
-    if (!idLess && !profile) return
+    if (!open || !idLess || !paperTitle) return
     runFindProfile()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, e, paperTitle, resolvedOrcid, idLess, profile])
+  }, [open, e, paperTitle, idLess])
 
   // Fold a found OpenAlex id (R10) into the profile links so the resolved
   // author's OpenAlex page is reachable even though `e` carried no id.
@@ -1974,7 +1915,6 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         )
         const scholarUrl = `https://scholar.google.com/scholar?q=${encodeURIComponent(dispName)}`
         const profileLinks = [
-          orcidUrl && { label: 'ORCID', url: orcidUrl, icon: 'orcid' },
           openalexUrl && { label: 'OpenAlex', url: openalexUrl, icon: 'openalex' },
           s2Url && { label: 'Semantic Scholar', url: s2Url, icon: 'semanticscholar' },
           // Google Scholar has no author API — this is an honest name SEARCH
@@ -2095,16 +2035,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           )}
 
-          {/* R10 (A3): ID-less author resolution. An author with no s2/openalex
-              id can't load a by-id profile, so a corroboration-gated lookup
-              (name + this paper's title) runs automatically when the card
-              opens. A confident hit flows into `effectiveProfile` above and
-              renders real metrics; a miss shows a quiet "no confident match" —
-              never a fabricated profile. Only the ID-less case reports its
-              progress here: for an author who already has a profile, the
-              lookup is just a background attempt at a missing ORCID, and
-              announcing "no confident match" under a populated card would
-              misdescribe what failed. */}
+          {/* Lookup progress for authors without a profile ID. */}
           {idLess && !(foundProfile?.available) && (
             <div className="px-3 pb-2.5" style={{ fontSize: 11 }}>
               {findState === 'idle' && (
@@ -2134,26 +2065,6 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           )}
 
-          {/* R53: ORCID — clickable orcid.org page link AND the visible ORCID
-              number, co-located. Real-data gated: only renders when a real
-              ORCID id resolved (from the enrichment record or the fetched
-              profile, R36), never fabricated. */}
-          {orcidUrl && resolvedOrcid && (
-            <div className="flex items-center gap-1.5 px-3 pb-2.5" style={{ fontSize: 11 }}>
-              <ProfileLinkIcon icon="orcid" />
-              <a
-                href={orcidUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(ev) => { if (isTauri()) { ev.preventDefault(); openExternal(orcidUrl) } }}
-                title={`Open ORCID record ${resolvedOrcid}`}
-                style={{ color: 'var(--color-accent)' }}
-              >
-                ORCID
-              </a>
-              <span style={{ color: 'var(--color-text-secondary)', fontVariantNumeric: 'tabular-nums' }}>{resolvedOrcid}</span>
-            </div>
-          )}
 
           {/* Recent papers. R11: the hover popover shows the top 3; the pinned
               panel shows the COMPLETE list (the outer container scrolls). */}

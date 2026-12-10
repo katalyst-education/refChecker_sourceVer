@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from 'react'
-import { openExternal } from '../../utils/tauriBridge'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { patchCompletedReference } from '../../stores/useReferenceSearchStore'
 import {

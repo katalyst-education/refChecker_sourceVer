@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -96,18 +97,10 @@ class ArticleAssistant:
         api_key: Optional[str] = None,
         endpoint: Optional[str] = None,
         model: Optional[str] = None,
-        check_id: Optional[Any] = None,
         reasoning_effort: Optional[str] = None,
         max_tokens: Optional[int] = None,
         timeout_seconds: Optional[int] = None,
     ):
-        # check_id (when supplied by the FastAPI layer) attributes chat /
-        # summarize spend to the per-check usage meter that drives the
-        # on-screen LLM token + $ badge. Recorded explicitly (not via the
-        # FlowScope thread-local) because the endpoints run these calls in a
-        # fresh worker thread via ``asyncio.to_thread``, which the thread-local
-        # would not cross.
-        self.check_id = check_id
         # Lazy import so the module stays importable without runtime deps.
         try:
             from refchecker.config.settings import (
@@ -194,6 +187,8 @@ class ArticleAssistant:
     # ------------------------------------------------------------------
 
     def _call_openai_chat(self, system_prompt: str, messages: List[Dict[str, str]]) -> str:
+        from openai import APIConnectionError, APITimeoutError
+
         try:
             from refchecker.llm.providers import _openai_token_kwargs, _is_openai_reasoning_model
             token_kwargs = _openai_token_kwargs(self.model, self.max_tokens)
@@ -212,8 +207,21 @@ class ArticleAssistant:
                 kwargs['temperature'] = 0.0
             if self.provider == 'lmstudio' and reasoning_effort not in (None, 'default'):
                 kwargs['extra_body'] = {'reasoning_effort': reasoning_effort}
-            response = self.client.chat.completions.create(**kwargs)
-            self._record_usage('openai', response)
+            try:
+                response = self.client.chat.completions.create(**kwargs)
+            except APIConnectionError as exc:
+                if self.provider not in _LOCAL_OPENAI_PROVIDERS:
+                    raise
+                name = 'vLLM' if self.provider == 'vllm' else 'LM Studio'
+                address = urlsplit(self.endpoint or '').netloc.rsplit('@', 1)[-1]
+                server = f'the {name} server at {address}' if address else f'the {name} server'
+                if isinstance(exc, APITimeoutError):
+                    raise RuntimeError(
+                        f'The request to {server} timed out. Check the server or increase the model timeout in Settings.'
+                    ) from exc
+                raise RuntimeError(
+                    f'Could not connect to {server}. Check that the server is running and this computer can reach it.'
+                ) from exc
             return response
 
         resp = make_request(self.reasoning_effort if self.provider == 'lmstudio' else None)
@@ -257,7 +265,6 @@ class ArticleAssistant:
             system=[{'type': 'text', 'text': system_prompt, 'cache_control': {'type': 'ephemeral'}}],
             messages=messages,
         )
-        self._record_usage('anthropic', resp)
         text = ''
         for block in resp.content:
             if getattr(block, 'type', '') == 'text':
@@ -280,62 +287,7 @@ class ArticleAssistant:
             ),
             purpose='article chat',
         )
-        self._record_usage('google', resp)
         return extract_google_response_text(resp).strip()
-
-    def _record_usage(self, provider: str, response: Any) -> None:
-        """Best-effort token tracking; never breaks the chat call.
-
-        Records into both usage meters, mirroring the extraction
-        paths: the process-wide ``backend.usage_tracker`` (global totals) and
-        the per-check ``refchecker.llm.usage_tracker`` (drives the on-screen
-        token/$ badge for this check). ``flow`` is ``chat`` or ``summarize`` so
-        the badge's per-flow hover breakdown attributes the spend correctly.
-        Only real provider-returned token counts are recorded.
-        """
-        flow = getattr(self, '_active_flow', 'chat') or 'chat'
-        norm_provider = 'google' if provider == 'gemini' else provider
-        usage = None
-        try:
-            from backend import usage_tracker as _ut
-            if provider == 'anthropic':
-                usage = _ut.extract_anthropic_usage(response)
-            elif provider in ('google', 'gemini'):
-                usage = _ut.extract_gemini_usage(response)
-            else:
-                usage = _ut.extract_openai_usage(response)
-            _ut.record_usage(
-                norm_provider,
-                self.model, usage['input_tokens'], usage['output_tokens'], flow,
-            )
-        except Exception as exc:
-            logger.debug('article-chat global usage tracking skipped: %s', exc)
-
-        # Per-check meter — only when a check is in scope, attributed by flow so
-        # the badge ticks up live during chat / summarize follow-ups.
-        if self.check_id is None:
-            return
-        try:
-            from refchecker.llm import usage_tracker as _check_ut
-            if usage is None:
-                # Re-extract independently so a failure in the global path above
-                # doesn't silently drop the per-check record.
-                from backend import usage_tracker as _ut2
-                if provider == 'anthropic':
-                    usage = _ut2.extract_anthropic_usage(response)
-                elif provider in ('google', 'gemini'):
-                    usage = _ut2.extract_gemini_usage(response)
-                else:
-                    usage = _ut2.extract_openai_usage(response)
-            _check_ut.record(
-                check_id=str(self.check_id),
-                model=self.model,
-                input_tokens=usage['input_tokens'],
-                output_tokens=usage['output_tokens'],
-                flow=flow,
-            )
-        except Exception as exc:
-            logger.debug('article-chat per-check usage tracking skipped: %s', exc)
 
     def _call(self, system_prompt: str, messages: List[Dict[str, str]]) -> str:
         if self.provider == 'anthropic':
@@ -354,7 +306,6 @@ class ArticleAssistant:
         Returns ``{'summary', 'source'}``. ``source`` is echoed through so the
         UI can show a "from abstract only" banner.
         """
-        self._active_flow = 'summarize'
         system_prompt = _SYSTEM_PROMPT.format(not_stated=NOT_STATED)
         user = f"{_build_document_block(grounding)}\n\n{_SUMMARY_INSTRUCTION}"
         summary = self._call(system_prompt, [{'role': 'user', 'content': user}])
@@ -369,7 +320,6 @@ class ArticleAssistant:
 
         Returns ``{'answer', 'source'}``.
         """
-        self._active_flow = 'chat'
         system_prompt = _SYSTEM_PROMPT.format(not_stated=NOT_STATED)
         history = [
             {'role': m.get('role', 'user'), 'content': str(m.get('content', ''))}

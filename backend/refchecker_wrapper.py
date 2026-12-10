@@ -30,11 +30,9 @@ if _src_path not in sys.path and os.path.exists(_src_path):
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
-from backend.reference_status import classify_verification_result
 
 from refchecker.utils.text_utils import extract_latex_references
-from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
-from backend.reference_urls import build_authoritative_urls
+from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from backend.reference_result import (
     project_cited_evidence,
     project_verification_result,
@@ -51,6 +49,7 @@ from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.core.inline_citation_checker import audit_citation_numbering
 from refchecker.core.issue_policy import count_raw_errors
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
 from refchecker.utils.cache_utils import (
@@ -387,9 +386,10 @@ def _diff_cited_vs_truth(reference, truth):
             (warnings if finding.get('warning_type') else errors).append(finding)
 
     # ── Venue ─────────────────────────────────────────────────────────
-    from refchecker.utils.venue_abbreviations import container_title_candidate, venues_core_match
+    from refchecker.utils.venue_abbreviations import container_title_candidate, matches_cited_venue
     cited_venue = reference.get("venue") or ""
     truth_venue = truth.get("venue") or ""
+    venue_candidates = truth.get("venue_candidates") or [truth_venue]
     if not cited_venue and truth_venue:
         warnings.append({
             "warning_type": "venue",
@@ -413,14 +413,19 @@ def _diff_cited_vs_truth(reference, truth):
     # container the cached record could contradict.
     elif (cited_venue and truth_venue and _norm(cited_venue) != _norm(truth_venue)
           and container_title_candidate(cited_venue)
-          and not venues_core_match(cited_venue, truth_venue)):
-        warnings.append({
+          and not matches_cited_venue(cited_venue, venue_candidates)):
+        actual_venue = " / ".join(venue_candidates)
+        finding = {
             "warning_type": "venue",
-            "warning_details": f"Venue mismatch: cited '{cited_venue}', verified '{truth_venue}'",
+            "warning_details": f"Venue mismatch: cited '{cited_venue}', verified '{actual_venue}'",
             "cited_value": cited_venue,
-            "actual_value": truth_venue,
-            "ref_venue_correct": truth_venue,
-        })
+            "actual_value": actual_venue,
+        }
+        if len(venue_candidates) == 1:
+            finding["ref_venue_correct"] = truth_venue
+        else:
+            finding["correction_supported"] = False
+        warnings.append(finding)
 
     # ── DOI ───────────────────────────────────────────────────────────
     cited_doi = (reference.get("doi") or "").strip().lower()
@@ -1237,296 +1242,6 @@ class ProgressRefChecker:
             include_raw_errors=True,
         )
 
-        # Kept below temporarily for source-history readability; the shared
-        # projection above is the sole active formatter.
-        # Normalize findings and derive status through the canonical classifier
-        # shared with the single-reference re-verify endpoint. The helper also
-        # preserves branch-specific neutral publication-year information.
-        logger.info(f"_format_verification_result: raw errors={errors}")
-        status, sanitized = classify_verification_result(reference, verified_data, errors, url)
-        is_unverified = any(
-            (e.get('error_type') or e.get('warning_type')) in ('unverified', 'timeout')
-            for e in (errors or [])
-        )
-        url_references_paper = any(
-            'url references paper' in (e.get('error_details') or '').lower()
-            for e in (errors or [])
-        )
-        # Extract authoritative URLs with proper type detection
-        authoritative_urls = []
-        verified_via_cited_url = status == 'verified' and url_references_paper
-        verified_via_webpage = verified_via_cited_url or bool((verified_data or {}).get('web_metadata'))
-        # Don't show verification URL as authoritative when the reference is
-        # actually unverified (no database matched) — the URL may point at a
-        # completely different paper.
-        if verified_via_webpage:
-            cited_url = reference.get('cited_url') or reference.get('url') or url or ''
-            if cited_url:
-                authoritative_urls.append({"type": "verified_url", "url": cited_url})
-        elif url and not (is_unverified and not verified_data):
-            url_type = "other"
-            if "semanticscholar.org" in url:
-                url_type = "semantic_scholar"
-            elif "openalex.org" in url:
-                url_type = "openalex"
-            elif "crossref.org" in url or "doi.org" in url:
-                url_type = "doi"
-            elif "openreview.net" in url:
-                url_type = "openreview"
-            elif "arxiv.org" in url:
-                url_type = "arxiv"
-            authoritative_urls.append({"type": url_type, "url": url})
-
-        # Extract external IDs from verified data (Semantic Scholar format)
-        if verified_data:
-            external_ids = verified_data.get('externalIds', {})
-
-            # Add ArXiv URL if available
-            arxiv_id = external_ids.get('ArXiv') or verified_data.get('arxiv_id')
-            if arxiv_id:
-                arxiv_url = f"https://arxiv.org/abs/{arxiv_id}"
-                if not any(u.get('url') == arxiv_url for u in authoritative_urls):
-                    authoritative_urls.append({"type": "arxiv", "url": arxiv_url})
-
-            # Add DOI URL if available
-            doi = external_ids.get('DOI') or verified_data.get('doi')
-            if doi:
-                doi_url = f"https://doi.org/{doi}"
-                if not any(u.get('url') == doi_url for u in authoritative_urls):
-                    authoritative_urls.append({"type": "doi", "url": doi_url})
-
-            # Add Semantic Scholar URL if available
-            s2_paper_id = external_ids.get('S2PaperId')
-            if s2_paper_id:
-                s2_url = construct_semantic_scholar_url(s2_paper_id)
-                if not any(u.get('url') == s2_url for u in authoritative_urls):
-                    authoritative_urls.append({"type": "semantic_scholar", "url": s2_url})
-            
-            # Also check for inline S2 URL (from merged data)
-            s2_inline_url = verified_data.get('_semantic_scholar_url')
-            if s2_inline_url and not any(u.get('url') == s2_inline_url for u in authoritative_urls):
-                authoritative_urls.append({"type": "semantic_scholar", "url": s2_inline_url})
-
-        authoritative_urls = build_authoritative_urls(
-            reference,
-            verified_data,
-            url,
-            status=status,
-            verified_via_webpage=verified_via_webpage,
-        )
-
-        # Format errors, warnings, and suggestions
-        formatted_errors = []
-        formatted_warnings = []
-        formatted_infos = []
-        formatted_suggestions = []
-        for err in sanitized:
-            err_obj = {
-                # Preserve warning_type if error_type is absent — otherwise a
-                # typed warning (e.g. 'venue') with no explicit error_type key
-                # collapses to the meaningless "Unknown mismatch" badge.
-                "error_type": err.get('error_type') or err.get('warning_type') or 'unknown',
-                "error_details": err.get('error_details', ''),
-                "cited_value": err.get('cited_value'),
-                "actual_value": err.get('actual_value')
-            }
-            if err.get('source_years'):
-                err_obj['source_years'] = err.get('source_years')
-            if err.get('metadata_classification'):
-                err_obj['metadata_classification'] = err.get('metadata_classification')
-            if err.get('requires_user_confirmation'):
-                err_obj['requires_user_confirmation'] = True
-            if err.get('match_provenance'):
-                err_obj['match_provenance'] = err.get('match_provenance')
-            for _k in (
-                "supporting_evidence_source",
-                "supporting_evidence_url",
-                "supporting_evidence_title",
-                "supporting_evidence_id",
-            ):
-                if err.get(_k):
-                    err_obj[_k] = err.get(_k)
-            # Propagate typed correction fields so the FE corrected-bibtex builder
-            # always has year/venue/title/authors to insert.
-            for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct", "ref_authors_correct", "ref_doi_correct"):
-                if err.get(_k):
-                    err_obj[_k] = err.get(_k)
-            if err.get('is_info'):
-                formatted_infos.append({
-                    "info_type": err.get('error_type') or 'info',
-                    "info_details": err.get('error_details', ''),
-                    "cited_value": err.get('cited_value'),
-                    "source_years": err.get('source_years') or [],
-                    "metadata_classification": err.get('metadata_classification'),
-                })
-            # Check is_suggestion flag (set for legacy info_type entries)
-            elif err.get('is_suggestion'):
-                # Store as suggestion with full details
-                formatted_suggestions.append({
-                    "suggestion_type": err.get('error_type') or 'info',
-                    "suggestion_details": err.get('error_details', '')
-                })
-            elif err.get('is_warning'):
-                # Only items with is_warning flag (originally warning_type) go to warnings
-                formatted_warnings.append(err_obj)
-            elif err.get('error_type') == 'unverified':
-                formatted_errors.append({**err_obj, "error_type": 'unverified'})
-            else:
-                formatted_errors.append(err_obj)
-
-
-        matched_database = (verified_data or {}).get('_matched_database') or (
-            'Web page' if verified_via_webpage else None
-        )
-
-        # Enrichment payload: cited-by counts, reference count, OA flag,
-        # OpenAlex / PubMed / MAG IDs, Field of Study, per-author ORCID.
-        # Pulled from whatever verified_data shape the matched checker
-        # returned; missing fields are left out rather than zeroed so
-        # the UI can distinguish "no signal" from "zero". Wrapped in
-        # try/except because this is a display nicety — failing here
-        # must not break the verification result.
-        enrichment_payload: Dict[str, Any] = {}
-        # `--no-enrich` opt-out (CLI): skip cross-source backfill and the
-        # enrichment projection entirely. The reference is still fully verified;
-        # only the display-nicety enrichment strip is omitted. ON by default to
-        # mirror the web/API behaviour.
-        if getattr(self, "enrich_enabled", True):
-            try:
-                from refchecker.utils.enrichment import backfill_enrichment, build_enrichment
-                # Cross-source backfill (R21/R22): when a non-S2 source won the
-                # verification race, its payload often lacks counts / abstract /
-                # tldr / funding. Backfill the MISSING-ONLY signals by DOI from
-                # OpenAlex / Crossref / S2 before projecting — never overwrites a
-                # real value, never fabricates, soft-fails, and is bounded
-                # (per-DOI TTL cache + 1 retry + short timeout + concurrency cap)
-                # so a 30+ ref bibliography doesn't stall.
-                if isinstance(verified_data, dict):
-                    backfill_enrichment(verified_data, reference)
-                enrichment_payload = build_enrichment(verified_data) or {}
-            except Exception as e:
-                logger.debug("enrichment build failed: %s", e)
-
-        # Recover the FULL author list when the cited names were truncated to
-        # "<Author> et al." at parse time. enrichment.authors carries the real,
-        # complete author list straight from the verified work (OpenAlex /
-        # Crossref / Semantic Scholar), so surface those real names instead of
-        # the truncated "et al." for the UI. REAL DATA ONLY — never fabricated;
-        # falls back silently (display_authors stays None) when there's no
-        # richer verified list. Behind the et-al sentinel check so refs whose
-        # cited list was already complete are untouched.
-        display_authors = None
-        try:
-            from refchecker.utils.text_utils import recover_full_authors_from_enrichment
-            display_authors = recover_full_authors_from_enrichment(
-                reference.get('authors'),
-                enrichment_payload.get('authors'),
-            )
-        except Exception as e:
-            logger.debug("author recovery failed: %s", e)
-
-        # Carry top-level doi / arxiv_id / pmid through to the result so the
-        # Seen-Refs identity key can resolve to a stable DOI/arxiv bucket
-        # even for refs that didn't verify against an external DB (where
-        # authoritative_urls would be empty). Without this, distinct refs
-        # collide on weak title-only keys and the Seen-Refs counter
-        # plateaus around 120. Prefer the verified value if present,
-        # otherwise fall back to whatever was on the cited reference.
-        #
-        # v0.7.69: pull verified identifiers from the matched-paper payload
-        # too — the cited reference often lacks a DOI (Vancouver references
-        # typically don't carry one), but the verification path picks one
-        # up from S2 / Crossref / OpenAlex. Without this, refs that DID
-        # verify successfully still lose their identity key and collide on
-        # weak title-only keys, stranding the Seen Refs counter at ~120.
-        _verified_doi = ''
-        _verified_arxiv = ''
-        _verified_pmid = ''
-        if verified_data:
-            _ext = (verified_data.get('externalIds') or {})
-            _verified_doi = str(_ext.get('DOI') or verified_data.get('doi') or '').strip().lower()
-            _verified_arxiv = str(_ext.get('ArXiv') or verified_data.get('arxiv_id') or '').strip().lower()
-            _verified_pmid = str(_ext.get('PubMed') or verified_data.get('pmid') or '').strip()
-
-        _ref_doi = (reference.get('doi') or reference.get('verified_doi') or '') if isinstance(reference, dict) else ''
-        _ref_arxiv = (reference.get('arxiv_id') or reference.get('verified_arxiv_id') or '') if isinstance(reference, dict) else ''
-        _ref_pmid = (reference.get('pmid') or reference.get('verified_pmid') or '') if isinstance(reference, dict) else ''
-
-        _doi = (str(_ref_doi).strip().lower() or _verified_doi)
-        _arxiv = (str(_ref_arxiv).strip().lower() or _verified_arxiv)
-        _pmid = (str(_ref_pmid).strip() or _verified_pmid)
-
-        result = {
-            "index": index,
-            "title": reference.get('title') or reference.get('cited_url') or reference.get('url') or 'Unknown Title',
-            "authors": display_authors if display_authors else reference.get('authors', []),
-            "year": reference.get('year') or None,
-            "venue": reference.get('venue'),
-            "cited_url": reference.get('cited_url') or reference.get('url'),
-            "doi": _doi or None,
-            "arxiv_id": _arxiv or None,
-            "pmid": _pmid or None,
-            "status": status,
-            "errors": formatted_errors,
-            "warnings": formatted_warnings,
-            "infos": formatted_infos,
-            "suggestions": formatted_suggestions,
-            "authoritative_urls": authoritative_urls,
-            "matched_database": matched_database,
-            "evidence_reconciliation": (verified_data or {}).get('_evidence_reconciliation'),
-            "verification_basis": (verified_data or {}).get('_verification_basis'),
-            "supporting_evidence": (
-                {
-                    "source": verified_data.get('supporting_evidence_source'),
-                    "url": verified_data.get('supporting_evidence_url'),
-                    "title": verified_data.get('supporting_evidence_title'),
-                    "id": verified_data.get('supporting_evidence_id'),
-                }
-                if isinstance(verified_data, dict)
-                and verified_data.get('_verification_basis') == 'econbiz_fulltext_evidence'
-                else None
-            ),
-            "verified_via_website": verified_via_webpage,
-            "enrichment": enrichment_payload,
-            "publication_year_assessment": (
-                (verified_data or {}).get('_publication_year_assessment')
-            ),
-            "corrected_reference": None,
-            # Carry inline citation contexts ("which paper sentences cite
-            # this ref") through to the FE result. Without these the
-            # _attach_citation_contexts pass earlier in the pipeline was
-            # silently dropped here — the new result dict picks out only
-            # specific fields from the original reference and citation_*
-            # weren't in the list. That's why the References tab showed
-            # no inline "Cited in:" sentences even after the index +
-            # cache-hit fixes in v0.7.36 / v0.7.37 landed.
-            "citation_contexts": reference.get('citation_contexts') or [],
-            "citation_context": reference.get('citation_context'),
-            "citation_count": reference.get('citation_count') or 0,
-        }
-        # Keep the concrete fallback candidate available for the existing
-        # user-driven Apply Fix flow. It is only applied after confirmation.
-        if any(w.get("requires_user_confirmation") for w in formatted_warnings):
-            candidate = {}
-            if isinstance(verified_data, dict):
-                for key in ("title", "authors", "year", "venue", "doi", "arxiv_id"):
-                    value = verified_data.get(key)
-                    if value not in (None, "", []):
-                        candidate[key] = value
-            if candidate:
-                result["corrected_reference"] = candidate
-        # The checker emits optional advice before this formatter attaches
-        # verified identifiers and authoritative URLs. Normalize the completed
-        # object so the live WebSocket result cannot display an arXiv URL/DOI
-        # alongside advice to add that same arXiv URL.
-        from refchecker.utils.reference_suggestions import suppress_redundant_arxiv_suggestions
-        result = suppress_redundant_arxiv_suggestions(result, result)
-        logger.info(
-            "_format_verification_result output: suggestions=%s, status=%s",
-            result.get("suggestions"), result.get("status"),
-        )
-        return result
-
     def _format_error_result(
         self,
         reference: Dict[str, Any],
@@ -1614,9 +1329,6 @@ class ProgressRefChecker:
         where each ref is cited. Merges results into each ref's
         ``citation_contexts`` field.
 
-        Tokens are tracked under flow="context" via FlowScope so the
-        per-check $ badge surfaces this spend on its own line.
-
         Returns the number of refs that picked up at least one
         context from this LLM pass. Soft-fails — never raises.
         """
@@ -1685,25 +1397,7 @@ class ProgressRefChecker:
         )
 
         try:
-            # FlowScope uses threading.local. asyncio.to_thread runs
-            # the callable on a different thread, so a `with` on the
-            # event-loop thread is INVISIBLE inside the worker — every
-            # context-extraction token used to land under "other".
-            # Set the scope INSIDE the worker function instead.
-            # (v0.7.54 fix per ML review.)
-            from refchecker.llm import usage_tracker as _ut
-            _cid = self.check_id
-            def _call_with_scope():
-                # Re-bind check_id INSIDE the worker thread — threading.local
-                # doesn't cross asyncio.to_thread boundaries, so without this
-                # the LLM cost lands in the "default" bucket and the $ badge
-                # silently under-counts (root cause of "API account shows $2
-                # but app shows $0.01" reports).
-                if _cid is not None:
-                    _ut.set_current_check(str(_cid))
-                with _ut.FlowScope("context"):
-                    return self.llm._call_llm(prompt)
-            raw = await asyncio.to_thread(_call_with_scope)
+            raw = await asyncio.to_thread(self.llm._call_llm, prompt)
         except Exception as e:
             logger.debug("LLM context call failed: %s", e)
             return 0
@@ -1796,29 +1490,9 @@ class ProgressRefChecker:
         Returns:
             Dictionary with paper title, references, and results
         """
-        # Reset the per-check LLM usage accumulator so the $ badge starts
-        # at zero for this run, then bind this check_id to the current
-        # thread so provider-level usage records attribute correctly.
-        try:
-            from refchecker.llm import usage_tracker
-            if self.check_id is not None:
-                usage_tracker.reset(self.check_id)
-                usage_tracker.set_current_check(self.check_id)
-        except Exception:
-            pass
-
-
         provider_health_task = None
         self.provider_health = []
         try:
-            # NOTE: do NOT reset the process-wide backend.usage_tracker here.
-            # That tracker holds the LIFETIME (session) token/$ totals shown on
-            # the cumulative meter; the per-CHECK badge is already reset above
-            # via usage_tracker.reset(self.check_id). Calling reset_usage() at
-            # every check start wiped the session totals on each run and — in a
-            # concurrent batch — let each child clear the shared totals, making
-            # the lifetime meter unreliable. The session meter is only cleared
-            # by the explicit "reset meter" action, never per check.
             self._global_cache_writes = 0
 
             # Step 1: Get paper content
@@ -1936,7 +1610,7 @@ class ProgressRefChecker:
                         try:
                             cached_pdf = get_cached_artifact_path(self.cache_dir, paper_source, 'paper.pdf')
                             if cached_pdf and os.path.exists(cached_pdf) and os.path.getsize(cached_pdf) > 0:
-                                paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, cached_pdf)
+                                paper_text = await asyncio.to_thread(self._extract_pdf_text, cached_pdf)
                                 if paper_text:
                                     pdf_path_for_fallback = cached_pdf
                                     logger.info("Cache hit: recovered %d chars of body text from the cached PDF for citation contexts", len(paper_text))
@@ -1961,7 +1635,7 @@ class ProgressRefChecker:
                         pdf_path_for_fallback = pdf_path
                         set_extraction_method('pdf')
                         pdf_processor = PDFProcessor()
-                        paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path)
+                        paper_text = await asyncio.to_thread(self._extract_pdf_text, pdf_path)
 
                         # Try to extract the paper title from the PDF content
                         # (only if we don't already have a title from the API)
@@ -2243,7 +1917,7 @@ class ProgressRefChecker:
                         pdf_path_for_fallback = pdf_path
                         set_extraction_method('pdf')
                         # Extract text using the same CLI path for parity.
-                        paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path)
+                        paper_text = await asyncio.to_thread(self._extract_pdf_text, pdf_path)
                     else:
                         # References came from the .bbl/.bib source files, so LLM
                         # reference extraction is skipped — but we still need the
@@ -2256,7 +1930,7 @@ class ProgressRefChecker:
                             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
                                 await asyncio.to_thread(download_arxiv_paper_pdf, paper, pdf_path, arxiv_id)
                             pdf_path_for_fallback = pdf_path
-                            paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path)
+                            paper_text = await asyncio.to_thread(self._extract_pdf_text, pdf_path)
                             logger.info(
                                 "Extracted PDF body text for citation contexts after %s source extraction (%d chars)",
                                 extraction_method,
@@ -2280,7 +1954,7 @@ class ProgressRefChecker:
                 if paper_source.lower().endswith('.pdf'):
                     pdf_processor = PDFProcessor()
                     pdf_path_for_fallback = paper_source
-                    paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, paper_source)
+                    paper_text = await asyncio.to_thread(self._extract_pdf_text, paper_source)
                     
                     # Try to extract the paper title from the PDF
                     try:
@@ -2442,6 +2116,13 @@ class ProgressRefChecker:
                     # No body text anywhere → citation contexts can't run.
                     # Make it visible instead of silently dropping every context.
                     logger.warning("No body text available for citation contexts (source=%s, refs=%d) — inline 'cited in' contexts will be empty for this article", extraction_method, len(references or []))
+            citation_text = paper_text
+            if (
+                source_type == "file" and paper_source.lower().endswith((".bib", ".txt"))
+                or source_type == "text" and bibliography_source_kind in {"bib", "bbl"}
+            ):
+                citation_text = ""
+            citation_order = await asyncio.to_thread(audit_citation_numbering, citation_text, references)
             _attach_citation_contexts(references, paper_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(
@@ -2453,9 +2134,7 @@ class ProgressRefChecker:
             # regex-based attachment caught fewer than 30% of refs
             # AND we have an LLM configured AND paper_text exists,
             # ask the LLM to identify where each missed ref is
-            # cited. Tokens flow into the per-check usage tracker
-            # under flow="context" so the $ badge surfaces this
-            # spend. Soft-fails: an LLM error doesn't block the
+            # cited. Soft-fails: an LLM error doesn't block the
             # check from completing — the user just sees fewer
             # contexts. Skipped on cache-hit if every ref already
             # has a context (no work to do).
@@ -2523,6 +2202,7 @@ class ProgressRefChecker:
                     "extraction_method": extraction_method,
                     "bibliography_source_kind": bibliography_source_kind,
                     "references": [],
+                    "citation_order": citation_order,
                     "provider_health": self.provider_health,
                     "summary": {
                         "total_refs": 0,
@@ -2607,6 +2287,7 @@ class ProgressRefChecker:
                 "extraction_method": extraction_method,
                 "bibliography_source_kind": bibliography_source_kind,
                 "references": results,
+                "citation_order": citation_order,
                 "provider_health": self.provider_health,
                 "summary": {
                     "total_refs": final_total_refs,
@@ -2682,7 +2363,7 @@ class ProgressRefChecker:
                     return ""  # HTML / paywalled — let the honest "no body" message stand
                 with open(pdf_path, "wb") as fh:
                     fh.write(content)
-            text = await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path)
+            text = await asyncio.to_thread(self._extract_pdf_text, pdf_path)
             logger.info("Document body fetch: extracted %d chars from %s", len(text or ""), src)
             return text or ""
         except Exception as exc:  # noqa: BLE001
@@ -2938,32 +2619,28 @@ class ProgressRefChecker:
     async def _extract_reference(self, paper_text: str, reference_number, *, pdf_path=None):
         """Re-extract a selected entry through the shared core parser."""
         cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
-        from refchecker.llm import usage_tracker as _usage_tracker
 
         def extract():
-            if self.check_id is not None:
-                _usage_tracker.set_current_check(str(self.check_id))
-            with _usage_tracker.FlowScope('reverify'):
-                bibliography = cli_checker.find_bibliography_section(paper_text)
-                if not pdf_path:
-                    return cli_checker.parse_reference_entry(bibliography, reference_number)
-                try:
-                    reference = cli_checker.parse_reference_entry(bibliography, reference_number)
-                except ValueError as exc:
-                    error = exc
-                    reference = None
-                else:
-                    error = None
-                references = [reference] if reference else []
-                ground_pdf_references(
-                    references, paper_text, pdf_path=pdf_path, extraction_mode=self.extraction_mode,
-                    bibliography_text=bibliography, reference_numbers=[reference_number],
-                )
-                if references:
-                    return references[0]
-                if error:
-                    raise error
-                return None
+            bibliography = cli_checker.find_bibliography_section(paper_text)
+            if not pdf_path:
+                return cli_checker.parse_reference_entry(bibliography, reference_number)
+            try:
+                reference = cli_checker.parse_reference_entry(bibliography, reference_number)
+            except ValueError as exc:
+                error = exc
+                reference = None
+            else:
+                error = None
+            references = [reference] if reference else []
+            ground_pdf_references(
+                references, paper_text, pdf_path=pdf_path, extraction_mode=self.extraction_mode,
+                bibliography_text=bibliography, reference_numbers=[reference_number],
+            )
+            if references:
+                return references[0]
+            if error:
+                raise error
+            return None
 
         reference = await asyncio.to_thread(extract)
         return _normalize_reference_fields(reference) if reference else None
@@ -2986,13 +2663,9 @@ class ProgressRefChecker:
         if self.extraction_mode == 'cascade':
             parsed = await asyncio.to_thread(cli_checker._parse_references_regex, '\n'.join(entries))
         references, failures = [], []
-        from refchecker.llm import usage_tracker as _usage_tracker
 
         def extract(number):
-            if self.check_id is not None:
-                _usage_tracker.set_current_check(str(self.check_id))
-            with _usage_tracker.FlowScope('reverify'):
-                return cli_checker.parse_reference_entry(bibliography, number, parsed_references=parsed)
+            return cli_checker.parse_reference_entry(bibliography, number, parsed_references=parsed)
 
         for position, number in enumerate(reference_numbers):
             if self.cancel_event and self.cancel_event.is_set():
@@ -3081,17 +2754,9 @@ class ProgressRefChecker:
                     )
 
             # Step 2: parse references (CLI logic, including LLM and post-processing) - run in thread.
-            # Tag any LLM calls under the 'extract' flow so the $ badge attributes correctly.
-            from refchecker.llm import usage_tracker as _usage_tracker
-            _check_id_for_thread = self.check_id
-
-            def _parse_with_scope():
-                if _check_id_for_thread is not None:
-                    _usage_tracker.set_current_check(str(_check_id_for_thread))
-                with _usage_tracker.FlowScope("extract"):
-                    return cli_checker.parse_references(bib_section, progress_callback=_chunk_progress)
-
-            refs = await asyncio.to_thread(_parse_with_scope)
+            refs = await asyncio.to_thread(
+                cli_checker.parse_references, bib_section, progress_callback=_chunk_progress,
+            )
             self._last_reference_parser_method = cli_checker.last_reference_parser_method
             if cli_checker.fatal_error:
                 logger.error("Reference parsing failed (CLI fatal_error)")
@@ -3232,23 +2897,8 @@ class ProgressRefChecker:
             raise grobid_error
         return [], self._last_reference_parser_method
 
-    def _extract_pdf_text_scoped(self, pdf_path: str) -> str:
-        """Run the CLI PDF-text extractor with check_id + FlowScope bound.
-
-        PDF text extraction can invoke the LLM as a fallback (when pdftotext /
-        Grobid / native parsing returns garbage). Those LLM calls happen on
-        the asyncio.to_thread worker thread, where the tracker's
-        threading.local check_id is unset — without this binding the tokens
-        land in the "default" / "other" buckets and the $ badge under-counts.
-        """
-        try:
-            from refchecker.llm import usage_tracker as _ut
-            if self.check_id is not None:
-                _ut.set_current_check(str(self.check_id))
-            with _ut.FlowScope("extract"):
-                return _extract_pdf_text_cli_style(pdf_path, self.llm)
-        except Exception:
-            return _extract_pdf_text_cli_style(pdf_path, self.llm)
+    def _extract_pdf_text(self, pdf_path: str) -> str:
+        return _extract_pdf_text_cli_style(pdf_path, self.llm)
 
     async def _extract_references_from_bibtex(self, bibtex_content: str) -> tuple:
         """Extract references from BibTeX/BBL content (from ArXiv source files).
@@ -3267,23 +2917,10 @@ class ProgressRefChecker:
         try:
             cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
             extraction_mode = self.extraction_mode
-            # Capture check_id + bind FlowScope("extract") inside each
-            # to_thread worker so per-check $ badge attribution doesn't
-            # drop on bibtex/bbl extraction paths. The threading.local
-            # used by the tracker doesn't cross asyncio.to_thread.
-            from refchecker.llm import usage_tracker as _usage_tracker_bib
-            _check_id_for_bib = self.check_id
-
-            def _bib_llm_extract(content):
-                if _check_id_for_bib is not None:
-                    _usage_tracker_bib.set_current_check(str(_check_id_for_bib))
-                with _usage_tracker_bib.FlowScope("extract"):
-                    return cli_checker.llm_extractor.extract_references(content)
-
             if extraction_mode == 'llm-only' and self.llm:
                 logger.info("extraction_mode=llm-only: bypassing deterministic bibtex/bbl parser")
                 try:
-                    llm_refs = await asyncio.to_thread(_bib_llm_extract, bibtex_content)
+                    llm_refs = await asyncio.to_thread(cli_checker.llm_extractor.extract_references, bibtex_content)
                     if llm_refs:
                         processed = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
                         return processed, 'llm'
@@ -3311,7 +2948,7 @@ class ProgressRefChecker:
                         logger.debug(f"LaTeX parsing validation failed (quality: {validation['quality_score']:.2f}), trying LLM fallback")
                         # Try LLM fallback
                         try:
-                            llm_refs = await asyncio.to_thread(_bib_llm_extract, bibtex_content)
+                            llm_refs = await asyncio.to_thread(cli_checker.llm_extractor.extract_references, bibtex_content)
                             if llm_refs:
                                 # DEBUG: Log raw LLM output
                                 debug_log(f"LLM raw output ({len(llm_refs)} refs):")
@@ -3407,24 +3044,6 @@ class ProgressRefChecker:
             return self._format_error_result(reference, index, e)
 
     def _verify_reference(self, reference: Dict[str, Any]):
-        """Verify a reference, checking GitHub repos first (matches CLI path).
-
-        Returns (verified_data, errors, url) — same contract as
-        ``EnhancedHybridReferenceChecker.verify_reference``.
-        """
-        # Tag every LLM call made anywhere inside this verification
-        # (hybrid checker title-match LLM, etc.) under the "verify" flow
-        # so the $ badge's per-flow breakdown actually populates the
-        # verify bucket instead of "other". asyncio.to_thread reused this
-        # worker thread for many refs, so the check id + flow must be
-        # rebound on every call.
-        from refchecker.llm import usage_tracker as _usage_tracker
-        if self.check_id is not None:
-            _usage_tracker.set_current_check(str(self.check_id))
-        with _usage_tracker.FlowScope("verify"):
-            return self._verify_reference_body(reference)
-
-    def _verify_reference_body(self, reference: Dict[str, Any]):
         """Run shared CLI orchestration with the WebUI's hybrid checker.
 
         WebUI used to call the hybrid checker directly, bypassing the common
@@ -3634,6 +3253,7 @@ class ProgressRefChecker:
                             "authors": cached.get("authors"),
                             "year": cached.get("year"),
                             "venue": cached.get("venue"),
+                            "venue_candidates": cached_result.get("verified_venue_candidates"),
                             "doi": cached.get("doi"),
                             "arxiv_id": cached.get("arxiv_id"),
                         }

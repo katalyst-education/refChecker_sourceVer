@@ -41,7 +41,7 @@ def setup_batch(tmp_path, monkeypatch):
     extractor.check_id = check_id
     extractor.cancel_event = threading.Event()
     extractor.progress_callback = None
-    extractor._extract_pdf_text_scoped = Mock(return_value=text)
+    extractor._extract_pdf_text = Mock(return_value=text)
     monkeypatch.setattr(main, '_create_document_reextractor', AsyncMock(return_value=extractor))
     user = main.UserInfo(id=0, name='Local', provider='local', is_admin=True)
     return main, database, check_id, extractor, user
@@ -86,7 +86,7 @@ def test_batch_reads_source_once_and_only_updates_errors_and_unverified(setup_ba
         assert operation['progress']['failures'] == []
 
     asyncio.run(scenario())
-    extractor._extract_pdf_text_scoped.assert_called_once()
+    extractor._extract_pdf_text.assert_called_once()
     main._create_document_reextractor.assert_awaited_once()
 
 
@@ -129,7 +129,7 @@ def test_batch_searches_only_changed_records_and_preserves_unchanged_results(set
     async def scenario():
         # Save the same citation data that a fresh source parse will produce,
         # retaining the original error and unverified results.
-        fresh, _ = await original_extract(extractor._extract_pdf_text_scoped.return_value, [1, 2])
+        fresh, _ = await original_extract(extractor._extract_pdf_text.return_value, [1, 2])
         rows = await database.get_check_references(check_id)
         for i in range(2):
             rows[i].update({field: fresh[i][field] for field in CITED_REFERENCE_FIELDS if field in fresh[i]})
@@ -175,7 +175,7 @@ def test_batch_searches_only_changed_records_and_preserves_unchanged_results(set
             assert after[1]['extraction_provenance']['source_text'].startswith('[2]')
 
     asyncio.run(scenario())
-    extractor._extract_pdf_text_scoped.assert_called_once()
+    extractor._extract_pdf_text.assert_called_once()
 
 
 def test_batch_cancellation_prevents_source_reads_and_updates(setup_batch):
@@ -191,7 +191,7 @@ def test_batch_cancellation_prevents_source_reads_and_updates(setup_batch):
         )
         assert (await database.get_reference_search_operation('op'))['status'] == 'cancelled'
     asyncio.run(scenario())
-    extractor._extract_pdf_text_scoped.assert_not_called()
+    extractor._extract_pdf_text.assert_not_called()
 
 
 def test_central_action_is_owner_scoped_and_recovers_duplicate_job(setup_batch, monkeypatch):

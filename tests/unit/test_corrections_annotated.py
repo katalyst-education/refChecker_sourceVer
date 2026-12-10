@@ -287,7 +287,7 @@ def test_markdown_export_shows_tracked_change():
 
 
 def test_pdf_html_model_shows_diff_markup():
-    m = export._model(_check_with_correction(), corrections=True, sections=None)
+    m = export._model(_check_with_correction(), corrections=True)
     pdf_html = export._pdf_html_for_model(m)
     assert "was → should be" in pdf_html
     assert "line-through" in pdf_html

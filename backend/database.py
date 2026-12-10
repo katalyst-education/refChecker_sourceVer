@@ -492,6 +492,8 @@ class Database:
                     refs_with_warnings_only INTEGER DEFAULT 0,
                     refs_verified INTEGER DEFAULT 0,
                     results_json TEXT,
+                    citation_order_json TEXT,
+                    retraction_lookup_json TEXT,
                     provider_health_json TEXT,
                     reference_lists_json TEXT,
                     llm_provider TEXT,
@@ -770,6 +772,10 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN reference_lists_json TEXT")
         if "provider_health_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
+        if "citation_order_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN citation_order_json TEXT")
+        if "retraction_lookup_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN retraction_lookup_json TEXT")
         if "suggestions_count" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN suggestions_count INTEGER DEFAULT 0")
         if "refs_with_errors" not in columns:
@@ -1269,6 +1275,9 @@ class Database:
                     result = dict(row)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
+                    citation_order_json = result.pop("citation_order_json", None)
+                    result["citation_order"] = json.loads(citation_order_json) if citation_order_json else None
+                    result["retraction_lookup"] = json.loads(result.pop("retraction_lookup_json", None) or "{}")
                     # Parse JSON results
                     if result['results_json']:
                         result['results'] = _sanitize_loaded_reference_results(
@@ -1287,6 +1296,24 @@ class Database:
                         result['issue_type_counts'] = json.loads(result['issue_type_counts_json'])
                     return result
                 return None
+
+    async def merge_check_retraction_lookup(self, check_id: int, lookup: Dict[str, Any]) -> None:
+        """Merge DOI observations without touching the bibliography or check status."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute(
+                "SELECT retraction_lookup_json FROM check_history WHERE id = ?", (check_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row:
+                existing = json.loads(row[0] or "{}")
+                existing.update(lookup)
+                await db.execute(
+                    "UPDATE check_history SET retraction_lookup_json = ? WHERE id = ?",
+                    (json.dumps(existing), check_id),
+                )
+            await db.commit()
 
     async def delete_check(self, check_id: int, user_id: Optional[int] = None) -> bool:
         """Delete a check from history, optionally enforcing user ownership."""
@@ -1409,7 +1436,8 @@ class Database:
                                     cache_hit: Optional[bool] = None,
                                     bibliography_source_kind: Optional[str] = None,
                                     failure_class: Optional[str] = None,
-                                    refs_with_suggestions_only: int = 0) -> bool:
+                                    refs_with_suggestions_only: int = 0,
+                                    citation_order: Optional[Dict[str, Any]] = None) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         results = ensure_reference_uids(results)
         async with aiosqlite.connect(self.db_path) as db:
@@ -1449,6 +1477,9 @@ class Database:
                 extraction_method,
             ])
 
+            if citation_order is not None:
+                updates.append("citation_order_json = ?")
+                params.append(json.dumps(citation_order))
             if completed_at is not None:
                 updates.append("completed_at = ?")
                 params.append(completed_at)
@@ -3632,143 +3663,6 @@ class Database:
             row = await cursor.fetchone()
             return int(row[0] if row else 0)
 
-    async def build_reference_graph_data(
-        self,
-        limit: int = 400,
-        min_times_seen: int = 1,
-        edge_strategy: str = "shared-authors",
-        max_edges: int = 4000,
-    ) -> Dict[str, Any]:
-        """Build {nodes, links, meta} for the 3D Seen-References library graph.
-
-        Nodes are the deduped verified references (size ∝ times_seen, colour by
-        status). Edges connect references that share a derivation signal:
-          - 'shared-authors'  : ≥1 normalized surname in common
-          - 'shared-venue'    : same normalized venue
-        Cliques per author/venue are capped and the lowest-weight edges culled
-        past ``max_edges`` so a huge library can't produce an unrenderable hairball.
-        """
-        import json as _json
-        import re as _re
-
-        limit = max(1, min(2000, int(limit or 400)))
-        min_times_seen = max(1, int(min_times_seen or 1))
-
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                """
-                SELECT identity_key, title, authors, year, venue, status,
-                       times_seen, doi, arxiv_id
-                FROM verified_reference_identity
-                WHERE times_seen >= ?
-                ORDER BY times_seen DESC, last_seen DESC
-                LIMIT ?
-                """,
-                (min_times_seen, limit),
-            )
-            rows = [dict(r) for r in await cursor.fetchall()]
-
-        def _surnames(raw):
-            if not raw:
-                return []
-            names = []
-            parsed = None
-            if isinstance(raw, str):
-                s = raw.strip()
-                if s.startswith("[") or s.startswith("{"):
-                    try:
-                        parsed = _json.loads(s)
-                    except Exception:
-                        parsed = None
-                if parsed is None:
-                    parsed = _re.split(r";|,| and | & ", s)
-            elif isinstance(raw, list):
-                parsed = raw
-            out = []
-            for a in (parsed or []):
-                name = a.get("name") if isinstance(a, dict) else str(a)
-                if not name:
-                    continue
-                toks = _re.sub(r"[^a-z\s\-]", "", name.lower()).split()
-                toks = [t for t in toks if len(t) > 1]
-                if toks:
-                    out.append(toks[-1])  # surname = last token
-            return out
-
-        def _norm_venue(v):
-            if not v:
-                return ""
-            return _re.sub(r"[^a-z0-9]", "", str(v).lower())
-
-        nodes = []
-        author_index: Dict[str, list] = {}
-        venue_index: Dict[str, list] = {}
-        for i, r in enumerate(rows):
-            nid = r["identity_key"] or f"ref-{i}"
-            nodes.append({
-                "id": nid,
-                "label": (r.get("title") or "(untitled)")[:120],
-                "times_seen": int(r.get("times_seen") or 1),
-                "status": r.get("status") or "unverified",
-                "year": r.get("year"),
-                "venue": r.get("venue"),
-                "doi": r.get("doi"),
-                "arxiv_id": r.get("arxiv_id"),
-            })
-            for sn in set(_surnames(r.get("authors"))):
-                author_index.setdefault(sn, []).append(nid)
-            nv = _norm_venue(r.get("venue"))
-            if nv:
-                venue_index.setdefault(nv, []).append(nid)
-
-        # Accumulate edge weights between node pairs.
-        weights: Dict[tuple, float] = {}
-
-        def _add_clique(members, w, cap=40):
-            members = members[:cap]
-            for a in range(len(members)):
-                for b in range(a + 1, len(members)):
-                    key = (members[a], members[b]) if members[a] < members[b] else (members[b], members[a])
-                    if key[0] == key[1]:
-                        continue
-                    weights[key] = weights.get(key, 0.0) + w
-
-        want_authors = edge_strategy in ("shared-authors", "both", "all")
-        want_venue = edge_strategy in ("shared-venue", "both", "all")
-        if want_authors:
-            for members in author_index.values():
-                if len(members) > 1:
-                    _add_clique(members, 1.0)
-        if want_venue:
-            for members in venue_index.values():
-                if len(members) > 1:
-                    _add_clique(members, 0.4)
-
-        links = [
-            {"source": k[0], "target": k[1], "weight": round(w, 2)}
-            for k, w in weights.items()
-        ]
-        culled = 0
-        if len(links) > max_edges:
-            links.sort(key=lambda e: e["weight"], reverse=True)
-            culled = len(links) - max_edges
-            links = links[:max_edges]
-
-        total = await self.count_verified_references()
-        return {
-            "nodes": nodes,
-            "links": links,
-            "meta": {
-                "total_refs": total,
-                "shown_refs": len(nodes),
-                "total_edges": len(links),
-                "culled_edges": culled,
-                "edge_strategy": edge_strategy,
-                "min_times_seen": min_times_seen,
-            },
-        }
-
     async def verified_references_recent_growth(self) -> Dict[str, int]:
         """Return how many NEW Seen-Refs rows landed in the last 24h / 7d.
 
@@ -3949,7 +3843,7 @@ class Database:
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
                       status, source_type, batch_id, batch_label,
-                      bibliography_source_kind, original_filename, reference_lists_json, provider_health_json
+                      bibliography_source_kind, original_filename, provider_health_json, reference_lists_json
                 FROM check_history
                 WHERE batch_id = ?
             """
@@ -3964,8 +3858,8 @@ class Database:
                 rows = await cursor.fetchall()
                 checks = [dict(row) for row in rows]
                 for check in checks:
-                    check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
                     check["provider_health"] = _read_provider_health(check.pop("provider_health_json", None))
+                    check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
                 return checks
 
     async def get_batch_summary(self, batch_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -4037,7 +3931,7 @@ class Database:
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
                       status, source_type, batch_id, batch_label, team_id,
-                      bibliography_source_kind, original_filename, reference_lists_json, provider_health_json
+                      bibliography_source_kind, original_filename, provider_health_json, reference_lists_json
                 FROM check_history
                 WHERE batch_id = ?
                 """
@@ -4048,8 +3942,8 @@ class Database:
                 rows = await cursor.fetchall()
                 checks = [dict(row) for row in rows]
                 for check in checks:
-                    check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
                     check["provider_health"] = _read_provider_health(check.pop("provider_health_json", None))
+                    check["reference_lists"] = _read_reference_lists(check.pop("reference_lists_json", None))
                 return checks
 
     async def get_batch_summary_accessible(

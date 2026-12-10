@@ -157,7 +157,7 @@ def test_review_followups_have_cli_bulk_and_webui_parity(scenario, monkeypatch):
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = hybrid
     findings, url, data = cli.verify_reference(None, deepcopy(cited))
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     bulk_result = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', bulk_result)
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(cited)], False, BulkVerificationCache())

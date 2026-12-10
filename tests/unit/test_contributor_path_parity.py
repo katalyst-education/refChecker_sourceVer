@@ -59,7 +59,7 @@ def test_contributor_findings_have_cli_web_search_all_and_bulk_parity(monkeypatc
     web.checker = hybrid
 
     findings, url, data = cli.verify_reference(None, deepcopy(cited))
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     search_data, search_findings, search_url = hybrid.verify_reference(deepcopy(cited), force_all_databases=True)
     assert (search_data, search_findings or [], search_url) == (data, findings or [], url)
 

@@ -292,8 +292,6 @@
       <text x="184" y="222" fill="#e6edf3">one paper — ArXiv ID, URL, PDF, .tex, .bib, or text</text>
       <text x="44" y="239" fill="#22d3ee">--paper-list</text>
       <text x="184" y="239" fill="#e6edf3">many papers from a newline-delimited file</text>
-      <text x="44" y="256" fill="#22d3ee">--openreview</text>
-      <text x="184" y="256" fill="#e6edf3">fetch + scan an entire OpenReview venue</text>
       <text x="24" y="286" fill="#d96cff" font-weight="700">Verification sources</text>
       <text x="220" y="286" fill="#8b949e">· opt-in, advisory — never proof of misconduct</text>
       <text x="44" y="304" fill="#22d3ee">local</text>

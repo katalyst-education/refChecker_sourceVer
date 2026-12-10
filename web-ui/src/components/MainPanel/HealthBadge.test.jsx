@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeScore } from './HealthBadge'
+import { computeScore } from '../../utils/healthScore'
 
 describe('HealthBadge citation-health score', () => {
   it('counts an authoritative web-URL verification as verified', () => {

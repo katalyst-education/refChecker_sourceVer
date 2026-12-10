@@ -1,17 +1,12 @@
 import { useState } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
-import { addSeenReference, removeSeenReference } from '../../utils/api'
+import { removeSeenReference } from '../../utils/api'
+import ArticleAssistant from '../MainPanel/ArticleAssistant'
 import CitationChoice from './CitationChoice'
 
 /**
- * "Additional Info" row under a reference: surfaces the NEW article-intelligence
- * signals (abstract, claim/TL;DR, preprint flag, open-access full text) and an
- * honest "✓ In Library" state (checked refs are auto-saved to the
- * Seen-References library — no redundant "Add" button). Every pill is
- * real-data-gated — it renders only when
- * its backing enrichment field is actually present, and the component renders
- * nothing when there's no real signal. Citation/reference counts are shown by
- * ReferenceEnrichmentStrip, so they are intentionally NOT duplicated here.
+ * Shows available enrichment, citation comparisons, and reference actions.
+ * ReferenceEnrichmentStrip displays citation and reference counts.
  */
 function Pill({ onClick, href, title, color, children, ...buttonProps }) {
   // 8px radius (BUTTON_DESIGN §1.0 / §4.7) — the ONE radius decision; the
@@ -39,12 +34,12 @@ function Pill({ onClick, href, title, color, children, ...buttonProps }) {
   return <button type="button" onClick={onClick} title={title} style={style} {...buttonProps}>{children}</button>
 }
 
-export default function AdditionalInfoBar({ reference, checkId, index }) {
+export default function AdditionalInfoBar({ reference, checkId, chatCheckId, index }) {
   const e = (reference && reference.enrichment) || {}
   const [panel, setPanel] = useState(null)  // 'abstract' | 'tldr' | null
-  const [lib, setLib] = useState(null)      // null | 'adding' | 'done' | 'error'
-  const [libN, setLibN] = useState(0)
   const [rem, setRem] = useState(null)      // null | 'removing' | 'removed' | 'error'
+  const [chatPanelHost, setChatPanelHost] = useState(null)
+  const toggle = (p) => setPanel((cur) => (cur === p ? null : p))
   const citationWarnings = (reference?.warnings || []).filter(w =>
     (w.warning_type || w.error_type) === 'cache_inconsistency')
   const comparisonAction = citationWarnings.length > 0 ? (
@@ -59,15 +54,6 @@ export default function AdditionalInfoBar({ reference, checkId, index }) {
   ) : null
 
   const oaUrl = e.oa_pdf_url || (e.links && e.links.oa_pdf) || null
-  const toggle = (p) => setPanel((cur) => (cur === p ? null : p))
-
-  // Primary URL for the "Full link" action: prefer the open-access PDF, then the
-  // reference's own url, then a DOI resolved to https://doi.org/<doi>. Stays null
-  // when none exists so the action is real-data-gated (never a dead link).
-  const doi = reference?.doi || reference?.verified_doi || null
-  const fullLink = oaUrl
-    || reference?.url
-    || (doi ? `https://doi.org/${String(doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')}` : null)
 
   // Real OpenAlex signals for the new badges. fields_of_study is an array of real
   // OpenAlex concept names; funders is an array of real funder names. Both omit
@@ -88,34 +74,7 @@ export default function AdditionalInfoBar({ reference, checkId, index }) {
       ? { label: 'Pending', title: 'Waiting in the verification queue', color: 'var(--color-text-muted)' }
       : null
 
-  // Checked references are ALREADY auto-added to the Seen-References library:
-  // when a check completes the backend upserts every reference into the global
-  // identity index (the "Seen-Refs backstop" — see upsert_verified_reference).
-  // So a "+ Add to Library" action is redundant + misleading. Instead we surface
-  // the HONEST saved state and let the user CONFIRM it on demand. The only
-  // read-the-real-state path the FE has is the idempotent POST itself (it
-  // returns {added, times_seen} for the existing row without creating a
-  // duplicate), so "confirm" re-reads the live count rather than fabricating it.
-  // A per-reference remove endpoint now exists (removeSeenReference → backend
-  // delete-by-identity), so we surface a small "Remove" control next to the
-  // honest "✓ In Library" state. It removes THIS reference's row from the
-  // global Seen-References cache by its identity key (DOI / arXiv / title) — it
-  // does NOT wipe the whole library. Real-data only: on success we show
-  // "Removed"; on failure we say so plainly rather than pretending it worked.
-  const canCache = !!(reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title)
-  const confirmInLibrary = async () => {
-    if (lib === 'adding') return
-    setLib('adding')
-    try {
-      const res = await addSeenReference(reference, checkId || null, null)
-      setLibN(res?.data?.times_seen || 1)
-      // Idempotent upsert: if it returns a row (added OR already present), it's
-      // confirmed in the library. added=false with no row => no identity key.
-      setLib(res?.data ? 'done' : 'error')
-    } catch {
-      setLib('error')
-    }
-  }
+  const canRemoveFromLibrary = !!(reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title)
   const removeFromLibrary = async () => {
     if (rem === 'removing') return
     setRem('removing')
@@ -131,6 +90,7 @@ export default function AdditionalInfoBar({ reference, checkId, index }) {
   if (statusPill) badges.push(<Pill key="st" title={statusPill.title} color={statusPill.color}>{statusPill.label}</Pill>)
   if (e.abstract) badges.push(<Pill key="ab" onClick={() => toggle('abstract')} title="Show the abstract">Abstract</Pill>)
   if (e.tldr) badges.push(<Pill key="cl" onClick={() => toggle('tldr')} title="One-line claim (Semantic Scholar TL;DR)" color="var(--color-warning)">Claim</Pill>)
+  const chatPosition = badges.length
   if (e.is_preprint) badges.push(<Pill key="pp" title="Preprint / posted content (not yet a journal article)" color="var(--color-warning)">Preprint</Pill>)
   if (topics.length > 0) badges.push(<Pill key="fos" title={`Fields of study (OpenAlex concepts): ${topics.join(', ')}`}>Topics: {topics.slice(0, 3).join(', ')}{topics.length > 3 ? ` +${topics.length - 3}` : ''}</Pill>)
   // Funding is an ACTIONABLE button (like Abstract / Claim): click to open a
@@ -140,72 +100,33 @@ export default function AdditionalInfoBar({ reference, checkId, index }) {
 
   const actions = []
   if (oaUrl) actions.push(<Pill key="vp" href={oaUrl} title="Open the open-access full text / PDF" color="var(--color-accent)">View full text ↗</Pill>)
-  // "Full link" opens the reference's primary URL (url / DOI). Only shown when it
-  // resolves to something other than the open-access PDF already linked above, so
-  // we never render two pills pointing at the same destination.
-  if (fullLink && fullLink !== oaUrl) actions.push(<Pill key="fl" href={fullLink} title={`Open the reference link: ${fullLink}`} color="var(--color-accent)">Full link ↗</Pill>)
-  if (canCache) {
-    // Once the user has removed THIS reference from the library, collapse the
-    // in-library state to a single honest "Removed" pill (no stale "✓ In
-    // Library" alongside it, no fabricated count).
+  if (comparisonAction) actions.push(comparisonAction)
+  if (canRemoveFromLibrary) {
     if (rem === 'removed') {
-      if (comparisonAction) actions.push(comparisonAction)
       actions.push(
-        <Pill key="lib" title="Removed from your Seen-References library." color="var(--color-text-muted)">
+        <Pill key="rem" title="Removed from your Seen-References library." color="var(--color-text-muted)">
           Removed
         </Pill>
       )
     } else {
-      // Honest in-library state. Checked refs are auto-saved on check, so the
-      // resting label is "✓ In Library" (not a misleading "+ Add"). Clicking
-      // re-confirms the live times_seen count via the idempotent upsert (no
-      // duplicate row, no fabricated number). A small "Remove" action sits
-      // next to it (removeFromLibrary → per-reference delete-by-identity).
-      const libLabel = lib === 'adding'
-        ? 'Confirming…'
-        : lib === 'error'
-          ? 'Not in library'
-          : lib === 'done'
-            ? `✓ In Library${libN > 1 ? ` · ${libN}×` : ''}`
-            : '✓ In Library'
-      const libTitle = lib === 'error'
-        ? 'This reference has no stable identity key (DOI / arXiv / title), so it could not be saved to the library.'
-        : lib === 'done'
-          ? `Saved in your Seen-References library${libN > 1 ? ` · seen ${libN}×` : ''}. Click to re-confirm the live count.`
-          : 'Auto-saved to your Seen-References library when this reference was checked. Click to confirm the live count.'
+      const remLabel = rem === 'removing'
+        ? 'Removing…'
+        : rem === 'error'
+          ? 'Remove failed'
+          : 'Remove from library'
+      const remTitle = rem === 'error'
+        ? 'Could not remove this reference from the library — it may already be gone, or the request failed. Try again.'
+        : 'Remove this reference from your Seen-References library.'
       actions.push(
-        <Pill key="lib" onClick={confirmInLibrary}
-          title={libTitle}
-          color={lib === 'error' ? 'var(--color-error)' : 'var(--color-success)'}>
-          {libLabel}
+        <Pill key="rem"
+          onClick={rem === 'removing' ? undefined : removeFromLibrary}
+          title={remTitle}
+          color={rem === 'error' ? 'var(--color-error)' : 'var(--color-text-muted)'}>
+          {remLabel}
         </Pill>
       )
-      // Per-reference "Remove" — deletes only THIS reference from the
-      // Seen-References cache by its identity key. Not offered while the
-      // library is mid-confirm or known to have no identity key.
-      if (comparisonAction) actions.push(comparisonAction)
-      if (lib !== 'error') {
-        const remLabel = rem === 'removing'
-          ? 'Removing…'
-          : rem === 'error'
-            ? 'Remove failed'
-            : 'Remove from library'
-        const remTitle = rem === 'error'
-          ? 'Could not remove this reference from the library — it may already be gone, or the request failed. Try again.'
-          : 'Remove this reference from your Seen-References library.'
-        actions.push(
-          <Pill key="rem"
-            onClick={rem === 'removing' ? undefined : removeFromLibrary}
-            title={remTitle}
-            color={rem === 'error' ? 'var(--color-error)' : 'var(--color-text-muted)'}>
-            {remLabel}
-          </Pill>
-        )
-      }
     }
   }
-
-  if (!canCache && comparisonAction) actions.push(comparisonAction)
 
   if (badges.length === 0 && actions.length === 0) return null
 
@@ -215,9 +136,14 @@ export default function AdditionalInfoBar({ reference, checkId, index }) {
         {badges.length > 0 && (
           <span className="text-xs font-medium mr-0.5" style={{ color: 'var(--color-text-muted)' }}>Additional Info:</span>
         )}
-        {badges}
+        {badges.slice(0, chatPosition)}
+        {chatCheckId > 0 && (
+          <ArticleAssistant checkId={chatCheckId} reference={reference} referencePanelHost={chatPanelHost} />
+        )}
+        {badges.slice(chatPosition)}
         {actions}
       </div>
+      {chatCheckId > 0 && <div ref={setChatPanelHost} className="mt-1.5 empty:hidden" />}
       {panel === 'citations' && citationWarnings.map(warning => (
         <CitationChoice key={warning.cached_identity} reference={reference} warning={warning} checkId={checkId} index={index} />
       ))}

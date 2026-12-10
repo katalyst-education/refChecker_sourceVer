@@ -269,7 +269,7 @@ def test_publication_field_findings_and_corrections_have_execution_path_parity(m
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = hybrid
     findings, url, data = cli.verify_reference(None, deepcopy(CITED))
-    assert web._verify_reference_body(deepcopy(CITED)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(CITED)) == (data, findings, url)
     search_data, search_findings, _ = hybrid.verify_reference(deepcopy(CITED), force_all_databases=True)
     assert search_data['_publication_field_assessment'] == data['_publication_field_assessment']
     assert search_findings == findings

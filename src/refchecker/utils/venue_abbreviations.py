@@ -31,7 +31,7 @@ medical / anatomy / surgery / radiology cluster the user is testing.
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Set
+from typing import Dict, Optional, Sequence, Set
 import re
 
 
@@ -527,6 +527,25 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     # Token-by-token abbreviation match in EITHER direction (either side may be
     # the abbreviated form). _looks_like_word_abbreviation drops stopwords.
     return _looks_like_word_abbreviation(c1s, c2s) or _looks_like_word_abbreviation(c2s, c1s)
+
+
+def matches_cited_venue(cited: Optional[str], candidates: Sequence[str]) -> bool:
+    """Accept an individual venue or a title with a separately confirmed parenthetical venue."""
+    if any(venues_core_match(cited, candidate) for candidate in candidates):
+        return True
+    if len(candidates) < 2 or not isinstance(cited, str):
+        return False
+    suffix = re.search(r"\s+\(([^()]+)\)\s*$", cited)
+    if not suffix:
+        return False
+    title = cited[:suffix.start()]
+    parenthetical = suffix[1]
+    return any(
+        venues_core_match(title, candidate)
+        and any(venues_core_match(parenthetical, other) and not venues_core_match(candidate, other)
+                for other in candidates)
+        for candidate in candidates
+    )
 
 
 def _tokens_prefix_match(cited_tokens, full_tokens) -> bool:

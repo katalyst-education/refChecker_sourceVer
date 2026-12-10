@@ -113,7 +113,7 @@ def test_author_identity_findings_have_shared_cli_webui_and_bulk_parity(case, mo
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = hybrid
     findings, url, data = cli.verify_reference(None, deepcopy(cited))
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     record = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', record)
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(cited)], False, BulkVerificationCache())

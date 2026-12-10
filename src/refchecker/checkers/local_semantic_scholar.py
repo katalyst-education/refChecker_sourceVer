@@ -156,7 +156,9 @@ class LocalNonArxivReferenceChecker:
         self.db_path = db_path
         self.database_label = database_label
         self.database_key = database_key
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        # Verification workers share this connection. Reusing cached SQLite
+        # statements across threads can return incomplete rows on CPython.
+        self.conn = sqlite3.connect(db_path, check_same_thread=False, cached_statements=0)
         self.conn.row_factory = sqlite3.Row  # Return rows as dictionaries
         # Validate that the required 'papers' table exists
         cursor = self.conn.execute(

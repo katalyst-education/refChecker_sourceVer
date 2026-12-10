@@ -217,6 +217,8 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
             total_warnings_found=1,
             total_info_found=0,
             total_unverified_refs=3,
+            citation_order={'abstained': False, 'counts': {'issues': 1}},
+            retractions={'retracted': 1, 'clean': 6, 'unknown': 1, 'no_doi': 2},
             errors=[],
         )
     )
@@ -226,6 +228,8 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
     assert 'paper-1' in output
     assert 'refs=10' in output
     assert 'errors=2' in output
+    assert 'Citation numbering: 1 issue found' in output
+    assert 'Retractions: 1 flagged, 6 clear, 1 unknown, 2 without DOI' in output
     assert 'Totals: refs=10' in output
 
 

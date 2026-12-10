@@ -823,7 +823,6 @@ function getCorrectedReferenceData(ref) {
   })
   const doiFromUrls = typedUrls.find(u => u.type === 'doi')?.url
   const arxivFromUrls = typedUrls.find(u => u.type === 'arxiv')?.url
-  const editionUnverified = ref.book_edition_assessment?.status === 'unverified'
   const isbn = displayReferenceValue(ref.cited_metadata?.isbn ?? ref.isbn)
 
   // A doi-type error/warning that names a DOI is the verifier's correction
@@ -929,7 +928,7 @@ function getCorrectedReferenceData(ref) {
           corrected.title = actualValue
           break
         case 'author':
-        case 'authors':
+        case 'authors': {
           // "Author 2 mismatch" names one author, not a replacement list.
           // Preserve every surrounding cited author and update the reported
           // one-based position. This also makes historical rows display a
@@ -955,6 +954,7 @@ function getCorrectedReferenceData(ref) {
             corrected.authors = actualValue
           }
           break
+        }
         case 'year':
           corrected.year = displayReferenceValue(actualValue)
           break

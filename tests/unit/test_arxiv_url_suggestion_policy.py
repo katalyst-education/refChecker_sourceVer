@@ -1,3 +1,4 @@
+from backend.reference_result import project_verification_result
 from refchecker.utils.doi_utils import reference_has_doi
 from refchecker.utils.reference_suggestions import (
     should_suggest_arxiv_url,
@@ -68,3 +69,22 @@ def test_completed_result_does_not_repeat_its_attached_arxiv_metadata():
 
     assert cleaned["suggestions"] == []
     assert cleaned["status"] == "warning"
+
+
+def test_display_suppression_preserves_shared_findings():
+    arxiv_url = "https://arxiv.org/abs/2210.06340"
+    findings = [{
+        "info_type": "url",
+        "info_details": f"Reference could include arXiv URL: {arxiv_url}",
+    }]
+    result = project_verification_result(
+        {"title": "Example article"},
+        {"externalIds": {"ArXiv": "2210.06340"}},
+        findings,
+        arxiv_url,
+        enrich_enabled=False,
+        include_raw_errors=True,
+    )
+
+    assert result["suggestions"] == []
+    assert result["_raw_errors"] == findings

@@ -156,7 +156,7 @@ def test_institutional_authorship_has_cli_bulk_webui_parity(monkeypatch):
     findings, url, data = cli.verify_reference(None, deepcopy(CITED))
     assert not findings
     assert data['_author_list_diff']['status'] == 'confirmed'
-    assert web._verify_reference_body(deepcopy(CITED)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(CITED)) == (data, findings, url)
     recorder = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', recorder)
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(CITED)], False, BulkVerificationCache())

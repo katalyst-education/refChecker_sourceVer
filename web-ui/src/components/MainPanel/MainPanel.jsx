@@ -4,24 +4,15 @@ import StatusSection from './StatusSection'
 import StatsSection from './StatsSection'
 import ReferenceList from './ReferenceList'
 import ReferenceListControls from './ReferenceListControls'
-import ReferenceReextractionButton from './ReferenceReextractionButton'
 import CorrectionsView from './CorrectionsView'
 import OnboardingBanner from './OnboardingBanner'
-import FieldGuide from './FieldGuide'
 import GlobalDropZone from './GlobalDropZone'
 import SeenReferencesView from './SeenReferencesView'
 import BatchSummaryView from './BatchSummaryView'
-import GraphView from './GraphView'
-import SimilarPapersPanel from './SimilarPapersPanel'
-import ExploreGraphView from './ExploreGraphView'
 import HealthBadge from './HealthBadge'
 import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
-import RetractionCheck from './RetractionCheck'
-import GapFinder from './GapFinder'
+import RetractionResults from './RetractionResults'
 import CitationIntegrity from './CitationIntegrity'
-import ArticleAssistant from './ArticleAssistant'
-import ActionPanelGrid from './ActionPanelGrid'
-import LLMUsageBadge from './LLMUsageBadge'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -113,12 +104,9 @@ export default function MainPanel() {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
-  const [workflow, setWorkflow] = useState('check')
   const [checkTab, setCheckTab] = useState('references')
   const [reviewTab, setReviewTab] = useState(null)
-  const [exploreTab, setExploreTab] = useState('suggested')
   const [globalView, setGlobalView] = useState(null) // 'seen' | null — overrides the per-check views when set
-  const [showExplore, setShowExplore] = useState(false) // ResearchRabbit-style fullscreen Explore graph overlay (#68)
 
   const {
     status: checkStoreStatus,
@@ -200,21 +188,19 @@ export default function MainPanel() {
   const referenceLists = hasSelectedCheckData ? selectedCheck.reference_lists || [] : []
   const activeReviewList = !statusFilter.length && reviewTab && reviewTab.checkId === selectedCheckId
     ? referenceLists.find(list => list.id === reviewTab.listId) : null
-  const resultsTab = workflow === 'explore' ? exploreTab
-    : activeReviewList ? `review:${activeReviewList.id}` : checkTab
+  const resultsTab = activeReviewList ? `review:${activeReviewList.id}` : checkTab
   const selectReviewList = useCallback(listId => {
     clearStatusFilter()
     setCheckTab('references')
     setReviewTab(listId ? { checkId: selectedCheckId, listId } : null)
   }, [clearStatusFilter, selectedCheckId])
   const setResultsTab = useCallback(key => {
-    if (workflow === 'explore') setExploreTab(key)
-    else if (key.startsWith('review:')) selectReviewList(key.slice('review:'.length))
+    if (key.startsWith('review:')) selectReviewList(key.slice('review:'.length))
     else {
       setReviewTab(null)
       setCheckTab(key)
     }
-  }, [workflow, selectReviewList])
+  }, [selectReviewList])
   const useLiveCheckStore = isCurrentCheck && (
     checkStoreStatus === 'checking' || checkStoreStatus === 'in_progress'
   )
@@ -263,17 +249,15 @@ export default function MainPanel() {
         : displayRefs.find(ref => String(ref.id ?? ref.index) === String(refId))
       const listId = getReviewList(reference)
       const targetTab = listId === 'automated' ? 'references' : `review:${listId}`
-      if (refId != null && (globalView || workflow !== 'check' || resultsTab !== targetTab || statusFilter.length)) {
+      if (refId != null && (globalView || resultsTab !== targetTab || statusFilter.length)) {
         pendingReferenceFocus.current = { refId, targetTab, checkId: selectedCheckId }
       }
       setGlobalView(null)
-      setWorkflow('check')
-      setShowExplore(false)
       selectReviewList(listId === 'automated' ? null : listId)
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [displayRefs, globalView, workflow, resultsTab, statusFilter.length, selectedCheckId, selectReviewList])
+  }, [displayRefs, globalView, resultsTab, statusFilter.length, selectedCheckId, selectReviewList])
   useEffect(() => {
     const pending = pendingReferenceFocus.current
     if (pending && pending.checkId === selectedCheckId && resultsTab === pending.targetTab) {
@@ -415,30 +399,21 @@ export default function MainPanel() {
             onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)}
           />
         )}
-        {showInput && <FieldGuide />}
 
         {/* Input Section */}
         {showInput && <InputSection />}
 
         {/* Status Section */}
         {showContent && (
-          <StatusSection />
+          <StatusSection reextraction={{ references: displayRefs, disabled: !isComplete }} />
         )}
 
         {showContent && (
           <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
         )}
 
+        {/* Reference counts and citation health */}
         {showContent && (
-          <div className="flex flex-wrap items-center gap-1 border-b" style={{ borderColor: 'var(--color-border)' }} role="tablist" aria-label="Paper workflow">
-            <ResultsTabButton active={workflow === 'check'} onClick={() => setWorkflow('check')} label="Check references" />
-            <ResultsTabButton active={workflow === 'explore'} onClick={() => setWorkflow('explore')} label="Explore literature" />
-          </div>
-        )}
-
-        {/* Stats Section — minimal health chip sits in its header row */}
-        {showContent && (
-          <div hidden={workflow !== 'check'}>
           <StatsSection
             stats={displayStats}
             isComplete={isComplete}
@@ -446,51 +421,25 @@ export default function MainPanel() {
             paperTitle={displayPaperTitle}
             paperSource={displayPaperSource}
             videoKey={`statvid-${selectedCheckId}`}
-            healthBadge={
-              <>
-                <HealthBadge references={displayRefs} />
-                <LLMUsageBadge checkId={selectedCheckId} isComplete={isComplete} />
-              </>
-            }
+            healthBadge={<HealthBadge references={displayRefs} />}
           />
-          <div className="mt-3">
-            <ReferenceReextractionButton checkId={selectedCheckId} references={displayRefs} disabled={!isComplete} />
-          </div>
-          </div>
         )}
 
-        {/* Checking tools stay mounted when switching workflows. */}
-        {showContent && isComplete && (
-          <div hidden={workflow !== 'check'}>
-          <ActionPanelGrid>
-            {/*
-             * Per-article remount keys (#bug: cross-article result bleed).
-             * In a batch, these on-demand panels keep their fetched results
-             * in local state. Without a key tied to the selected article,
-             * React reuses the same instance when switching articles, so
-             * article A's Retraction / Citation-numbering
-             * results leak onto article B. Keying each on `selectedCheckId`
-             * forces a fresh mount per article — every article gets its own
-             * clean state and never inherits a sibling's results.
-             */}
-            <RetractionCheck
+        {showContent && hasSelectedCheckData && displayStatus === 'completed' && (
+          <>
+            <RetractionResults
               key={`ret-${selectedCheckId}`}
-              checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-              references={displayRefs}
+              checkId={selectedCheckId}
+              references={selectedCheck.results}
             />
             <CitationIntegrity
               key={`cite-${selectedCheckId}`}
-              checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
+              checkId={selectedCheckId}
+              report={selectedCheck.citation_order}
             />
-            <ArticleAssistant
-              key={`assist-${selectedCheckId}`}
-              checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-            />
-          </ActionPanelGrid>
-          </div>
+          </>
         )}
 
-        {/* Each workflow remembers its own selected results view. */}
         {showContent && (
           <div>
             <div
@@ -499,11 +448,6 @@ export default function MainPanel() {
             >
               <div className="flex flex-1 flex-wrap items-center gap-1" role="tablist" aria-label="Results view">
               {(() => {
-                if (workflow === 'explore') return [
-                  ['suggested', 'Suggested papers', null],
-                  ['similar', 'Related papers', null],
-                  ['graph', 'Citation graph', displayRefs.length],
-                ]
                 // Reflect the active Summary-chip filter in the tab pill
                 // counts, not just in the in-page header. The corrections
                 // count must apply the SAME style filter the Summary chips
@@ -558,7 +502,7 @@ export default function MainPanel() {
                 />
               ))}
               </div>
-              {workflow === 'check' && hasSelectedCheckData && selectedCheckId > 0 && (
+              {hasSelectedCheckData && selectedCheckId > 0 && (
                 <ReferenceListControls
                   key={`${selectedCheckId}:${activeReviewList?.id || ''}`}
                   checkId={selectedCheckId}
@@ -567,20 +511,6 @@ export default function MainPanel() {
                 />
               )}
             </div>
-            {/*
-             * Tabs render with display:none rather than unmount/remount,
-             * so internal component state survives a tab switch. Graph
-             * was the primary motivator — `expandedNodes` and the loaded
-             * S2 co-citation `serverGraph` used to reset whenever the
-             * user clicked away to References and back, throwing away
-             * the 2nd-degree expansion they'd just run. Now every tab's
-             * state is preserved as long as the parent stays mounted.
-             *
-             * Cost: each tab continues running its effects in the
-             * background (e.g. the force-graph simulation, if any). The
-             * libs in use (react-force-graph-2d, the similar-papers
-             * fetch) are cheap enough that this is a net win for UX.
-             */}
             <div style={{ display: (resultsTab === 'references' || resultsTab.startsWith('review:')) ? 'block' : 'none' }}>
               <ReferenceList
                 references={displayRefs}
@@ -596,77 +526,11 @@ export default function MainPanel() {
                 isCheckComplete={isComplete}
               />
             </div>
-            <div hidden={resultsTab !== 'suggested'}>
-              <h2 className="text-sm font-medium mb-1">Potentially relevant papers</h2>
-              <p className="text-xs mb-3" style={{ color: 'var(--color-text-secondary)' }}>
-                Frequently co-cited works outside your bibliography. Suggestions to consider, separate from reference-check findings.
-              </p>
-              {isComplete ? (
-                <GapFinder
-                  key={`gap-${selectedCheckId}`}
-                  checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-                  references={displayRefs}
-                />
-              ) : (
-                <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>Suggestions will be available when reference checking finishes.</p>
-              )}
-            </div>
-            <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>
-              <GraphView references={displayRefs} paperTitle={displayPaperTitle} />
-            </div>
-            <div style={{ display: resultsTab === 'similar' ? 'block' : 'none' }}>
-              {/* ResearchRabbit-style Explore graph entry (#68): opens a
-                  fullscreen overlay graphing the similar / cites&refs
-                  neighbourhood of this check's references, by year. */}
-              <div className="flex justify-end mb-2">
-                <button
-                  type="button"
-                  onClick={() => setShowExplore(true)}
-                  className="text-xs px-2.5 py-1 rounded inline-flex items-center gap-1"
-                  style={{
-                    color: 'var(--color-accent, #3b82f6)',
-                    background: 'var(--color-bg-secondary)',
-                    border: '1px solid var(--color-border)',
-                  }}
-                  title="Open a fullscreen graph of similar / cited papers, positioned by year"
-                >
-                  Explore graph →
-                </button>
-              </div>
-              <SimilarPapersPanel
-                key={`similar-${selectedCheckId}`}
-                references={displayRefs}
-                paperTitle={displayPaperTitle}
-                paperSource={displayPaperSource}
-                checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
-                onCheckPaper={(source) => {
-                  // Switch UI to "New SourceVerify" so the input panel is visible,
-                  // then dispatch the URL to InputSection which auto-submits.
-                  useHistoryStore.getState().selectCheck?.(-1)
-                  const url = String(source || '').match(/^https?:\/\//)
-                    ? source
-                    : `https://arxiv.org/abs/${source}`
-                  window.dispatchEvent(new CustomEvent('refchecker:check-url', { detail: { url } }))
-                }}
-              />
-            </div>
           </div>
         )}
         </>
         )}
       </div>
-
-      {/* ResearchRabbit-style Explore graph overlay (#68) — graphs the
-          similar / cites&refs neighbourhood of the current check's
-          references, positioned + coloured by year. Real data only. */}
-      {showExplore && (
-        <ExploreGraphView
-          references={displayRefs}
-          paperTitle={displayPaperTitle}
-          paperSource={displayPaperSource}
-          onClose={() => setShowExplore(false)}
-        />
-      )}
 
       {/* Scroll to top button — pinned to the viewport's bottom-right corner,
           but STACKED ABOVE the round debug "</>" toggle (DebugPanel.jsx, which

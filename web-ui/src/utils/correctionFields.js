@@ -65,3 +65,12 @@ export function reconcileCorrectionResponse(previous, updated, restoring = false
   if (restoring) delete result._pre_correction
   return result
 }
+
+// The number printed beside a correction is the one the reader sees in the
+// References list and in the paper: the bibliography entry number when the
+// extractor recorded it, otherwise the zero-based row index plus one.
+export function correctionDisplayNumber(ref) {
+  const entry = ref?.extraction_provenance?.entry_number ?? ref?.entry_number
+  if (entry != null && String(entry) !== '') return entry
+  return typeof ref?.index === 'number' ? ref.index + 1 : '?'
+}

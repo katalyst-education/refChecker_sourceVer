@@ -105,7 +105,7 @@ def test_conflicting_ids_have_cli_web_search_all_and_bulk_parity(checker, monkey
     web.checker = checker
 
     findings, url, data = cli.verify_reference(None, deepcopy(REFERENCE))
-    web_data, web_findings, web_url = web._verify_reference_body(deepcopy(REFERENCE))
+    web_data, web_findings, web_url = web._verify_reference(deepcopy(REFERENCE))
     assert (web_data, web_findings, web_url) == (data, findings, url)
     assert checker.verify_reference(deepcopy(REFERENCE), force_all_databases=True) == (data, findings, url)
     record = Mock()

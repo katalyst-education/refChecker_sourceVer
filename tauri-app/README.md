@@ -7,21 +7,17 @@ The Python FastAPI backend is bundled as a [PyInstaller](https://pyinstaller.org
 ## What the desktop app adds
 
 The desktop build wraps the same verification engine in a native shell and layers
-on the full review workspace — see the top-level [feature matrix](../README.md#feature-matrix-web--desktop--cli--api)
-and [docs/FEATURES.md](../docs/FEATURES.md) for the canonical, code-verified list.
+on the full review workspace. See the [feature overview](../docs/FEATURES.md) for details.
 Desktop-specific surfaces include:
 
 - **Native PDF viewers** — real PDF rendering with status **color coding**,
   in-document **find** (⌘F), **in-PDF citation links** (reference ↔ document), and
   trackpad **pinch-zoom** (non-PDF sources are converted to a self-contained PDF).
-- **Seen-library graphs** — a radial graph (clickable DOIs) and an Obsidian-style
-  **3D** force-directed graph of every reference you've ever verified.
-- **Similar papers + "Cites & Refs"** with a common-works (shared-references) view,
-  and **add-to-reference-list** with dedup + a tracked before→after renumber diff.
 - **Per-reference chat + Summarize** grounded in the article text (separate model
   selection per feature, with an honest TL;DR/abstain fallback).
-- **Share / export** — self-contained HTML, publish link, Markdown / PDF / DOCX,
-  RIS, and an animated video walkthrough; a **live token / $ telemetry** meter; a
+- **Share / export** — complete reports in HTML, Markdown, PDF, and Word, with
+  an animated preview and optional suggested corrections. The workspace also offers a
+  **live usage meter**, a
   **Support** menu; and opt-in **Accounts · Teams · presence**
   ([enable from the app with hot-reload](../docs/MULTIUSER.md)).
 - **Auto-updating, signed installers** for macOS / Windows / Linux.

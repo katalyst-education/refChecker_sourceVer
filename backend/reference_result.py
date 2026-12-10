@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from backend.reference_status import classify_verification_result
 from backend.reference_urls import build_authoritative_urls
+from refchecker.core.retraction import verified_work_doi
 from refchecker.utils.contributors import normalize_contributor_record
 from refchecker.utils.correction_patch import build_correction_patch, sanitize_correction_candidate
 from refchecker.utils.doi_utils import extract_cited_doi
@@ -261,21 +262,31 @@ def project_verification_result(
             "id": (verified.get("externalIds") or {}).get("ArXiv"),
         }
 
+    verified_doi = verified_work_doi(identity_data)
+    if verified_doi:
+        result["verified_doi"] = verified_doi
     for source_key, destination_key in (
         ("title", "verified_title"), ("authors", "verified_authors"),
         ("year", "verified_year"), ("venue", "verified_venue"),
-        ("doi", "verified_doi"), ("arxiv_id", "verified_arxiv_id"),
+        ("arxiv_id", "verified_arxiv_id"),
     ):
         if identity_data.get(source_key):
             result[destination_key] = identity_data[source_key]
+
+    from refchecker.utils.venue_utils import crossref_container_titles
+    venue_candidates = crossref_container_titles(verified, include_short=True)
+    if len(venue_candidates) > 1:
+        result["verified_venue_candidates"] = venue_candidates
 
     candidate = None if is_preprint_evidence else derive_corrected_reference(cited, findings, verified)
     if candidate:
         result["corrected_reference"] = candidate
 
+    result = suppress_redundant_arxiv_suggestions(result, result)
+    # Keep the shared findings available when the display already includes a suggested URL.
     if include_raw_errors:
         result["_raw_errors"] = findings
-    return suppress_redundant_arxiv_suggestions(result, result)
+    return result
 
 
 # These must be removed before merging a fresh projection into a persisted row.
@@ -290,7 +301,7 @@ VERIFICATION_DERIVED_FIELDS = frozenset({
     "publication_year_assessment", "book_edition_assessment", "corrected_reference",
     "_raw_errors", "from_cache", "from_fuzzy_cache",
     "verification_evidence", "fuzzy_match_score", "verified_title", "verified_authors", "verified_year",
-    "verified_venue", "verified_doi", "verified_arxiv_id", "verified_pmid",
+    "verified_venue", "verified_venue_candidates", "verified_doi", "verified_arxiv_id", "verified_pmid",
 })
 
 

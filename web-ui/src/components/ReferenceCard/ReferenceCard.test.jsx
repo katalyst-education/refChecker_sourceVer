@@ -15,6 +15,7 @@ vi.mock('../../utils/formatters', async () => {
 const mockFetchAuthorProfile = vi.fn(() => Promise.resolve({ data: { available: false } }))
 // R10: the ID-less "Find profile" lookup.
 const mockFindAuthorProfile = vi.fn(() => Promise.resolve({ data: { available: false } }))
+const mockLookupOclc = vi.fn()
 vi.mock('../../utils/api', async () => {
   const actual = await vi.importActual('../../utils/api')
   return {
@@ -22,6 +23,7 @@ vi.mock('../../utils/api', async () => {
     fetchAuthorProfile: (...args) => mockFetchAuthorProfile(...args),
     findAuthorProfile: (...args) => mockFindAuthorProfile(...args),
     getVenueProfile: vi.fn(() => Promise.resolve({ data: { available: false } })),
+    lookupOclc: (...args) => mockLookupOclc(...args),
   }
 })
 vi.mock('../../utils/tauriBridge', async () => {
@@ -114,6 +116,34 @@ describe('ReferenceCard', () => {
     expect(screen.getByText('Web page')).toBeTruthy()
   })
 
+  it('shows the match source once in Verification alongside cross-check sources', () => {
+    const reference = {
+      status: 'verified',
+      title: 'Paper matched in CrossRef',
+      matched_database: 'CrossRef',
+      enrichment: { source_label: 'CrossRef', verified_by: ['CrossRef', 'OpenAlex'], cited_by_count: 391 },
+    }
+    render(<ReferenceCard reference={reference} index={0} />)
+
+    expect(screen.getByText('Verification')).toBeInTheDocument()
+    expect(screen.getByText('Match source').parentElement).toHaveTextContent('CrossRef')
+    expect(screen.getByText('Also matched').parentElement).toHaveTextContent('OpenAlex')
+    expect(screen.getAllByText('CrossRef', { exact: true })).toHaveLength(1)
+    expect(screen.queryByText(/^via CrossRef/)).toBeNull()
+  })
+
+  it('uses the enrichment source for saved results without a matched database field', () => {
+    const reference = {
+      status: 'verified',
+      title: 'Saved paper',
+      enrichment: { source_label: 'CrossRef', verified_by: ['CrossRef'] },
+    }
+    render(<ReferenceCard reference={reference} index={0} />)
+
+    expect(screen.getByText('Match source').parentElement).toHaveTextContent('CrossRef')
+    expect(screen.queryByText('Also matched')).toBeNull()
+  })
+
   it('shows every distinct result link in a collapsible list', () => {
     const reference = {
       status: 'verified',
@@ -137,10 +167,56 @@ describe('ReferenceCard', () => {
     expect(screen.getByRole('link', { name: 'https://arxiv.org/abs/2401.01234' })).toBeInTheDocument()
     expect(screen.getAllByRole('link', { name: 'https://publisher.example/paper' })).toHaveLength(2)
   })
+
+  it('keeps a standalone DOI in the Links drawer after removing the Full link action', () => {
+    const reference = {
+      status: 'verified',
+      title: 'Paper with a standalone DOI',
+      doi: '10.1000/example',
+    }
+
+    render(<ReferenceCard reference={reference} index={0} />)
+
+    expect(screen.queryByRole('link', { name: /full link/i })).toBeNull()
+    const linksToggle = screen.getByText('Links (1)')
+    fireEvent.click(linksToggle)
+    const doiLink = within(linksToggle.closest('details')).getByRole('link')
+    expect(doiLink).toHaveAttribute('href', 'https://doi.org/10.1000/example')
+  })
+
+  it('lists LibKey and WorldCat only in the Links drawer and resolves the direct WorldCat record there', async () => {
+    const doi = '10.1000/reader-links'
+    const libkey = `https://libkey.io/${doi}`
+    const worldcat = `https://www.worldcat.org/search?q=${encodeURIComponent(doi)}`
+    const directWorldCat = 'https://www.worldcat.org/oclc/12345'
+    mockLookupOclc.mockResolvedValueOnce({ data: { worldcat_url: directWorldCat } })
+    const reference = {
+      status: 'verified',
+      title: 'Linked paper',
+      enrichment: { links: { doi, libkey, worldcat } },
+    }
+    render(<ReferenceCard reference={reference} index={0} />)
+
+    const linksToggle = screen.getByText('Links (2)')
+    fireEvent.click(linksToggle)
+    const drawer = within(linksToggle.closest('details'))
+    expect(drawer.getByText('LibKey')).toBeInTheDocument()
+    expect(drawer.getByText('WorldCat')).toBeInTheDocument()
+    const libKeyLink = drawer.getByRole('link', { name: libkey })
+    const worldCatLink = drawer.getByRole('link', { name: worldcat })
+    expect(libKeyLink).toHaveAttribute('href', libkey)
+    expect(worldCatLink).toHaveAttribute('href', worldcat)
+    expect(screen.getAllByRole('link', { name: /libkey|worldcat/i })).toEqual([libKeyLink, worldCatLink])
+    expect(mockLookupOclc).not.toHaveBeenCalled()
+
+    fireEvent.mouseEnter(worldCatLink)
+    expect(mockLookupOclc).toHaveBeenCalledWith(doi)
+    expect(await drawer.findByRole('link', { name: directWorldCat })).toHaveAttribute('href', directWorldCat)
+  })
 })
 
 // D1 author-UI cluster: R09 (et-al expand), R41 (no fake sentinel chip),
-// R11 (pin/scroll), R36/R53 (ORCID link + number), R37 (badge co-locate).
+// R11 (pin/scroll), R37 (badge co-locate).
 describe('ReferenceCard — author UI cluster (D1)', () => {
   afterEach(() => {
     mockFetchAuthorProfile.mockReset()
@@ -260,7 +336,7 @@ describe('ReferenceCard — author UI cluster (D1)', () => {
       title: 'Pinnable author paper',
       authors: ['Jane Smith'],
       year: 2021,
-      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '99', orcid: '0000-0002-1825-0097' }] },
+      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '99' }] },
       errors: [], warnings: [], suggestions: [],
     }
     render(<ReferenceCard reference={reference} index={0} />)
@@ -397,100 +473,31 @@ describe('ReferenceCard — author UI cluster (D1)', () => {
     expect(within(tooltip).queryByText(/h-index/i)).toBeNull()
   })
 
-  it('resolves an ORCID for an S2-only author, whose by-id profile can never carry one', async () => {
+  it.each([
+    { id: '4242', fields: {} },
+    { id: '4243', fields: { orcid: '0000-0001-2345-6789' } },
+  ])('uses the existing author profile $id without a secondary name lookup or ORCID link', async ({ id, fields }) => {
     vi.useRealTimers()
-    mockFindAuthorProfile.mockClear()
-    // Semantic Scholar publishes no ORCID, so the by-id profile comes back without one.
     mockFetchAuthorProfile.mockResolvedValue({
-      data: { available: true, hIndex: 12, papers: [], source: 'semantic_scholar' },
-    })
-    mockFindAuthorProfile.mockResolvedValue({
-      data: { available: true, name: 'Jane Smith', openalex_id: 'A321', orcid: '0000-0003-1111-2222' },
+      data: { available: true, hIndex: 12, papers: [], source: 'semantic_scholar', ...fields },
     })
     const reference = {
       status: 'verified',
       title: 'An S2-only author paper',
       authors: ['Jane Smith'],
       year: 2021,
-      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '4242' }] },
+      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: id, ...fields }] },
       errors: [], warnings: [], suggestions: [],
     }
     render(<ReferenceCard reference={reference} index={0} />)
-    fireEvent.click(screen.getByText('Jane Smith'))
+    const author = screen.getByRole('link', { name: 'Jane Smith' })
+    expect(author).toHaveAttribute('href', `https://www.semanticscholar.org/author/${id}`)
+    fireEvent.click(author)
     const dialog = await screen.findByRole('dialog')
-
-    await waitFor(() => expect(within(dialog).getByText('0000-0003-1111-2222')).toBeTruthy())
-    const orcidLink = within(dialog).getAllByRole('link')
-      .find(a => a.getAttribute('href') === 'https://orcid.org/0000-0003-1111-2222')
-    expect(orcidLink).toBeTruthy()
-    // The card still shows the (richer) S2 metrics — the lookup only filled the gap.
-    expect(within(dialog).getAllByText('12').length).toBeGreaterThan(0)
-    // A "no confident match" notice belongs only to authors with no profile at all.
-    expect(within(dialog).queryByText(/no confident match/i)).toBeNull()
-  })
-
-  it('does not spend a name lookup when the ORCID is already known', async () => {
-    vi.useRealTimers()
-    mockFindAuthorProfile.mockClear()
-    mockFetchAuthorProfile.mockResolvedValue({ data: { available: true, papers: [] } })
-    const reference = {
-      status: 'verified',
-      title: 'Known ORCID paper',
-      authors: ['Jane Smith'],
-      year: 2021,
-      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '4243', orcid: '0000-0001-2345-6789' }] },
-      errors: [], warnings: [], suggestions: [],
-    }
-    render(<ReferenceCard reference={reference} index={0} />)
-    fireEvent.click(screen.getByText('Jane Smith'))
-    const dialog = await screen.findByRole('dialog')
-    await waitFor(() => expect(within(dialog).getByText('0000-0001-2345-6789')).toBeTruthy())
+    expect(await within(dialog).findAllByText('12')).not.toHaveLength(0)
+    expect(screen.queryByText(/ORCID|0000-0001-2345-6789/i)).toBeNull()
+    expect(document.querySelector('a[href*="orcid.org"]')).toBeNull()
     expect(mockFindAuthorProfile).not.toHaveBeenCalled()
-  })
-
-  it('R36/R53: renders the ORCID page link AND the visible ORCID number, gated to real values', async () => {
-    vi.useRealTimers()
-    mockFetchAuthorProfile.mockResolvedValue({
-      data: { available: true, orcid: '0000-0001-2345-6789', papers: [] },
-    })
-    const reference = {
-      status: 'verified',
-      title: 'ORCID author paper',
-      authors: ['Jane Smith'],
-      year: 2021,
-      // No ORCID on the enrichment record — it must come from the fetched profile (R36).
-      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '42' }] },
-      errors: [], warnings: [], suggestions: [],
-    }
-    render(<ReferenceCard reference={reference} index={0} />)
-    fireEvent.click(screen.getByText('Jane Smith'))
-    const dialog = await screen.findByRole('dialog')
-
-    // The visible ORCID NUMBER renders (R53)...
-    await waitFor(() => expect(within(dialog).getByText('0000-0001-2345-6789')).toBeTruthy())
-    // ...alongside a clickable orcid.org page LINK to it (R53/R36).
-    const orcidLink = within(dialog).getAllByRole('link').find(a => a.getAttribute('href') === 'https://orcid.org/0000-0001-2345-6789')
-    expect(orcidLink).toBeTruthy()
-  })
-
-  it('R36/R53: shows no ORCID when none resolved (no fabrication)', async () => {
-    vi.useRealTimers()
-    mockFetchAuthorProfile.mockResolvedValue({ data: { available: true, papers: [] } })
-    const reference = {
-      status: 'verified',
-      title: 'No ORCID paper',
-      authors: ['Jane Smith'],
-      year: 2021,
-      enrichment: { authors: [{ name: 'Jane Smith', s2_author_id: '7' }] },
-      errors: [], warnings: [], suggestions: [],
-    }
-    render(<ReferenceCard reference={reference} index={0} />)
-    fireEvent.click(screen.getByText('Jane Smith'))
-    const dialog = await screen.findByRole('dialog')
-    await waitFor(() => expect(mockFetchAuthorProfile).toHaveBeenCalled())
-    // No orcid.org link anywhere in the pinned panel.
-    const orcidLink = within(dialog).queryAllByRole('link').find(a => (a.getAttribute('href') || '').includes('orcid.org'))
-    expect(orcidLink).toBeUndefined()
   })
 
   it('shows the i10-index alongside the h-index when the profile carries it', async () => {
@@ -700,7 +707,6 @@ describe('ReferenceCard — author card sizing', () => {
         name: 'Grace Sized',
         affiliations: ['A University', 'B Institute'],
         hIndex: 30, i10Index: 44, citationCount: 9000, paperCount: 120,
-        orcid: '0000-0002-1825-0097',
         homepage: 'https://example.edu/grace',
         papers: [
           { title: 'First paper', year: 2021 },
@@ -712,7 +718,7 @@ describe('ReferenceCard — author card sizing', () => {
     })
     // Wait for the fullest possible layout to actually be on screen.
     await waitFor(() => expect(within(tooltip).getByText('9,000')).toBeTruthy())
-    expect(within(tooltip).getByText(/0000-0002-1825-0097/)).toBeTruthy()
+    expect(within(tooltip).getByRole('link', { name: 'Homepage' })).toBeInTheDocument()
 
     expect(tooltip.style.width).toBe(before.w)
     expect(tooltip.style.height).toBe(before.h)

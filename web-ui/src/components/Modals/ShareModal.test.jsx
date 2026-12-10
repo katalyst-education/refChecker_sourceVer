@@ -1,4 +1,4 @@
-import { render, cleanup, screen, within } from '@testing-library/react'
+import { render, fireEvent, cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // R45 acceptance: a vitest comparing the SHARE video counts to the
@@ -41,7 +41,6 @@ vi.mock('../../utils/logger', () => ({
 vi.mock('../../utils/api', () => ({
   exportCheckFile: vi.fn(),
   exportBatchFile: vi.fn(),
-  publishCheck: vi.fn(),
 }))
 
 // --- Store mocks faithful to both surfaces' selector usage -----------------
@@ -79,6 +78,7 @@ vi.mock('../../stores/useStyleStore', () => {
   return { useStyleStore }
 })
 
+import { exportCheckFile, exportBatchFile } from '../../utils/api'
 import ShareModal from './ShareModal'
 import StatsSection from '../MainPanel/StatsSection'
 
@@ -202,5 +202,79 @@ describe('ShareModal video counts equal the StatsSection results bar (R45 / Bug-
     expect(shareStats.verified).toBe(chips.verified)
     expect(shareStats.warnings).toBe(chips.warnings)
     expect(shareStats.errors).toBe(chips.errors)
+  })
+})
+
+describe('report downloads', () => {
+  it('defaults to the full reference list and has a single download button', () => {
+    render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
+    const corrections = screen.getByRole('checkbox', { name: /include suggested corrections/i })
+    expect(screen.getByRole('checkbox', { name: 'Full Reference List' })).toBeChecked()
+    expect(screen.getAllByRole('button', { name: /^Download / })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /quick link|publish to web|done/i })).toBeNull()
+    fireEvent.click(corrections)
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }))
+    exportCheckFile.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }))
+    expect(exportCheckFile).toHaveBeenCalledWith(42, {
+      fmt: 'pdf', corrections: true, summary: expect.objectContaining({ totalRefs: 7 }),
+    })
+  })
+
+  it('downloads the selected custom lists instead of the full reference list', () => {
+    historyState.selectedCheck.reference_lists = [
+      { id: 'further_checks', name: 'Further Checks' },
+      { id: 'review', name: 'Review with colleague' },
+      { id: 'library', name: 'Ask librarian' },
+    ]
+    render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
+    const full = screen.getByRole('checkbox', { name: 'Full Reference List' })
+    const review = screen.getByRole('checkbox', { name: 'Review with colleague' })
+    const library = screen.getByRole('checkbox', { name: 'Ask librarian' })
+    const download = screen.getByRole('button', { name: 'Download HTML' })
+    expect(screen.queryByRole('checkbox', { name: 'Further Checks' })).toBeNull()
+    fireEvent.click(review)
+    expect(full).not.toBeChecked()
+    fireEvent.click(full)
+    expect(review).not.toBeChecked()
+    fireEvent.click(full)
+    expect(download).toBeDisabled()
+    fireEvent.click(review)
+    fireEvent.click(library)
+    exportCheckFile.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(download)
+    expect(exportCheckFile).toHaveBeenCalledWith(42, {
+      fmt: 'html', corrections: false, summary: undefined, review_lists: ['review', 'library'],
+    })
+  })
+
+  it('lets the server count the whole report when references are filed in review lists', () => {
+    historyState.selectedCheck.results = [...references, makeRef('verified', { review_list: 'further_checks' })]
+    render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
+    exportCheckFile.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Download HTML' }))
+    expect(exportCheckFile).toHaveBeenCalledWith(42, { fmt: 'html', corrections: false, summary: undefined })
+  })
+
+  it('downloads complete batch reports', () => {
+    render(<ShareModal batchId="batch-1" title="Batch" onClose={() => {}} />)
+    exportBatchFile.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Download HTML' }))
+    expect(exportBatchFile).toHaveBeenCalledWith('batch-1', { fmt: 'html', corrections: false })
+  })
+
+  it('distinguishes same-named custom lists in different papers in a batch', () => {
+    historyState.selectedBatch = { batch_id: 'batch-1', checks: [
+      { id: 1, paper_title: 'Paper A', reference_lists: [{ id: 'first', name: 'Review' }] },
+      { id: 2, paper_title: 'Paper B', reference_lists: [{ id: 'second', name: 'Review' }] },
+    ] }
+    render(<ShareModal batchId="batch-1" title="Batch" onClose={() => {}} />)
+    expect(screen.getByRole('checkbox', { name: 'Review (Paper A)' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Review (Paper B)' }))
+    exportBatchFile.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Download HTML' }))
+    expect(exportBatchFile).toHaveBeenCalledWith('batch-1', {
+      fmt: 'html', corrections: false, review_lists: ['second'],
+    })
   })
 })

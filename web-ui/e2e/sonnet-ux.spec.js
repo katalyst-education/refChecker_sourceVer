@@ -1,4 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
+import { startUrlCheck } from './helpers.js';
 
 test('sonnet 4.5 arxiv check - setup and run @backend', async ({ page }) => {
   const apiKey = process.env.ANTHROPIC_API_KEY || '';
@@ -38,14 +39,8 @@ test('sonnet 4.5 arxiv check - setup and run @backend', async ({ page }) => {
   // Wait a moment for the UI to update
   await page.waitForTimeout(500);
   
-  // Switch to URL/ArXiv tab
-  await page.click('button:has-text("URL"), button:has-text("ArXiv")');
-  
-  // Enter the ArXiv paper (Attention Is All You Need)
-  await page.fill('input[placeholder*="ArXiv"], input[placeholder*="URL"]', '1706.03762');
-  
-  // Click Check References
-  await page.click('button:has-text("Check References")');
+  // Check the ArXiv paper (Attention Is All You Need) through the Bulk tab
+  await startUrlCheck(page, '1706.03762');
   
   // Wait for results - look for reference items in the results (up to 5 minutes)
   // The paper has many references so it may take a while

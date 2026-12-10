@@ -1,9 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import Button from './Button'
 import IconButton from './IconButton'
 import LabelSizer from './LabelSizer'
-import SplitButton from './SplitButton'
 
 // R33 — unified button styling: the shared token system. R52 — click-state
 // stability: no state changes a control's width/height/radius/border. jsdom does
@@ -13,7 +12,7 @@ import SplitButton from './SplitButton'
 
 describe('Button — pill geometry (R33/R52)', () => {
   it('pill size pins height, radius, padding and box-sizing from the shared tokens', () => {
-    render(<Button size="pill" variant="outline">Check for retractions</Button>)
+    render(<Button size="pill" variant="outline">Summarize this article</Button>)
     const btn = screen.getByRole('button')
     expect(btn.style.height).toBe('var(--control-h)')
     expect(btn.style.minHeight).toBe('var(--control-h)')
@@ -23,28 +22,24 @@ describe('Button — pill geometry (R33/R52)', () => {
     expect(btn.className).toContain('rc-control') // the focus-visible ring
   })
 
-  it('every action variant exists and reads from a token (one family, no opaque *-bg)', () => {
-    for (const variant of ['outline', 'status-success', 'status-warning', 'status-error']) {
-      const { unmount } = render(<Button size="pill" variant={variant}>x</Button>)
-      const btn = screen.getByRole('button')
-      // fill is a token (translucent status fill / themed outline), never an opaque *-bg
-      expect(btn.style.backgroundColor).toMatch(/var\(--(status-|outline-)/)
-      expect(btn.style.backgroundColor).not.toMatch(/-bg\)/)
-      unmount()
-    }
+  it('uses the themed fill and border for outline actions', () => {
+    render(<Button size="pill" variant="outline">Summarize this article</Button>)
+    const button = screen.getByRole('button')
+    expect(button.style.backgroundColor).toBe('var(--outline-fill)')
+    expect(button.style.border).toBe('var(--control-border)')
   })
 
   it('loading swaps ONLY the icon slot to a spinner — the geometry-bearing styles are identical to rest', () => {
     const icon = <svg data-testid="icon" />
     const { rerender } = render(
-      <Button size="pill" variant="status-success" icon={icon}>No retractions — re-check</Button>,
+      <Button size="pill" variant="outline" icon={icon}>Summary ready</Button>,
     )
     const idle = screen.getByRole('button')
     const idleGeom = [idle.style.height, idle.style.minHeight, idle.style.borderRadius, idle.style.padding, idle.style.boxSizing]
     expect(screen.getByTestId('icon')).toBeInTheDocument()
 
     rerender(
-      <Button size="pill" variant="status-success" icon={icon} loading>Checking retractions…</Button>,
+      <Button size="pill" variant="outline" icon={icon} loading>Summarizing…</Button>,
     )
     const busy = screen.getByRole('button')
     const busyGeom = [busy.style.height, busy.style.minHeight, busy.style.borderRadius, busy.style.padding, busy.style.boxSizing]
@@ -56,9 +51,9 @@ describe('Button — pill geometry (R33/R52)', () => {
   })
 
   it('disabled keeps the variant fill/border and only dims (never swaps to grey)', () => {
-    const { rerender } = render(<Button size="pill" variant="status-error">x</Button>)
+    const { rerender } = render(<Button size="pill" variant="danger">x</Button>)
     const fill = screen.getByRole('button').style.backgroundColor
-    rerender(<Button size="pill" variant="status-error" disabled>x</Button>)
+    rerender(<Button size="pill" variant="danger" disabled>x</Button>)
     const dis = screen.getByRole('button')
     expect(dis.style.backgroundColor).toBe(fill)         // same fill, not grey
     expect(dis.style.opacity).toBe('0.6')                // dimmed only
@@ -78,23 +73,15 @@ describe('IconButton — fixed square (R52)', () => {
     expect(screen.getByRole('button').className).toContain('rc-iconbtn-sm')
   })
 
-  it('rotation is class-only (transform), so the box never reflows when toggled', () => {
-    const { rerender } = render(<IconButton chevron rotated={false}><svg /></IconButton>)
-    const btn = screen.getByRole('button')
-    expect(btn.className).toContain('rc-iconbtn-chevron')
-    expect(btn.className).not.toContain('rc-rotated')
-    rerender(<IconButton chevron rotated><svg /></IconButton>)
-    expect(screen.getByRole('button').className).toContain('rc-rotated')
-  })
 })
 
 describe('LabelSizer — reserves the longest-label width (R52, BUTTON_DESIGN §3.1)', () => {
   it('renders every candidate as a hidden, non-reflowing, aria-hidden sizer plus the live label', () => {
-    const candidates = ['Check for retractions', 'Checking retractions…', 'No retractions — re-check']
-    render(<LabelSizer candidates={candidates}>Checking retractions…</LabelSizer>)
+    const candidates = ['Summarize this article', 'Summarizing…', 'Summary ready']
+    render(<LabelSizer candidates={candidates}>Summarizing…</LabelSizer>)
     // The live label is visible exactly once (the visible overlay).
     const visible = document.querySelector('span[style*="text-align: left"]')
-    expect(visible.textContent).toBe('Checking retractions…')
+    expect(visible.textContent).toBe('Summarizing…')
     // Every candidate is present as a hidden sizer so the box is as wide as the
     // longest real string — never narrower, so swaps can't shrink/grow it.
     const hidden = Array.from(document.querySelectorAll('span[aria-hidden="true"]'))
@@ -103,56 +90,5 @@ describe('LabelSizer — reserves the longest-label width (R52, BUTTON_DESIGN §
       expect(s.style.visibility).toBe('hidden')
       expect(s.style.whiteSpace).toBe('nowrap')   // each candidate occupies space, can't wrap
     })
-  })
-})
-
-describe('SplitButton — caret is a post-result addition (R52, BUTTON_DESIGN §3.2)', () => {
-  const main = <Button size="pill" variant="outline">Numbering consistent — re-check</Button>
-
-  it('pre-result renders a lone pill: no caret segment, full radius on the main wrapper', () => {
-    const { container } = render(<SplitButton main={main} caret={false} />)
-    // Exactly one button (the main); no caret IconButton yet.
-    expect(container.querySelectorAll('button').length).toBe(1)
-    const wrapper = container.querySelector('span > span > span')
-    expect(wrapper.style.borderRadius).toBe('var(--control-radius)')
-  })
-
-  it('post-result adds the caret and flattens ONLY the main right corners (left edge unchanged)', () => {
-    const { container } = render(
-      <SplitButton main={main} caret caretOpen={false} onCaretToggle={() => {}} />,
-    )
-    // Now two buttons: main + caret. The caret animates in (rc-caret-in).
-    const buttons = container.querySelectorAll('button')
-    expect(buttons.length).toBe(2)
-    const caret = container.querySelector('.rc-caret-in')
-    expect(caret).toBeTruthy()
-    expect(caret.style.borderLeft).toBe('var(--control-border)')      // single divider
-    expect(caret.style.borderRadius).toBe('0 var(--control-radius) var(--control-radius) 0')
-    // Main wrapper flattens its RIGHT corners only — its left corners (the edge
-    // the reviewer must not see "pop") keep the radius.
-    const wrapper = container.querySelector('span > span > span')
-    expect(wrapper.style.borderRadius).toBe('var(--control-radius) 0 0 var(--control-radius)')
-  })
-
-  it('the caret menu anchors bottom-right and only renders when open (no button shift)', () => {
-    const { rerender, container } = render(
-      <SplitButton main={main} caret menu={<div data-testid="menu" />} menuOpen={false} onCaretToggle={() => {}} />,
-    )
-    expect(screen.queryByTestId('menu')).toBeNull()
-    rerender(
-      <SplitButton main={main} caret menu={<div data-testid="menu" />} menuOpen onCaretToggle={() => {}} />,
-    )
-    const anchor = screen.getByTestId('menu').parentElement
-    expect(anchor.style.position).toBe('absolute')
-    expect(anchor.style.right).toBe('0px')
-    // The group wrapper keeps overflow:visible so the menu + focus ring escape.
-    expect(container.firstChild.style.overflow).toBe('visible')
-  })
-
-  it('toggling the caret fires onCaretToggle', () => {
-    let n = 0
-    render(<SplitButton main={main} caret onCaretToggle={() => { n += 1 }} />)
-    fireEvent.click(document.querySelector('.rc-caret-in'))
-    expect(n).toBe(1)
   })
 })

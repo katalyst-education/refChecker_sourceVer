@@ -53,12 +53,6 @@ def test_pdf_and_docx_are_real_documents():
     assert "word/document.xml" in archive.namelist()
 
 
-def test_section_selection_uses_only_current_sections():
-    assert export.ALL_SECTIONS == ("summary", "issues", "references")
-    assert export.parse_sections("summary,references") == {"summary", "references"}
-    assert export.parse_sections("removed,unknown") == set(export.ALL_SECTIONS)
-
-
 def test_dispatcher_returns_content_type_and_extension():
     content, media_type, extension = export.render_export(_check(), "md")
     assert content.startswith("# A Study of Citation Verification")
@@ -83,7 +77,7 @@ def test_year_only_correction_preserves_cited_bibliography(correction):
         **correction,
     }
     check = _check(results=[ref])
-    report_options = {"corrections": True, "sections": {"references"}}
+    report_options = {"corrections": True}
     md = export.serialize_check_to_markdown(check, **report_options)
     diff = next(line for line in md.splitlines() if "should be:" in line)
     assert "~~(2020).~~" in diff and "**(2024).**" in diff
@@ -176,7 +170,7 @@ def test_citation_snapshot_precedence_in_report_and_bibtex(snapshots, expected_t
         **snapshots,
     }
     report = export.serialize_check_to_markdown(
-        _check(results=[ref]), corrections=True, sections={"references"},
+        _check(results=[ref]), corrections=True,
     )
     diff = next(line for line in report.splitlines() if "should be:" in line)
     bibtex = export.serialize_reference_as_style(ref, "bibtex")
@@ -201,7 +195,7 @@ def test_report_shows_url_change_with_unchanged_doi(old_url, new_url, correction
         **correction,
     }
     report = export.serialize_check_to_markdown(
-        _check(results=[ref]), corrections=True, sections={"references"},
+        _check(results=[ref]), corrections=True,
     )
     diff = next(line for line in report.splitlines() if "should be:" in line)
     assert "doi:10.1234/paper" in diff
@@ -216,7 +210,7 @@ def test_report_does_not_duplicate_changed_doi_as_resolver_url():
         "errors": [{"error_type": "doi", "ref_doi_correct": "10.1234/new"}],
     }
     report = export.serialize_check_to_markdown(
-        _check(results=[ref]), corrections=True, sections={"references"},
+        _check(results=[ref]), corrections=True,
     )
     diff = next(line for line in report.splitlines() if "should be:" in line)
     assert "~~doi:10.1234/old~~" in diff and "**doi:10.1234/new**" in diff

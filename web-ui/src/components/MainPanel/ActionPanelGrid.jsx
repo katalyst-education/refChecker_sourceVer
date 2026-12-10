@@ -1,12 +1,9 @@
 import { createContext, useContext, useState } from 'react'
 
 /**
- * Coordinator for the 2×2 action-button grid — Retractions, Gap-finder,
- * Citation-numbering and Chat & Summarize. Each child panel renders ONLY its
- * trigger pill into a fixed grid cell and PORTALS its expanded details into the
- * single full-width region rendered BELOW the grid. So the four buttons sit in
- * a clean 2×2 and never shift when a panel opens; the details always open
- * full-width underneath. One panel open at a time (accordion).
+ * Keeps the article tool triggers in place when a panel opens. Each panel
+ * renders its details in a shared full-width region below the trigger grid.
+ * One panel can be open at a time.
  *
  * Backward-compatible by design: a panel rendered WITHOUT this provider (unit
  * tests, or any legacy stacked usage) sees `useActionGrid() === null` and falls
@@ -18,7 +15,7 @@ const ActionGridContext = createContext(null)
 // eslint-disable-next-line react-refresh/only-export-components
 export const useActionGrid = () => useContext(ActionGridContext)
 
-export default function ActionPanelGrid({ children }) {
+export default function ActionPanelGrid({ children, className = 'rc-action-grid' }) {
   // Which panel's details are open (null = all collapsed). Accordion: opening
   // one closes the others. The trigger pills stay put regardless.
   const [openId, setOpenId] = useState(null)
@@ -38,7 +35,7 @@ export default function ActionPanelGrid({ children }) {
 
   return (
     <ActionGridContext.Provider value={ctx}>
-      <div className="rc-action-grid">{children}</div>
+      <div className={className}>{children}</div>
       {/* Full-width details host. `:empty` collapses it so a closed accordion
           leaves no gap (see index.css .rc-action-grid-content). */}
       <div className="rc-action-grid-content" ref={setHost} />

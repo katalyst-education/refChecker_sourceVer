@@ -123,7 +123,7 @@ def test_alias_conflicts_have_cli_web_search_all_and_bulk_parity(hybrid, monkeyp
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = hybrid
     findings, url, data = command_line.verify_reference(None, deepcopy(cited))
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
     assert hybrid.verify_reference(deepcopy(cited), force_all_databases=True) == (data, findings, url)
     record = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', record)
@@ -142,7 +142,7 @@ def test_structural_findings_follow_repaired_fields_across_public_paths(hybrid, 
     assert data['_citation_structure'] == []
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = hybrid
-    assert web._verify_reference_body(deepcopy(cited)) == (data, findings, url)
+    assert web._verify_reference(deepcopy(cited)) == (data, findings, url)
 
 
 def test_final_field_recovery_refreshes_structural_assessment(hybrid, monkeypatch):

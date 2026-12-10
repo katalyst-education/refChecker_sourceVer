@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import threading
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
 
 from backend.database import Database
+from refchecker.core.inline_citation_checker import audit_citation_numbering
 from refchecker.utils import provider_health
 
 
@@ -228,6 +230,7 @@ def test_scan_persists_health_event_and_matches_preflight_credentials(api, monke
     monkeypatch.setattr(main.manager, "active_connections", {"health-session": object()})
     monkeypatch.setattr(main.manager, "send_message", AsyncMock())
     constructor_args = []
+    citation_order = audit_citation_numbering("example text", [])
     saved = database.update_check_provider_health
     writes = []
 
@@ -247,6 +250,7 @@ def test_scan_persists_health_event_and_matches_preflight_credentials(api, monke
         async def check_paper(self, source, source_type):
             await self.callback("provider_health", {"providers": snapshot(), "message": None})
             return {"paper_title": "Example", "references": [], "provider_health": snapshot(), "extraction_method": "text",
+                    "citation_order": citation_order,
                     "summary": {"total_refs": 0, "errors_count": 0, "warnings_count": 0, "unverified_count": 0}}
 
         def close(self):
@@ -262,6 +266,11 @@ def test_scan_persists_health_event_and_matches_preflight_credentials(api, monke
     record = run(database.get_check_by_id(check_id))
     assert record["status"] == "completed"
     assert record["provider_health"] == snapshot()
+    assert record["citation_order"] == citation_order
+    monkeypatch.setattr(main, "_extract_paper_text_for_check", AsyncMock(side_effect=AssertionError("Audit was already saved")))
+    response = TestClient(main.app).get(f"/api/check/{check_id}/citation-integrity")
+    assert response.status_code == 200
+    assert response.json() == citation_order
     assert record["total_refs"] == 0
     assert len(writes) == 2
     for argument, expected in (
@@ -269,3 +278,54 @@ def test_scan_persists_health_event_and_matches_preflight_credentials(api, monke
         ("paperclip_api_key", "request-paperclip"), ("springer_nature_api_key", "request-springer"),
     ):
         assert constructor_args[0][argument] == expected
+
+
+def test_initial_scan_finishes_before_retraction_screening_and_saves_result(api, monkeypatch, tmp_path):
+    from backend import retraction_screening
+
+    main, database = api
+    monkeypatch.setattr(main, "_get_configured_database_paths", AsyncMock(return_value={}))
+    monkeypatch.setattr(main, "_get_configured_cache_dir", AsyncMock(return_value=str(tmp_path)))
+    monkeypatch.setattr(main, "_log_usage_event_safe", AsyncMock())
+    monkeypatch.setattr(main.manager, "active_connections", {"retraction-session": object()})
+    monkeypatch.setattr(main.manager, "send_message", AsyncMock())
+    monkeypatch.setattr(main, "ProgressRefChecker", lambda **kwargs: SimpleNamespace(
+        close=lambda: None,
+        check_paper=AsyncMock(return_value={
+            "paper_title": "Trial",
+            "references": [{"index": 1, "title": "Cited trial", "verified_doi": "10.1000/trial"}],
+            "summary": {"total_refs": 1, "errors_count": 0, "warnings_count": 0, "unverified_count": 0},
+        }),
+    ))
+
+    release = threading.Event()
+    calls = []
+
+    def lookup(dois):
+        calls.append(dois)
+        assert release.wait(5)
+        return {"10.1000/trial": {"is_retracted": True}}
+
+    monkeypatch.setattr(retraction_screening, "lookup_retractions", lookup)
+
+    async def check():
+        check_id = await database.create_pending_check("Trial", "source text", "text")
+        user = SimpleNamespace(id=0)
+        try:
+            await asyncio.wait_for(main.run_check(
+                "retraction-session", check_id, "source text", "text", "anthropic",
+                None, None, None, False, asyncio.Event(),
+            ), timeout=3)
+            assert (await database.get_check_by_id(check_id))["status"] == "completed"
+            pending = await main.get_check_retractions(check_id, user, wait=False)
+            assert pending["pending"] == 1
+        finally:
+            release.set()
+
+        result = await main.get_check_retractions(check_id, user)
+        assert result["retracted"] == 1
+        assert result["pending"] == 0
+        assert await main.get_check_retractions(check_id, user, wait=False) == result
+        assert calls == [["10.1000/trial"]]
+
+    run(check())

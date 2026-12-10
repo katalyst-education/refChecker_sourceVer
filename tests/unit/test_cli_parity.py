@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend import cli
+from refchecker.core import retraction
 
 
 def test_legacy_server_form_still_parses():
@@ -43,18 +44,20 @@ def test_infer_source_type_for_local_file(tmp_path):
     assert source == str(bibliography)
 
 
-def test_json_check_preserves_shared_provider_health(monkeypatch, capsys):
+def test_json_check_preserves_provider_health_and_screens_retractions(monkeypatch, capsys):
     providers = [
         {'provider': 'crossref', 'label': 'CrossRef', 'status': 'ok', 'enabled': True,
          'checked_at': '2026-12-01T10:00:00+00:00', 'detail': 'Test reference found.'},
     ]
     result = {
         'paper_title': 'A paper', 'paper_source': '2406.01234',
-        'references': [], 'summary': {'total_refs': 0, 'errors_count': 0},
+        'references': [{'index': 1, 'title': 'Study', 'verified_doi': '10.1000/study'}],
+        'summary': {'total_refs': 1, 'errors_count': 0},
         'provider_health': providers,
     }
     checker = SimpleNamespace(check_paper=AsyncMock(return_value=result))
     monkeypatch.setattr(cli, '_build_checker', lambda args: checker)
+    monkeypatch.setattr(retraction, '_default_fetch', lambda dois: {doi: {'is_retracted': True} for doi in dois})
     args = cli.parse_args(['check', '--paper', '2406.01234', '--json'])
 
     assert cli.run_check(args) == 0
@@ -62,6 +65,7 @@ def test_json_check_preserves_shared_provider_health(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload['provider_health'] == providers
     assert payload['summary']['errors_count'] == 0
+    assert payload['retractions']['retracted'] == 1
     checker.check_paper.assert_awaited_once_with('2406.01234', 'url')
 
 

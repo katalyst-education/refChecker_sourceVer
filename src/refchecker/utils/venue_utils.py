@@ -10,6 +10,8 @@ from typing import Any, Dict, Optional, Tuple
 from refchecker.utils.doi_utils import extract_doi_from_url
 from refchecker.utils.text_utils import are_venues_substantially_different
 
+from refchecker.utils.venue_abbreviations import matches_cited_venue
+
 logger = logging.getLogger(__name__)
 
 
@@ -189,6 +191,19 @@ def get_crossref_venue(work_data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def crossref_container_titles(work_data: Dict[str, Any], *, include_short: bool = False) -> list[str]:
+    """Read the deposited container titles from raw or normalized Crossref data."""
+    keys = ("container-title", "_container_titles")
+    if include_short:
+        keys += ("short-container-title", "_short_container_titles")
+    titles = []
+    for key in keys:
+        value = work_data.get(key)
+        items = value if isinstance(value, list) else [value]
+        titles.extend(item.strip() for item in items if isinstance(item, str) and item.strip())
+    return list(dict.fromkeys(titles))
+
+
 def get_crossref_venue_candidates(
     work_data: Dict[str, Any],
     resolution: Optional[PublicationTypeResolution] = None,
@@ -204,7 +219,7 @@ def get_crossref_venue_candidates(
         return [item.strip() for item in raw_values if isinstance(item, str) and item.strip()]
 
     publisher = values('publisher')
-    containers = values('container-title') or values('short-container-title')
+    containers = crossref_container_titles(work_data) or crossref_container_titles(work_data, include_short=True)
     event = work_data.get('event')
     events = values('event') if isinstance(event, str) else []
     if isinstance(event, dict):
@@ -308,6 +323,10 @@ def resolve_venue_for_validation(
         crossref_data = None
     resolution = resolve_publication_type(reference, paper_data, crossref_data)
     candidates = get_crossref_venue_candidates(crossref_data or {}, resolution)
+    if resolution.publication_type in {"book-chapter", "conference-paper"} and matches_cited_venue(
+        cited_venue, crossref_container_titles(crossref_data or {}, include_short=True),
+    ):
+        return cited_venue, True
     for candidate in candidates:
         if cited_venue and not are_venues_substantially_different(cited_venue, candidate):
             return candidate, True

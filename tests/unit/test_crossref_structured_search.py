@@ -168,7 +168,7 @@ def test_cli_batch_and_webui_share_the_structured_fallback(monkeypatch, title, s
     cited = {**CITED, 'title': title}
 
     errors, url, data = cli.verify_reference(None, dict(cited))
-    assert web._verify_reference_body(dict(cited)) == (data, errors, url)
+    assert web._verify_reference(dict(cited)) == (data, errors, url)
     projected = project_verification_result(cited, data, errors, url, enrich_enabled=False)
     assert projected['verification_basis'] == 'structured_citation'
     assert projected['status'] == status
@@ -183,3 +183,68 @@ def test_cli_batch_and_webui_share_the_structured_fallback(monkeypatch, title, s
     assert cache.get({**cited, 'pages': '240-248'}) is None
     assert cache.get({**cited, 'doi': '10.1234/other'}) is None
     assert cache.get({**cited, 'authors': ['J. Silva']}) is None
+
+
+PROCEEDINGS = 'ICT for Intelligent Systems'
+SERIES = 'Smart Innovation, Systems and Technologies'
+CHAPTER_DOI = '10.1007/978-981-95-1353-6_42'
+CHAPTER_TITLE = ('Unraveling Citation Resolution: A Comparative Study of Machine Learning Models '
+                 'for Natural Language Processing in Academic Journals')
+
+
+@pytest.mark.parametrize(('venue', 'status'), [
+    (PROCEEDINGS, 'verified'),
+    (SERIES, 'verified'),
+    (f'{PROCEEDINGS} ({SERIES})', 'verified'),
+    (f'Proceedings of an unrelated conference ({SERIES})', 'warning'),
+    (f'{PROCEEDINGS} (Unrelated Book Series)', 'warning'),
+])
+def test_cited_proceedings_and_series_share_venue_verdict_across_paths(monkeypatch, tmp_path, venue, status):
+    from backend.refchecker_wrapper import ProgressRefChecker, _diff_cited_vs_truth
+    from backend.reference_result import project_verification_result
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    from refchecker.core import bulk_pipeline
+    from refchecker.core.refchecker import ArxivReferenceChecker
+    from refchecker.utils.reference_evidence import compare_reference_evidence
+
+    work = {
+        'DOI': CHAPTER_DOI, 'title': [CHAPTER_TITLE], 'type': 'book-chapter',
+        'author': [{'given': 'Sunish', 'family': 'Vengathattil'},
+                   {'given': 'Shamnad Mohamed', 'family': 'Shaffi'}],
+        'container-title': [SERIES, PROCEEDINGS],
+        'published': {'date-parts': [[2026, 1, 2]]},
+    }
+    cited = {'doi': CHAPTER_DOI, 'title': CHAPTER_TITLE, 'year': 2026,
+             'authors': ['S. Vengathattil', 'S. M. Shaffi'], 'venue': venue}
+    monkeypatch.setattr(EnhancedHybridReferenceChecker, '_initialize_checker', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(EnhancedHybridReferenceChecker, '_cross_verify_secondary', lambda *_: None)
+    hybrid = EnhancedHybridReferenceChecker(enable_openalex=False, enable_arxiv_citation=False)
+    hybrid.crossref = CrossRefReferenceChecker()
+    hybrid.crossref.cache_dir = str(tmp_path)
+    monkeypatch.setattr(hybrid.crossref, '_get_work_by_doi_uncached', lambda doi: work)
+    cli = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+    cli.non_arxiv_checker = hybrid
+    cli.enable_parallel = False
+    web = ProgressRefChecker.__new__(ProgressRefChecker)
+    web.checker = hybrid
+
+    findings, url, data = cli.verify_reference(None, dict(cited))
+    assert web._verify_reference(dict(cited)) == (data, findings, url)
+    projected = project_verification_result(cited, data, findings, url, enrich_enabled=False)
+    assert projected['status'] == status
+    assert projected['cited_metadata']['venue'] == venue
+    assert projected['verified_venue_candidates'] == [SERIES, PROCEEDINGS]
+    assert 'venue' not in (projected['corrected_reference'] or {})
+    for checks in (findings or [], compare_reference_evidence(cited, data)['findings']):
+        assert any(item.get('warning_type') == 'venue' for item in checks) == (status == 'warning')
+
+    _, cache_warnings = _diff_cited_vs_truth(cited, {
+        **cited, 'venue': SERIES, 'venue_candidates': projected['verified_venue_candidates'],
+    })
+    assert any(item.get('warning_type') == 'venue' for item in cache_warnings) == (status == 'warning')
+
+    cache = bulk_pipeline.BulkVerificationCache()
+    record_result = Mock()
+    monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', record_result)
+    bulk_pipeline._verify_bibliography_silent(cli, None, [dict(cited)], False, cache)
+    assert cache.get(cited) == (findings, url, data)

@@ -1,8 +1,6 @@
-import sys
-
 from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
-from refchecker.core import refchecker as refchecker_module
-from refchecker.core.refchecker import prepare_openreview_paper_specs
+from refchecker.scripts import collect_openreview_papers
+from refchecker.scripts.collect_openreview_papers import prepare_openreview_paper_specs
 
 
 def test_parse_openreview_venue_spec_accepts_shorthand():
@@ -219,7 +217,7 @@ def test_prepare_openreview_paper_specs_writes_custom_output_path(tmp_path, monk
     assert list_path == str(output_path)
 
 
-def test_main_openreview_list_only_exits_after_fetch(monkeypatch, tmp_path, capsys):
+def test_collection_cli_writes_an_evaluation_list(monkeypatch, tmp_path, capsys):
     expected_output_path = tmp_path / 'openreview.txt'
 
     def fake_prepare(venue_spec, output_dir='output', status='accepted', output_path=None):
@@ -231,23 +229,8 @@ def test_main_openreview_list_only_exits_after_fetch(monkeypatch, tmp_path, caps
             'https://openreview.net/forum?id=paper-2',
         ], str(expected_output_path), {'display_name': 'ICLR 2024'}
 
-    def fail_checker(*args, **kwargs):
-        raise AssertionError('ArxivReferenceChecker should not be constructed in list-only mode')
-
-    monkeypatch.setattr(refchecker_module, 'prepare_openreview_paper_specs', fake_prepare)
-    monkeypatch.setattr(refchecker_module, 'ArxivReferenceChecker', fail_checker)
-    monkeypatch.setattr(
-        sys,
-        'argv',
-        [
-            'academic-refchecker',
-            '--openreview', 'iclr2024',
-            '--openreview-list-only',
-            '--openreview-output-file', str(expected_output_path),
-        ],
-    )
-
-    exit_code = refchecker_module.main()
+    monkeypatch.setattr(collect_openreview_papers, 'prepare_openreview_paper_specs', fake_prepare)
+    exit_code = collect_openreview_papers.main(['iclr2024', '--output', str(expected_output_path)])
     captured = capsys.readouterr()
 
     assert exit_code == 0

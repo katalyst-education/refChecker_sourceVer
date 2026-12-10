@@ -1,10 +1,8 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-// The strip renders external pill links; mock the Tauri bridge + OCLC lookup so
-// mounting never touches the network or the Tauri runtime.
+// Mock the Tauri bridge for external links.
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
-vi.mock('../../utils/api', () => ({ lookupOclc: vi.fn(() => Promise.resolve({ data: {} })) }))
 
 import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 

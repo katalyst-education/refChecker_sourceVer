@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { exportCheckFile, exportBatchFile, publishCheck } from '../../utils/api'
+import { useEffect, useMemo, useState } from 'react'
+import { exportCheckFile, exportBatchFile } from '../../utils/api'
 import ShareAnimationCanvas from './ShareAnimationCanvas'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
-import { buildReferenceSummary } from '../../utils/referenceStatus'
+import { buildReferenceSummary, getReviewList } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 
 function downloadBlob(blob, filename) {
@@ -24,46 +24,38 @@ const FORMATS = [
   { id: 'docx', label: 'Word', ext: 'docx', hint: 'Editable .docx' },
 ]
 
-const RESULT_TYPES = [
-  { id: 'verified', label: 'Verified' },
-  { id: 'warning', label: 'Warning' },
-  { id: 'error', label: 'Error' },
-  { id: 'unverified', label: 'Unverified' },
-]
+const BUILT_IN_LIST_IDS = new Set(['further_checks', 'could_not_find'])
 
-/**
- * "Share this document" — multi-format export (HTML / PDF / Markdown / DOCX)
- * with include/exclude section checkboxes and an optional "suggested
- * corrections" pass, plus opt-in publish-to-web (GitHub Gist → htmlpreview).
- * Every option maps to real report content.
- */
 export default function ShareModal({ checkId, batchId, title, onClose }) {
   const isBatch = !!batchId
   const checkStore = useCheckStore()
   const selectedCheck = useHistoryStore((s) => s.selectedCheck)
   const selectedBatch = useHistoryStore((s) => s.selectedBatch)
-  const referenceLists = useMemo(() => {
+  const customLists = useMemo(() => {
     const checks = isBatch
       ? (selectedBatch?.batch_id === batchId ? selectedBatch.checks || [] : [])
       : (selectedCheck?.id === checkId ? [selectedCheck] : [])
-    return [...new Map(checks.flatMap((check) => check.reference_lists || []).map((list) => [list.id, list])).values()]
+    const lists = checks.flatMap((check) => (check.reference_lists || []).map((list) => ({
+      ...list, paper: check.paper_title || `Check ${check.id}`,
+    })))
+      .filter((list) => !BUILT_IN_LIST_IDS.has(list.id))
+    const uniqueLists = [...new Map(lists.map((list) => [list.id, list])).values()]
+    return uniqueLists.map((list) => ({
+      ...list,
+      label: uniqueLists.some((other) => other.id !== list.id && other.name === list.name)
+        ? `${list.name} (${list.paper})`
+        : list.name,
+    }))
   }, [isBatch, selectedBatch, batchId, selectedCheck, checkId])
-  const [busy, setBusy] = useState(null) // 'download' | 'publish'
+  const [selectedListIds, setSelectedListIds] = useState(null)
+  const selectedLists = selectedListIds === null
+    ? null
+    : customLists.filter((list) => selectedListIds.includes(list.id)).map((list) => list.id)
+  const [isDownloading, setIsDownloading] = useState(false)
   const [fmt, setFmt] = useState('html')
   const [corrections, setCorrections] = useState(false)
-  const [publishOpen, setPublishOpen] = useState(false)
-  const [token, setToken] = useState(() => localStorage.getItem('refchecker.githubToken') || '')
-  const [isPublic, setIsPublic] = useState(false)
-  const [shareUrl, setShareUrl] = useState('')
   const [error, setError] = useState('')
-  const [copied, setCopied] = useState(false)
-  const [resultTypes, setResultTypes] = useState(() => RESULT_TYPES.map(({ id }) => id))
-  const statuses = resultTypes.length === RESULT_TYPES.length ? undefined : resultTypes
-  const [excludedLists, setExcludedLists] = useState([])
-  const selectedLists = referenceLists.filter((list) => !excludedLists.includes(list.id)).map((list) => list.id)
-  const reviewLists = referenceLists.length ? selectedLists : undefined
-  const selectionEmpty = resultTypes.length === 0 && selectedLists.length === 0
-
+  const canDownload = !isDownloading && selectedLists?.length !== 0
   // Walkthrough animation control. R23: the canvas now PLAYS ONCE and FREEZES
   // on its final frame (loop=false is its default), so it must STAY MOUNTED —
   // we no longer unmount it after a timer (that blanked the top of the banner).
@@ -78,7 +70,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     setAnimKey((k) => k + 1)
   }, [])
 
-  // Best-effort summary for the included-scans state + the build animation.
+  // Best-effort summary for the downloadable report and the animation.
   // The animation's reference / warning / error counts MUST equal the numbers
   // the app's Summary bar shows, so they are derived from the very same source
   // of truth (buildReferenceSummary → getEffectiveReferenceStatus), not a
@@ -121,95 +113,33 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     // `canonical` is the full style-aware buildReferenceSummary result handed to
     // the export so the file shows the SAME counts + citation-health % the user
     // sees in the badge / report card.
-    return { refs, stats, canonical: refs.length ? s : undefined }
+    // The full report includes filed references, which the app summary excludes.
+    const matchesReportScope = refs.length > 0 && refs.every((ref) => getReviewList(ref) === 'automated')
+    return { stats, canonical: matchesReportScope ? s : undefined }
   }, [selectedCheck, checkStore, checkId, styleFormat])
 
-  // Section include/exclude checkboxes (the export "what to include" controls).
-  const [sections, setSections] = useState({ summary: true, issues: true, references: true })
-  const toggleSection = (k) => setSections((s) => ({ ...s, [k]: !s[k] }))
-  const includeList = Object.entries(sections).filter(([, v]) => v).map(([k]) => k)
-
-  const SECTION_DEFS = [
-    { id: 'summary', label: 'Summary & verdict', always: false },
-    { id: 'issues', label: 'Issues to address', always: false },
-    { id: 'references', label: 'Full reference list', always: false },
-  ]
-
   const handleDownload = async () => {
-    setBusy('download'); setError('')
+    setIsDownloading(true)
+    setError('')
     const minShow = new Promise((r) => setTimeout(r, 1800))
     try {
-      const opts = { fmt, corrections, include: includeList.length ? includeList : undefined, statuses, review_lists: reviewLists }
+      const opts = { fmt, corrections }
+      if (selectedLists !== null) opts.review_lists = selectedLists
       // R48: hand the FE's canonical (style-aware) summary to the single-check
       // export so its counts + citation-health match the badge / report card.
       // Batch exports aggregate many checks server-side, so they keep the
       // server computation.
       const req = isBatch
         ? exportBatchFile(batchId, opts)
-        : exportCheckFile(checkId, { ...opts, summary: summary.canonical })
+        : exportCheckFile(checkId, { ...opts, summary: selectedLists === null ? summary.canonical : undefined })
       const [res] = await Promise.all([req, minShow])
       const ext = FORMATS.find((f) => f.id === fmt)?.ext || 'html'
       downloadBlob(res.data, `${safeName(title || (isBatch ? 'batch-report' : 'report'))}.${ext}`)
     } catch (e) {
       setError(e?.response?.data?.detail || e?.message || 'Export failed')
-    } finally { setBusy(null) }
-  }
-
-  const [shareNote, setShareNote] = useState('')
-  const reportKey = JSON.stringify([checkId, batchId, fmt, sections, corrections, resultTypes, selectedLists, isPublic, summary.canonical])
-  const reportVersion = useRef(0)
-  useEffect(() => {
-    reportVersion.current += 1
-    setShareUrl('')
-    setShareNote('')
-    setCopied(false)
-    setError('')
-  }, [reportKey])
-
-  // The publish paths take the SAME report options as the download, so a
-  // published link matches what the dialog was configured to produce. Without
-  // this, unchecking a section had no effect on a shared link.
-  const reportOpts = () => ({
-    include: includeList.length ? includeList.join(',') : undefined,
-    corrections,
-    summary: summary.canonical,
-    statuses,
-    review_lists: reviewLists,
-  })
-
-  const handlePublish = async () => {
-    const version = reportVersion.current
-    setBusy('publish'); setError(''); setShareUrl(''); setShareNote('')
-    try {
-      localStorage.setItem('refchecker.githubToken', token)
-      const res = await publishCheck(checkId, { adapter: 'github_gist', token, public: isPublic, ...reportOpts() })
-      if (version !== reportVersion.current) return
-      setShareUrl(res.data?.url || '')
-    } catch (e) {
-      if (version !== reportVersion.current) return
-      setError(e?.response?.data?.detail || e?.message || 'Publish failed')
-    } finally { setBusy(null) }
-  }
-
-  // Quick link: zero-config anonymous host — no domain, no token.
-  const handleQuickLink = async () => {
-    const version = reportVersion.current
-    setBusy('quicklink'); setError(''); setShareUrl(''); setShareNote('')
-    try {
-      const res = await publishCheck(checkId, { adapter: 'quick_link', ...reportOpts() })
-      if (version !== reportVersion.current) return
-      setShareUrl(res.data?.url || '')
-      setShareNote('Anonymous PDF report link — no account or domain needed. Public to anyone with the URL and expires after a while.')
-    } catch (e) {
-      if (version !== reportVersion.current) return
-      setError(e?.response?.data?.detail || e?.message || 'Quick link failed')
-    } finally { setBusy(null) }
-  }
-
-  const copy = () => {
-    if (!shareUrl) return
-    navigator.clipboard?.writeText(shareUrl)
-    setCopied(true); setTimeout(() => setCopied(false), 1500)
+    } finally {
+      setIsDownloading(false)
+    }
   }
 
   const pill = (active) => ({
@@ -226,14 +156,12 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
         style={{ maxWidth: 580, maxHeight: '92vh', overflowY: 'auto', background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
         {/* Header */}
         <div className="px-5 pt-5 pb-4 text-center relative" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={onClose} className="absolute top-3 right-3 p-1" style={{ color: 'var(--color-text-muted)' }}>
+          <button type="button" onClick={onClose} aria-label="Close" className="absolute top-3 right-3 p-1" style={{ color: 'var(--color-text-muted)' }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
           </button>
-          <h2 className="text-lg font-bold" style={{ color: 'var(--color-text-primary)' }}>{isBatch ? 'Share this batch' : 'Share this document'}</h2>
+          <h2 className="text-lg font-bold" style={{ color: 'var(--color-text-primary)' }}>{isBatch ? 'Share batch results' : 'Share results'}</h2>
           <p className="text-sm mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
-            {isBatch
-              ? 'Download one report: an overview of every paper, then each paper in detail.'
-              : 'Download a self-contained report, or publish a link anyone can view.'}
+            Includes the summary, verdict, and selected references.
           </p>
         </div>
 
@@ -269,132 +197,33 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
             </div>
           </div>
 
-          <fieldset>
-            <legend className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>Results and lists to export</legend>
-            <p className="text-xs mb-2" style={{ color: 'var(--color-text-muted)' }}>Choose any combination of result types and user lists. Selected lists include all their references. Report totals reflect your selection.</p>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-              {RESULT_TYPES.map(({ id, label }) => (
-                <label key={id} className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-                  <input type="checkbox" checked={resultTypes.includes(id)}
-                    onChange={() => {
-                      setResultTypes((selected) => selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id])
-                      setShareUrl(''); setShareNote('')
-                    }} />
-                  {label}
-                </label>
-              ))}
-            </div>
-            {referenceLists.length > 0 && (
-              <div className="mt-3">
-                <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>User lists</div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-                  {referenceLists.map((list) => (
-                    <label key={list.id} className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-                      <input type="checkbox" checked={selectedLists.includes(list.id)}
-                        onChange={() => {
-                          setExcludedLists((excluded) => excluded.includes(list.id) ? excluded.filter((id) => id !== list.id) : [...excluded, list.id])
-                          setShareUrl(''); setShareNote('')
-                        }} />
-                      {list.name}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            {selectionEmpty && <p role="status" className="text-xs mt-2" style={{ color: 'var(--color-text-muted)' }}>Select at least one result type or user list to export.</p>}
+          <fieldset className="space-y-1.5" disabled={isDownloading}>
+            <legend className="sr-only">References to download</legend>
+            <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
+              <input type="checkbox" checked={selectedListIds === null}
+                onChange={(e) => setSelectedListIds(e.target.checked ? null : [])} />
+              Full Reference List
+            </label>
+            {customLists.map((list) => (
+              <label key={list.id} className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
+                <input type="checkbox" checked={selectedLists?.includes(list.id) ?? false}
+                  onChange={(e) => setSelectedListIds(e.target.checked
+                    ? [...(selectedLists || []), list.id]
+                    : selectedLists.filter((id) => id !== list.id))} />
+                {list.label}
+              </label>
+            ))}
           </fieldset>
 
-          {/* Section include/exclude */}
-          <div>
-            <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>Include sections</div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-              {SECTION_DEFS.map((s) => (
-                <label key={s.id} className="flex items-center gap-2 text-sm"
-                  style={{ color: s.disabled ? 'var(--color-text-muted)' : 'var(--color-text-primary)', opacity: s.disabled ? 0.5 : 1 }}>
-                  <input type="checkbox" disabled={s.disabled}
-                    checked={!s.disabled && sections[s.id]}
-                    onChange={() => toggleSection(s.id)} />
-                  {s.label}
-                </label>
-              ))}
-            </div>
-            <label className="flex items-center gap-2 text-sm mt-2.5 pt-2.5" style={{ color: 'var(--color-text-primary)', borderTop: '1px solid var(--color-border)' }}>
-              <input type="checkbox" checked={corrections} onChange={(e) => setCorrections(e.target.checked)} />
-              Include suggested corrections
-              <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>(verified-source fixes)</span>
-            </label>
-          </div>
+          <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
+            <input type="checkbox" checked={corrections} onChange={(e) => setCorrections(e.target.checked)} />
+            Include suggested corrections
+            <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>(verified-source fixes)</span>
+          </label>
 
-          {busy === 'download' && (
+          {isDownloading && (
             <div className="text-xs text-center" style={{ color: 'var(--color-text-muted)' }}>
               Building your {FORMATS.find((f) => f.id === fmt)?.label} report…
-            </div>
-          )}
-
-          {/* Export actions */}
-          <div className="flex gap-2 flex-wrap">
-            <button type="button" onClick={handleDownload} disabled={!!busy || includeList.length === 0 || selectionEmpty}
-              className="px-3 py-2 rounded-md text-sm font-medium inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (busy || includeList.length === 0 || selectionEmpty) ? 0.6 : 1 }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
-              {busy === 'download' ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
-            </button>
-            {!isBatch && (
-              <button type="button" onClick={handleQuickLink} disabled={!!busy || includeList.length === 0 || selectionEmpty}
-                className="px-3 py-2 rounded-md text-sm inline-flex items-center gap-1.5 border"
-                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)', borderColor: 'var(--color-border)', opacity: busy === 'quicklink' ? 0.6 : 1 }}
-                title="Get an instant anonymous link — no domain or token needed (ephemeral, public)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
-                {busy === 'quicklink' ? 'Creating link…' : 'Quick link'}
-              </button>
-            )}
-            {!isBatch && (
-              <button type="button" onClick={() => setPublishOpen((v) => !v)}
-                className="px-3 py-2 rounded-md text-sm inline-flex items-center gap-1.5 border"
-                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)', borderColor: 'var(--color-border)' }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="2" y1="12" x2="22" y2="12" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
-                Publish to web
-              </button>
-            )}
-          </div>
-
-          {/* Publish panel */}
-          {!isBatch && publishOpen && (
-            <div className="rounded-lg p-3 space-y-2" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
-              <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                Publishes the HTML to a GitHub Gist and returns a viewable link. Needs a personal access token with <code>gist</code> scope (stored locally, used only for this request).
-              </div>
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="GitHub token (gist scope)"
-                className="w-full px-2 py-1.5 rounded-md text-sm outline-none"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
-              />
-              <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-                Public gist (anyone can find it) — otherwise unlisted
-              </label>
-              <button type="button" onClick={handlePublish} disabled={!token || !!busy || includeList.length === 0 || selectionEmpty}
-                className="px-3 py-1.5 rounded-md text-sm font-medium"
-                style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (!token || busy === 'publish') ? 0.6 : 1 }}>
-                {busy === 'publish' ? 'Publishing…' : 'Publish & get link'}
-              </button>
-            </div>
-          )}
-
-          {/* Share URL */}
-          {shareNote && <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>{shareNote}</div>}
-          {shareUrl && (
-            <div className="flex items-center gap-2">
-              <input readOnly value={shareUrl}
-                className="flex-1 px-2 py-1.5 rounded-md text-sm outline-none"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }} />
-              <button type="button" onClick={copy} className="px-2 py-1.5 rounded-md text-sm border"
-                style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}>
-                {copied ? 'Copied' : 'Copy'}
-              </button>
             </div>
           )}
 
@@ -402,8 +231,12 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
         </div>
 
         <div className="px-5 py-3 flex justify-end" style={{ borderTop: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={onClose} className="px-4 py-1.5 rounded-md text-sm font-medium"
-            style={{ background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)' }}>Done</button>
+          <button type="button" onClick={handleDownload} disabled={!canDownload}
+            className="px-3 py-2 rounded-md text-sm font-medium inline-flex items-center gap-1.5"
+            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: canDownload ? 1 : 0.6 }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+            {isDownloading ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
+          </button>
         </div>
       </div>
     </div>

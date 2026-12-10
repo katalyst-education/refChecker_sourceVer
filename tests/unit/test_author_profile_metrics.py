@@ -221,9 +221,9 @@ def test_no_i10_source_when_no_i10_value():
     assert out.get("i10Source") is None
 
 
-def test_openalex_fills_orcid_when_s2_lacks_it():
+def test_merged_profile_omits_orcid_from_openalex():
     out = _call("1234", "A555", handler=_handler())
-    assert out["orcid"] == "0000-0002-1825-0097"
+    assert "orcid" not in out
 
 
 def test_s2_papers_survive_the_merge():
@@ -333,7 +333,7 @@ def test_find_profile_metrics_include_i10():
     assert metrics["i10Index"] == 300
     assert metrics["i10Source"] == "openalex"
     assert metrics["hIndex"] == 141
-    assert metrics["orcid"] == "0000-0002-1825-0097"
+    assert "orcid" not in metrics
 
 
 def test_find_profile_metrics_soft_fail():

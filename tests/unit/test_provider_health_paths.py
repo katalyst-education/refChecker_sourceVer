@@ -1,9 +1,10 @@
 """Availability observations travel with CLI and bulk runs independently of findings."""
 
+import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from refchecker.core import bulk_pipeline, refchecker
 from refchecker.core.refchecker import ArxivReferenceChecker
@@ -37,6 +38,8 @@ def _checker(report_file=None):
     checker.errors = []
     checker.fatal_error = False
     checker.fatal_error_message = None
+    checker.citation_order = None
+    checker.retractions = None
     checker.report_file = str(report_file) if report_file else None
     checker.report_format = 'json'
     checker.report_builder = ReportBuilder(checker.report_file)
@@ -144,7 +147,10 @@ def test_bulk_worker_configuration_preserves_database_and_probe_credentials():
 def test_report_preserves_resumed_paper_health_separately(tmp_path):
     checker = _checker(tmp_path / 'resumed.json')
     checker.provider_health = []
-    result = SimpleNamespace(paper_id='old-paper', source_url='old.bib', provider_health=SNAPSHOT)
+    result = SimpleNamespace(
+        paper_id='old-paper', source_url='old.bib', provider_health=SNAPSHOT,
+        citation_order=None, retractions=None,
+    )
     checker._bulk_paper_results = [result]
     checker.total_papers_processed = 1
 
@@ -155,3 +161,82 @@ def test_report_preserves_resumed_paper_health_separately(tmp_path):
     assert payload['paper_provider_health'] == [
         {'source_paper_id': 'old-paper', 'source_url': 'old.bib', 'provider_health': SNAPSHOT}
     ]
+
+
+def test_initial_numbering_report_matches_cli_bulk_and_web(monkeypatch, tmp_path):
+    from backend import cli, refchecker_wrapper as wrapper
+    from refchecker.core import retraction
+    from refchecker.utils import cache_utils
+
+    text = (
+        'The first study [1] proposed the original method. Another team [2] '
+        'tested it under different conditions, while [4] and [5] extended the result. '
+        'Our approach follows [1] and [2] with the same comparison used in [4].'
+    )
+    refs = [
+        {'title': f'Reference {number}', 'entry_number': number, 'type': 'non-arxiv'}
+        for number in range(1, 6)
+    ]
+    refs.append(dict(refs[1]))
+    verified = {'externalIds': {'DOI': '10.1000/retracted'}}
+    monkeypatch.setattr(retraction, '_default_fetch', lambda dois: {doi: {'is_retracted': True} for doi in dois})
+    monkeypatch.setattr(provider_health, 'check_providers', lambda checker: [])
+    monkeypatch.setattr(refchecker, 'resolve_input_spec', lambda spec: (None, 'fixture.pdf'))
+    legacy = _checker(tmp_path / 'report.json')
+
+    def extract(*args, **kwargs):
+        legacy.last_paper_text = text
+        return refs
+
+    legacy.extract_bibliography = extract
+
+    def verify_legacy(paper, bibliography, errors, counts, unverified, debug_mode):
+        for ref in bibliography:
+            data = verified if ref['entry_number'] == 1 else None
+            legacy._process_reference_result(paper, ref, None, None, errors, unverified, debug_mode, verified_data=data)
+
+    legacy._verify_references_sequential = verify_legacy
+    legacy.run(input_specs=['fixture.pdf'])
+    payload = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    legacy_report = payload['citation_order']
+    assert legacy_report['has_text']
+    assert any(issue['ref_index'] == 3 and issue['type'] == 'gap' for issue in legacy_report['issues'])
+    assert any(issue['ref_index'] == 2 and issue['type'] == 'duplicate' for issue in legacy_report['issues'])
+    assert legacy.total_references_processed == 5
+    assert payload['retractions']['retracted'] == 1
+
+    worker = _checker()
+    worker.last_paper_text = 'Text left over from an earlier bulk job.'
+    worker.download_pdf = Mock(return_value=b'fixture PDF')
+    worker.extract_text_from_pdf = Mock(return_value=text)
+    worker.verify_reference = lambda paper, ref: (None, None, verified if ref['entry_number'] == 1 else None)
+    monkeypatch.setattr(cache_utils, 'cached_bibliography', lambda *args: refs)
+    monkeypatch.setattr(bulk_pipeline, '_batch_prefetch_ss_metadata', Mock())
+    bulk = bulk_pipeline._process_bulk_paper_job(
+        checker=worker, job=bulk_pipeline.BulkPaperJob(0, 'fixture.pdf'),
+        debug_mode=False, extraction_batcher=None, verification_cache=None,
+    )
+    assert bulk.citation_order == legacy_report
+    assert bulk.references_processed == 5
+    assert bulk.retractions == payload['retractions']
+    worker.download_pdf.assert_called_once()
+
+    web = wrapper.ProgressRefChecker.__new__(wrapper.ProgressRefChecker)
+    web.check_id = None
+    web.llm = None
+    web.extraction_mode = 'cascade'
+    web.cache_dir = None
+    web.emit_progress = AsyncMock()
+    web._check_cancelled = AsyncMock()
+    web._bibliography_cache_identity = lambda: 'test'
+    verified_refs = [dict(refs[0], verified_doi='10.1000/retracted'), *refs[1:]]
+    web._check_references_parallel = AsyncMock(return_value=(verified_refs, 0, 0, 0, 0, len(refs), 0, 0, 0, len(refs)))
+    monkeypatch.setattr(wrapper, '_make_cli_checker', lambda *args: SimpleNamespace(parse_references=lambda text: []))
+    monkeypatch.setattr(wrapper, 'cached_bibliography', lambda *args: refs)
+    assert asyncio.run(web.check_paper(text, 'text'))['citation_order'] == legacy_report
+    monkeypatch.setattr(cli, '_infer_source_type', lambda paper: ('text', text))
+    monkeypatch.setattr(cli, '_build_checker', lambda args: web)
+    args = cli.parse_args(['check', '--paper', 'fixture.pdf', '--no-enrich'])
+    cli_report = asyncio.run(cli._analyze_paper(args))
+    assert cli_report['citation_order'] == legacy_report
+    assert cli_report['retractions']['results'][0] == payload['retractions']['results'][0]

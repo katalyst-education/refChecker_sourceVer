@@ -20,7 +20,6 @@ import {
   startReferenceVerification,
   suggestAlternativeReference,
 } from '../utils/api'
-import { referenceRowIdentity } from '../utils/referenceIdentity'
 import { useCheckStore } from '../stores/useCheckStore'
 import { useHistoryStore } from '../stores/useHistoryStore'
 

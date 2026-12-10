@@ -18,32 +18,11 @@ function getConfigApiKey(keyStore, config) {
 }
 
 /**
- * Sanitize URL input - detect and fix duplicated URLs
- * E.g., "https://arxiv.org/abs/123https://arxiv.org/abs/123" -> "https://arxiv.org/abs/123"
- */
-function sanitizeUrlInput(input) {
-  if (!input) return input
-  const trimmed = input.trim()
-  
-  // Check if the string contains a duplicated URL (URL appears twice consecutively)
-  // Pattern: URL immediately followed by the same URL (or similar URL with http/https variation)
-  const urlPattern = /^(https?:\/\/[^\s]+?)(https?:\/\/)/i
-  const match = trimmed.match(urlPattern)
-  if (match) {
-    // Return just the first URL (before the second http/https)
-    return match[1]
-  }
-  
-  return trimmed
-}
-
-/**
- * Input section for paper URL, ArXiv ID, or file upload
+ * Input section for file upload, pasted text, or a bulk list
  */
 export default function InputSection() {
-  const [inputMode, setInputMode] = useState('url') // url, file, text, bulk
+  const [inputMode, setInputMode] = useState('file') // file, text, bulk
   const [hoveredMode, setHoveredMode] = useState(null)
-  const [inputValue, setInputValue] = useState('')
   const [pendingAutoSubmit, setPendingAutoSubmit] = useState(false)
   const [textValue, setTextValue] = useState('')
   const [bulkUrls, setBulkUrls] = useState('')
@@ -84,28 +63,14 @@ export default function InputSection() {
     }
     window.addEventListener('refchecker:open-file', onOpenFile)
 
-    const onCheckUrl = (e) => {
-      const url = e.detail?.url
-      if (!url) return
-      setInputMode('url')
-      setInputValue(url)
-      setPendingAutoSubmit(true)
-    }
-    window.addEventListener('refchecker:check-url', onCheckUrl)
-
     return () => {
       window.removeEventListener('refchecker:open-file', onOpenFile)
-      window.removeEventListener('refchecker:check-url', onCheckUrl)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleSubmit = async () => {
     // Validate input
-    if (inputMode === 'url' && !inputValue.trim()) {
-      logger.warn('InputSection', 'No URL/ArXiv ID provided')
-      return
-    }
     if (inputMode === 'file' && !fileUpload.file) {
       logger.warn('InputSection', 'No file selected')
       return
@@ -121,16 +86,11 @@ export default function InputSection() {
       // Get selected LLM configs
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
       
-      // Sanitize URL input to handle duplicated URLs (e.g., from double paste)
-      const sanitizedUrl = inputMode === 'url' ? sanitizeUrlInput(inputValue) : null
-      
       // Build form data
       const formData = new FormData()
-      formData.append('source_type', inputMode === 'url' ? 'url' : inputMode === 'file' ? 'file' : 'text')
+      formData.append('source_type', inputMode === 'file' ? 'file' : 'text')
       
-      if (inputMode === 'url') {
-        formData.append('source_value', sanitizedUrl)
-      } else if (inputMode === 'file') {
+      if (inputMode === 'file') {
         formData.append('file', fileUpload.file)
       } else {
         formData.append('source_text', textValue)
@@ -169,16 +129,14 @@ export default function InputSection() {
         llm: config?.provider,
         model: config?.model,
         hasApiKey: !!(llmKey || config?.has_key),
-        source: inputMode === 'url' ? sanitizedUrl : (inputMode === 'file' ? fileUpload.file?.name : 'pasted text')
+        source: inputMode === 'file' ? fileUpload.file?.name : 'pasted text'
       })
 
-      // Determine the source for display (use sanitized URL)
-      const displaySource = inputMode === 'url' 
-        ? sanitizedUrl 
-        : (inputMode === 'file' ? fileUpload.file?.name : 'Pasted text')
+      // Determine the source for display
+      const displaySource = inputMode === 'file' ? fileUpload.file?.name : 'Pasted text'
       
       // Map inputMode to sourceType
-      const sourceType = inputMode === 'url' ? 'url' : (inputMode === 'file' ? 'file' : 'text')
+      const sourceType = inputMode === 'file' ? 'file' : 'text'
       
       // For file uploads, the filename becomes the paper title
       const displayTitle = inputMode === 'file' ? fileUpload.file?.name : null
@@ -237,14 +195,6 @@ export default function InputSection() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAutoSubmit, fileUpload.file, isSubmitting])
-
-  useEffect(() => {
-    if (pendingAutoSubmit && inputMode === 'url' && inputValue && !isSubmitting) {
-      setPendingAutoSubmit(false)
-      handleSubmit()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAutoSubmit, inputMode, inputValue, isSubmitting])
 
   const handleBulkSubmit = async () => {
     // Validate input
@@ -432,7 +382,6 @@ export default function InputSection() {
       {/* Input mode tabs - horizontally scrollable on mobile */}
       <div className="flex gap-2 mb-4 overflow-x-auto pb-1 -mx-1 px-1">
         {[
-          { id: 'url', label: 'URL / ArXiv ID' },
           { id: 'file', label: 'Upload File' },
           { id: 'text', label: 'Paste Text' },
           { id: 'bulk', label: 'Bulk' },
@@ -468,28 +417,6 @@ export default function InputSection() {
 
       {/* Input area based on mode */}
       <div className="mb-4">
-        {inputMode === 'url' && (
-          <input
-            type="text"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && inputValue.trim() && !isChecking && !isSubmitting) {
-                e.preventDefault()
-                handleSubmit()
-              }
-            }}
-            placeholder="Enter ArXiv ID (e.g., 2401.12345) or URL"
-            disabled={isChecking}
-            className="w-full px-4 py-3 rounded-lg border focus:outline-none focus:ring-2"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
-          />
-        )}
-
         {inputMode === 'file' && (
           <FileDropZone 
             file={fileUpload.file}
@@ -543,7 +470,6 @@ export default function InputSection() {
             onClick={handleSubmit}
             loading={isSubmitting}
             disabled={
-              (inputMode === 'url' && !inputValue.trim()) ||
               (inputMode === 'file' && !fileUpload.file) ||
               (inputMode === 'text' && !textValue.trim())
             }

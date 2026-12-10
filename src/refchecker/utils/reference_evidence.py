@@ -2,6 +2,8 @@
 
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.utils.publication_fields import compare_publication_fields
+from refchecker.utils.venue_abbreviations import matches_cited_venue
+from refchecker.utils.venue_utils import crossref_container_titles
 from refchecker.utils.contributors import normalize_contributors
 from refchecker.utils.author_lists import author_list_findings, diff_author_lists
 from refchecker.utils.candidate_identity import assess_identifier_consistency, candidate_identity_findings
@@ -64,8 +66,13 @@ def compare_reference_evidence(reference, evidence):
         if detailed:
             findings = [item for item in findings if item.get('warning_type') != 'author'] + detailed
     compare('year', reference.get('year'), evidence.get('publication_year') or evidence.get('year'), lambda a, b: str(a) == str(b))
-    compare('venue', _venue(reference), _venue(evidence), lambda a, b: not are_venues_substantially_different(
-        a, b, citation_style=reference.get('citation_style'), paper_title=reference.get('title')))
+    deposited_venues = crossref_container_titles(evidence, include_short=True)
+    venue = _venue(evidence) or (deposited_venues[0] if deposited_venues else None)
+    compare('venue', _venue(reference), venue, lambda a, b: (
+        matches_cited_venue(a, deposited_venues) if len(deposited_venues) > 1 else
+        not are_venues_substantially_different(
+            a, b, citation_style=reference.get('citation_style'), paper_title=reference.get('title'))
+    ))
     cited_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(reference)
     actual_ids = EnhancedHybridReferenceChecker._candidate_identifier_values(evidence)
     identifiers = assess_identifier_consistency(cited_ids, actual_ids)

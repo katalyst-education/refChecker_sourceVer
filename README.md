@@ -32,7 +32,7 @@ An unverified result is an abstention, not a claim that a citation is fabricated
 - Reference-level evidence, corrections, and authoritative links.
 - Inline-citation numbering checks.
 - Retraction screening.
-- Citation-context and related-work exploration.
+- In-document citation context.
 - Single-paper and batch processing.
 - JSON, JSONL, CSV, text, Markdown, HTML, PDF, DOCX, BibTeX, and RIS output where supported.
 - Local history, team workflows, and interactive document views in the Web UI.
@@ -136,6 +136,13 @@ For an evaluation or technical paper:
 6. Separate extraction accuracy from verification accuracy.
 7. Measure path parity by running identical inputs through CLI and API/WebUI adapters.
 8. Document network-source availability, rate limits, cache state, and run date.
+
+For an OpenReview conference evaluation, collect a paper list from the repository root and pass it to the standard bulk checker.
+
+```bash
+python -m refchecker.scripts.collect_openreview_papers iclr2024 --output output/iclr2024.txt
+python run_refchecker.py --paper-list output/iclr2024.txt
+```
 
 The shared result model and report builders are intended to make those experiments auditable.
 

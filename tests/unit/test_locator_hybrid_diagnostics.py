@@ -81,7 +81,7 @@ def test_coordinate_warning_and_correction_reach_every_execution_path(monkeypatc
     web = ProgressRefChecker.__new__(ProgressRefChecker)
     web.checker = checker
     errors, url, data = cli.verify_reference(None, dict(cited))
-    assert web._verify_reference_body(dict(cited)) == (data, errors, url)
+    assert web._verify_reference(dict(cited)) == (data, errors, url)
     assert len([finding for finding in errors if finding.get('warning_type') == 'pages']) == 1
     projected = project_verification_result(cited, data, errors, url, enrich_enabled=False)
     assert projected['status'] == 'warning'
@@ -134,7 +134,7 @@ def test_unresolved_locator_findings_have_cli_webui_and_bulk_parity(monkeypatch,
     web.checker = checker
     errors, url, data = cli.verify_reference(None, dict(CITED))
     assert data is None
-    assert web._verify_reference_body(dict(CITED)) == (data, errors, url)
+    assert web._verify_reference(dict(CITED)) == (data, errors, url)
     assert errors[0]['locator_recovery']['status']
     record = Mock()
     monkeypatch.setattr(bulk_pipeline, '_record_reference_result_silent', record)

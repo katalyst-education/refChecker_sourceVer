@@ -34,8 +34,9 @@ const python = process.env.E2E_PYTHON || 'python';
 
 const APP_PORT = 5183;
 const AUTH_APP_PORT = 5184;
-const BACKEND_PORT = 8011;
-const AUTH_BACKEND_PORT = 8012;
+// Windows can reserve the default pair. Allow an alternate base port for local runs.
+const BACKEND_PORT = Number(process.env.E2E_BACKEND_PORT || 8011);
+const AUTH_BACKEND_PORT = BACKEND_PORT + 1;
 
 const liveRequests = process.env.E2E_LIVE === '1';
 // Port 9 ("discard") has no listener, so every proxied request fails at once.

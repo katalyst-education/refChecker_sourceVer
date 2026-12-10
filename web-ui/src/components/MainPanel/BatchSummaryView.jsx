@@ -13,8 +13,6 @@ import PresenceAvatars from '../Presence/PresenceAvatars'
  * Surfaces:
  *  - Aggregate counters across every child paper (errors, warnings,
  *    unverified, verified-clean)
- *  - Total LLM budget + token spend across the batch (from the
- *    `/batch/{batch_id}/llm-usage` aggregator that v0.7.45 added)
  *  - Per-paper row list with status badge and reference issue counts, and an Open button that drills into the standard
  *    check view (preserves selectedBatchId so the per-paper view
  *    shows "← Back to batch")
@@ -56,17 +54,6 @@ function Chip({ label, value, color, active, onClick, title }) {
   )
 }
 
-function fmtUsd(n) {
-  if (!n && n !== 0) return '$0.00'
-  return n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`
-}
-function fmtTok(n) {
-  if (!n) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
-}
-
 export default function BatchSummaryView() {
   const selectedBatch = useHistoryStore(s => s.selectedBatch)
   const isLoadingBatch = useHistoryStore(s => s.isLoadingBatch)
@@ -74,7 +61,6 @@ export default function BatchSummaryView() {
   const selectedBatchId = useHistoryStore(s => s.selectedBatchId)
   const selectBatch = useHistoryStore(s => s.selectBatch)
   const openBatchChild = useHistoryStore(s => s.openBatchChild)
-  const [usage, setUsage] = useState({ input_tokens: 0, output_tokens: 0, cost_usd: 0, by_flow: {}, per_check: {} })
   const [isCancelling, setIsCancelling] = useState(false)
   const [filter, setFilter] = useState('all') // all | error | warning | unverified | in_progress | completed
   const [showShare, setShowShare] = useState(false)
@@ -86,7 +72,7 @@ export default function BatchSummaryView() {
   const [shareBusy, setShareBusy] = useState(false)
 
   const batchId = selectedBatch?.batch_id
-  const checks = selectedBatch?.checks || []
+  const checks = useMemo(() => selectedBatch?.checks || [], [selectedBatch?.checks])
 
   // Per-status aggregates. Walks every child once.
   const agg = useMemo(() => {
@@ -106,22 +92,6 @@ export default function BatchSummaryView() {
     }
     return { total, completed, inProgress, errored, cancelled, totalRefs, errorsRefs, warningsRefs, unverifiedRefs, verifiedRefs }
   }, [checks])
-
-  // Fetch aggregated LLM usage. Re-runs whenever the batch's progress
-  // changes (so the budget chip ticks up while papers complete).
-  const fetchUsage = useCallback(async () => {
-    if (!batchId) return
-    try {
-      const resp = await api.getBatchLLMUsage(batchId)
-      setUsage(resp.data || {})
-    } catch (e) {
-      logger.warning?.('BatchSummary', 'fetchUsage failed', e)
-    }
-  }, [batchId])
-
-  useEffect(() => {
-    fetchUsage()
-  }, [fetchUsage, agg.completed, agg.errored, agg.cancelled])
 
   // R26: sync the locally-tracked shared team from the batch summary. The
   // summary's team_id is null for an unshared batch.
@@ -413,46 +383,6 @@ export default function BatchSummaryView() {
           />
         </div>
 
-        {/* Budget chip + per-flow breakdown.
-            v0.7.57: when the LLM-call count is much smaller than the
-            batch size, the difference is explained — most papers were
-            short-circuited via Crossref-by-DOI (added in v0.7.54), so
-            their references arrived from Crossref's `reference` field
-            with zero token cost. The hover title spells it out. */}
-        {(() => {
-          const llmCalls = usage.calls || 0
-          const totalPapers = agg.total || 0
-          const crossrefShortCircuits = Math.max(0, totalPapers - llmCalls)
-          const explainsCheap = totalPapers > 0 && crossrefShortCircuits >= totalPapers * 0.5
-          return (
-            <div
-              className="flex flex-wrap items-center gap-3 mt-3 px-3 py-2 rounded-md text-xs"
-              style={{ background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)' }}
-              title={explainsCheap
-                ? `${crossrefShortCircuits}/${totalPapers} papers resolved via Crossref by DOI — no LLM tokens needed. Only the ${llmCalls} paper(s) without a usable DOI required LLM extraction.`
-                : `LLM cost broken down by processing stage.`}
-            >
-              <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                💰 {fmtUsd(usage.cost_usd)}
-              </span>
-              <span>{fmtTok((usage.input_tokens || 0) + (usage.output_tokens || 0))} tokens</span>
-              <span>{llmCalls} LLM calls</span>
-              {explainsCheap && (
-                <span style={{ color: '#22c55e', fontWeight: 500 }}>
-                  · {crossrefShortCircuits} via Crossref (no cost)
-                </span>
-              )}
-              {Object.keys(usage.by_flow || {}).length > 0 && (
-                <span style={{ color: 'var(--color-text-muted)' }}>·</span>
-              )}
-              {Object.entries(usage.by_flow || {}).slice(0, 6).map(([flow, sub]) => (
-                <span key={flow} style={{ color: 'var(--color-text-muted)' }}>
-                  {flow}: {fmtUsd(sub.cost_usd)}
-                </span>
-              ))}
-            </div>
-          )
-        })()}
       </div>
 
       {/* Papers list */}
@@ -485,7 +415,6 @@ export default function BatchSummaryView() {
         <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
           {filteredChecks.map(c => {
             const isVerifiedClean = (c.errors_count || 0) === 0 && (c.warnings_count || 0) === 0 && (c.unverified_count || 0) === 0 && c.status === 'completed'
-            const checkCost = usage.per_check?.[c.id]?.cost_usd
             return (
               <div
                 key={c.id}
@@ -517,7 +446,6 @@ export default function BatchSummaryView() {
                     {(c.warnings_count || 0) > 0 && <span style={{ color: '#f59e0b' }}>{c.warnings_count} warn</span>}
                     {(c.unverified_count || 0) > 0 && <span style={{ color: '#94a3b8' }}>{c.unverified_count} unv</span>}
                     {isVerifiedClean && <span style={{ color: '#22c55e' }}>✓ clean</span>}
-                    {checkCost ? <span style={{ color: 'var(--color-text-muted)' }}>· {fmtUsd(checkCost)}</span> : null}
                   </div>
                 </div>
                 {/* External view + Open buttons (v0.7.57). The

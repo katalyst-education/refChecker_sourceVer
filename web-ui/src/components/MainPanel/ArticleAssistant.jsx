@@ -202,8 +202,9 @@ function ReferenceGroundingBanner({ grounding, fetching, hasFullText }) {
  *   which we don't have), reference-mode hands the model the reference's real
  *   metadata + abstract/claim and labels itself honestly.
  * @param {string} [props.label]  Optional custom trigger-button label.
+ * @param {HTMLElement} [props.referencePanelHost]  Container below the reference controls.
  */
-export default function ArticleAssistant({ checkId, reference = null, label = null }) {
+export default function ArticleAssistant({ checkId, reference = null, label = null, referencePanelHost = null }) {
   // R34 — Chat-with-PDF and Summarize route to independently-selectable models.
   // sendChat uses the chat config; runSummary uses the summary config (which
   // falls back to the chat → extraction/default chain when unset).
@@ -349,10 +350,6 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       setSum({ loading: false, data: res.data, error: null })
     } catch (e) {
       setSum({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Summarize failed' })
-    } finally {
-      // Summarize spends LLM tokens — nudge the live LLM usage badge to refresh
-      // immediately instead of waiting for its next poll (R47).
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
     }
   }
 
@@ -381,10 +378,6 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       setChat({ loading: false, error: null })
     } catch (e) {
       setChat({ loading: false, error: e?.response?.data?.detail || e?.message || 'Chat failed' })
-    } finally {
-      // Chat spends LLM tokens — refresh the live LLM usage badge right away
-      // so the per-flow breakdown ticks up during follow-ups (R47).
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
     }
   }
 
@@ -394,6 +387,16 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   const triggerPill = (
     <Button size="pill" variant="outline" onClick={openPanel} icon={CHAT_ICON}
       className={grid ? 'rc-grid-trigger' : ''}
+      style={isRefMode ? {
+        height: 'var(--control-h-sm)',
+        minHeight: 'var(--control-h-sm)',
+        padding: '0 var(--control-pad-x-sm)',
+        fontSize: 11,
+        gap: 4,
+        color: 'var(--color-text-secondary)',
+        backgroundColor: 'var(--color-bg-primary)',
+        border: '1px solid var(--color-border)',
+      } : undefined}
       title={isRefMode
         ? 'Chat about this reference or summarize it with the reference’s available text supplied as context'
         : 'Summarize this article or ask questions with the article’s own text supplied as context'}>
@@ -402,7 +405,8 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   )
 
   const panel = (
-    <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+    <div className={`rounded-lg p-3 text-sm${grid ? ' rc-action-details' : ''}`}
+      style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
           {/* macOS-native segmented control — active state is a filled segment
               (a moving background), never an added border, so Summarize↔Chat
               never reflows (BUTTON_DESIGN §3.4b). */}
@@ -521,8 +525,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
         </div>
   )
 
-  // Grid mode: "Chat & Summarize" pill sits in its 2×2 cell; the assistant
-  // panel portals into the shared full-width region below the grid when open.
+  // Keep the trigger in the toolbar and open the assistant in the full-width host.
   if (grid) {
     return (
       <div className="rc-grid-cell">
@@ -532,6 +535,6 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
     )
   }
 
-  // Legacy / reference-card layout (unchanged): pill OR the expanded panel.
-  return <div>{!isOpen ? triggerPill : panel}</div>
+  if (isOpen && referencePanelHost) return createPortal(panel, referencePanelHost)
+  return <div>{isOpen ? panel : triggerPill}</div>
 }

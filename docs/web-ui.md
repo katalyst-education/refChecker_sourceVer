@@ -2,7 +2,9 @@
 
 ## Overview
 
-The Web UI provides real-time reference checks for single papers and batches. It includes history, evidence-rich reference cards, corrections, exports, document navigation, graphs, and optional team workflows.
+The Web UI provides real-time reference checks for single papers and batches. It includes history, evidence-rich reference cards, corrections, exports, document navigation, and optional team workflows.
+
+**Share results** downloads a report in HTML, PDF, Markdown, or Word. Choose the full reference list or select custom lists. Each report includes the summary and verdict for the references it contains, with an option to include suggested corrections. Team sharing is available through the team controls.
 
 The FastAPI backend is an adapter over the shared `src/refchecker` core. It must not define separate extraction, verification, scoring, or reporting behavior.
 
@@ -56,6 +58,14 @@ Each extracted reference is checked through the shared source pipeline. The UI d
 - errors for substantive metadata conflicts;
 - unverified results when no reliable source match is available.
 
+The initial check also checks inline citation numbering. The results show numbering
+issues or explain when the paper or citation scheme prevents a reliable check.
+
+After verification, retraction screening sends eligible DOIs to OpenAlex in
+the background. **Search all DBs** screens a newly found or corrected DOI.
+Retracted references appear as alerts in the results. Set `OPENALEX_API_KEY` in the environment
+to use an authenticated OpenAlex account for these lookups.
+
 DBLP and Springer Nature each have a request budget per reference. They retry
 temporary failures within that budget. Three failed lookups without a successful
 response pause the provider for 60 seconds across checks in the running app. After the pause,
@@ -76,14 +86,14 @@ For a selected history result, unresolved references can use **Suggest alternati
 
 Long-running checks return progress over WebSockets. Completed records store the canonical reference list, summary counts, configuration, and timing information. Export endpoints consume the same stored results; they do not recompute an alternative verdict model.
 
-Important result fields include `paper_title`, `paper_source`, `source_type`, `extraction_method`, `summary`, and `references`. Optional analyses add their own namespaced fields.
+Important result fields include `paper_title`, `paper_source`, `source_type`, `extraction_method`, `summary`, `references`, and `citation_order`. Optional analyses add their own namespaced fields.
 
 ## CLI parity
 
 ```bash
 refchecker-webui check --paper 2406.01234
 refchecker-webui check --paper ./paper.pdf --json
-refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
+refchecker-webui check --paper ./refs.bib
 ```
 
 Run `refchecker-webui check --help` for the current options. The same input and configuration should produce matching underlying results through CLI, bulk, and WebUI paths.

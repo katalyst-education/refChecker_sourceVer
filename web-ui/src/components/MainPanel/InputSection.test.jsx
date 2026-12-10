@@ -189,33 +189,41 @@ describe('InputSection mode tabs — hover state', () => {
   it('does not leave a stale hover background on a tab after it is selected then deselected', () => {
     render(<InputSection />)
 
+    const textTab = screen.getByRole('button', { name: 'Paste Text' })
     const fileTab = screen.getByRole('button', { name: 'Upload File' })
-    const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
 
-    fireEvent.mouseEnter(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-hover)')
+    fireEvent.mouseEnter(textTab)
+    expect(textTab.style.backgroundColor).toBe('var(--color-bg-hover)')
 
     // Select it while hovered, then move the pointer away.
-    fireEvent.click(fileTab)
-    fireEvent.mouseLeave(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
+    fireEvent.click(textTab)
+    fireEvent.mouseLeave(textTab)
+    expect(textTab.style.backgroundColor).toBe('var(--color-bg-primary)')
 
     // Switching back must not leave the previously-hovered tab greyed out.
-    fireEvent.click(urlTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    expect(fileTab.style.border).toBe('1px solid var(--color-border)')
+    fireEvent.click(fileTab)
+    expect(textTab.style.backgroundColor).toBe('var(--color-bg-primary)')
+    expect(textTab.style.border).toBe('1px solid var(--color-border)')
+  })
+
+  it('offers no single URL / ArXiv ID tab and starts on file upload', () => {
+    render(<InputSection />)
+
+    expect(screen.queryByRole('button', { name: 'URL / ArXiv ID' })).toBeNull()
+    expect(screen.queryByPlaceholderText(/Enter ArXiv ID/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Upload File' }).style.border).toBe('1px solid var(--color-accent)')
   })
 
   it('keeps the active tab unhighlighted by hover and restores hover on re-enter', () => {
     render(<InputSection />)
 
-    const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
+    const fileTab = screen.getByRole('button', { name: 'Upload File' })
     const textTab = screen.getByRole('button', { name: 'Paste Text' })
 
     // Active tab never takes the hover fill.
-    fireEvent.mouseEnter(urlTab)
-    expect(urlTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    fireEvent.mouseLeave(urlTab)
+    fireEvent.mouseEnter(fileTab)
+    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
+    fireEvent.mouseLeave(fileTab)
 
     fireEvent.mouseEnter(textTab)
     expect(textTab.style.backgroundColor).toBe('var(--color-bg-hover)')

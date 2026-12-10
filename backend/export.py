@@ -25,7 +25,7 @@ import html
 import io
 import json
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from refchecker.utils.correction_patch import (
     CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
@@ -80,10 +80,6 @@ _STATUS_MARK = {
 }
 
 # Sections a caller may include/exclude (the export "checkboxes").
-ALL_SECTIONS: Tuple[str, ...] = ("summary", "issues", "references")
-DEFAULT_SECTIONS: Set[str] = set(ALL_SECTIONS)
-
-
 class PdfEngineUnavailableError(RuntimeError):
     """Raised when the bundled PDF engine (PyMuPDF / fitz) is missing or too old
     to render a report. The HTTP layer (backend/main.py) maps this to a clear
@@ -417,40 +413,6 @@ def _numbered(reference: Dict[str, Any]) -> str:
     """Prefix a reference title with its number when one is available."""
     number = reference.get("num")
     return f"{number}. {reference['title']}" if number else str(reference["title"])
-
-
-def _problem_rows(model: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Return references with errors or major warnings for report issue sections."""
-    return [row for row in model["rows"] if row["errors"] or row["major"]]
-
-
-def _issues_section_html(model: Dict[str, Any]) -> str:
-    problems = _problem_rows(model)
-    if not problems:
-        return ('<section class="card"><h2>Issues to address (0)</h2>'
-                '<div class="muted small">No errors or major warnings.</div></section>')
-
-    items = ""
-    for row in problems:
-        color = _STATUS_COLOR.get(row["status"], "#8e8ea0")
-        details = ""
-        for detail in row["errors"]:
-            details += f'<div class="issue err">&#x2717; {_e(detail)}</div>'
-        for detail in row["major"]:
-            details += f'<div class="issue warn">! {_e(detail)}</div>'
-        if row.get("corrected"):
-            details += (f'<div class="fix"><span class="fix-lbl">was → should be:</span> '
-                        f'{_diff_html(row.get("cited"), row["corrected"])}</div>')
-        items += f"""
-      <li class="ref">
-        <span class="chip" style="background:{color}">{_e(row["status"])}</span>
-        <div class="ref-body">
-          <div class="ref-title">{_e(_numbered(row))}</div>
-          {details}
-        </div>
-      </li>"""
-    return (f'<section class="card"><h2>Issues to address ({len(problems)})</h2>'
-            f'<ul class="refs">{items}</ul></section>')
 
 
 def _ref_row_html(row: Dict[str, Any]) -> str:
@@ -789,9 +751,8 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
     }
 
 
-def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[str]],
+def _model(check: Dict[str, Any], *, corrections: bool,
            summary: Any = None) -> Dict[str, Any]:
-    sections = sections if sections else set(ALL_SECTIONS)
     title = check.get("paper_title") or check.get("custom_label") or "SourceVerifier results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     ts = check.get("timestamp") or ""
@@ -876,15 +837,15 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
     health = compute_health(total_refs, verified_display, health_err, health_warn)
     return {
         "title": title, "ts": ts, "rows": rows, "stats": stats,
-        "sections": sections, "corrections": corrections,
+        "corrections": corrections,
         "headline": headline, "severity": severity, "health": health,
         "orphans": orphans,
     }
 
 
 # Citation-health score — the SAME formula as the in-app HealthBadge
-# (web-ui/src/components/MainPanel/HealthBadge.jsx) so the shareable badge and
-# the live chip never disagree. Verified contributes 70, clean 30; warnings
+# (web-ui/src/components/MainPanel/HealthBadge.jsx) so the report matches the live chip.
+# Verified contributes 70, clean 30; warnings
 # shave up to 5.
 
 def compute_health(total: int, verified: int, refs_err: int, refs_warn: int) -> Dict[str, Any]:
@@ -900,26 +861,6 @@ def compute_health(total: int, verified: int, refs_err: int, refs_warn: int) -> 
     grade = ("Excellent" if score >= 90 else "Good" if score >= 70
              else "Fair" if score >= 50 else "Poor" if score >= 30 else "Critical")
     return {"score": score, "grade": grade, "color": color}
-
-def render_badge_svg(score: Optional[int], grade: str, color: str, label: str = "citation health") -> str:
-    """A self-contained shields.io-style SVG badge (no external assets)."""
-    value = "n/a" if score is None else f"{score}/100 {grade}"
-    lw, vw = 92, max(58, 7 * len(value) + 18)
-    w = lw + vw
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20" role="img" '
-        f'aria-label="{_e(label)}: {_e(value)}">'
-        f'<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/>'
-        f'<stop offset="1" stop-opacity=".1"/></linearGradient>'
-        f'<rect rx="3" width="{w}" height="20" fill="#555"/>'
-        f'<rect rx="3" x="{lw}" width="{vw}" height="20" fill="{color}"/>'
-        f'<rect rx="3" width="{w}" height="20" fill="url(#s)"/>'
-        f'<g fill="#fff" text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11">'
-        f'<text x="{lw / 2:.0f}" y="14">{_e(label)}</text>'
-        f'<text x="{lw + vw / 2:.0f}" y="14">{_e(value)}</text></g></svg>'
-    )
-
-
 
 def _verdict(stats: Dict[str, int]) -> Tuple[str, str]:
     total = stats.get("total", 0)
@@ -946,9 +887,8 @@ def _verdict(stats: Dict[str, int]) -> Tuple[str, str]:
 
 
 def serialize_check_to_html(check: Dict[str, Any], *, corrections: bool = False,
-                            sections: Optional[Set[str]] = None, summary: Any = None) -> str:
-    m = _model(check, corrections=corrections, sections=sections, summary=summary)
-    sec = m["sections"]
+                            summary: Any = None) -> str:
+    m = _model(check, corrections=corrections, summary=summary)
     s = m["stats"]
     cards = "".join(
         f'<div class="stat"><div class="num">{v}</div><div class="lbl">{l}</div></div>'
@@ -970,18 +910,14 @@ def serialize_check_to_html(check: Dict[str, Any], *, corrections: bool = False,
     body = [f'<header class="top"><span class="brand">{_WORDMARK_SVG}Ref<span class="accent">Checker</span></span>'
             f'<span class="muted small">{_e(m["ts"])}</span></header>',
             f'<h1>{_e(m["title"])}</h1>', verdict, health_html]
-    if "summary" in sec:
-        ref_count_txt = f' · {s["total"]} references' if s["total"] else ""
-        body.append(f'<div class="muted small">Reference verification report{ref_count_txt}</div>')
-        body.append(f'<div class="stats">{cards}</div>')
-        if m.get("orphans"):
-            n_orph = len(m["orphans"])
-            body.append(f'<div class="muted small" style="margin:-14px 0 18px">⚠ {n_orph} '
-                        f'reference{"s" if n_orph != 1 else ""} not cited inline in the body text.</div>')
-    if "issues" in sec:
-        body.append(_issues_section_html(m))
-    if "references" in sec:
-        body.append(f'<section class="card"><h2>References</h2><ul class="refs">{ref_list}</ul></section>')
+    ref_count_txt = f' · {s["total"]} references' if s["total"] else ""
+    body.append(f'<div class="muted small">Reference verification report{ref_count_txt}</div>')
+    body.append(f'<div class="stats">{cards}</div>')
+    if m.get("orphans"):
+        n_orph = len(m["orphans"])
+        body.append(f'<div class="muted small" style="margin:-14px 0 18px">⚠ {n_orph} '
+                    f'reference{"s" if n_orph != 1 else ""} not cited inline in the body text.</div>')
+    body.append(f'<section class="card"><h2>References</h2><ul class="refs">{ref_list}</ul></section>')
     body.append('<footer>Generated by SourceVerifier · This report is a verification aid, not a determination of misconduct.</footer>')
 
     return _html_doc(m["title"], "".join(body))
@@ -1005,7 +941,7 @@ _WORDMARK_SVG = (
     # `fill`/`stroke` *presentation attributes* hard-code the same accent hex so
     # the mark is NEVER blank in a renderer that can't resolve currentColor / a
     # CSS variable (the "disrupted / missing logo in exports" report — fitz HTML,
-    # htmlpreview, and bare e-mail clients all fall into this bucket). The inline
+    # and bare e-mail clients both fall into this bucket). The inline
     # `style` (currentColor) wins where supported, the attribute is the fallback.
     '<rect x="2" y="2" width="20" height="20" rx="6" '
     'fill="#10a37f" fill-opacity="0.14" style="fill:currentColor"/>'
@@ -1125,14 +1061,13 @@ def _html_doc(title: str, inner: str) -> str:
 # --------------------------------------------------------------------------- #
 
 def serialize_check_to_markdown(check: Dict[str, Any], *, corrections: bool = False,
-                                sections: Optional[Set[str]] = None, summary: Any = None) -> str:
-    m = _model(check, corrections=corrections, sections=sections, summary=summary)
+                                summary: Any = None) -> str:
+    m = _model(check, corrections=corrections, summary=summary)
     return _md_for_model(m, level=1)
 
 
 def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
     h = "#" * level
-    sec = m["sections"]
     s = m["stats"]
     out: List[str] = [f"{h} {m['title']}"]
     # SourceVerifier wordmark line — always present so the brand reads in every
@@ -1150,65 +1085,42 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
         out.append("")
         out.append(f"**Citation health:** {m['health']['score']}/100 ({m['health']['grade']})")
     out.append("")
-    if "summary" in sec:
-        out.append(f"{h}# Summary")
+    out.append(f"{h}# Summary")
+    out.append("")
+    out.append("| Metric | Count |")
+    out.append("| --- | --- |")
+    for label, key in [("References", "total"), ("Verified", "verified"),
+                       ("Warnings", "warning"), ("Errors", "error"),
+                       ("Unverified", "unverified")]:
+        out.append(f"| {label} | {s.get(key, 0)} |")
+    out.append("")
+    if m.get("orphans"):
+        shown = ", ".join(str(x) for x in m["orphans"][:20])
+        out.append(f"_{len(m['orphans'])} reference(s) appear uncited in the body text: {shown}_")
         out.append("")
-        out.append("| Metric | Count |")
-        out.append("| --- | --- |")
-        for label, key in [("References", "total"), ("Verified", "verified"),
-                           ("Warnings", "warning"), ("Errors", "error"),
-                           ("Unverified", "unverified")]:
-            out.append(f"| {label} | {s.get(key, 0)} |")
-        out.append("")
-        if m.get("orphans"):
-            shown = ", ".join(str(x) for x in m["orphans"][:20])
-            out.append(f"_{len(m['orphans'])} reference(s) appear uncited in the body text: {shown}_")
-            out.append("")
-    if "issues" in sec:
-        problems = _problem_rows(m)
-        out.append(f"{h}# Issues to address ({len(problems)})")
-        out.append("")
-        if not problems:
-            out.append("_No errors or major warnings._")
-            out.append("")
-        for r in problems:
-            emoji = "🔴" if r["errors"] else "🟡"
-            tag = "ERROR" if r["errors"] else "WARNING"
-            out.append(f"- {emoji} **[{tag}] {_numbered(r)}**")
-            for d in r["errors"]:
-                out.append(f"  - ⛔ error: {d}")
-            for d in r["major"]:
-                out.append(f"  - ⚠ warning: {d}")
-            if r.get("corrected"):
-                out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
-        out.append("")
-    if "references" in sec:
-        out.append(f"{h}# All references ({s['total']})")
-        out.append("")
-        out.append("Legend: " + "  ·  ".join(
-            f"{_STATUS_EMOJI[k]} {_STATUS_LABEL[k]}"
-            for k in ("verified", "warning", "error", "unverified")))
-        out.append("")
-        for r in m["rows"]:
-            emoji = _STATUS_EMOJI.get(r["status"], "⚪")
-            line = f"- {emoji} `{r['status']}` {_numbered(r)}"
-            if r["meta"]:
-                line += f" — {r['meta']}"
-            if r["url"]:
-                line += f" <{r['url']}>"
-            out.append(line)
-            # Spell out every finding here too. The reference list is often
-            # exported on its own, and a bare "error"/"warning" status that
-            # never says what is wrong is not actionable.
-            for d in r["errors"]:
-                out.append(f"  - ⛔ error: {d}")
-            for d in r["major"]:
-                out.append(f"  - ⚠ warning: {d}")
-            for d in r["minor"]:
-                out.append(f"  - minor note: {d}")
-            if r.get("corrected"):
-                out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
-        out.append("")
+    out.append(f"{h}# All references ({s['total']})")
+    out.append("")
+    out.append("Legend: " + "  ·  ".join(
+        f"{_STATUS_EMOJI[k]} {_STATUS_LABEL[k]}"
+        for k in ("verified", "warning", "error", "unverified")))
+    out.append("")
+    for r in m["rows"]:
+        emoji = _STATUS_EMOJI.get(r["status"], "⚪")
+        line = f"- {emoji} `{r['status']}` {_numbered(r)}"
+        if r["meta"]:
+            line += f" — {r['meta']}"
+        if r["url"]:
+            line += f" <{r['url']}>"
+        out.append(line)
+        for d in r["errors"]:
+            out.append(f"  - ⛔ error: {d}")
+        for d in r["major"]:
+            out.append(f"  - ⚠ warning: {d}")
+        for d in r["minor"]:
+            out.append(f"  - minor note: {d}")
+        if r.get("corrected"):
+            out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
+    out.append("")
     out.append("---")
     out.append("_Generated by SourceVerifier. A verification aid, not a determination of misconduct._")
     return "\n".join(out)
@@ -1238,7 +1150,6 @@ def _docx_para(text: str, *, size: int = 22, bold: bool = False, color: Optional
 
 
 def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
-    sec = m["sections"]
     s = m["stats"]
     # Brand line — SourceVerifier accent (#10a37f) so the Word doc shares the app's
     # voice. Colours below are the app's real light-theme tokens (docs/design.md).
@@ -1251,58 +1162,37 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
     if m["health"].get("score") is not None:
         blocks.append(_docx_para(f"Citation health: {m['health']['score']}/100 ({m['health']['grade']})",
                                  size=22, bold=True, color=m["health"]["color"].lstrip("#").upper()))
-    if "summary" in sec:
-        blocks.append(_docx_para("Summary", size=28, bold=True, color="10A37F"))
-        for label, key in [("References", "total"), ("Verified", "verified"), ("Warnings", "warning"),
-                           ("Errors", "error"), ("Unverified", "unverified")]:
-            tint = _STATUS_COLOR.get(key, "").lstrip("#").upper() or None
-            blocks.append(_docx_para(f"{label}: {s.get(key, 0)}", size=22, space_after=20, color=tint))
+    blocks.append(_docx_para("Summary", size=28, bold=True, color="10A37F"))
+    for label, key in [("References", "total"), ("Verified", "verified"), ("Warnings", "warning"),
+                       ("Errors", "error"), ("Unverified", "unverified")]:
+        tint = _STATUS_COLOR.get(key, "").lstrip("#").upper() or None
+        blocks.append(_docx_para(f"{label}: {s.get(key, 0)}", size=22, space_after=20, color=tint))
 
-    if "issues" in sec:
-        problems = _problem_rows(m)
-        blocks.append(_docx_para(f"Issues to address ({len(problems)})", size=28, bold=True, color="10A37F"))
-        if not problems:
-            blocks.append(_docx_para("No errors or major warnings.", size=22, color="8E8EA0", italic=True))
-        for r in problems:
-            blocks.append(_docx_para(f"{_numbered(r)}", size=22, bold=True, space_after=20))
-            # Markers are plain ASCII (x / ! / ->) coloured by the run — Word
-            # renders these reliably, unlike colour-emoji which show as tofu.
-            for d in r["errors"]:
-                blocks.append(_docx_para(f"   x  {d}", size=20, color="EF4146", space_after=20))
-            for d in r["major"]:
-                blocks.append(_docx_para(f"   !  {d}", size=20, color="F59E0B", space_after=20))
-            if r.get("corrected"):
-                if r.get("cited"):
-                    blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
-                blocks.append(_docx_para(f"   -> should be: {r['corrected']}", size=20, color="10A37F"))
-    if "references" in sec:
-        blocks.append(_docx_para(f"All references ({s['total']})", size=28, bold=True, color="10A37F"))
-        # Status legend — same traffic-light language as the HTML chips / Markdown,
-        # but with clean geometric markers (the colour-emoji garble in Word).
-        legend = "   ".join(f"{_STATUS_MARK[k]} {_STATUS_LABEL[k]}"
-                            for k in ("verified", "warning", "error", "unverified"))
-        blocks.append(_docx_para(legend, size=18, color="8E8EA0", space_after=60))
-        for r in m["rows"]:
-            mark = _STATUS_MARK.get(r["status"], "●")
-            label = _STATUS_LABEL.get(r["status"], r["status"])
-            tint = _STATUS_COLOR.get(r["status"], "#8e8ea0").lstrip("#").upper()
-            blocks.append(_docx_para(f"{mark} [{label}] {_numbered(r)}", size=22, bold=True,
-                                     color=tint, space_after=20))
-            meta = r["meta"] + (f"  {r['url']}" if r["url"] else "")
-            if meta.strip():
-                blocks.append(_docx_para(f"   {meta}", size=18, color="8E8EA0", space_after=20))
-            # Spell out every finding here too — the reference list is often
-            # exported on its own, and a bare status is not actionable.
-            for d in r["errors"]:
-                blocks.append(_docx_para(f"   x  {d}", size=18, color="EF4146", space_after=20))
-            for d in r["major"]:
-                blocks.append(_docx_para(f"   !  {d}", size=18, color="F59E0B", space_after=20))
-            for d in r["minor"]:
-                blocks.append(_docx_para(f"   · {d} (minor)", size=18, color="9AA0AD", space_after=20))
-            if r.get("corrected"):
-                if r.get("cited"):
-                    blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
-                blocks.append(_docx_para(f"   -> should be: {r['corrected']}", size=20, color="10A37F"))
+    blocks.append(_docx_para(f"All references ({s['total']})", size=28, bold=True, color="10A37F"))
+    # Status legend — same traffic-light language as the HTML chips / Markdown,
+    # but with clean geometric markers (the colour-emoji garble in Word).
+    legend = "   ".join(f"{_STATUS_MARK[k]} {_STATUS_LABEL[k]}"
+                        for k in ("verified", "warning", "error", "unverified"))
+    blocks.append(_docx_para(legend, size=18, color="8E8EA0", space_after=60))
+    for r in m["rows"]:
+        mark = _STATUS_MARK.get(r["status"], "●")
+        label = _STATUS_LABEL.get(r["status"], r["status"])
+        tint = _STATUS_COLOR.get(r["status"], "#8e8ea0").lstrip("#").upper()
+        blocks.append(_docx_para(f"{mark} [{label}] {_numbered(r)}", size=22, bold=True,
+                                 color=tint, space_after=20))
+        meta = r["meta"] + (f"  {r['url']}" if r["url"] else "")
+        if meta.strip():
+            blocks.append(_docx_para(f"   {meta}", size=18, color="8E8EA0", space_after=20))
+        for d in r["errors"]:
+            blocks.append(_docx_para(f"   x  {d}", size=18, color="EF4146", space_after=20))
+        for d in r["major"]:
+            blocks.append(_docx_para(f"   !  {d}", size=18, color="F59E0B", space_after=20))
+        for d in r["minor"]:
+            blocks.append(_docx_para(f"   · {d} (minor)", size=18, color="9AA0AD", space_after=20))
+        if r.get("corrected"):
+            if r.get("cited"):
+                blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
+            blocks.append(_docx_para(f"   -> should be: {r['corrected']}", size=20, color="10A37F"))
     blocks.append(_docx_para("Generated by SourceVerifier — a verification aid, not a determination of misconduct.",
                              size=16, color="9AA0AD", italic=True))
     return blocks
@@ -1341,8 +1231,8 @@ def _docx_zip(blocks: List[str]) -> bytes:
 
 
 def render_check_to_docx(check: Dict[str, Any], *, corrections: bool = False,
-                         sections: Optional[Set[str]] = None, summary: Any = None) -> bytes:
-    m = _model(check, corrections=corrections, sections=sections, summary=summary)
+                         summary: Any = None) -> bytes:
+    m = _model(check, corrections=corrections, summary=summary)
     return _docx_zip(_docx_blocks_for_model(m))
 
 
@@ -1350,9 +1240,8 @@ def render_check_to_docx(check: Dict[str, Any], *, corrections: bool = False,
 # Batch (one-page overall + each paper separately)
 # --------------------------------------------------------------------------- #
 
-def _batch_models(checks: Sequence[Dict[str, Any]], *, corrections: bool,
-                  sections: Optional[Set[str]]) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
-    models = [_model(c, corrections=corrections, sections=sections) for c in checks]
+def _batch_models(checks: Sequence[Dict[str, Any]], *, corrections: bool) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
+    models = [_model(c, corrections=corrections) for c in checks]
     overall = {"papers": len(models), "total": 0, "verified": 0, "warning": 0,
                "error": 0, "unverified": 0}
     for m in models:
@@ -1362,8 +1251,8 @@ def _batch_models(checks: Sequence[Dict[str, Any]], *, corrections: bool,
 
 
 def serialize_batch_to_markdown(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
-                                sections: Optional[Set[str]] = None, label: str = "Batch report") -> str:
-    overall, models = _batch_models(checks, corrections=corrections, sections=sections)
+                                label: str = "Batch report") -> str:
+    overall, models = _batch_models(checks, corrections=corrections)
     out = [f"# {label}", "", "_SourceVerifier batch verification report_", "",
            f"**{overall['papers']} papers · {overall['total']} references**", ""]
     out.append("| Paper | Refs | Verified | Warnings | Errors | Verdict |")
@@ -1381,8 +1270,8 @@ def serialize_batch_to_markdown(checks: Sequence[Dict[str, Any]], *, corrections
 
 
 def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
-                            sections: Optional[Set[str]] = None, label: str = "Batch report") -> str:
-    overall, models = _batch_models(checks, corrections=corrections, sections=sections)
+                            label: str = "Batch report") -> str:
+    overall, models = _batch_models(checks, corrections=corrections)
     rows = "".join(
         f'<tr><td>{_e(m["title"])}</td><td>{m["stats"]["total"]}</td>'
         f'<td style="color:var(--verified)">{m["stats"]["verified"]}</td><td style="color:var(--warning)">{m["stats"]["warning"]}</td>'
@@ -1401,17 +1290,14 @@ def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bo
         cards = "".join(
             f'<div class="stat"><div class="num">{v}</div><div class="lbl">{l}</div></div>'
             for v, l in [(s["total"], "references"), (s["verified"], "verified"),
-                         (s["warning"], "warnings"), (s["error"], "errors")])
+                         (s["warning"], "warnings"), (s["error"], "errors"),
+                         (s["unverified"], "unverified")])
         _sev = _BAND_COLOR.get(m["severity"], "#8e8ea0")
         body = [f'<h2 style="font-size:17px;text-transform:none;letter-spacing:-0.01em;color:var(--fg);border-top:1px solid var(--border);padding-top:22px;margin-top:8px">{_e(m["title"])}</h2>',
                 f'<div class="verdict" style="border-left-color:{_sev}">'
                 f'<span class="vdot" style="background:{_sev}"></span>{_e(m["headline"])}</div>']
-        if "summary" in m["sections"]:
-            body.append(f'<div class="stats">{cards}</div>')
-        if "issues" in m["sections"]:
-            body.append(_issues_section_html(m))
-        if "references" in m["sections"]:
-            body.append(f'<section class="card"><ul class="refs">{"".join(_ref_row_html(r) for r in m["rows"])}</ul></section>')
+        body.append(f'<div class="stats">{cards}</div>')
+        body.append(f'<section class="card"><ul class="refs">{"".join(_ref_row_html(r) for r in m["rows"])}</ul></section>')
         per_paper.append("".join(body))
     inner = (f'<header class="top"><span class="brand">{_WORDMARK_SVG}Ref<span class="accent">Checker</span></span>'
              f'<span class="muted small">Batch verification report</span></header>{overview}'
@@ -1422,7 +1308,6 @@ def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bo
 
 def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
     """Return print-oriented HTML for PyMuPDF's Story renderer."""
-    sec = m["sections"]
     stats = m["stats"]
     severity_color = _BAND_COLOR.get(m["severity"], "#8e8ea0")
     heading = ('<h2 style="font-size:12pt;margin:14pt 0 4pt;color:#0d0d0d;'
@@ -1464,33 +1349,17 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
     if health.get("score") is not None:
         parts.append(f'<p style="font-size:10pt;margin:2pt 0 6pt"><b><font color="{health["color"]}">'
                      f'Citation health: {health["score"]}/100 — {_e(health["grade"])}</font></b></p>')
-    if "summary" in sec:
-        cells = "".join(
-            f'<td style="text-align:center;border:1px solid #e5e5e5;padding:6pt">'
-            f'<b style="font-size:14pt"><font color="{_STATUS_COLOR.get(key, "#0d0d0d")}">'
-            f'{stats.get(key, 0)}</font></b><br/><font color="#8e8ea0" style="font-size:8pt">'
-            f'{label}</font></td>'
-            for key, label in (("total", "refs"), ("verified", "verified"), ("warning", "warnings"),
-                               ("error", "errors"), ("unverified", "unverified"))
-        )
-        parts.append(f'<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tr>{cells}</tr></table>')
-    if "issues" in sec:
-        problems = _problem_rows(m)
-        parts.append(f'{heading}Issues to address ({len(problems)})</h2>')
-        if not problems:
-            parts.append('<p style="color:#8e8ea0;font-size:9pt">No errors or major warnings.</p>')
-        for row in problems:
-            parts.append(f'<p style="margin:6pt 0 0;font-size:10pt"><b>{_e(_numbered(row))}</b></p>')
-            for detail in row["errors"]:
-                parts.append(f'<p style="margin:2px 0 2px 10pt;color:#ef4146;font-size:9pt">✗ {_e(detail)}</p>')
-            for detail in row["major"]:
-                parts.append(f'<p style="margin:2px 0 2px 10pt;color:#f59e0b;font-size:9pt">! {_e(detail)}</p>')
-            if row.get("corrected"):
-                parts.append(f'<p style="margin:2px 0 2px 10pt;font-size:9pt">'
-                             f'was → should be: {_diff_html(row.get("cited"), row["corrected"])}</p>')
-    if "references" in sec:
-        parts.append(f'{heading}References</h2>')
-        parts.append(f'<table style="width:100%;border-collapse:collapse">{"".join(rows)}</table>')
+    cells = "".join(
+        f'<td style="text-align:center;border:1px solid #e5e5e5;padding:6pt">'
+        f'<b style="font-size:14pt"><font color="{_STATUS_COLOR.get(key, "#0d0d0d")}">'
+        f'{stats.get(key, 0)}</font></b><br/><font color="#8e8ea0" style="font-size:8pt">'
+        f'{label}</font></td>'
+        for key, label in (("total", "refs"), ("verified", "verified"), ("warning", "warnings"),
+                           ("error", "errors"), ("unverified", "unverified"))
+    )
+    parts.append(f'<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tr>{cells}</tr></table>')
+    parts.append(f'{heading}References</h2>')
+    parts.append(f'<table style="width:100%;border-collapse:collapse">{"".join(rows)}</table>')
     parts.append('<p style="color:#9aa0ad;font-size:8pt;margin-top:14pt;border-top:1px solid #e5e5e5;'
                  'padding-top:6pt">Generated by SourceVerifier · a verification aid, not a determination of misconduct.</p>')
     return ('<html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;color:#0d0d0d">'
@@ -1526,14 +1395,14 @@ def _render_pdf_from_html(html_str: str) -> bytes:
 
 
 def render_check_to_pdf(check: Dict[str, Any], *, corrections: bool = False,
-                        sections: Optional[Set[str]] = None, summary: Any = None) -> bytes:
-    model = _model(check, corrections=corrections, sections=sections, summary=summary)
+                        summary: Any = None) -> bytes:
+    model = _model(check, corrections=corrections, summary=summary)
     return _render_pdf_from_html(_pdf_html_for_model(model))
 
 
 def render_batch_to_pdf(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
-                        sections: Optional[Set[str]] = None, label: str = "Batch report") -> bytes:
-    overall, models = _batch_models(checks, corrections=corrections, sections=sections)
+                        label: str = "Batch report") -> bytes:
+    overall, models = _batch_models(checks, corrections=corrections)
     rows = "".join(
         f'<tr><td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5">{_e(m["title"][:70])}</td>'
         f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center">{m["stats"]["total"]}</td>'
@@ -1571,8 +1440,8 @@ def _pdf_html_inner(m: Dict[str, Any]) -> str:
 
 
 def render_batch_to_docx(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
-                         sections: Optional[Set[str]] = None, label: str = "Batch report") -> bytes:
-    overall, models = _batch_models(checks, corrections=corrections, sections=sections)
+                         label: str = "Batch report") -> bytes:
+    overall, models = _batch_models(checks, corrections=corrections)
     blocks = [_docx_para(label, size=40, bold=True),
               _docx_para(f"{overall['papers']} papers · {overall['total']} references", size=22, color="6B7280")]
     for m in models:
@@ -1597,52 +1466,14 @@ _MEDIA = {
 }
 
 
-def parse_sections(include: Optional[str]) -> Set[str]:
-    """Parse a comma-separated include list into a validated section set."""
-    if not include:
-        return set(ALL_SECTIONS)
-    wanted = {s.strip().lower() for s in include.split(",") if s.strip()}
-    sel = {s for s in wanted if s in ALL_SECTIONS}
-    return sel or set(ALL_SECTIONS)
-
-
-RESULT_STATUSES = {"verified", "warning", "error", "unverified"}
-
-
-def filter_check_statuses(check: Dict[str, Any], statuses: Optional[str],
-                          review_lists: Optional[str] = None) -> Dict[str, Any]:
-    """Select report rows by effective status, preserving original reference numbers.
-
-    Suggestions and website verification belong to Verified. Error and warning
-    precedence follows the shared report model. Selected user lists are added
-    independently of status. Omitted selections include all references.
-    """
-    if statuses is None and review_lists is None:
-        return check
-    selected = RESULT_STATUSES if statuses is None else {s.strip().lower() for s in statuses.split(",") if s.strip()}
-    selected_lists = set(review_lists.split(",")) if review_lists else set()
-    if selected - RESULT_STATUSES:
-        raise ValueError("Unknown result status")
+def _select_review_lists(check: Dict[str, Any], list_ids: set[str]) -> Dict[str, Any]:
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
-    rows = []
-    for ref in refs:
-        review_list = ref.get("review_list") or "automated"
-        if review_list != "automated":
-            if review_list in selected_lists:
-                rows.append(ref)
-            continue
-        status = _effective_status(ref)
-        if status in {"suggestion", "website_verified"}:
-            status = "verified"
-        if status in selected:
-            rows.append(ref)
-    return {**check, "results": rows, "references": rows}
+    selected = [ref for ref in refs if ref.get("review_list") in list_ids]
+    return {**check, "results": selected, "references": selected}
 
 
 def render_export(check: Dict[str, Any], fmt: str, *, corrections: bool = False,
-                  include: Optional[str] = None, summary: Any = None,
-                  statuses: Optional[str] = None,
-                  review_lists: Optional[str] = None) -> Tuple[Any, str, str]:
+                  summary: Any = None, review_lists: Optional[str] = None) -> Tuple[Any, str, str]:
     """Return (content, media_type, ext) for a single check in the given format.
 
     *summary* (optional) is the FE's canonical ``buildReferenceSummary`` result.
@@ -1650,31 +1481,29 @@ def render_export(check: Dict[str, Any], fmt: str, *, corrections: bool = False,
     in-app Summary badge / report card exactly; when omitted the counts are
     computed server-side from the stored references.
     """
-    check = filter_check_statuses(check, statuses, review_lists)
-    if statuses is not None or review_lists is not None:
-        summary = None  # Recompute totals for the selected references.
+    if review_lists:
+        check = _select_review_lists(check, set(review_lists.split(",")))
+        summary = None  # Report counts are based on the selected references.
     fmt = (fmt or "html").lower()
-    sections = parse_sections(include)
     if fmt in ("md", "markdown"):
-        return serialize_check_to_markdown(check, corrections=corrections, sections=sections, summary=summary), *_MEDIA["md"]
+        return serialize_check_to_markdown(check, corrections=corrections, summary=summary), *_MEDIA["md"]
     if fmt == "pdf":
-        return render_check_to_pdf(check, corrections=corrections, sections=sections, summary=summary), *_MEDIA["pdf"]
+        return render_check_to_pdf(check, corrections=corrections, summary=summary), *_MEDIA["pdf"]
     if fmt == "docx":
-        return render_check_to_docx(check, corrections=corrections, sections=sections, summary=summary), *_MEDIA["docx"]
-    return serialize_check_to_html(check, corrections=corrections, sections=sections, summary=summary), *_MEDIA["html"]
+        return render_check_to_docx(check, corrections=corrections, summary=summary), *_MEDIA["docx"]
+    return serialize_check_to_html(check, corrections=corrections, summary=summary), *_MEDIA["html"]
 
 
 def render_batch_export(checks: Sequence[Dict[str, Any]], fmt: str, *, corrections: bool = False,
-                        include: Optional[str] = None, label: str = "Batch report",
-                        statuses: Optional[str] = None,
-                        review_lists: Optional[str] = None) -> Tuple[Any, str, str]:
-    checks = [filter_check_statuses(check, statuses, review_lists) for check in checks]
+                        label: str = "Batch report", review_lists: Optional[str] = None) -> Tuple[Any, str, str]:
+    if review_lists:
+        list_ids = set(review_lists.split(","))
+        checks = [_select_review_lists(check, list_ids) for check in checks]
     fmt = (fmt or "html").lower()
-    sections = parse_sections(include)
     if fmt in ("md", "markdown"):
-        return serialize_batch_to_markdown(checks, corrections=corrections, sections=sections, label=label), *_MEDIA["md"]
+        return serialize_batch_to_markdown(checks, corrections=corrections, label=label), *_MEDIA["md"]
     if fmt == "pdf":
-        return render_batch_to_pdf(checks, corrections=corrections, sections=sections, label=label), *_MEDIA["pdf"]
+        return render_batch_to_pdf(checks, corrections=corrections, label=label), *_MEDIA["pdf"]
     if fmt == "docx":
-        return render_batch_to_docx(checks, corrections=corrections, sections=sections, label=label), *_MEDIA["docx"]
-    return serialize_batch_to_html(checks, corrections=corrections, sections=sections, label=label), *_MEDIA["html"]
+        return render_batch_to_docx(checks, corrections=corrections, label=label), *_MEDIA["docx"]
+    return serialize_batch_to_html(checks, corrections=corrections, label=label), *_MEDIA["html"]

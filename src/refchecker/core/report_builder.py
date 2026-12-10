@@ -83,6 +83,10 @@ class ReportBuilder:
                     payload["summary"],
                     provider_health=payload.get("provider_health"),
                     paper_provider_health=payload.get("paper_provider_health"),
+                    citation_order=payload.get("citation_order"),
+                    paper_citation_order=payload.get("paper_citation_order"),
+                    retractions=payload.get("retractions"),
+                    paper_retractions=payload.get("paper_retractions"),
                 )
         except Exception as exc:
             logger.error("Failed to write structured report: %s", exc)
@@ -95,6 +99,10 @@ class ReportBuilder:
         summary: Dict[str, Any],
         provider_health: Optional[List[Dict[str, Any]]] = None,
         paper_provider_health: Optional[List[Dict[str, Any]]] = None,
+        citation_order: Optional[Dict[str, Any]] = None,
+        paper_citation_order: Optional[List[Dict[str, Any]]] = None,
+        retractions: Optional[Dict[str, Any]] = None,
+        paper_retractions: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         if self.report_format == "csv":
             self._write_csv(handle, records)
@@ -112,6 +120,14 @@ class ReportBuilder:
                 document['provider_health'] = provider_health
             if paper_provider_health is not None:
                 document['paper_provider_health'] = paper_provider_health
+            if citation_order is not None:
+                document['citation_order'] = citation_order
+            if paper_citation_order is not None:
+                document['paper_citation_order'] = paper_citation_order
+            if retractions is not None:
+                document['retractions'] = retractions
+            if paper_retractions is not None:
+                document['paper_retractions'] = paper_retractions
             json.dump(document, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
         else:

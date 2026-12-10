@@ -184,3 +184,7 @@ test_failure.txt
 /.github/Results-Serv/
 /.github/Search-Serv/
 /.github/service_core/
+.rotaris/
+
+# Lokale Fachliteratur-Konvertate, nicht versionieren
+literature/

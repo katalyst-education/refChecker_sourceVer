@@ -9,6 +9,7 @@ These exercise ``backend.article_chat.ArticleAssistant`` with a MOCK provider
   * the source='none' path is honest — handled WITHOUT any LLM call.
 """
 
+import httpx
 import pytest
 import openai
 
@@ -94,6 +95,33 @@ def test_local_provider_needs_no_api_key(monkeypatch, provider, placeholder_key)
     assert assistant.client is fake_client
     assert client_config["api_key"] == placeholder_key
     assert str(client_config["base_url"]).rstrip("/") == "http://localhost:1234/v1"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "message"),
+    [
+        (openai.APIConnectionError, "Could not connect to the vLLM server at localhost:8001"),
+        (openai.APITimeoutError, "The request to the vLLM server at localhost:8001 timed out"),
+    ],
+)
+def test_article_summary_explains_vllm_transport_errors(monkeypatch, error_type, message):
+    from types import SimpleNamespace
+
+    def fail(**_kwargs):
+        raise error_type(request=httpx.Request("POST", "http://localhost:8001/v1/chat/completions"))
+
+    monkeypatch.setattr(openai, "OpenAI", lambda **_: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fail)),
+    ))
+    assistant = ArticleAssistant(
+        provider="vllm", endpoint="http://user:password@localhost:8001", model="local-model",
+    )
+
+    with pytest.raises(RuntimeError, match=message) as error:
+        assistant.summarize("A test article.")
+
+    assert "password" not in str(error.value)
+    assert isinstance(error.value.__cause__, error_type)
 
 
 def test_lmstudio_retries_reasoning_only_article_response(monkeypatch):
@@ -231,7 +259,7 @@ def test_article_assistant_accepts_extended_llm_config(monkeypatch):
     monkeypatch.setattr(article_chat, "ArticleAssistant", _FakeAssistant)
 
     req = main._ArticleSummaryRequest(llm_config_id=1)
-    assistant = asyncio.run(main._resolve_article_assistant(req, user_id=1, check_id=42))
+    assistant = asyncio.run(main._resolve_article_assistant(req, user_id=1))
 
     assert isinstance(assistant, _FakeAssistant)
     assert captured == {
@@ -239,7 +267,6 @@ def test_article_assistant_accepts_extended_llm_config(monkeypatch):
         "api_key": "dummy-key",
         "endpoint": "http://localhost:8000/v1",
         "model": "qwen/qwen3.6-35b-a3b",
-        "check_id": 42,
         "reasoning_effort": None,
         "max_tokens": 2048,
         "timeout_seconds": 120,

@@ -96,8 +96,8 @@ export default function OnboardingBanner({ onOpenSettings }) {
           </div>
           <p className="text-sm mb-3" style={{ color: 'var(--color-text-secondary)' }}>
             {multiuser
-              ? 'Adding an LLM API key will make bibliography parsing more accurate. You can paste an ArXiv ID right now and it will still work using public APIs.'
-              : 'Two quick things will make it noticeably faster and more accurate. Both are optional — you can paste an ArXiv ID right now and it will work out of the box using public APIs.'}
+              ? 'Adding an LLM API key will make bibliography parsing more accurate. You can upload a paper right now and it will still work using public APIs.'
+              : 'Two quick things will make it noticeably faster and more accurate. Both are optional — you can upload a paper right now and it will work out of the box using public APIs.'}
           </p>
 
           <ol className="space-y-3 text-sm" style={{ color: 'var(--color-text-primary)' }}>

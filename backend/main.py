@@ -63,7 +63,6 @@ import aiosqlite
 from . import admin_insights
 from .database import (
     ReferenceSearchLimitReached,
-    cached_result_is_current,
     db,
     ensure_reference_uids,
     get_data_dir,
@@ -84,6 +83,8 @@ from .reference_result import (
     safe_correction_candidate,
 )
 from .reference_matching import find_reextracted_reference_index
+from .retraction_screening import schedule_retraction_screening, screen_changed_doi
+from refchecker.core.retraction import retraction_dois, retraction_report
 from .reference_editing import (
     EDITABLE_REFERENCE_FIELDS,
     apply_manual_reference_edit,
@@ -92,7 +93,6 @@ from .reference_editing import (
 )
 from .models import CheckRequest, CheckHistoryItem
 from .concurrency import init_limiter, get_limiter, set_default_max_concurrent, DEFAULT_MAX_CONCURRENT
-from .cites_refs import fetch_cites_and_refs, normalize_mode as _normalize_overlap_mode
 from .auth import (
     SITE_URL,
     is_multiuser_mode,
@@ -1544,12 +1544,6 @@ async def _run_startup_tasks() -> None:
             logger.error(f"Could not read disk usage for diagnostics: {diag_err}")
     rotate_usage_log_if_oversized()
     logger.info(f"Usage telemetry log file: {get_usage_log_path()}")
-    # Persist LLM token/cost counters across process restarts
-    try:
-        from . import usage_tracker
-        usage_tracker.configure_persistence(get_data_dir() / "llm_usage.json")
-    except Exception as e:
-        logger.debug("Failed to set up LLM usage persistence: %s", e)
 
     if is_multiuser_mode():
         try:
@@ -3171,6 +3165,7 @@ async def run_check(
             refs_with_suggestions_only=result["summary"].get("refs_with_suggestions_only", 0),
             refs_verified=result["summary"].get("refs_verified", 0),
             results=result["references"],
+            citation_order=result.get("citation_order"),
             status='completed',
             extraction_method=result.get("extraction_method"),
             completed_at=completed_at,
@@ -3182,6 +3177,9 @@ async def run_check(
             cache_hit=cache_hit,
             bibliography_source_kind=bibliography_source_kind,
         )
+
+        if retraction_dois(result["references"]):
+            schedule_retraction_screening(db, check_id)
 
         await _log_usage_event_safe(
             "check.completed",
@@ -3403,6 +3401,7 @@ async def get_check_detail(
                             check = await _get_accessible_check_or_404(check_id, current_user)
                 except Exception as e:  # noqa: BLE001 — read must still return
                     logger.warning("On-demand reconcile failed for check %s: %s", check_id, e)
+        check.pop("retraction_lookup", None)
         return check
     except HTTPException:
         raise
@@ -3411,35 +3410,15 @@ async def get_check_detail(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _render_check_html(check_id: int, current_user: UserInfo, *,
-                             include: Optional[str] = None,
-                             corrections: bool = False,
-                             summary: Any = None,
-                             statuses: Optional[str] = None,
-                             review_lists: Optional[str] = None) -> tuple[str, str]:
-    """Resolve a check and render it to standalone HTML. Returns (title, html).
-
-    Team-aware read (R26): a member of the team a check is shared with can export
-    it, mirroring the shared-check detail view (renders only the already-shared
-    references + verdicts, no owner-only raw assets).
-
-    The report options are honoured here so a published link matches what the
-    share dialog was configured to produce, exactly as the download does."""
-    check = await _get_accessible_check_or_404(check_id, current_user)
-    from backend.export import render_export
-    html_str, _, _ = render_export(
-        check, "html", corrections=corrections,
-        include=include, summary=summary, statuses=statuses, review_lists=review_lists)
-    title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
-    return title, html_str
-
-
 @app.get("/api/export/{check_id}/html")
 async def export_check_html(check_id: int, download: bool = True,
                             current_user: UserInfo = Depends(require_user)):
-    """Self-contained HTML export of a check's results (references and verdicts). The default download path drives 'Share → Download'."""
+    """Download or display a self-contained HTML report for an accessible check."""
     try:
-        title, html_str = await _render_check_html(check_id, current_user)
+        check = await _get_accessible_check_or_404(check_id, current_user)
+        from backend.export import serialize_check_to_html
+        html_str = serialize_check_to_html(check)
+        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
@@ -3452,20 +3431,6 @@ async def export_check_html(check_id: int, download: bool = True,
         raise HTTPException(status_code=500, detail="Could not export this check as HTML.")
 
 
-class _PublishRequest(BaseModel):
-    adapter: str = "github_gist"   # 'github_gist'
-    token: str = ""                 # caller-supplied PAT (gist scope)
-    public: bool = False
-    # The share dialog's report options. Publishing used to ignore these and
-    # always emit the full default report, so unchecking a section (or asking
-    # for suggested corrections) silently had no effect on a published link.
-    include: Optional[str] = None
-    corrections: bool = False
-    summary: Optional[Dict[str, Any]] = None
-    statuses: Optional[str] = None
-    review_lists: Optional[str] = None
-
-
 @app.get("/api/check/{check_id}/health")
 async def get_check_health(check_id: int, current_user: UserInfo = Depends(require_user)):
     """Citation-health score for a check (same formula as the in-app badge)."""
@@ -3474,7 +3439,7 @@ async def get_check_health(check_id: int, current_user: UserInfo = Depends(requi
         # detail view for a team member, not just the owner.
         check = await _get_accessible_check_or_404(check_id, current_user)
         from backend import export as _export
-        m = _export._model(check, corrections=False, sections=set(_export.ALL_SECTIONS))
+        m = _export._model(check, corrections=False)
         return {"check_id": check_id, **m["health"], "stats": m["stats"]}
     except HTTPException:
         raise
@@ -3484,20 +3449,19 @@ async def get_check_health(check_id: int, current_user: UserInfo = Depends(requi
 
 
 @app.get("/api/check/{check_id}/retractions")
-async def get_check_retractions(check_id: int, current_user: UserInfo = Depends(require_user)):
-    """Flag cited references that OpenAlex reports as retracted (real signal only).
-
-    On-demand (one batched OpenAlex query). References with no DOI -> 'no_doi';
-    DOIs not found -> 'unknown'; never a fabricated retraction.
-    """
+async def get_check_retractions(
+    check_id: int, current_user: UserInfo = Depends(require_user), wait: bool = True,
+):
+    """Read retraction results and resume unfinished screening for saved checks."""
     try:
-        # Team-aware read (R26): retraction check operates on the already-shared
-        # reference list, so a team member viewing the shared check may run it.
         check = await _get_accessible_check_or_404(check_id, current_user)
-        from backend import export as _export
-        from backend.retraction import check_retractions
-        refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        result = await asyncio.to_thread(check_retractions, refs)
+        result = retraction_report(check.get("results") or [], check.get("retraction_lookup") or {})
+        if result["pending"] and check.get("status") in {"completed", "cancelled"}:
+            task = schedule_retraction_screening(db, check_id)
+            if wait:
+                await asyncio.shield(task)
+                check = await _get_accessible_check_or_404(check_id, current_user)
+                result = retraction_report(check.get("results") or [], check.get("retraction_lookup") or {})
         return result
     except HTTPException:
         raise
@@ -3594,14 +3558,15 @@ async def get_citation_integrity(check_id: int, current_user: UserInfo = Depends
     """Inline-citation numbering integrity (gaps / out-of-order / duplicates /
     undefined / uncited), scheme-aware. Abstains when the scheme is unclear."""
     try:
+        check = await _get_accessible_check_or_404(check_id, current_user)
+        if check.get("citation_order") is not None:
+            return check["citation_order"]
         check = await _get_owned_check_or_404(check_id, current_user)
         text = await _extract_paper_text_for_check(check_id, check)
         from backend import export as _export
-        from backend.inline_citation_checker import inline_citation_report
+        from refchecker.core.inline_citation_checker import audit_citation_numbering
         refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        report = await asyncio.to_thread(inline_citation_report, text, refs)
-        report["has_text"] = bool((text or "").strip())
-        return report
+        return await asyncio.to_thread(audit_citation_numbering, text, refs)
     except HTTPException:
         raise
     except Exception as e:
@@ -3679,13 +3644,8 @@ class _ArticleChatRequest(_ArticleSummaryRequest):
     messages: List[Dict[str, str]] = []
 
 
-async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int, check_id=None):
-    """Resolve the Chat & Summarize provider via the shared LLM config path.
-
-    ``check_id`` attributes chat / summarize token spend to the per-check LLM
-    usage meter (the on-screen token/$ badge) so follow-up chat / summarize
-    calls tick the badge up live, with their own per-flow breakdown.
-    """
+async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int):
+    """Resolve the Chat & Summarize provider via the shared LLM config path."""
     (
         provider,
         model,
@@ -3707,7 +3667,7 @@ async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int, 
         raise HTTPException(status_code=400, detail="No LLM configured for Chat & Summarize.")
     from backend.article_chat import ArticleAssistant
     return ArticleAssistant(
-        provider=provider, api_key=api_key, endpoint=endpoint, model=model, check_id=check_id,
+        provider=provider, api_key=api_key, endpoint=endpoint, model=model,
         reasoning_effort=reasoning_effort, max_tokens=max_tokens, timeout_seconds=timeout_seconds,
     )
 
@@ -3728,7 +3688,7 @@ async def summarize_article(
         if source == "none":
             return {"summary": None, "source": "none",
                     "detail": "No article text is available to summarize."}
-        assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user), check_id=check_id)
+        assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
         result = await asyncio.to_thread(assistant.summarize, grounding, source)
@@ -3759,7 +3719,7 @@ async def chat_article(
                     "detail": "No article text is available to chat about."}
         if not req.messages:
             raise HTTPException(status_code=400, detail="No message provided.")
-        assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user), check_id=check_id)
+        assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
         result = await asyncio.to_thread(assistant.chat, req.messages, grounding, source)
@@ -3832,107 +3792,6 @@ async def get_reference_fulltext(
         return {"source": "tldr", "grounding": None}
 
 
-@app.get("/api/check/{check_id}/citation-renumber-preview")
-async def get_citation_renumber_preview(
-    check_id: int,
-    insert_at: Optional[int] = None,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Read-only preview of how EXISTING inline numeric markers would renumber if
-    a new reference were inserted to take printed position ``insert_at`` (1-based;
-    omit to append). Abstains (empty shifts) whenever the inline-citation checker
-    abstains. Mutates nothing — the document/PDF is never edited."""
-    try:
-        check = await _get_owned_check_or_404(check_id, current_user)
-        text = await _extract_paper_text_for_check(check_id, check)
-        from backend import export as _export
-        from backend.inline_citation_checker import renumber_preview
-        refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        report = await asyncio.to_thread(renumber_preview, text, refs, insert_at)
-        return report
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error computing renumber preview for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/check/{check_id}/corrected-reference-list")
-async def get_corrected_reference_list(
-    check_id: int,
-    style: str = "plaintext",
-    renumber: int = 1,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Return the FULL reference list in *style* with new CONTIGUOUS numbers.
-
-    Used by the "Download new reference list" button after an Add/renumber: the
-    persisted references already carry contiguous ``index`` values (the write
-    path renumbers on insert), so with ``renumber=1`` (default) the list is
-    numbered 1..N in document order. Each row prefers the verified
-    ``corrected_reference`` and never fabricates fields. Mutates nothing."""
-    try:
-        check = await _get_owned_check_or_404(check_id, current_user)
-        from backend import export as _export
-        refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        chosen = style if style in _export.CITATION_STYLES else "plaintext"
-        rows = await asyncio.to_thread(
-            _export.serialize_reference_list, refs, chosen, bool(renumber)
-        )
-        text = "\n".join(f"[{row['number']}] {row['formatted']}" for row in rows)
-        return {
-            "style": chosen,
-            "renumbered": bool(renumber),
-            "count": len(rows),
-            "references": rows,
-            "text": text,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error building corrected reference list for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/check/{check_id}/gaps")
-async def get_check_gaps(check_id: int, current_user: UserInfo = Depends(require_user)):
-    """"Did you miss these?" — works frequently co-cited by the bibliography's own
-    references but absent from it (OpenAlex). Advisory discovery aid, real data only."""
-    try:
-        # Team-aware read (R26): gap finder operates on the already-shared
-        # reference list, so a team member viewing the shared check may run it.
-        check = await _get_accessible_check_or_404(check_id, current_user)
-        from backend import export as _export
-        from backend.gap_finder import find_gaps
-        refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        result = await asyncio.to_thread(find_gaps, refs)
-        return result
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error finding gaps for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/check/{check_id}/badge.svg")
-async def get_check_badge(check_id: int, current_user: UserInfo = Depends(require_user)):
-    """A self-contained citation-health SVG badge (embeddable in reports/READMEs)."""
-    try:
-        # Team-aware read (R26): the badge mirrors the shared-check health score.
-        check = await _get_accessible_check_or_404(check_id, current_user)
-        from backend import export as _export
-        m = _export._model(check, corrections=False, sections=set(_export.ALL_SECTIONS))
-        h = m["health"]
-        svg = _export.render_badge_svg(h.get("score"), h.get("grade", "n/a"), h.get("color", "#6b7280"))
-        return Response(content=svg, media_type="image/svg+xml",
-                        headers={"Cache-Control": "no-cache"})
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error rendering badge for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 def _export_filename(title: str, check_id: int, ext: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"sourceverifier-{check_id}"
     return f"{safe}.{ext}"
@@ -3956,17 +3815,16 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
 
 @app.get("/api/export/{check_id}/file")
 async def export_check_file(check_id: int, fmt: str = "html", corrections: bool = False,
-                            include: Optional[str] = None, download: bool = True,
+                            download: bool = True,
                             summary: Optional[str] = None,
-                            statuses: Optional[str] = None,
-                            review_lists: Optional[str] = None,
-                            current_user: UserInfo = Depends(require_user)):
+                            current_user: UserInfo = Depends(require_user),
+                            review_lists: Optional[str] = None):
     """Multi-format export of one check: html | md | pdf | docx.
 
     Query params drive the share-dialog controls:
       * fmt          — output format.
       * corrections  — include the stored corrected-reference suggestions.
-      * include      — comma list of sections to keep (summary,ai,issues,references).
+      * review_lists — comma-separated list IDs for a custom-list report.
       * download     — attach a Content-Disposition filename.
       * summary      — (R48) URL-encoded JSON of the FE's canonical
                        buildReferenceSummary so the exported counts + citation
@@ -3982,8 +3840,8 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
         canonical_summary = _parse_summary_param(summary)
         try:
             content, media_type, ext = _export.render_export(
-                check, fmt, corrections=corrections, include=include,
-                summary=canonical_summary, statuses=statuses, review_lists=review_lists)
+                check, fmt, corrections=corrections,
+                summary=canonical_summary, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
         title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
@@ -4002,10 +3860,9 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
 
 @app.get("/api/export/batch/{batch_id}/file")
 async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool = False,
-                            include: Optional[str] = None, download: bool = True,
-                            statuses: Optional[str] = None,
-                            review_lists: Optional[str] = None,
-                            current_user: UserInfo = Depends(require_user)):
+                            download: bool = True,
+                            current_user: UserInfo = Depends(require_user),
+                            review_lists: Optional[str] = None):
     """Multi-format batch report: one-page overview + each paper separately."""
     try:
         # Access already gated by team membership here, so per-check fetches
@@ -4026,8 +3883,7 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
         from backend import export as _export
         try:
             content, media_type, ext = _export.render_batch_export(
-                checks, fmt, corrections=corrections, include=include, label=label,
-                statuses=statuses, review_lists=review_lists)
+                checks, fmt, corrections=corrections, label=label, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
@@ -4040,99 +3896,6 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
     except Exception as e:
         logger.error(f"Error exporting batch {batch_id} as {fmt}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not export this batch report.")
-
-
-@app.post("/api/export/{check_id}/publish")
-async def publish_check(check_id: int, req: _PublishRequest,
-                        current_user: UserInfo = Depends(require_user)):
-    """Publish the HTML export to a web host and return a shareable URL.
-
-    Pluggable by adapter. The GitHub-Gist adapter needs a user-supplied token
-    (gist scope) and yields an htmlpreview.github.io link that renders the
-    standalone HTML. No credentials are persisted server-side here — the token
-    is used for this single request only.
-    """
-    # Guard the render: serialize_check_to_html (or resolving the check) can
-    # raise on a drifted/odd-shaped row, and this call used to sit OUTSIDE the
-    # per-adapter try/except — so any failure surfaced as a raw, detail-leaking
-    # 500 for EVERY share type. Wrap it into a stable, generic 500.
-    try:
-        title, html_str = await _render_check_html(
-            check_id, current_user, include=req.include,
-            corrections=req.corrections, summary=req.summary, statuses=req.statuses,
-            review_lists=req.review_lists)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"publish_check render failed for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Could not render this check for sharing.")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
-    import httpx
-
-    # Quick link: zero-config anonymous host (no domain, no token). The host
-    # (tmpfiles.org) rejects HTML uploads (anti-phishing), so we upload the PDF
-    # report instead — which renders/downloads for anyone with the URL and is
-    # ephemeral + public (surfaced as such in the UI). No credentials involved.
-    if req.adapter == "quick_link":
-        try:
-            check = await _get_accessible_check_or_404(check_id, current_user)
-            from backend import export as _export
-            try:
-                pdf_bytes, _, _ = await asyncio.to_thread(
-                    _export.render_export, check, "pdf",
-                    corrections=req.corrections, include=req.include,
-                    summary=req.summary, statuses=req.statuses, review_lists=req.review_lists)
-            except _export.PdfEngineUnavailableError as e:
-                # No PDF engine in this bundle: quick-link needs a PDF, so tell
-                # the user to use Publish-to-web or download HTML/MD instead.
-                raise HTTPException(status_code=501, detail=str(e))
-            files = {"file": (f"{safe}.pdf", pdf_bytes, "application/pdf")}
-            async with httpx.AsyncClient() as client:
-                r = await client.post("https://tmpfiles.org/api/v1/upload", files=files, timeout=45.0)
-            if r.status_code not in (200, 201):
-                raise HTTPException(status_code=502, detail=f"Quick-link host unavailable (HTTP {r.status_code}). Try 'Publish to web', or download the report.")
-            url = ((r.json() or {}).get("data") or {}).get("url")
-            if not url:
-                raise HTTPException(status_code=502, detail="Quick-link host did not return a URL. Try 'Publish to web'.")
-            # tmpfiles serves the raw file at /dl/ ; rewrite so the PDF opens directly.
-            view = url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1) if "/dl/" not in url else url
-            return {"url": view, "page_url": url, "ephemeral": True, "adapter": "quick_link", "format": "pdf"}
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"quick_link publish failed: {e}", exc_info=True)
-            raise HTTPException(status_code=502, detail="Quick-link failed. Try 'Publish to web', or download the report.")
-
-    if req.adapter != "github_gist":
-        raise HTTPException(status_code=400, detail=f"Unknown publish adapter: {req.adapter}")
-    if not req.token:
-        raise HTTPException(status_code=400, detail="A GitHub token (gist scope) is required.")
-    payload = {
-        "description": f"SourceVerifier report — {title}",
-        "public": bool(req.public),
-        "files": {f"{safe}.html": {"content": html_str}},
-    }
-    try:
-        async with httpx.AsyncClient() as client:
-            r = await client.post(
-                "https://api.github.com/gists",
-                json=payload,
-                headers={"Authorization": f"Bearer {req.token}",
-                         "Accept": "application/vnd.github+json"},
-                timeout=20.0,
-            )
-        if r.status_code not in (200, 201):
-            raise HTTPException(status_code=502, detail=f"GitHub gist publish failed ({r.status_code}).")
-        gist = r.json()
-        raw_url = next((f.get("raw_url") for f in (gist.get("files") or {}).values() if f.get("raw_url")), None)
-        # htmlpreview renders the raw HTML in the browser.
-        preview = f"https://htmlpreview.github.io/?{raw_url}" if raw_url else gist.get("html_url")
-        return {"url": preview, "gist_url": gist.get("html_url"), "raw_url": raw_url}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"publish_check failed: {e}", exc_info=True)
-        raise HTTPException(status_code=502, detail="Publish to web failed. Check your GitHub token, or download the report.")
 
 
 @app.get("/api/thumbnail/{check_id}")
@@ -4728,7 +4491,7 @@ async def get_corrections_annotated_pdf(
     try:
         text = await _extract_paper_text_for_check(check_id, check)
         if text:
-            from backend.inline_citation_checker import renumber_preview
+            from refchecker.core.inline_citation_checker import renumber_preview
             from backend import export as _export
             refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
             report = await asyncio.to_thread(renumber_preview, text, refs, None)
@@ -5731,72 +5494,6 @@ async def get_batch(batch_id: str, current_user: UserInfo = Depends(require_user
     except Exception as e:
         logger.error(f"Error getting batch: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/batch/{batch_id}/llm-usage")
-async def get_batch_llm_usage(
-    batch_id: str,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Aggregate LLM token + cost spend across every child check in a
-    batch — one call to the FE instead of N child fetches.
-
-    Returns the same shape as the per-check /llm-usage endpoint plus a
-    `per_check` map so the FE can sort children by cost. Soft-fails on
-    individual children so a single missing snapshot doesn't blank the
-    batch number.
-    """
-    summary, checks = await _get_accessible_batch_or_404(batch_id, current_user)
-    try:
-        import sys as _sys
-        from pathlib import Path as _Path
-        _sys.path.insert(0, str(_Path(__file__).parent.parent / "src"))
-        from refchecker.llm import usage_tracker
-    except Exception as e:
-        logger.warning(f"batch llm-usage import failed: {e}")
-        return {
-            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-            "calls": 0, "by_flow": {}, "by_model": {}, "per_check": {},
-        }
-    agg = {
-        "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-        "calls": 0, "by_flow": {}, "by_model": {}, "per_check": {},
-    }
-    for check in checks or []:
-        cid = check.get("id")
-        if cid is None:
-            continue
-        try:
-            snap = usage_tracker.snapshot(str(cid))
-        except Exception:
-            continue
-        agg["input_tokens"] += int(snap.get("input_tokens") or 0)
-        agg["output_tokens"] += int(snap.get("output_tokens") or 0)
-        agg["cost_usd"] += float(snap.get("cost_usd") or 0.0)
-        agg["calls"] += int(snap.get("calls") or 0)
-        for flow, sub in (snap.get("by_flow") or {}).items():
-            fb = agg["by_flow"].setdefault(flow, {
-                "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "calls": 0,
-            })
-            fb["input_tokens"] += int(sub.get("input_tokens") or 0)
-            fb["output_tokens"] += int(sub.get("output_tokens") or 0)
-            fb["cost_usd"] += float(sub.get("cost_usd") or 0.0)
-            fb["calls"] += int(sub.get("calls") or 0)
-        for model, sub in (snap.get("by_model") or {}).items():
-            mb = agg["by_model"].setdefault(model, {
-                "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-            })
-            mb["input_tokens"] += int(sub.get("input_tokens") or 0)
-            mb["output_tokens"] += int(sub.get("output_tokens") or 0)
-            mb["cost_usd"] += float(sub.get("cost_usd") or 0.0)
-        if snap.get("cost_usd") or snap.get("input_tokens") or snap.get("output_tokens"):
-            agg["per_check"][cid] = {
-                "cost_usd": snap.get("cost_usd") or 0.0,
-                "input_tokens": snap.get("input_tokens") or 0,
-                "output_tokens": snap.get("output_tokens") or 0,
-                "calls": snap.get("calls") or 0,
-            }
-    return agg
 
 
 @app.post("/api/cancel/batch/{batch_id}")
@@ -8067,7 +7764,7 @@ async def lookup_oclc(
     `worldcat.org/oclc/{number}` link instead of the search URL. Hit
     rate is low (Wikidata's article-level coverage is patchy), so
     this endpoint is called LAZILY by the UI — only when the user
-    actually clicks the WorldCat chip.
+    interacts with the WorldCat link in the Links drawer.
 
     Cached aggressively because (a) Wikidata responses are slow
     (1–3 s) and (b) the same DOI gets clicked many times across
@@ -8173,8 +7870,7 @@ async def add_reference_to_check(
         raise HTTPException(status_code=404, detail="Check not found")
 
     # R17 (G3) — reject duplicates before inserting. Normalize the incoming
-    # identity (DOI via the same `normalize_doi` the retraction/gap-finder
-    # paths use; arXiv id and title lowercased) and compare it against every
+    # identity using the shared DOI normalizer and lowercased arXiv ID and title and compare it against every
     # existing reference's cited AND verified identity. A match returns 409
     # so the UI can say "already reference [N]" instead of silently creating
     # a duplicate row that pollutes the renumbering map and the export list.
@@ -8531,7 +8227,7 @@ async def _run_reference_reextraction_job(
                     )
                     pdf_path = await _source_pdf_path_for_check(check)
                     if pdf_path:
-                        paper_text = await asyncio.to_thread(extractor._extract_pdf_text_scoped, pdf_path)
+                        paper_text = await asyncio.to_thread(extractor._extract_pdf_text, pdf_path)
                     else:
                         paper_text = await _extract_paper_text_for_check(check_id, check, fresh_from_document=True)
                     if not paper_text.strip():
@@ -8843,7 +8539,6 @@ async def _run_reference_search_job(
 
         from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
         from refchecker.core.refchecker import ArxivReferenceChecker
-        from refchecker.llm import usage_tracker as _usage_tracker
 
         checker = await _create_reference_search_checker(
             semantic_scholar_api_key=semantic_scholar_api_key,
@@ -8863,14 +8558,12 @@ async def _run_reference_search_job(
         await emit("reference_search_started", {"configured_sources": configured})
 
         def run_verify():
-            _usage_tracker.set_current_check(str(check_id))
-            with _usage_tracker.FlowScope("reverify"):
-                shared_checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
-                shared_checker.non_arxiv_checker = checker
-                errors, url, verified_data = shared_checker.verify_reference_standard(
-                    None, cited, force_all_databases=True,
-                )
-                return verified_data, errors, url
+            shared_checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+            shared_checker.non_arxiv_checker = checker
+            errors, url, verified_data = shared_checker.verify_reference_standard(
+                None, cited, force_all_databases=True,
+            )
+            return verified_data, errors, url
 
         try:
             verification = asyncio.to_thread(run_verify)
@@ -8907,6 +8600,7 @@ async def _run_reference_search_job(
             raise RuntimeError("reference_changed")
         if saved != 'saved':
             raise RuntimeError("Failed to persist verified reference")
+        screen_changed_doi(db, check_id, target, updated)
         try:
             await db.upsert_verified_reference(updated)
         except Exception:
@@ -9272,56 +8966,6 @@ async def decide_reference_warning(
     return {"decision": "dismissed", "reference": target}
 
 
-@app.get("/api/history/{check_id}/llm-usage")
-async def get_llm_usage(
-    check_id: int,
-    current_user: UserInfo = Depends(require_user),
-):
-    """Per-check LLM token + cost accumulator snapshot for the $ badge.
-
-    Returns total tokens / cost plus a per-flow breakdown
-    (extract / verify / suggest / graph / reverify) so the
-    Summary-tab badge can render a hover tooltip showing what each phase
-    cost. The accumulator resets at the start of each `check_paper` call
-    so the badge always reflects a single run.
-    """
-    # v0.7.46: use a lightweight existence/ownership check instead of
-    # `get_check_references` which pulled the entire results_json blob
-    # — that was timing out while the SQLite DB was busy with a giant
-    # batch write. get_check_by_id only touches the row's columns
-    # (still includes results_json but is at least a single PK lookup,
-    # not a scan; and we don't actually need the JSON here).
-    user_id = get_user_id_filter(current_user)
-    try:
-        owns = await asyncio.wait_for(
-            db.get_check_by_id(check_id, user_id=user_id),
-            timeout=5.0,
-        )
-    except asyncio.TimeoutError:
-        # DB is busy — return empty usage rather than holding the
-        # request and blocking the FE behind a slow ownership probe.
-        return {
-            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-            "calls": 0, "by_flow": {}, "by_model": {},
-        }
-    if owns is None:
-        raise HTTPException(status_code=404, detail="Check not found")
-
-    try:
-        import sys as _sys
-        from pathlib import Path as _Path
-        _sys.path.insert(0, str(_Path(__file__).parent.parent / "src"))
-        from refchecker.llm import usage_tracker
-        snap = usage_tracker.snapshot(str(check_id))
-        return snap
-    except Exception as e:
-        logger.warning(f"llm-usage snapshot failed: {e}")
-        return {
-            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-            "calls": 0, "by_flow": {}, "by_model": {},
-        }
-
-
 @app.post("/api/history/{check_id}/references/{ref_id}/verify")
 async def verify_single_reference(
     check_id: int,
@@ -9450,7 +9094,7 @@ async def _verify_single_reference_impl(
         pdf_path = await _source_pdf_path_for_check(check)
         if pdf_path:
             paper_text = await asyncio.to_thread(
-                extractor._extract_pdf_text_scoped, pdf_path
+                extractor._extract_pdf_text, pdf_path
             )
         else:
             paper_text = await _extract_paper_text_for_check(
@@ -9588,6 +9232,7 @@ async def _verify_single_reference_impl(
         decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
         if decision != 'saved':
             raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
+        screen_changed_doi(db, check_id, original_reference, updated)
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -9608,12 +9253,7 @@ async def _verify_single_reference_impl(
             paperclip_api_key=await _resolve_paperclip_api_key(None),
             progress_callback=None, cancel_event=cancel_event,
         )
-        # Tag any LLM calls made during this single-ref re-verify so the
-        # $ badge's by-flow breakdown attributes correctly.
-        from refchecker.llm import usage_tracker as _usage_tracker
-
         def _run_verify():
-            _usage_tracker.set_current_check(str(check_id))
             from contextlib import nullcontext
             auth_scope = nullcontext()
             if body and body.use_authenticated_browser:
@@ -9624,15 +9264,14 @@ async def _verify_single_reference_impl(
                     _authenticated_browser_profile_for_user(current_user)
                 )
             with auth_scope:
-                with _usage_tracker.FlowScope("reverify"):
-                    shared_checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
-                    shared_checker.non_arxiv_checker = checker
-                    errors, url, verified_data = shared_checker.verify_reference_standard(
-                        None,
-                        target,
-                        force_all_databases=force_all_databases,
-                    )
-                    return verified_data, errors, url
+                shared_checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+                shared_checker.non_arxiv_checker = checker
+                errors, url, verified_data = shared_checker.verify_reference_standard(
+                    None,
+                    target,
+                    force_all_databases=force_all_databases,
+                )
+                return verified_data, errors, url
 
         verified_data, errors, url = await asyncio.to_thread(_run_verify)
     except Exception as e:
@@ -9658,6 +9297,7 @@ async def _verify_single_reference_impl(
     decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
     if decision != 'saved':
         raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
+    screen_changed_doi(db, check_id, original_reference, updated)
 
     # Manual-edit provenance belongs to the current check; do not copy it to
     # the global identity cache.
@@ -9718,7 +9358,7 @@ async def _verify_single_reference_impl(
             verified_via_webpage=bool(verified_data.get("web_metadata")),
         )
         # Display-ready enrichment payload — cited-by counts, reference
-        # count, Field of Study, per-author ORCID/OpenAlex IDs, etc.
+        # count, Field of Study, and author profiles.
         # Pulled by the References tab to render the metadata strip.
         try:
             from refchecker.utils.enrichment import backfill_enrichment, build_enrichment
@@ -9992,17 +9632,8 @@ async def suggest_alternative_reference(
                     "Respond with only the JSON array, without prose or Markdown."
                 )
 
-                def run_llm_suggestion():
-                    try:
-                        from refchecker.llm import usage_tracker
-                        usage_tracker.set_current_check(str(check_id))
-                        with usage_tracker.FlowScope("suggest"):
-                            return provider._call_llm(prompt)
-                    except Exception:
-                        return provider._call_llm(prompt)
-
                 try:
-                    raw_response = await asyncio.to_thread(run_llm_suggestion)
+                    raw_response = await asyncio.to_thread(provider._call_llm, prompt)
                 except Exception as error:
                     logger.debug("LLM suggest-alternative call failed: %s", error)
                     raw_response = None
@@ -10111,12 +9742,10 @@ async def investigate_reference_suggestion(
 
             def run_verify():
                 from refchecker.core.refchecker import ArxivReferenceChecker
-                from refchecker.llm import usage_tracker
-                usage_tracker.set_current_check(str(check_id))
-                with usage_tracker.FlowScope("suggest"):
-                    shared = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
-                    shared.non_arxiv_checker = checker
-                    return shared.verify_reference_standard(None, dict(candidate), force_all_databases=True)
+
+                shared = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+                shared.non_arxiv_checker = checker
+                return shared.verify_reference_standard(None, dict(candidate), force_all_databases=True)
 
             try:
                 findings, url, verified_data = await asyncio.wait_for(
@@ -10231,1264 +9860,6 @@ async def list_reference_investigations(
     }
 
 
-class _SimilarPapersRequest(BaseModel):
-    references: list  # list of {title, doi?, arxiv_id?, authors?}
-    paper_title: Optional[str] = None
-    paper_id: Optional[str] = None  # arXiv ID or DOI of the SOURCE paper
-    limit: int = 5
-    # Discovery mode. Three CLEARLY-SCOPED, bibliography-overlap modes
-    # backed by real OpenAlex data (backend/cites_refs.py):
-    #   'references' — papers that SHARE REFERENCES with the source
-    #                  (overlap in their bibliographies / referenced_works).
-    #   'citations'  — papers that SHARE CITATIONS with the source
-    #                  (co-cited works: things the source's citers also cite).
-    #   'both'       — the union of the two.
-    # Legacy aliases are mapped: 'cites_refs' -> 'both'. The historical
-    # 'similar' co-citation pipeline (_find_similar_papers_impl) is still
-    # reachable for backward compatibility but is no longer a public mode.
-    mode: str = 'both'
-
-
-def _candidate_key(title: Optional[str], doi: Optional[str], arxiv: Optional[str]) -> str:
-    """Build a dedup key across S2/OpenAlex/web/LLM source variation."""
-    if doi:
-        return f"doi:{doi.strip().lower()}"
-    if arxiv:
-        return f"arxiv:{arxiv.strip().lower()}"
-    if title:
-        import re as _re
-        norm = _re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
-        return f"title:{norm}"
-    return f"ghost:{id(title)}"
-
-
-@app.post("/api/papers/similar")
-async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo = Depends(require_user)):
-    """Surface up to N papers similar to the current one across four
-    sources, then actively verify the survivors so each candidate row
-    arrives with a known real/fake status, not just metadata.
-
-    Sources, in order:
-
-      1. **Semantic Scholar** — recommendations endpoint when a paperId
-         is known, plus a co-citation tally over the user's references
-         (papers that cite many of the same refs).
-      2. **OpenAlex** — for each user ref with a DOI we can resolve to
-         an OpenAlex Work, query Works that *cite* it; tally overlap
-         the same way (true co-citation, OpenAlex side).
-      3. **Web search** — runs the user's configured web-search
-         provider (OpenAI / Anthropic / Gemini) on the paper title
-         plus "related papers"; cited URLs become candidates.
-      4. **LLM** — asks the default LLM "given these references,
-         suggest 5 papers that build on or sit alongside this work."
-
-    After dedup (by DOI / arXiv / normalized title), each candidate is
-    cross-checked against the global identity cache. Cache misses are
-    actively verified through the hybrid checker (capped at 5 in
-    parallel) so the UI can show a real verification status, not just
-    'unknown'.
-    """
-    try:
-        raw_mode = (req.mode or "both").strip().lower()
-        # The historical Semantic-Scholar co-citation pipeline stays reachable
-        # for backward compatibility, but the public modes are now the three
-        # bibliography-overlap kinds (References / Citations / Both), all of
-        # which run on real OpenAlex data via _cites_refs_papers_impl.
-        if raw_mode == "similar":
-            return await _find_similar_papers_impl(req, current_user)
-        # 'references' | 'citations' | 'both' (+ legacy 'cites_refs' alias).
-        return await _cites_refs_papers_impl(req)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("find_similar_papers crashed")
-        return {
-            "source_paper": req.paper_title,
-            "candidates": [],
-            "error": f"Similar Papers lookup failed: {e}",
-        }
-
-
-async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
-    """CLEAN SEPARATE path: papers that overlap the SOURCE paper's
-    bibliography on real OpenAlex data. ``mode`` selects the overlap kind:
-
-      * 'references' — papers that SHARE REFERENCES with the source
-        (their bibliographies overlap the source's referenced_works).
-      * 'citations'  — papers that SHARE CITATIONS with the source
-        (co-cited works: what the source's citers also cite).
-      * 'both'       — the union of the two.
-
-    Legacy 'cites_refs' is mapped to 'both'. REAL OpenAlex data only;
-    empty in -> empty out.
-    """
-    import httpx
-    limit = max(1, min(20, int(req.limit or 5)))
-    resolved_mode = _normalize_overlap_mode(req.mode)
-    timeout = 12.0
-
-    async with httpx.AsyncClient() as client:
-        async def _fetch(url: str, params: Optional[dict] = None) -> Optional[dict]:
-            try:
-                r = await client.get(url, params=params, timeout=timeout)
-                if r.status_code == 200:
-                    return r.json()
-            except Exception as e:  # noqa: BLE001
-                logger.debug("OpenAlex cites/refs fetch failed for %s: %s", url, e)
-            return None
-
-        result = await fetch_cites_and_refs(
-            _fetch,
-            _candidate_key,
-            paper_id=req.paper_id,
-            paper_title=req.paper_title,
-            limit=limit,
-            mode=resolved_mode,
-        )
-
-    candidates = _shape_cites_refs_candidates(result.get("candidates", []))
-    # R20 — populate REAL verification status (pre_verified / was_verified /
-    # verified_status) on each row so the existing SimilarPapersPanel chips
-    # render true "verified / ? unconfirmed" state instead of always-null.
-    # Reuses the same cache-lookup + active-verify discipline as the similar
-    # path (db.lookup_reference_identity -> checker.verify_reference), bounded
-    # by a semaphore. Real-data-gated: a candidate that can't be confirmed is
-    # marked unverified, never synthesized as verified.
-    await _verify_candidates_in_place(candidates)
-    # Tally by relation: 'reference' = shared-references match,
-    # 'citation' = shared-citations (co-cited) match.
-    source_counts: Dict[str, int] = {}
-    for c in candidates:
-        rel = c.get("relation") or "openalex"
-        source_counts[rel] = source_counts.get(rel, 0) + 1
-    return {
-        "source_paper": req.paper_title,
-        "candidates": candidates,
-        "source_counts": source_counts,
-        "total_candidates": len(candidates),
-        "mode": resolved_mode,
-        "source_work": result.get("source_work"),
-    }
-
-
-def _shape_cites_refs_candidates(raw: list) -> list:
-    """Project OpenAlex cites/refs candidates onto the same row shape the
-    Similar-Papers UI already renders, tagging each with its relation."""
-    out = []
-    for c in raw:
-        out.append({
-            "paperId": None,
-            "openalex_id": c.get("openalex_id"),
-            "title": c.get("title"),
-            "year": c.get("year"),
-            "authors": c.get("authors") or [],
-            "doi": c.get("doi"),
-            "arxiv_id": c.get("arxiv_id"),
-            "venue": None,
-            "reason": None,
-            "relation": c.get("relation"),  # 'reference' | 'citation'
-            # Overlap count that earned this candidate a place: number of the
-            # source's references it shares ('reference' rows), or number of
-            # the source's citers that co-cite it ('citation' rows).
-            "shared_with_source": c.get("shared_with_source") or 0,
-            "shared_refs_count": 0,
-            "shared_refs_pct": 0.0,
-            "shared_refs_jaccard": 0.0,
-            "candidate_ref_count": 0,
-            "shared_refs_titles": [],
-            # R08 — the ACTUAL works shared with the source paper (hydrated
-            # real OpenAlex records), so the panel can show WHICH works are
-            # shared, not just a count. For 'reference' rows these are the
-            # shared reference works; for 'citation' rows, the co-citing
-            # works. Real data only — empty when nothing resolved.
-            "shared_works": c.get("shared_works") or [],
-            "shared_works_titles": c.get("shared_works_titles") or [],
-            "shared_overlap_count": (
-                c.get("shared_overlap_count")
-                if c.get("shared_overlap_count") is not None
-                else (c.get("shared_with_source") or 0)
-            ),
-            "sources": ["openalex"],
-            "via": "openalex",
-            "semantic_scholar_url": None,
-            "url": c.get("url"),
-            "pre_verified": False,
-            "was_verified": False,
-            "verified_status": None,
-            "times_seen": 0,
-        })
-    return out
-
-
-def _build_similar_papers_checker():
-    """Best-effort init of the hybrid reference checker used to actively
-    verify candidate rows. Returns the checker or ``None`` if it can't load
-    (no network deps available, import error, etc.) — callers degrade to
-    cache-only verification. Mirrors the init in ``_find_similar_papers_impl``."""
-    try:
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-        from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-        return EnhancedHybridReferenceChecker(debug_mode=False)
-    except Exception as e:  # noqa: BLE001
-        logger.debug("Could not init checker for cites/refs verification: %s", e)
-        return None
-
-
-async def _verify_candidates_in_place(candidates: list) -> None:
-    """R20 — populate REAL verification status on shaped candidate rows.
-
-    For each candidate row (already shaped by ``_shape_cites_refs_candidates``)
-    this resolves a real verification status using the SAME discipline as the
-    similar path's ``_enrich``:
-
-      1. Look the candidate up in the global identity cache
-         (``db.lookup_reference_identity``) for ``times_seen``. A current
-         row also supplies the prior status for this work.
-      2. On a cache miss, actively verify via ``checker.verify_reference`` —
-         bounded by a semaphore so we never fan out unboundedly — and mark
-         ``verified`` only when a real database record is matched. No match
-         -> ``unverified`` ("? unconfirmed" chip). An error -> ``unknown``.
-
-    Mutates ``candidates`` in place. REAL-DATA-GATED: a row is only marked
-    verified when a real source confirmed it — never synthesized. When there
-    are no candidates, this is a no-op (no checker init, no network).
-    """
-    if not candidates:
-        return
-
-    checker = await asyncio.to_thread(_build_similar_papers_checker)
-    sem = asyncio.Semaphore(5)
-
-    async def _verify_one(row: dict) -> None:
-        probe = {
-            "doi": row.get("doi"),
-            "arxiv_id": row.get("arxiv_id"),
-            "title": row.get("title"),
-            "year": row.get("year"),
-        }
-        cached = None
-        try:
-            cached = await db.lookup_reference_identity(probe)
-        except Exception:
-            cached = None
-
-        row["times_seen"] = (cached or {}).get("times_seen") or 0
-        if cached and cached_result_is_current(cached):
-            row["pre_verified"] = True
-            row["was_verified"] = True
-            row["verified_status"] = (cached or {}).get("status") or "verified"
-            return
-
-        # Cache miss: actively verify if we have any identifier or title.
-        if checker is not None and (row.get("doi") or row.get("arxiv_id") or row.get("title")):
-            async with sem:
-                try:
-                    verified_data, _errors, url = await asyncio.to_thread(
-                        checker.verify_reference,
-                        {
-                            "title": row.get("title"),
-                            "authors": row.get("authors"),
-                            "year": row.get("year"),
-                            "doi": row.get("doi"),
-                            "arxiv_id": row.get("arxiv_id"),
-                            "venue": row.get("venue"),
-                        },
-                    )
-                    if verified_data:
-                        row["was_verified"] = True
-                        row["verified_status"] = "verified"
-                        if not row.get("doi") and verified_data.get("doi"):
-                            row["doi"] = verified_data["doi"]
-                        if not row.get("arxiv_id") and verified_data.get("arxiv_id"):
-                            row["arxiv_id"] = verified_data["arxiv_id"]
-                        if not row.get("url") and url:
-                            row["url"] = url
-                        try:
-                            await db.upsert_verified_reference({
-                                "doi": row.get("doi"),
-                                "arxiv_id": row.get("arxiv_id"),
-                                "title": row.get("title"),
-                                "year": row.get("year"),
-                                "status": "verified",
-                                "verified_url": url,
-                                "matched_db": (verified_data.get("source") if isinstance(verified_data, dict) else None),
-                            })
-                        except Exception:
-                            pass
-                    else:
-                        # No record found — likely fake or just missing.
-                        row["verified_status"] = "unverified"
-                except Exception as e:  # noqa: BLE001
-                    logger.debug("Active verification failed for cites/refs candidate: %s", e)
-                    row["verified_status"] = "unknown"
-
-    await asyncio.gather(*[_verify_one(c) for c in candidates])
-
-
-async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: UserInfo):
-    user_id = get_user_id_filter(current_user)
-    refs = req.references or []
-    if not refs:
-        raise HTTPException(status_code=400, detail="`references` must be a non-empty list")
-
-    import httpx
-    import asyncio
-    api_key = await _resolve_semantic_scholar_api_key(None)
-    headers = {"x-api-key": api_key} if api_key else {}
-    timeout = 10.0
-    limit = max(1, min(20, int(req.limit or 5)))
-
-    def s2_id_of(ref: dict) -> Optional[str]:
-        if ref.get("doi"):
-            return f"DOI:{ref['doi']}"
-        if ref.get("arxiv_id"):
-            return f"arXiv:{ref['arxiv_id']}"
-        return None
-
-    tally: Dict[str, Dict[str, Any]] = {}
-
-    def _merge(cand: Dict[str, Any], source: str, shared: int = 0):
-        key = _candidate_key(cand.get("title"), cand.get("doi"), cand.get("arxiv_id"))
-        if key in tally:
-            entry = tally[key]
-            entry["shared"] += shared
-            if source not in entry["sources"]:
-                entry["sources"].append(source)
-            # Backfill missing fields
-            for k in ("doi", "arxiv_id", "year", "paperId", "url", "venue", "openalex_id"):
-                if not entry["paper"].get(k) and cand.get(k):
-                    entry["paper"][k] = cand[k]
-            if not entry["paper"].get("authors") and cand.get("authors"):
-                entry["paper"]["authors"] = cand["authors"]
-        else:
-            tally[key] = {"paper": dict(cand), "shared": shared, "sources": [source]}
-
-    async def _fetch(client: httpx.AsyncClient, url: str, params: Optional[dict] = None, hdrs: Optional[dict] = None) -> Optional[dict]:
-        try:
-            r = await client.get(url, params=params, headers=hdrs if hdrs is not None else headers, timeout=timeout)
-            if r.status_code == 200:
-                return r.json()
-        except Exception as e:
-            logger.debug("Fetch failed for %s: %s", url, e)
-        return None
-
-    try:
-      async with httpx.AsyncClient() as client:
-        # ── Source 1: Semantic Scholar ──────────────────────────────
-        # If we don't have a paper_id but do have a title, resolve via
-        # S2 /paper/search so the /recommendations endpoint still fires.
-        # Without this, title-only inputs fell straight through to the
-        # garbage-producing web-search source (paper.docx, twitter
-        # handles, conference camera-ready pages).
-        resolved_paper_id = req.paper_id
-        if not resolved_paper_id and req.paper_title:
-            try:
-                search = await _fetch(
-                    client,
-                    "https://api.semanticscholar.org/graph/v1/paper/search/match",
-                    params={"query": req.paper_title, "fields": "paperId,title"},
-                )
-                if search and (data := search.get("data")):
-                    if isinstance(data, list) and data and data[0].get("paperId"):
-                        resolved_paper_id = data[0]["paperId"]
-            except Exception as e:
-                logger.debug("S2 title->paperId resolve failed: %s", e)
-
-        if resolved_paper_id:
-            data = await _fetch(
-                client,
-                f"https://api.semanticscholar.org/recommendations/v1/papers/forpaper/{resolved_paper_id}",
-                params={"fields": "paperId,title,authors,year,externalIds", "limit": 20},
-            )
-            for p in (data or {}).get("recommendedPapers", []) or []:
-                ext = p.get("externalIds") or {}
-                _merge({
-                    "title": p.get("title"),
-                    "year": p.get("year"),
-                    "authors": [a.get("name") for a in (p.get("authors") or []) if a.get("name")],
-                    "doi": ext.get("DOI"),
-                    "arxiv_id": ext.get("ArXiv"),
-                    "paperId": p.get("paperId"),
-                    "url": f"https://www.semanticscholar.org/paper/{p.get('paperId')}" if p.get("paperId") else None,
-                }, "semantic_scholar")
-
-        for ref in refs[:30]:
-            ident = s2_id_of(ref)
-            if not ident:
-                continue
-            data = await _fetch(
-                client,
-                f"https://api.semanticscholar.org/graph/v1/paper/{ident}/citations",
-                params={"fields": "citingPaper.paperId,citingPaper.title,citingPaper.year,citingPaper.authors,citingPaper.externalIds", "limit": 30},
-            )
-            for item in (data or {}).get("data", []) or []:
-                cp = item.get("citingPaper") or {}
-                ext = cp.get("externalIds") or {}
-                if not cp.get("paperId"):
-                    continue
-                _merge({
-                    "title": cp.get("title"),
-                    "year": cp.get("year"),
-                    "authors": [a.get("name") for a in (cp.get("authors") or []) if a.get("name")],
-                    "doi": ext.get("DOI"),
-                    "arxiv_id": ext.get("ArXiv"),
-                    "paperId": cp.get("paperId"),
-                    "url": f"https://www.semanticscholar.org/paper/{cp.get('paperId')}",
-                }, "semantic_scholar", shared=1)
-
-        # ── Source 2: OpenAlex ──────────────────────────────────────
-        # Resolve user refs with DOIs to OpenAlex Work IDs, then ask
-        # OpenAlex for Works that cite each of them. Co-citation overlap
-        # is the same signal we use for S2.
-        try:
-            openalex_ids = []
-            for ref in refs[:20]:
-                doi = ref.get("doi")
-                if not doi:
-                    continue
-                doi_clean = doi.strip().lstrip("doi:").strip("/")
-                wdata = await _fetch(
-                    client,
-                    f"https://api.openalex.org/works/doi:{doi_clean}",
-                    params={"select": "id"},
-                    hdrs={},
-                )
-                if wdata and wdata.get("id"):
-                    openalex_ids.append(wdata["id"].rsplit("/", 1)[-1])
-
-            for oa_id in openalex_ids[:15]:
-                # Works that cite this ref
-                citing = await _fetch(
-                    client,
-                    "https://api.openalex.org/works",
-                    params={"filter": f"cites:{oa_id}", "per-page": 20, "select": "id,title,doi,publication_year,authorships,ids"},
-                    hdrs={},
-                )
-                for w in (citing or {}).get("results", []) or []:
-                    doi_v = (w.get("doi") or "").replace("https://doi.org/", "") or None
-                    ids = w.get("ids") or {}
-                    _merge({
-                        "title": w.get("title"),
-                        "year": w.get("publication_year"),
-                        "authors": [a.get("author", {}).get("display_name") for a in (w.get("authorships") or []) if a.get("author", {}).get("display_name")],
-                        "doi": doi_v,
-                        "arxiv_id": None,
-                        "openalex_id": (w.get("id") or "").rsplit("/", 1)[-1] or None,
-                        "url": w.get("id"),
-                    }, "openalex", shared=1)
-        except Exception as e:
-            logger.debug("OpenAlex similar-papers source failed: %s", e)
-    except Exception as e:
-        logger.debug("S2/OpenAlex similar-papers block failed: %s", e)
-
-    # Web-search source removed — it produced noise (paper.docx
-    # templates, conference camera-ready instructions, twitter handles)
-    # because LLM web search treats "papers related to X" as generic
-    # text queries, not paper retrieval. S2 + OpenAlex + LLM-suggested-
-    # from-bibliography give signal; web search just contaminated the
-    # tally.
-
-    # ── Source 3: LLM ───────────────────────────────────────────────
-    try:
-        default_cfg = await db.get_default_llm_config(user_id=user_id)
-        if default_cfg and default_cfg.get("provider"):
-            import sys
-            from pathlib import Path
-            sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-            from refchecker.llm.base import create_llm_provider
-
-            llm_config = {}
-            if default_cfg.get("model"):
-                llm_config["model"] = default_cfg["model"]
-            if default_cfg.get("api_key"):
-                llm_config["api_key"] = default_cfg["api_key"]
-            if default_cfg.get("endpoint"):
-                llm_config["endpoint"] = default_cfg["endpoint"]
-            if default_cfg.get("reasoning_effort"):
-                llm_config["reasoning_effort"] = default_cfg["reasoning_effort"]
-            if default_cfg.get("max_tokens"):
-                llm_config["max_tokens"] = default_cfg["max_tokens"]
-            if default_cfg.get("context_length"):
-                llm_config["context_length"] = default_cfg["context_length"]
-            if default_cfg.get("timeout_seconds"):
-                llm_config["timeout_seconds"] = default_cfg["timeout_seconds"]
-            provider = create_llm_provider(default_cfg["provider"], llm_config)
-            if provider and (not hasattr(provider, "is_available") or provider.is_available()):
-                # Prime with up to 15 bibliography rows so the LLM can
-                # actually pick up the subject area. Earlier 10-row cap
-                # was too thin for narrow-topic case reports (the LLM
-                # would default to broad methodology papers like PRISMA).
-                top_refs = []
-                for r in refs[:15]:
-                    bits = [r.get("title"), str(r.get("year") or "")]
-                    a = r.get("authors")
-                    if isinstance(a, list):
-                        bits.append(", ".join(a[:3]))
-                    top_refs.append(" — ".join(b for b in bits if b))
-                # Tighter prompt: explicitly demand topic specificity and
-                # forbid methodology / reporting-guideline references that
-                # apply to any paper in the field. Asks the LLM to think
-                # about what the input paper is actually ABOUT (from its
-                # title + bibliography) and pull papers that overlap on
-                # the specific subject matter.
-                prompt = (
-                    f"Source paper title: {req.paper_title or '(unknown)'}\n\n"
-                    "Its bibliography includes:\n"
-                    + "\n".join(f"- {t}" for t in top_refs)
-                    + "\n\nIdentify what specific topic this paper is about (read the "
-                      "title + bibliography), then suggest up to 5 OTHER real academic "
-                      "papers that are NARROWLY on that same specific topic.\n\n"
-                      "STRICT RULES:\n"
-                      "1. Do NOT suggest methodology papers (PRISMA, CARE guidelines, "
-                      "STROBE, CONSORT, etc.) — those apply to every paper in a field "
-                      "and are not topic-similar.\n"
-                      "2. Do NOT suggest generic reviews unless the source paper IS itself "
-                      "a generic review on the same topic.\n"
-                      "3. Prefer papers that likely share specific references with the "
-                      "input (clinical case series of the same condition, the seminal "
-                      "papers the input cites, follow-up studies extending the input's "
-                      "findings).\n"
-                      "4. Each suggestion must include a DOI when one exists — papers "
-                      "without DOIs are usually too obscure to be useful.\n\n"
-                      "Return strict JSON array of objects with: title, authors (array), "
-                      "year (int), venue, doi (or null), arxiv_id (or null), reason "
-                      "(one specific sentence on why this paper is topically narrow). "
-                      "Respond with ONLY the JSON array, no prose or markdown."
-                )
-                # Tag this LLM call as the `suggest` flow so the $ badge's
-                # per-flow breakdown attributes the cost to the Similar
-                # Papers tab rather than dumping it into "other". The
-                # FlowScope's thread-local doesn't cross asyncio.to_thread,
-                # so we set it INSIDE the worker function — same pattern
-                # as the re-verify path uses.
-                _cid_for_suggest = check_id
-                def _run_llm_similar():
-                    try:
-                        from refchecker.llm import usage_tracker as _ut
-                        # threading.local doesn't cross asyncio.to_thread.
-                        # Without re-binding check_id inside the worker the
-                        # suggest-flow cost lands in the "default" bucket and
-                        # the $ badge silently under-counts.
-                        if _cid_for_suggest is not None:
-                            _ut.set_current_check(str(_cid_for_suggest))
-                        with _ut.FlowScope("suggest"):
-                            return provider._call_llm(prompt)
-                    except Exception:
-                        # Fall back to unflagged call if usage_tracker is unavailable.
-                        return provider._call_llm(prompt)
-                try:
-                    raw = await asyncio.to_thread(_run_llm_similar)
-                except Exception as e:
-                    logger.debug("LLM similar-papers call failed: %s", e)
-                    raw = None
-                if raw:
-                    import json as _json
-                    import re as _re
-                    text = raw.strip()
-                    m = _re.search(r"\[.*\]", text, _re.DOTALL)
-                    if m:
-                        text = m.group(0)
-                    try:
-                        parsed = _json.loads(text)
-                        if isinstance(parsed, list):
-                            # Reporting-guideline / methodology titles
-                            # that LLMs love to suggest regardless of the
-                            # actual paper topic. These match any clinical
-                            # paper but don't share specific references
-                            # with it. Filter aggressively.
-                            _GENERIC_TITLE_TOKENS = (
-                                'prisma', 'preferred reporting items',
-                                'care guidelines', 'care checklist',
-                                'consort statement', 'strobe statement',
-                                'consort 2010', 'spirit 2013', 'tripod',
-                                'reporting guidelines for',
-                                'systematic review of systematic reviews',
-                            )
-                            for item in parsed[:5]:
-                                if not isinstance(item, dict) or not item.get("title"):
-                                    continue
-                                title_lc = item["title"].lower()
-                                if any(tok in title_lc for tok in _GENERIC_TITLE_TOKENS):
-                                    logger.debug("LLM similar-papers: skipping generic methodology title %r", item["title"])
-                                    continue
-                                doi_v = item.get("doi")
-                                arxiv_v = item.get("arxiv_id")
-                                url_v = None
-                                if doi_v:
-                                    url_v = f"https://doi.org/{doi_v}"
-                                elif arxiv_v:
-                                    url_v = f"https://arxiv.org/abs/{arxiv_v}"
-                                _merge({
-                                    "title": item.get("title"),
-                                    "authors": item.get("authors") or [],
-                                    "year": item.get("year"),
-                                    "venue": item.get("venue"),
-                                    "doi": doi_v,
-                                    "arxiv_id": arxiv_v,
-                                    "url": url_v,
-                                    "reason": item.get("reason"),
-                                }, "llm", shared=0)
-                    except Exception as e:
-                        logger.debug("Failed to parse LLM similar-papers output: %s", e)
-    except Exception as e:
-        logger.debug("LLM similar-papers source skipped: %s", e)
-
-    # ── Rank: shared first, multi-source as tiebreak, then llm/web ──
-    # Pre-rank by co-citation count so we have a candidate pool, but the
-    # FINAL rank is driven by reference-overlap below (the user's actual
-    # spec: "papers that share 90% same references with the input"). We
-    # take 3x `limit` from the pool so reference-overlap can re-rank
-    # before we cut to the user-visible limit.
-    pool_size = max(limit * 3, 15)
-    ranked = sorted(
-        tally.values(),
-        key=lambda v: (v["shared"], len(v["sources"]), "semantic_scholar" in v["sources"], "openalex" in v["sources"]),
-        reverse=True,
-    )[:pool_size]
-
-    # ── Reference-overlap rescoring (this is the user's primary signal) ─
-    # For every candidate, pull its own reference list from S2 and compute
-    # what fraction of the *input* paper's references also appear in the
-    # candidate's bibliography. A candidate that cites 18 of the input's 20
-    # references is far more similar to the input than one that just shares
-    # a single co-citation. Identity uses DOI -> arXiv -> normalized title.
-    def _ref_identity(r: dict) -> Optional[str]:
-        if not isinstance(r, dict):
-            return None
-        doi = (r.get("doi") or "").strip().lower()
-        if doi:
-            return f"doi:{doi}"
-        aid = (r.get("arxiv_id") or "").strip().lower()
-        if aid:
-            # Strip version suffix so v1/v2 collapse to one identity.
-            import re as _re
-            aid = _re.sub(r"v\d+$", "", aid)
-            return f"arxiv:{aid}"
-        title = (r.get("title") or "").strip().lower()
-        # Normalise to alphanumerics + spaces so trivial punctuation
-        # differences don't break the match.
-        import re as _re
-        title = _re.sub(r"[^a-z0-9]+", " ", title).strip()
-        year = r.get("year")
-        # NB: threshold here is intentionally looser (12) than the Seen
-        # Refs identity key (30 + 3 tokens). This identity is used only
-        # within a single Similar-Papers request to count shared refs
-        # between two papers — a loose match slightly inflates one
-        # candidate's overlap score but doesn't poison a persistent
-        # cache. A stricter threshold would miss real overlaps where one
-        # side has the year and the other doesn't.
-        if title and len(title) >= 12:
-            return f"title:{title}:{year}" if year else f"title:{title}:_"
-        return None
-
-    input_idset = {k for k in (_ref_identity(r) for r in refs) if k}
-    input_idcount = max(1, len(input_idset))
-
-    async def _candidate_refs(client: httpx.AsyncClient, entry: dict) -> set:
-        p = entry["paper"]
-        # Need an S2 paperId or external id to ask S2 for references.
-        ident = None
-        if p.get("paperId"):
-            ident = p["paperId"]
-        elif p.get("doi"):
-            ident = f"DOI:{p['doi']}"
-        elif p.get("arxiv_id"):
-            ident = f"arXiv:{p['arxiv_id']}"
-        if not ident:
-            return set()
-        data = await _fetch(
-            client,
-            f"https://api.semanticscholar.org/graph/v1/paper/{ident}/references",
-            params={
-                "fields": "citedPaper.paperId,citedPaper.title,citedPaper.year,citedPaper.externalIds",
-                "limit": 200,
-            },
-        )
-        out: set = set()
-        for item in (data or {}).get("data", []) or []:
-            cp = item.get("citedPaper") or {}
-            ext = cp.get("externalIds") or {}
-            ref_shape = {
-                "title": cp.get("title"),
-                "year": cp.get("year"),
-                "doi": ext.get("DOI"),
-                "arxiv_id": ext.get("ArXiv"),
-            }
-            ident_key = _ref_identity(ref_shape)
-            if ident_key:
-                out.add(ident_key)
-        return out
-
-    try:
-        import httpx as _httpx
-        async with _httpx.AsyncClient() as _client:
-            overlap_sem = asyncio.Semaphore(6)
-
-            # Build identity→title map from the input refs so we can
-            # surface WHICH refs each candidate shares, not just the
-            # count. The FE renders these as a "Shared refs:" list.
-            input_id_to_title = {}
-            for r in refs:
-                k = _ref_identity(r)
-                if k:
-                    t = (r.get("title") or "").strip()
-                    if t:
-                        input_id_to_title[k] = t[:160]
-
-            async def _score(entry):
-                async with overlap_sem:
-                    cand_set = await _candidate_refs(_client, entry)
-                shared_refs = input_idset & cand_set
-                entry["shared_refs_count"] = len(shared_refs)
-                entry["shared_refs_pct"] = len(shared_refs) / input_idcount
-                union = input_idset | cand_set
-                entry["shared_refs_jaccard"] = (
-                    len(shared_refs) / max(1, len(union)) if union else 0.0
-                )
-                entry["candidate_ref_count"] = len(cand_set)
-                # Up to 10 shared-ref titles for the FE expandable list.
-                entry["shared_refs_titles"] = [
-                    input_id_to_title[k] for k in list(shared_refs)[:10]
-                    if k in input_id_to_title
-                ]
-
-            await asyncio.gather(*[_score(e) for e in ranked])
-    except Exception as e:
-        logger.debug("Reference-overlap rescoring failed: %s", e)
-        for entry in ranked:
-            entry.setdefault("shared_refs_count", 0)
-            entry.setdefault("shared_refs_pct", 0.0)
-            entry.setdefault("shared_refs_jaccard", 0.0)
-            entry.setdefault("candidate_ref_count", 0)
-
-    # Re-rank by overlap percentage, then count, then co-citation tiebreak.
-    ranked.sort(
-        key=lambda v: (
-            v.get("shared_refs_pct", 0.0),
-            v.get("shared_refs_count", 0),
-            v.get("shared", 0),
-            len(v.get("sources", [])),
-        ),
-        reverse=True,
-    )
-    ranked = ranked[:limit]
-
-    # ── Active verification of cache-miss candidates ────────────────
-    # Cap to `limit` candidates and verify in parallel (sem limits concurrency).
-    out: list = []
-    try:
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-        from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-        checker = EnhancedHybridReferenceChecker(
-            semantic_scholar_api_key=api_key,
-            debug_mode=False,
-        )
-    except Exception as e:
-        logger.debug("Could not init checker for similar-papers verification: %s", e)
-        checker = None
-
-    sem = asyncio.Semaphore(4)
-
-    async def _enrich(entry):
-        p = entry["paper"]
-        probe = {
-            "doi": p.get("doi"),
-            "arxiv_id": p.get("arxiv_id"),
-            "title": p.get("title"),
-            "year": p.get("year"),
-        }
-        cached = None
-        try:
-            cached = await db.lookup_reference_identity(probe)
-        except Exception:
-            cached = None
-
-        pre_verified = bool(cached and cached_result_is_current(cached))
-        verification_status = cached.get("status") if pre_verified else None
-        was_verified = pre_verified
-
-        # Cache miss: actively verify if we have any identifier or title
-        if not pre_verified and checker is not None and (p.get("doi") or p.get("arxiv_id") or p.get("title")):
-            async with sem:
-                try:
-                    verified_data, errors, url = await asyncio.to_thread(
-                        checker.verify_reference,
-                        {
-                            "title": p.get("title"),
-                            "authors": p.get("authors"),
-                            "year": p.get("year"),
-                            "doi": p.get("doi"),
-                            "arxiv_id": p.get("arxiv_id"),
-                            "venue": p.get("venue"),
-                        },
-                    )
-                    if verified_data:
-                        verification_status = "verified"
-                        was_verified = True
-                        # Backfill identifiers we may have missed
-                        if not p.get("doi") and verified_data.get("doi"):
-                            p["doi"] = verified_data["doi"]
-                        if not p.get("arxiv_id") and verified_data.get("arxiv_id"):
-                            p["arxiv_id"] = verified_data["arxiv_id"]
-                        if not p.get("url") and url:
-                            p["url"] = url
-                        # Persist to global cache so the next request is instant
-                        try:
-                            await db.upsert_verified_reference({
-                                **p,
-                                "status": "verified",
-                                "verified_url": url,
-                                "matched_db": (verified_data.get("source") if isinstance(verified_data, dict) else None),
-                            })
-                        except Exception:
-                            pass
-                    else:
-                        # No data found — likely fake or just missing
-                        verification_status = "unverified"
-                except Exception as e:
-                    logger.debug("Active verification failed for candidate: %s", e)
-                    verification_status = "unknown"
-
-        out.append({
-            "paperId": p.get("paperId"),
-            "openalex_id": p.get("openalex_id"),
-            "title": p.get("title"),
-            "year": p.get("year"),
-            "authors": p.get("authors") or [],
-            "doi": p.get("doi"),
-            "arxiv_id": p.get("arxiv_id"),
-            "venue": p.get("venue"),
-            "reason": p.get("reason"),
-            "shared_with_source": entry["shared"],
-            # NEW: actual reference-overlap signal — the % of the input
-            # paper's references that the candidate also cites. Drives
-            # the "share 90% same references" experience the user asked
-            # for (#4 on the roadmap).
-            "shared_refs_count": entry.get("shared_refs_count", 0),
-            "shared_refs_pct": entry.get("shared_refs_pct", 0.0),
-            "shared_refs_jaccard": entry.get("shared_refs_jaccard", 0.0),
-            "candidate_ref_count": entry.get("candidate_ref_count", 0),
-            # Up to 10 shared-ref titles so the FE can expand "which refs
-            # exactly are shared" on click. Computed during reference-
-            # overlap rescoring; empty list when overlap was 0 / scoring
-            # skipped (no DOI on the input refs, S2 unreachable, etc.).
-            "shared_refs_titles": entry.get("shared_refs_titles") or [],
-            "sources": entry["sources"],
-            "via": entry["sources"][0] if entry["sources"] else None,
-            "semantic_scholar_url": f"https://www.semanticscholar.org/paper/{p.get('paperId')}" if p.get("paperId") else None,
-            "url": p.get("url"),
-            "pre_verified": pre_verified,
-            "was_verified": was_verified,
-            "verified_status": verification_status,
-            "times_seen": (cached or {}).get("times_seen") if cached else 0,
-        })
-
-    # Run enrichment in parallel — sem caps concurrent verifications
-    await asyncio.gather(*[_enrich(e) for e in ranked])
-
-    # Trust filter. A candidate is trustworthy when at least one of:
-    #   - the active verifier matched it (was_verified)
-    #   - multiple independent sources surfaced it (S2 + OpenAlex / etc.)
-    #   - it shares at least 2 references with the input paper
-    # LLM-only candidates that failed active verification AND share no
-    # refs are filtered out — those are the "unverified suggestion or
-    # fake DOI" case the user hit ("none are similar, some are
-    # fabricated entries or wrong links"). The previous policy of "always
-    # show something" turned the tab into a noise generator on inputs
-    # where nothing could be cross-verified.
-    def _trustworthy(o):
-        if o.get("was_verified"):
-            return True
-        sources = o.get("sources") or []
-        if len(sources) >= 2:
-            return True
-        if o.get("shared_refs_count", 0) >= 2:
-            return True
-        # LLM-only, unverified, zero ref overlap → drop.
-        if sources == ["llm"]:
-            return False
-        # Lone non-LLM source with no overlap is still suspect but
-        # historically benign (S2 recommendation, OpenAlex similar) —
-        # keep but mark unverified so the FE can render a chip.
-        return True
-
-    pre_filter = list(out)
-    final = [o for o in pre_filter if _trustworthy(o)]
-    dropped_untrustworthy = len(pre_filter) - len(final)
-    if dropped_untrustworthy:
-        logger.info(
-            "similar-papers: filtered %d untrustworthy LLM-only candidate(s) "
-            "(no verification + no ref overlap)",
-            dropped_untrustworthy,
-        )
-    final.sort(
-        key=lambda o: (
-            o.get("shared_refs_pct", 0.0),
-            o.get("shared_refs_count", 0),
-            1 if o["was_verified"] else 0,
-            o["shared_with_source"] or 0,
-            len(o["sources"]),
-        ),
-        reverse=True,
-    )
-    # Tell the UI which sources actually produced anything, so the user
-    # can spot a misconfigured key instead of an empty mystery list.
-    source_counts: Dict[str, int] = {}
-    for o in out:
-        for s in (o.get("sources") or []):
-            source_counts[s] = source_counts.get(s, 0) + 1
-    return {
-        "source_paper": req.paper_title,
-        "candidates": final[:limit],
-        "source_counts": source_counts,
-        "total_candidates": len(out),
-        "dropped_untrustworthy": dropped_untrustworthy,
-    }
-
-
-class _CitationGraphRequest(BaseModel):
-    references: list  # list of {id?, title, doi?, arxiv_id?, authors?}
-    paper_title: Optional[str] = None
-
-
-@app.post("/api/papers/citation-graph")
-async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = Depends(require_user)):
-    """Real citation-graph edges between the references the user gave us.
-
-    For each ref with a DOI / arXiv ID, look it up on Semantic Scholar's
-    graph API to get (a) its citationCount (used for node size) and
-    (b) the paperIds it cites itself. Then an edge ``A -> B`` exists
-    iff A's reference list contains B's paperId. That gives genuine
-    inter-citation structure inside the bibliography, instead of the
-    author-overlap proxy.
-
-    Returns ``{nodes: [{id, paperId, citationCount}], edges: [{source, target}]}``.
-    """
-    refs = req.references or []
-    if not refs:
-        return {"nodes": [], "edges": []}
-
-    import httpx
-    api_key = await _resolve_semantic_scholar_api_key(None)
-    headers = {"x-api-key": api_key} if api_key else {}
-    timeout = 10.0
-
-    def s2_id_of(ref: dict) -> Optional[str]:
-        if ref.get("doi"):
-            return f"DOI:{ref['doi']}"
-        if ref.get("arxiv_id"):
-            return f"arXiv:{ref['arxiv_id']}"
-        return None
-
-    async def _fetch(client, url, params=None):
-        try:
-            r = await client.get(url, params=params, headers=headers, timeout=timeout)
-            if r.status_code == 200:
-                return r.json()
-        except Exception as e:
-            logger.debug("S2 fetch failed for %s: %s", url, e)
-        return None
-
-    _node_fields = "paperId,citationCount,references.paperId"
-
-    # Cap at 60 — beyond that S2 rate-limits hard and the graph is unreadable.
-    refs = refs[:60]
-    nodes_out = []
-    paperid_to_local = {}  # S2 paperId -> our local ref id
-
-    # Fetch every ref's S2 record CONCURRENTLY (bounded by a semaphore)
-    # instead of one-at-a-time. The old sequential loop spent ~1s per ref
-    # and, on a 60-ref bibliography under any network latency, sailed past
-    # the frontend's 120s timeout ("timeout of 120000ms exceeded"). A
-    # bounded fan-out keeps us polite to S2's per-IP rate limit (smaller
-    # pool when we have no API key) while cutting wall-time roughly Nx.
-    _graph_conc = 8 if api_key else 5
-    _graph_sem = asyncio.Semaphore(_graph_conc)
-
-    async with httpx.AsyncClient() as client:
-        async def _fetch_ref(i, ref):
-            local_id = str(ref.get("id") or ref.get("index") or f"ref-{i}")
-            ident = s2_id_of(ref)
-            paper = None
-            references_list = []
-            if ident:
-                async with _graph_sem:
-                    data = await _fetch(
-                        client,
-                        f"https://api.semanticscholar.org/graph/v1/paper/{ident}",
-                        params={"fields": _node_fields},
-                    )
-                if data:
-                    paper = data
-                    references_list = [r.get("paperId") for r in (data.get("references") or []) if r.get("paperId")]
-            pid = (paper or {}).get("paperId")
-            citation_count = (paper or {}).get("citationCount") or 0
-            return {
-                "local_id": local_id,
-                "paperId": pid,
-                "citationCount": citation_count,
-                "references": references_list,
-                "title": ref.get("title") or (paper or {}).get("title") or "",
-            }
-
-        # return_exceptions so one ref's failure can't sink the whole graph.
-        _raw = await asyncio.gather(
-            *[_fetch_ref(i, ref) for i, ref in enumerate(refs)],
-            return_exceptions=True,
-        )
-        ref_details = [d for d in _raw if isinstance(d, dict)]
-        for det in ref_details:
-            pid = det["paperId"]
-            if pid:
-                paperid_to_local[pid] = det["local_id"]
-            nodes_out.append({
-                "id": det["local_id"],
-                "paperId": pid,
-                "citationCount": det["citationCount"],
-            })
-
-        edges = []
-        seen_edges = set()
-        for det in ref_details:
-            src = det["local_id"]
-            for tgt_pid in det["references"]:
-                tgt = paperid_to_local.get(tgt_pid)
-                if not tgt or tgt == src:
-                    continue
-                key = f"{src}->{tgt}"
-                if key in seen_edges:
-                    continue
-                seen_edges.add(key)
-                edges.append({"source": src, "target": tgt})
-
-    return {"nodes": nodes_out, "edges": edges}
-
-
-class _ExpandRequest(BaseModel):
-    paper_id: str  # S2 paperId or "DOI:..." / "arXiv:..." identifier
-    limit: int = 8
-    # Optional title fallback — when /paper/<paper_id>/references returns
-    # an empty list (S2 sometimes has the paper but not its reference
-    # graph, particularly for niche / older publications), we search S2
-    # by title to resolve the canonical paperId and retry. Without this
-    # the graph view shows lots of central refs with no spokes.
-    title: Optional[str] = None
-@app.post("/api/papers/expand")
-async def expand_paper(req: _ExpandRequest, current_user: UserInfo = Depends(require_user)):
-    """One-hop expansion for the graph view: list a paper's most-cited
-    outgoing references so the user can pull them into the graph."""
-    import httpx
-    api_key = await _resolve_semantic_scholar_api_key(None)
-    headers = {"x-api-key": api_key} if api_key else {}
-    timeout = 12.0
-    limit = max(1, min(25, int(req.limit or 8)))
-    pid = req.paper_id
-    if not pid:
-        raise HTTPException(status_code=400, detail="paper_id required")
-
-    _fields = (
-        "citedPaper.paperId,citedPaper.title,citedPaper.year,citedPaper.authors,"
-        "citedPaper.externalIds,citedPaper.citationCount"
-    )
-
-    # Retry with exponential backoff on 429s. Even with the per-key
-    # quota, bursts from the graph 2nd-degree expansion (six parallel
-    # workers × dozens of refs) easily exceed S2's per-IP rate limit
-    # and surface as HTTP 429. Sleeping between retries — plus
-    # respecting the Retry-After header when S2 sets it — recovers
-    # gracefully without bubbling the error all the way to the FE.
-    import asyncio as _asyncio
-
-    async def _fetch_references(client, identifier):
-        """Single attempt at /paper/<identifier>/references with the
-        existing 429 retry policy. Returns (data, err)."""
-        local_err = None
-        for attempt in range(3):
-            try:
-                r = await client.get(
-                    f"https://api.semanticscholar.org/graph/v1/paper/{identifier}/references",
-                    params={
-                        "fields": _fields,
-                        "limit": min(50, limit * 4),
-                    },
-                    headers=headers,
-                    timeout=timeout,
-                )
-                if r.status_code == 429:
-                    try:
-                        wait_s = float(r.headers.get('Retry-After', '2.0'))
-                    except Exception:
-                        wait_s = 2.0
-                    wait_s = min(8.0, max(0.5, wait_s)) * (2 ** attempt)
-                    await _asyncio.sleep(wait_s)
-                    local_err = "rate-limited (429) — retrying"
-                    continue
-                if r.status_code == 404:
-                    # Paper not indexed under this identifier — bail so
-                    # the caller can fall back to title search.
-                    return None, "404"
-                r.raise_for_status()
-                return r.json(), None
-            except HTTPException:
-                raise
-            except Exception as e:
-                local_err = str(e)
-                await _asyncio.sleep(0.5 * (2 ** attempt))
-        return None, local_err
-
-    data = None
-    async with httpx.AsyncClient() as client:
-        last_err = None
-        # Inline the legacy retry loop's variable so the fallback path
-        # below can re-use the same client.
-        for attempt in range(3):
-            try:
-                r = await client.get(
-                    f"https://api.semanticscholar.org/graph/v1/paper/{pid}/references",
-                    params={
-                        "fields": _fields,
-                        "limit": min(50, limit * 4),
-                    },
-                    headers=headers,
-                    timeout=timeout,
-                )
-                if r.status_code == 429:
-                    # Honour Retry-After; cap at 8s so a misbehaving
-                    # S2 doesn't park the worker indefinitely.
-                    try:
-                        wait_s = float(r.headers.get('Retry-After', '2.0'))
-                    except Exception:
-                        wait_s = 2.0
-                    wait_s = min(8.0, max(0.5, wait_s)) * (2 ** attempt)
-                    await _asyncio.sleep(wait_s)
-                    last_err = "rate-limited (429) — retrying"
-                    continue
-                if r.status_code == 404:
-                    # S2 doesn't have this identifier — fall through to
-                    # the title-search fallback below.
-                    last_err = "404"
-                    break
-                r.raise_for_status()
-                data = r.json()
-                break
-            except HTTPException:
-                raise
-            except Exception as e:
-                last_err = str(e)
-                # Network-level errors get one more attempt after a short pause.
-                await _asyncio.sleep(0.5 * (2 ** attempt))
-
-        # Title-search fallback. When the primary lookup returned no
-        # reference data (either /references gave an empty list or the
-        # paperId resolved to nothing) and the FE supplied a title, ask
-        # S2 to resolve the canonical paperId by title match and retry
-        # /references against that. This recovers the case where the
-        # ref carries a DOI that S2's bibliographic index doesn't
-        # cross-reference, but the paper itself IS in S2 — fairly
-        # common for older journal articles and case reports.
-        def _empty(d):
-            return not isinstance(d, dict) or not (d.get("data") or [])
-
-        if (_empty(data) and getattr(req, 'title', None)):
-            try:
-                sr = await client.get(
-                    "https://api.semanticscholar.org/graph/v1/paper/search",
-                    params={"query": req.title, "limit": 1, "fields": "paperId,title"},
-                    headers=headers,
-                    timeout=timeout,
-                )
-                if sr.status_code == 200:
-                    hits = (sr.json() or {}).get("data") or []
-                    if hits and hits[0].get("paperId"):
-                        retry_pid = hits[0]["paperId"]
-                        retry_data, retry_err = await _fetch_references(client, retry_pid)
-                        if retry_data and (retry_data.get("data") or []):
-                            data = retry_data
-                            last_err = None
-                        elif retry_err:
-                            last_err = f"title-fallback: {retry_err}"
-            except Exception as e:
-                # Search itself failed — keep the original empty result.
-                last_err = f"title-search failed: {e}"
-
-        if data is None:
-            # Don't propagate 429 to the FE as a hard error — the graph
-            # expander runs many of these in parallel and a single
-            # over-quota response will keep popping toast notifications.
-            # Return an empty items list so the worker silently skips
-            # this node and the rest of the queue continues.
-            logger.debug("S2 /papers/expand failed after retries: %s", last_err)
-            return {"paper_id": pid, "items": [], "rate_limited": True, "detail": last_err}
-
-    items = []
-    for entry in (data.get("data") or []):
-        p = entry.get("citedPaper") or {}
-        ext = p.get("externalIds") or {}
-        items.append({
-            "paperId": p.get("paperId"),
-            "title": p.get("title"),
-            "year": p.get("year"),
-            "citationCount": p.get("citationCount") or 0,
-            "authors": [a.get("name") for a in (p.get("authors") or []) if a.get("name")],
-            "doi": ext.get("DOI"),
-            "arxiv_id": ext.get("ArXiv"),
-        })
-    items.sort(key=lambda x: x["citationCount"] or 0, reverse=True)
-    items = items[:limit]
-
-    # 2nd-degree verify-status enrichment. For each expanded item probe
-    # the Seen-Refs cache by (DOI / arXiv / title+year) — when we have
-    # a hit, the verify status was determined during a previous check
-    # and we can colour the graph node by that status. Cache misses now
-    # fall through to a lightweight S2-derived verdict: items returned
-    # from /references with a paperId AND an external ID (DOI or arXiv)
-    # are real, indexed publications and get marked 'verified'. Items
-    # with just a paperId (no external ID) get 'unverified' — they
-    # exist in S2 but aren't independently locatable. Anything else
-    # stays 'unknown'. Without this fall-through every 2nd-degree node
-    # ended up cyan/unknown because the user's Seen-Refs cache only
-    # holds refs from their own past checks, and references-of-
-    # references usually aren't in there yet.
-    for it in items:
-        probe = {
-            "doi": it.get("doi"),
-            "arxiv_id": it.get("arxiv_id"),
-            "title": it.get("title"),
-            "year": it.get("year"),
-        }
-        try:
-            cached = await db.lookup_reference_identity(probe)
-        except Exception:
-            cached = None
-        it["times_seen"] = (cached or {}).get("times_seen") or 0
-        if cached and cached_result_is_current(cached):
-            it["verified_status"] = cached.get("status") or "unknown"
-            it["pre_verified"] = True
-        else:
-            has_paper_id = bool(it.get("paperId"))
-            has_external_id = bool(it.get("doi") or it.get("arxiv_id"))
-            if has_paper_id and has_external_id:
-                # S2 returned this from a /references call AND it has a
-                # DOI/arXiv. That's strong evidence it's a real, locatable
-                # publication — treat as verified-light for graph colouring.
-                it["verified_status"] = "verified"
-            elif has_paper_id:
-                # Indexed by S2 but no external identifier — exists, but
-                # the user can't independently look it up. Mark as
-                # unverified rather than verified so the colour distinguishes
-                # them from the strong-evidence case.
-                it["verified_status"] = "unverified"
-            else:
-                it["verified_status"] = "unknown"
-            it["pre_verified"] = False
-
-    return {"paper_id": pid, "items": items}
-
-
 class _AuthorProfileRequest(BaseModel):
     author_id: Optional[str] = None      # Semantic Scholar author id
     openalex_id: Optional[str] = None    # OpenAlex author id (A…) — fallback for non-S2 authors
@@ -11551,7 +9922,7 @@ async def _fetch_s2_author(author_id: str) -> Optional[Dict[str, Any]]:
 
 async def _fetch_openalex_author(openalex_id: str) -> Optional[Dict[str, Any]]:
     """OpenAlex author record — the only free source here that publishes an
-    i10-index (``summary_stats.i10_index``), alongside h-index and ORCID.
+    i10-index (``summary_stats.i10_index``), alongside h-index.
     Soft-fails to None so a bad response never breaks the hover card."""
     import httpx
 
@@ -11576,9 +9947,6 @@ async def _fetch_openalex_author(openalex_id: str) -> Optional[Dict[str, Any]]:
             nm = ((aff or {}).get("institution") or {}).get("display_name")
             if nm:
                 insts.append(nm)
-    orcid = d.get("orcid") or (d.get("ids") or {}).get("orcid")
-    if isinstance(orcid, str):
-        orcid = orcid.rsplit("/", 1)[-1]
     return {
         "available": True,
         "name": d.get("display_name"),
@@ -11588,7 +9956,6 @@ async def _fetch_openalex_author(openalex_id: str) -> Optional[Dict[str, Any]]:
         "hIndex": ss.get("h_index"),
         "i10Index": ss.get("i10_index"),
         "homepage": None,
-        "orcid": orcid if isinstance(orcid, str) else None,
         "papers": [],
         "source": "openalex",
         "metricsSource": "openalex" if ss.get("h_index") is not None else None,
@@ -11616,9 +9983,8 @@ def _merge_author_profiles(
         return primary
 
     merged = dict(primary)
-    for key in ("i10Index", "orcid"):
-        if merged.get(key) is None and openalex.get(key) is not None:
-            merged[key] = openalex[key]
+    if merged.get("i10Index") is None and openalex.get("i10Index") is not None:
+        merged["i10Index"] = openalex["i10Index"]
     for key in ("hIndex", "paperCount", "citationCount", "homepage"):
         if merged.get(key) is None and openalex.get(key) is not None:
             merged[key] = openalex[key]
@@ -11818,9 +10184,7 @@ async def author_find(req: _AuthorFindRequest,
                 short_id = oa_author_id.rsplit("/", 1)[-1] if oa_author_id else ""
                 if not short_id.startswith("A"):
                     continue
-                # Hydrate the resolved author for real metrics (h-index /
-                # citations / ORCID), reusing the same OpenAlex author shape as
-                # author_profile's OpenAlex fallback.
+                # Use the same OpenAlex metrics as the author profile endpoint.
                 metrics = await _fetch_openalex_author_metrics(short_id)
                 payload = {
                     "available": True,
@@ -11857,7 +10221,6 @@ async def _fetch_openalex_author_metrics(short_id: str) -> Dict[str, Any]:
         "i10Source": "openalex" if d.get("i10Index") is not None else None,
         "metricsSource": d.get("metricsSource"),
         "homepage": None,
-        "orcid": d.get("orcid"),
         "papers": [],
     }
 
@@ -11895,33 +10258,6 @@ async def list_seen_references(
     }
 
 
-class _AddSeenReferenceRequest(BaseModel):
-    reference: Dict[str, Any]
-    check_id: Optional[int] = None
-    paper_title: Optional[str] = None
-
-
-@app.post("/api/references/seen")
-async def add_seen_reference(req: _AddSeenReferenceRequest,
-                             current_user: UserInfo = Depends(require_user)):
-    """'Add to Library' — persist a single reference (with its enrichment blob)
-    into the global identity-keyed Seen-References cache. Idempotent: repeated
-    adds bump times_seen. Returns {added, times_seen}; added=False when the ref
-    has no safe identity key (DOI/arXiv/normalized title) so nothing is stored."""
-    try:
-        ref = req.reference if isinstance(req.reference, dict) else {}
-        ident = await db.upsert_verified_reference(ref, check_id=req.check_id, paper_title=req.paper_title)
-        if not ident:
-            return {"added": False, "times_seen": 0, "reason": "no identity key"}
-        row = await db.lookup_reference_identity(ref)
-        return {"added": True, "times_seen": (row or {}).get("times_seen") or 1}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error adding seen reference: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @app.delete("/api/references/seen")
 async def clear_seen_references(current_user: UserInfo = Depends(require_user)):
     """Wipe the entire Seen References cache. Powers the 'Clear cache'
@@ -11932,8 +10268,8 @@ async def clear_seen_references(current_user: UserInfo = Depends(require_user)):
 
 class _RemoveSeenReferenceRequest(BaseModel):
     # Optional: pass the full reference and let the server resolve the same
-    # identity key the upsert/add path uses. Mirrors _AddSeenReferenceRequest
-    # so the FE can post the exact ref it rendered.
+    # identity key the upsert path uses, so the FE can post the exact ref it
+    # rendered.
     reference: Optional[Dict[str, Any]] = None
 
 
@@ -12060,24 +10396,6 @@ async def get_venue_profile(req: _VenueProfileRequest,
         return {"available": False}
 
 
-@app.get("/api/references/library/graph")
-async def references_library_graph(
-    limit: int = 400,
-    min_times_seen: int = 1,
-    edge_strategy: str = "shared-authors",
-    current_user: UserInfo = Depends(require_user),
-):
-    """Nodes + edges for the Obsidian-style 3D Seen-References graph. Bounded
-    (node cap + edge cull) so a large library stays renderable."""
-    try:
-        return await db.build_reference_graph_data(
-            limit=limit, min_times_seen=min_times_seen, edge_strategy=edge_strategy
-        )
-    except Exception as e:
-        logger.error(f"Error building reference graph: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @app.post("/api/references/seen/backfill")
 async def backfill_seen_references(current_user: UserInfo = Depends(require_user)):
     """Re-run the Seen-Refs backfill: walk every completed check_history
@@ -12089,32 +10407,6 @@ async def backfill_seen_references(current_user: UserInfo = Depends(require_user
     checks actually produce new identity keys."""
     result = await db.backfill_seen_references()
     return result
-
-
-@app.get("/api/usage/totals")
-async def usage_totals(current_user: UserInfo = Depends(require_user)):
-    """Per-provider LLM usage + cost-estimate snapshot.
-
-    Tokens are captured from each provider's response on the way through
-    the extraction, verification, and web-search paths. Cost is derived
-    from a hand-curated per-provider/per-model rate table; rows without
-    a known rate report `cost_usd: null` and the grand total falls back
-    to null too so the UI doesn't claim 'free' for unknown models."""
-    from . import usage_tracker
-    snapshot = usage_tracker.get_usage_totals()
-    # Persist on every read so totals survive a crash even if no explicit flush ran.
-    try: usage_tracker.flush_persistence()
-    except Exception: pass
-    return snapshot
-
-
-@app.delete("/api/usage/totals")
-async def reset_usage_totals(current_user: UserInfo = Depends(require_user)):
-    """Reset the per-provider counters to zero."""
-    from . import usage_tracker
-    usage_tracker.reset_usage()
-    usage_tracker.flush_persistence()
-    return {"reset": True}
 
 
 class _ListModelsRequest(BaseModel):
@@ -12287,46 +10579,6 @@ async def auto_create_path_setting(req: _AutoPathRequest, current_user: UserInfo
     if key == "db_path":
         os.environ["REFCHECKER_DATABASE_DIRECTORY"] = str(target)
     return {"setting": key, "path": str(target)}
-
-
-class _OpenReviewListRequest(BaseModel):
-    venue: str
-    status: str = "accepted"  # accepted | submitted
-
-
-@app.post("/api/openreview/list")
-async def fetch_openreview_list(req: _OpenReviewListRequest, current_user: UserInfo = Depends(require_user)):
-    """Return the URL list for an OpenReview venue so the frontend can feed
-    it into the existing batch-check flow. Wraps prepare_openreview_paper_specs
-    from the CLI module so the in-app UI matches `--openreview <venue>`."""
-    venue = (req.venue or "").strip()
-    if not venue:
-        raise HTTPException(status_code=400, detail="`venue` is required (e.g. iclr2024)")
-    status = (req.status or "accepted").lower()
-    if status not in ("accepted", "submitted"):
-        raise HTTPException(status_code=400, detail="`status` must be 'accepted' or 'submitted'")
-
-    try:
-        from refchecker.core.refchecker import prepare_openreview_paper_specs
-        loop = asyncio.get_event_loop()
-        paper_specs, list_path, venue_info = await loop.run_in_executor(
-            None,
-            lambda: prepare_openreview_paper_specs(venue, status=status, output_dir=str(get_data_dir() / "openreview")),
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        logger.exception("OpenReview list fetch failed")
-        raise HTTPException(status_code=500, detail=f"OpenReview lookup failed: {e}")
-
-    return {
-        "venue": venue_info.get("slug", venue),
-        "display_name": venue_info.get("display_name", venue),
-        "status": status,
-        "paper_count": len(paper_specs),
-        "papers": paper_specs,
-        "list_path": list_path,
-    }
 
 
 @app.post("/api/databases/download")

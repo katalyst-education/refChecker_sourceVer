@@ -13,7 +13,7 @@ from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.contributors import contributor_name
 from refchecker.utils.doi_utils import normalize_doi
 from refchecker.utils.text_normalization import normalize_wrapped_hyphens
-from refchecker.utils.venue_utils import resolve_publication_type
+from refchecker.utils.venue_utils import crossref_container_titles, resolve_publication_type
 
 
 _HOST_ALIASES = {
@@ -286,7 +286,7 @@ def compare_host_book_fields(reference, evidence):
     from refchecker.utils.author_lists import diff_author_lists
     from refchecker.utils.text_utils import titles_align_with_subtitle_tolerance
 
-    from refchecker.utils.venue_abbreviations import container_title_candidate
+    from refchecker.utils.venue_abbreviations import container_title_candidate, matches_cited_venue
 
     def host_titles_match(left, right):
         return titles_align_with_subtitle_tolerance(
@@ -297,8 +297,15 @@ def compare_host_book_fields(reference, evidence):
         return {'fields': [], 'findings': [], 'assessment': None}
     left, right = cited['host_book'], actual['host_book']
     work_supported = bool(cited['is_chapter'] and actual['is_chapter'] and _chapter_supported(cited, actual))
-    titles_agree = bool(left.get('title') and right.get('title') and host_titles_match(
-        _text(left['title']) or '', _text(right['title']) or ''))
+    deposited_titles = bibliographic_text_values(right.get('title'))
+    explicit_host = evidence.get('host_book')
+    if not (isinstance(explicit_host, dict) and explicit_host.get('title')):
+        deposited_titles = list(dict.fromkeys(deposited_titles + crossref_container_titles(evidence)))
+    cited_title = _text(left.get('title')) or ''
+    titles_agree = bool(cited_title and (
+        any(host_titles_match(cited_title, choice) for choice in deposited_titles)
+        or (len(deposited_titles) > 1 and matches_cited_venue(cited_title, deposited_titles))
+    ))
     host_identity = titles_agree or book_identifiers_agree(left, right)
     edition_status = book_edition_status(left, right) if host_identity else 'unverified'
     manifestation_supported = work_supported and host_identity and edition_status == 'matched'
@@ -308,7 +315,9 @@ def compare_host_book_fields(reference, evidence):
         original, deposited = left.get(name), right.get(name)
         choices = bibliographic_text_values(deposited) if name != 'editors' else []
         supported = work_supported and (name == 'title' or manifestation_supported)
-        if name == 'year':
+        if name == 'title':
+            choices = deposited_titles
+        elif name == 'year':
             choices = list(dict.fromkeys(book_publication_dates(right).values()))
         if not original:
             status = 'not_cited'
@@ -316,7 +325,7 @@ def compare_host_book_fields(reference, evidence):
             status = 'unknown'
         else:
             if name == 'title':
-                matches = [host_titles_match(_text(original) or '', choice) for choice in choices]
+                matches = [titles_agree] if choices else []
             elif name == 'editors':
                 diff = diff_author_lists({'authors': _editor_names(original)}, {'authors': _editor_names(deposited)})
                 matches = [True] if diff['status'] == 'confirmed' else [False] if diff['status'] == 'different' else [None]
@@ -334,13 +343,14 @@ def compare_host_book_fields(reference, evidence):
                 status = 'unknown'
             if name in {'volume', 'publisher', 'series', 'isbn', 'year'} and status == 'different' and not manifestation_supported:
                 status = 'unknown'
+        actual_value = choices if name == 'title' and len(choices) > 1 else deposited or choices or None
         fields.append({'field': 'host_book.' + name, 'component': 'host_book',
-                       'cited': original, 'actual': deposited or choices or None, 'status': status})
+                       'cited': original, 'actual': actual_value, 'status': status})
         if status == 'different':
             can_correct = supported and name != 'editors' and len(choices) == 1
             finding = {'warning_type': 'host_book_' + name, 'component': 'host_book',
-                       'warning_details': f'Containing book {name} mismatch\ncited: {original}\nactual: {deposited}',
-                       'cited_value': original, 'actual_value': deposited,
+                       'warning_details': f'Containing book {name} mismatch\ncited: {original}\nactual: {actual_value}',
+                       'cited_value': original, 'actual_value': actual_value,
                        'metadata_classification': 'host_book_field_mismatch', 'correction_supported': can_correct}
             if can_correct:
                 finding['ref_host_book_correct'] = {name: choices[0]}

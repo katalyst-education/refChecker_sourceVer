@@ -153,7 +153,6 @@ def render_banner(version: str, stream=None) -> str:
     lines.append(_section(c, "Check"))
     lines.append(_cmd(c, "--paper", "one paper — ArXiv ID, URL, PDF, .tex, .bib, or text"))
     lines.append(_cmd(c, "--paper-list", "many papers from a newline-delimited file"))
-    lines.append(_cmd(c, "--openreview", "fetch + scan an entire OpenReview venue"))
     lines.append("")
 
     # ── Output ──

@@ -52,7 +52,7 @@ function PerStageChip({ stats, references }) {
  * Stats section showing reference check summary with clickable filters
  * Compact design with refs summary and individual issue counts
  */
-export default function StatsSection({ stats, isComplete, references, healthBadge, usageChip }) {
+export default function StatsSection({ stats, isComplete, references, healthBadge }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const setStatusFilter = useCheckStore(s => s.setStatusFilter)
   // Hovered filter chip id. Tracked in state (not imperative DOM writes) so a
@@ -137,62 +137,21 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
   const isUnverifiedSelected = statusFilter.includes('unverified')
 
   return (
-    <div 
+    <section
+      aria-label="Reference counts"
       className="rounded-lg border p-3"
       style={{
         backgroundColor: 'var(--color-bg-secondary)',
         borderColor: 'var(--color-border)',
       }}
     >
-      {/* Header row. The summary details wrap within the left group while the
-          filter reset remains anchored at the right. */}
-      <div className="flex items-start justify-between mb-3 gap-2">
-        <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1">
-          <h3
-            className="font-semibold text-sm"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            Summary
-          </h3>
-          {!isComplete && processedRefs > 0 && processedRefs < totalRefs && (
-            <span
-              className="text-xs"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {processedRefs}/{totalRefs} checked
-            </span>
-          )}
-          {healthBadge}
-          {usageChip}
-          {/* Per-stage extraction breakdown. */}
-          <PerStageChip stats={stats} references={references} />
-        </div>
-        {/* Right side controls */}
-        <div className="flex items-center gap-2 flex-shrink-0">
-          {/* Filter indicator — single 'Clear filters' chip whenever any
-              of the multi-select Summary chips is active. */}
-          {isFilterActive && (
-            <button
-              onClick={() => useCheckStore.getState().clearStatusFilter()}
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium transition-opacity hover:opacity-80 min-w-0 max-w-[220px]"
-              style={{
-                backgroundColor: 'var(--color-bg-tertiary)',
-                color: 'var(--color-text-primary)',
-                border: '1px solid var(--color-border)',
-              }}
-              title="Clear all active filters"
-            >
-              {/* Capped and truncated: with four or five filters active the
-                  label would otherwise crowd out the left-hand badges. */}
-              <span className="truncate">
-                Filtered: {statusFilter.join(', ')}
-              </span>
-              <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 6L6 18M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-          )}
-        </div>
+      <div className="mb-2 flex flex-wrap items-center gap-2 empty:hidden">
+        {!isComplete && processedRefs > 0 && processedRefs < totalRefs && (
+          <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
+            {processedRefs}/{totalRefs} checked
+          </span>
+        )}
+        <PerStageChip stats={stats} references={references} />
       </div>
 
       {/* The animated walkthrough "video" lives ONLY in the Share popup
@@ -310,9 +269,28 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
 
         {/* Separator and total */}
         <span className="text-xs px-1" style={{ color: 'var(--color-text-muted)' }}>of {processedRefs}</span>
+
+        {isFilterActive && (
+          <button
+            onClick={() => useCheckStore.getState().clearStatusFilter()}
+            className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium transition-opacity hover:opacity-80 min-w-0 max-w-[220px]"
+            style={{
+              backgroundColor: 'var(--color-bg-tertiary)',
+              color: 'var(--color-text-primary)',
+              border: '1px solid var(--color-border)',
+            }}
+            title="Clear all active filters"
+          >
+            <span className="truncate">Filtered: {statusFilter.join(', ')}</span>
+            <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M18 6L6 18M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
+        {healthBadge && <div className="ml-auto flex shrink-0 whitespace-nowrap">{healthBadge}</div>}
       </div>
 
-    </div>
+    </section>
   )
 }
 

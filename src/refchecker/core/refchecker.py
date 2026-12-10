@@ -46,6 +46,8 @@ import random
 import csv
 import subprocess
 from refchecker.core.report_builder import ReportBuilder
+from refchecker.core.inline_citation_checker import audit_citation_numbering, citation_numbering_summary
+from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
 from refchecker.checkers.local_semantic_scholar import LocalNonArxivReferenceChecker
 from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_title_basic,
                        normalize_text as common_normalize_text,
@@ -251,39 +253,6 @@ def load_paper_specs_from_file(list_path):
     return specs
 
 
-def prepare_openreview_paper_specs(venue_spec, output_dir='output', status='accepted', output_path=None):
-    """Fetch OpenReview conference papers for a shorthand and persist the generated list."""
-    from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
-
-    checker = OpenReviewReferenceChecker()
-    venue_info = checker.get_conference_metadata(venue_spec)
-    papers = checker.list_conference_papers(venue_spec, status=status)
-    if not papers:
-        raise ValueError(f"No {status} OpenReview papers found for {venue_info['display_name']}")
-
-    paper_specs = []
-    for paper in papers:
-        paper_url = (paper.get('forum_url') or '').strip()
-        if paper_url:
-            paper_specs.append(paper_url)
-
-    if not paper_specs:
-        raise ValueError(f"OpenReview returned {status} papers for {venue_info['display_name']}, but none included a forum URL")
-
-    if output_path:
-        list_path = output_path
-        output_parent = os.path.dirname(list_path)
-        if output_parent:
-            os.makedirs(output_parent, exist_ok=True)
-    else:
-        os.makedirs(output_dir, exist_ok=True)
-        list_path = os.path.join(output_dir, f"openreview_{venue_info['slug']}_{status}.txt")
-
-    with open(list_path, 'w', encoding='utf-8', newline='\n') as handle:
-        handle.write('\n'.join(paper_specs) + '\n')
-
-    return paper_specs, list_path, venue_info
-
 class ArxivReferenceChecker:
     def __init__(self, semantic_scholar_api_key=None, db_path=None, output_file=None,
                  llm_config=None, debug_mode=False, enable_parallel=True, max_workers=6,
@@ -316,6 +285,9 @@ class ArxivReferenceChecker:
             extraction_mode or (llm_config or {}).get('extraction_mode')
         )
         self.last_paper_text = ''
+        self.citation_order = None
+        self.retractions = None
+        self.retraction_references = []
         self.provider_health = []
         self._provider_health_checked = False
 
@@ -537,6 +509,10 @@ class ArxivReferenceChecker:
             self.errors, self._get_report_stats()
         )
         payload['provider_health'] = list(getattr(self, 'provider_health', []) or [])
+        if self.citation_order is not None:
+            payload['citation_order'] = self.citation_order
+        if self.retractions is not None:
+            payload['retractions'] = self.retractions
         bulk_results = getattr(self, '_bulk_paper_results', None)
         if bulk_results:
             payload['paper_provider_health'] = [
@@ -546,6 +522,24 @@ class ArxivReferenceChecker:
                     'provider_health': result.provider_health,
                 }
                 for result in bulk_results
+            ]
+            payload['paper_citation_order'] = [
+                {
+                    'source_paper_id': result.paper_id,
+                    'source_url': result.source_url,
+                    'citation_order': result.citation_order,
+                }
+                for result in bulk_results
+                if result.citation_order is not None
+            ]
+            payload['paper_retractions'] = [
+                {
+                    'source_paper_id': result.paper_id,
+                    'source_url': result.source_url,
+                    'retractions': result.retractions,
+                }
+                for result in bulk_results
+                if result.retractions is not None
             ]
         return payload
 
@@ -1235,6 +1229,16 @@ class ArxivReferenceChecker:
         
         return stats
     
+    def audit_paper_citations(self, paper, bibliography):
+        """Use the extracted body, recovering it if only the bibliography was cached."""
+        text = self.last_paper_text
+        if not (text or '').strip() and bibliography:
+            if getattr(paper, 'is_latex', False):
+                text = self.extract_text_from_latex(paper.file_path)
+            elif not (getattr(paper, 'is_bibtex', False) or getattr(paper, 'is_text_refs', False)):
+                text = self.extract_text_from_pdf(self.download_pdf(paper))
+        return audit_citation_numbering(text, bibliography)
+
     def download_pdf(self, paper):
         """Download the PDF of a paper and return the content as bytes."""
         self.last_download_error = None
@@ -4182,6 +4186,10 @@ class ArxivReferenceChecker:
         self.provider_health = []
         self._provider_health_checked = False
         self._bulk_paper_results = []
+        self.last_paper_text = ''
+        self.citation_order = None
+        self.retractions = None
+        self.retraction_references = []
         
         try:
             # Get papers to process
@@ -4338,6 +4346,10 @@ class ArxivReferenceChecker:
                     )
                     cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
                     
+                    if not self.fatal_error:
+                        self.citation_order = self.audit_paper_citations(paper, bibliography)
+                        print(f"   {citation_numbering_summary(self.citation_order)}")
+
                     # Apply deduplication to all bibliography sources (not just LLM-extracted)
                     if len(bibliography) > 1:  # Only deduplicate if we have multiple references
                         original_count = len(bibliography)
@@ -4371,6 +4383,10 @@ class ArxivReferenceChecker:
                         self._verify_references_parallel(paper, bibliography, paper_errors, error_types, unverified_count, debug_mode)
                     else:
                         self._verify_references_sequential(paper, bibliography, paper_errors, error_types, unverified_count, debug_mode)
+
+                    if not self.fatal_error:
+                        self.retractions = check_retractions(self.retraction_references)
+                        print(f"   {retraction_summary(self.retractions)}")
                     
                     if not debug_mode:
                         # Separate actual errors from warnings for paper classification
@@ -7325,6 +7341,10 @@ class ArxivReferenceChecker:
             debug_mode: Whether debug mode is enabled
             print_output: Whether to print output (False for parallel mode to avoid duplication)
         """
+        screening_refs = getattr(self, 'retraction_references', None)
+        if screening_refs is not None:
+            screening_refs.append(retraction_reference(reference, verified_data, len(screening_refs) + 1))
+
         # If errors found, add to dataset and optionally print details
         if errors:
             # Check if there's an unverified error among the errors
@@ -7724,8 +7744,6 @@ def main():
             print(f"Refchecker v{__version__} - Validate references in academic papers")
             print("By Mark Russinovich and various agentic AI assistants")
 
-    supported_openreview_help = 'Supported OpenReview shorthands: iclr, icml, aistats, uai, corl'
-
     parser = argparse.ArgumentParser(
         prog="academic-refchecker",
         description=(
@@ -7749,14 +7767,6 @@ def main():
                         help="Validate a specific paper by ArXiv ID, URL, local PDF file path, local LaTeX file path, local text file containing references, or local BibTeX file")
     parser.add_argument("--paper-list", type=str,
                         help="Path to a newline-delimited list of paper specs for bulk CLI scans")
-    parser.add_argument("--openreview", type=str,
-                        help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
-    parser.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
-                        help="OpenReview paper set to fetch with --openreview (default: accepted)")
-    parser.add_argument("--openreview-list-only", action="store_true",
-                        help="Fetch OpenReview papers into a generated list file and exit without running verification")
-    parser.add_argument("--openreview-output-file", type=str,
-                        help="Path for the generated OpenReview paper list created by --openreview")
     parser.add_argument("--semantic-scholar-api-key", type=str,
                         help="API key for Semantic Scholar (optional, increases rate limits). Can also be set via SEMANTIC_SCHOLAR_API_KEY environment variable")
     parser.add_argument("--springer-nature-api-key", type=str,
@@ -7776,7 +7786,7 @@ def main():
     parser.add_argument("--acl-db", type=str,
                         help="Path to local ACL Anthology database file")
     parser.add_argument("--update-databases", action="store_true",
-                        help="Install/update configured local databases (if used without --paper/--paper-list/--openreview, updates and exits)")
+                        help="Install/update configured local databases (if used without --paper/--paper-list, updates and exits)")
     parser.add_argument("--openalex-since", type=str,
                         help="Only ingest OpenAlex snapshot partitions newer than YYYY-MM-DD during --update-databases")
     parser.add_argument("--openalex-min-year", type=int,
@@ -7863,7 +7873,7 @@ def main():
         database_directory=args.database_dir,
     )
 
-    input_mode_count = sum(1 for value in (args.paper, args.paper_list, args.openreview) if value)
+    input_mode_count = sum(1 for value in (args.paper, args.paper_list) if value)
     if args.update_databases and input_mode_count == 0:
         return _update_local_databases(
             resolved_db_paths,
@@ -7873,10 +7883,10 @@ def main():
             openalex_min_year=args.openalex_min_year,
         )
     if input_mode_count > 1:
-        print("Error: Use exactly one of --paper, --paper-list, or --openreview")
+        print("Error: Use exactly one of --paper, --paper-list")
         return 1
     if input_mode_count == 0:
-        print("Error: Please provide --paper, --paper-list, or --openreview")
+        print("Error: Please provide --paper, --paper-list")
         return 1
 
     if args.update_databases:
@@ -7902,23 +7912,6 @@ def main():
             print(f"Error: {e}")
             return 1
 
-    if args.openreview:
-        try:
-            input_specs, generated_list_path, venue_info = prepare_openreview_paper_specs(
-                args.openreview,
-                status=args.openreview_status,
-                output_path=args.openreview_output_file,
-            )
-            print(
-                f"Fetched {len(input_specs)} {args.openreview_status} OpenReview papers for {venue_info['display_name']} "
-                f"into {generated_list_path}"
-            )
-            if args.openreview_list_only:
-                return 0
-        except Exception as e:
-            print(f"Error: {e}")
-            return 1
-    
     if args.paper:
         try:
             paper_id, local_pdf_path = resolve_input_spec(args.paper)

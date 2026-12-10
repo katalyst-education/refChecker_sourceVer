@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { choosePaperFile } from './helpers.js';
 
 /**
  * Shared mock helpers – keep in sync with other spec files.
@@ -56,6 +57,7 @@ function setupApiMock(page, serverState) {
     if (path === '/api/llm-configs') return json(200, []);
     if (path === '/api/settings/semantic-scholar') return json(200, { enabled: false });
     if (path === '/api/health') return json(200, { status: 'ok' });
+    if (/^\/api\/check\/\d+\/retractions$/.test(path)) return json(200, { pending: 0, results: [] });
 
     if (path === '/api/check' && route.request().method() === 'POST') {
       const next = serverState.startQueue.shift();
@@ -170,7 +172,7 @@ test.describe('UI responsiveness during active scans', () => {
     await page.goto('/');
 
     // Start the check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://responsive.example');
+    await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
     await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
 
@@ -223,7 +225,7 @@ test.describe('UI responsiveness during active scans', () => {
     await page.goto('/');
 
     // Start the check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://responsive.example');
+    await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
     await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
 
@@ -280,7 +282,7 @@ test.describe('UI responsiveness during active scans', () => {
     await page.goto('/');
 
     // Start check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://responsive.example');
+    await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
     await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
 
@@ -396,7 +398,7 @@ test.describe('UI responsiveness during active scans', () => {
     const sidebar = page.locator('aside.sidebar-desktop');
 
     // Start the scan
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://responsive.example');
+    await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
     await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
 
@@ -438,7 +440,7 @@ test.describe('UI responsiveness during active scans', () => {
     await page.goto('/');
 
     // Start the check
-    await page.getByPlaceholder(/Enter ArXiv ID/i).fill('http://responsive.example');
+    await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
     await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
 

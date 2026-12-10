@@ -10,6 +10,9 @@ import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import Button from '../common/Button'
 import ShareModal from '../Modals/ShareModal'
+import ActionPanelGrid from './ActionPanelGrid'
+import ArticleAssistant from './ArticleAssistant'
+import ReferenceReextractionButton from './ReferenceReextractionButton'
 import DocumentViewer from './DocumentViewer'
 
 // API base URL for thumbnails - use empty string to use relative URLs via Vite proxy
@@ -655,7 +658,7 @@ function renderSourceMethodLine({
 /**
  * Status section showing check progress - treats all checks as peers
  */
-export default function StatusSection() {
+export default function StatusSection({ reextraction }) {
   const { 
     status: checkStoreStatus, 
     statusMessage: checkStoreMessage,
@@ -1303,27 +1306,19 @@ export default function StatusSection() {
   // Can cancel if this check is in progress AND we have a session_id for it
   const canCancel = isInProgress && viewedCheckSessionId
 
-  return (
-    <div 
-      className="rounded-lg border p-4"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-    >
-        <div className="flex items-start gap-3">
-        <div 
-          className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
-          style={{ backgroundColor: getStatusBgColor() }}
-        >
-          {getStatusIcon()}
-        </div>
-        {/* Thumbnail */}
-        {renderThumbnail()}
-        <div className="flex-1 min-w-0">
-          {/* Title row: title on the left, Share pinned to the far right of the
-              outline (to the right of the thumbnail/title), per request. */}
-          <div className="flex items-start justify-between gap-3">
+  function renderActions({ controls, feedback } = {}) {
+    return (
+      <ActionPanelGrid key={selectedCheckId} className="flex flex-wrap items-start gap-3">
+        <div className="flex min-w-0 flex-[1_1_18rem] items-start gap-3">
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
+            style={{ backgroundColor: getStatusBgColor() }}
+          >
+            {getStatusIcon()}
+          </div>
+          {/* Thumbnail */}
+          {renderThumbnail()}
+          <div className="flex-1 min-w-0">
             {displayTitle && (
               <h3
                 className="font-medium"
@@ -1336,170 +1331,202 @@ export default function StatusSection() {
                 {displayTitle}
               </h3>
             )}
-            {isViewingCheck && displayStatus === 'completed' && (
-              <button
-                type="button"
-                onClick={() => setShowShare(true)}
-                className="flex-shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-                style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-                title="Share or download these results — HTML, PDF, Markdown or Word; or a public link"
+            {/* Hide source info for pasted text since it shows the file path or text content */}
+            {sourceInfo && thumbnailInfo?.type !== 'text' && (
+              <p
+                className="text-sm"
+                style={{
+                  color: 'var(--color-text-muted)',
+                  wordBreak: 'break-all',
+                  overflowWrap: 'anywhere',
+                }}
+                title={sourceInfo.value}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-                  <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-                </svg>
-                Share results
-              </button>
+                {sourceInfo.type === 'url' || sourceInfo.type === 'file' ? (
+                  <a
+                    href={sourceInfo.value}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:underline"
+                    style={{ color: 'var(--color-link)' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {sourceInfo.display}
+                  </a>
+                ) : (
+                  sourceInfo.display
+                )}
+              </p>
             )}
-          </div>
-          {/* Hide source info for pasted text since it shows the file path or text content */}
-          {sourceInfo && thumbnailInfo?.type !== 'text' && (
-            <p 
+            {/* Show extraction source - clickable for text sources */}
+            {(() => {
+              const sourceMethodLine = renderSourceMethodLine({
+                sourceKind: displayBibliographySourceKind || displayExtractionMethod,
+                sourceType: displaySourceType,
+                checkId: selectedCheckId,
+                displaySource,
+              })
+              if (sourceMethodLine) {
+                return sourceMethodLine
+              }
+
+              if (displaySourceType === 'text' && selectedCheckId) {
+                return (
+                  <p
+                    className="text-sm"
+                    style={{ color: 'var(--color-text-muted)' }}
+                  >
+                    Extraction:{' '}
+                    <a
+                      href={`${API_BASE}/api/text/${selectedCheckId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                      style={extractionValueStyle}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      Pasted text
+                    </a>
+                  </p>
+                )
+              }
+
+              if (displaySourceType === 'file' && selectedCheckId) {
+                return (
+                  <p
+                    className="text-sm"
+                    style={{ color: 'var(--color-text-muted)' }}
+                  >
+                    Extraction:{' '}
+                    <a
+                      href={`${API_BASE}/api/file/${selectedCheckId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                      style={extractionValueStyle}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      Uploaded file
+                    </a>
+                  </p>
+                )
+              }
+
+              return null
+            })()}
+
+            {displayLlmLabel && (
+              <p
+                className="text-sm"
+                style={{ color: 'var(--color-text-muted)' }}
+              >
+                Extraction Model:{' '}
+                <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+                  {displayLlmLabel}
+                </span>
+              </p>
+            )}
+            <p
               className="text-sm"
-              style={{ 
-                color: 'var(--color-text-muted)',
-                wordBreak: 'break-all',
+              style={{
+                color: isError
+                  ? 'var(--color-error)'
+                  : isCancelled
+                    ? 'var(--color-warning)'
+                    : 'var(--color-text-muted)',
+                wordBreak: 'break-word',
                 overflowWrap: 'anywhere',
               }}
-              title={sourceInfo.value}
             >
-              {sourceInfo.type === 'url' || sourceInfo.type === 'file' ? (
-                <a 
-                  href={sourceInfo.value} 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  className="hover:underline"
-                  style={{ color: 'var(--color-link)' }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {sourceInfo.display}
-                </a>
-              ) : (
-                sourceInfo.display
-              )}
+              {displayMessage}
             </p>
-          )}
-          {/* Show extraction source - clickable for text sources */}
-          {(() => {
-            const sourceMethodLine = renderSourceMethodLine({
-              sourceKind: displayBibliographySourceKind || displayExtractionMethod,
-              sourceType: displaySourceType,
-              checkId: selectedCheckId,
-              displaySource,
-            })
-            if (sourceMethodLine) {
-              return sourceMethodLine
-            }
-
-            if (displaySourceType === 'text' && selectedCheckId) {
-              return (
-                <p 
-                  className="text-sm"
-                  style={{ color: 'var(--color-text-muted)' }}
-                >
-                  Extraction:{' '}
-                  <a 
-                    href={`${API_BASE}/api/text/${selectedCheckId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:underline"
-                    style={extractionValueStyle}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    Pasted text
-                  </a>
-                </p>
-              )
-            }
-
-            if (displaySourceType === 'file' && selectedCheckId) {
-              return (
-                <p 
-                  className="text-sm"
-                  style={{ color: 'var(--color-text-muted)' }}
-                >
-                  Extraction:{' '}
-                  <a 
-                    href={`${API_BASE}/api/file/${selectedCheckId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:underline"
-                    style={extractionValueStyle}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    Uploaded file
-                  </a>
-                </p>
-              )
-            }
-
-            return null
-          })()}
-
-          {displayLlmLabel && (
-            <p 
-              className="text-sm"
-              style={{ color: 'var(--color-text-muted)' }}
+            {(isCompleted || isCancelled || controls) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {(isCompleted || isCancelled) && (
+                  <div className="w-fit max-w-full">
+                    <ArticleAssistant checkId={selectedCheckId} />
+                  </div>
+                )}
+                {controls}
+              </div>
+            )}
+          </div>
+          {canCancel && (
+            /* In-progress Cancel control — shared pill primitive (BUTTON_DESIGN
+               §4.6 contract). variant="outline" so it matches the action family;
+               error-tinted text/border keep the "cancel" affordance honest. */
+            <Button
+              size="pill"
+              variant="outline"
+              style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}
+              onClick={async () => {
+                if (!viewedCheckSessionId) return
+                try {
+                  logger.info('StatusSection', `Cancelling check ${viewedCheckSessionId}`)
+                  await api.cancelCheck(viewedCheckSessionId)
+                  // Update history item status
+                  if (selectedCheckId) {
+                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
+                  }
+                  // Only update checkStore if cancelling the current session
+                  if (viewedCheckSessionId === sessionId) {
+                    storeCancelCheck()
+                  }
+                } catch (error) {
+                  logger.error('StatusSection', 'Failed to cancel', error)
+                  // Still mark as cancelled since the check may have already finished
+                  if (selectedCheckId) {
+                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
+                  }
+                  if (viewedCheckSessionId === sessionId) {
+                    storeCancelCheck()
+                  }
+                  setError(error.response?.data?.detail || error.message || 'Failed to cancel')
+                }
+              }}
             >
-              Extraction Model:{' '}
-              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                {displayLlmLabel}
-              </span>
-            </p>
+              Cancel
+            </Button>
           )}
-          <p 
-            className="text-sm"
-            style={{ 
-              color: isError
-                ? 'var(--color-error)'
-                : isCancelled
-                  ? 'var(--color-warning)'
-                  : 'var(--color-text-muted)',
-              wordBreak: 'break-word',
-              overflowWrap: 'anywhere',
-            }}
-          >
-            {displayMessage}
-          </p>
         </div>
-        {canCancel && (
-          /* In-progress Cancel control — shared pill primitive (BUTTON_DESIGN
-             §4.6 contract). variant="outline" so it matches the action family;
-             error-tinted text/border keep the "cancel" affordance honest. */
-          <Button
-            size="pill"
-            variant="outline"
-            style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}
-            onClick={async () => {
-              if (!viewedCheckSessionId) return
-              try {
-                logger.info('StatusSection', `Cancelling check ${viewedCheckSessionId}`)
-                await api.cancelCheck(viewedCheckSessionId)
-                // Update history item status
-                if (selectedCheckId) {
-                  updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                }
-                // Only update checkStore if cancelling the current session
-                if (viewedCheckSessionId === sessionId) {
-                  storeCancelCheck()
-                }
-              } catch (error) {
-                logger.error('StatusSection', 'Failed to cancel', error)
-                // Still mark as cancelled since the check may have already finished
-                if (selectedCheckId) {
-                  updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                }
-                if (viewedCheckSessionId === sessionId) {
-                  storeCancelCheck()
-                }
-                setError(error.response?.data?.detail || error.message || 'Failed to cancel')
-              }
-            }}
+        {isCompleted && (
+          <button
+            type="button"
+            onClick={() => setShowShare(true)}
+            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
+            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
+            title="Download these results as HTML, PDF, Markdown, or Word"
           >
-            Cancel
-          </Button>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
+              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
+            </svg>
+            Share results
+          </button>
         )}
-      </div>
+        {feedback && (
+          <div className="w-full min-w-0 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>
+            {feedback}
+          </div>
+        )}
+      </ActionPanelGrid>
+    )
+  }
+
+  return (
+    <section
+      aria-label="Paper status"
+      className="rounded-lg border p-4"
+      style={{
+        backgroundColor: 'var(--color-bg-secondary)',
+        borderColor: 'var(--color-border)',
+      }}
+    >
+      {reextraction && selectedCheckId > 0 ? (
+        <ReferenceReextractionButton key={selectedCheckId} checkId={selectedCheckId} {...reextraction}>
+          {renderActions}
+        </ReferenceReextractionButton>
+      ) : renderActions()}
 
       {/* Progress bar for in-progress checks */}
       {isInProgress && (
@@ -1570,11 +1597,11 @@ export default function StatusSection() {
           onClose={() => setShowShare(false)}
         />
       )}
-    </div>
+    </section>
   )
 }
 
 // Exported for unit tests (R28). Co-located with the component per the project's
-// existing pattern (see ExploreGraphView).
+// existing pattern.
 // eslint-disable-next-line react-refresh/only-export-components
 export { buildCitationViewerSpans }

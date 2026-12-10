@@ -1,6 +1,7 @@
 """Unit tests for the retraction signal (OpenAlex is_retracted, no fabrication)."""
 
 from backend import retraction
+from refchecker.core import retraction as core
 
 
 def _refs():
@@ -53,3 +54,43 @@ def test_handles_non_list_and_non_dict():
     res = retraction.check_retractions([{"index": 1, "doi": "10.1000/retracted"}, "garbage"], fetch=_fake_fetch)
     assert res["retracted"] == 1
     assert res["checked"] == 1
+
+
+def test_screen_matches_resolved_doi_and_queries_each_doi_once():
+    refs = [
+        {"index": 1, "doi": "10.1000/wrong", "verified_doi": "https://doi.org/10.1000/retracted"},
+        {"index": 2, "cited_url": "https://doi.org/10.1000/retracted"},
+    ]
+
+    def fetch(dois):
+        assert dois == ["10.1000/retracted"]
+        return _fake_fetch(dois)
+
+    report = core.check_retractions(refs, fetch=fetch)
+    assert report["retracted"] == 2
+    assert report["with_doi"] == 1
+
+
+def test_openalex_batches_authenticates_and_leaves_incomplete_results_unknown(monkeypatch):
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"results": [
+                {"doi": "https://doi.org/10.1000/test0", "is_retracted": False},
+                {"doi": "https://doi.org/10.1000/test1"},
+            ]}
+
+    batches = []
+
+    def get(url, *, params, headers, timeout):
+        assert headers == {"Authorization": "Bearer test-key"}
+        batches.append(params["filter"].removeprefix("doi:").split("|"))
+        return Response()
+
+    monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
+    monkeypatch.setattr(core.requests, "get", get)
+    report = core.check_retractions([{"doi": f"10.1000/test{i}"} for i in range(41)])
+    assert [len(batch) for batch in batches] == [40, 1]
+    assert report["clean"] == 1
+    assert report["unknown"] == 40
