@@ -44,6 +44,42 @@ function normalizedContext(value) {
   return value.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
+// PDF line breaks split words as "estab- lished"; only bridge a hyphen followed
+// by whitespace and a lowercase letter, so compounds like "Hilbert-Schmidt" stay.
+const LINE_BREAK_HYPHEN = /(?<=\p{L})-\s+(?=\p{Ll})/gu;
+let joinedCache = { text: null, joined: null, origin: null };
+
+function withoutLineBreakHyphens(text) {
+  if (joinedCache.text === text) return joinedCache;
+  let joined = '';
+  let origin = null;
+  let last = 0;
+  for (const match of text.matchAll(LINE_BREAK_HYPHEN)) {
+    origin ??= [];
+    for (let k = last; k < match.index; k += 1) origin.push(k);
+    joined += text.slice(last, match.index);
+    last = match.index + match[0].length;
+  }
+  if (origin) {
+    for (let k = last; k <= text.length; k += 1) origin.push(k);
+    joined += text.slice(last);
+  }
+  joinedCache = { text, joined: origin ? joined : null, origin };
+  return joinedCache;
+}
+
+// Like findTextOccurrence, but a quote missing from the raw text may still match
+// once line-break hyphens are bridged. Offsets refer to the original text.
+export function findTextOccurrenceAcrossBreaks(text, rawQuote, context) {
+  const exact = findTextOccurrence(text, rawQuote, context);
+  if (exact.status !== 'missing' || typeof text !== 'string') return exact;
+  const { joined, origin } = withoutLineBreakHyphens(text);
+  if (!joined) return exact;
+  const bridged = findTextOccurrence(joined, rawQuote, context);
+  if (bridged.status !== 'found') return bridged;
+  return found(origin[bridged.start], origin[bridged.end - 1] + 1);
+}
+
 export function findTextOccurrence(text, rawQuote, context) {
   if (typeof text !== 'string' || typeof rawQuote !== 'string' || !text) return missing();
   const quote = cleanQuote(rawQuote);

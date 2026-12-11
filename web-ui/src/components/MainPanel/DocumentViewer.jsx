@@ -90,6 +90,9 @@ export default function DocumentViewer({
   onJumpToReference,
   sourceType = null,
   paperSource = '',
+  embedded = false,
+  focusRequest = 0,
+  onPassageStatus,
 }) {
   // Prefer extracted-text mode for known non-PDF sources (docx/html/txt/bib/...).
   // This avoids blank native-PDF canvases when a generated fallback PDF has
@@ -156,6 +159,7 @@ export default function DocumentViewer({
     } else {
       return // nothing to focus — leave the viewer open and oriented
     }
+    if (embedded) return
     // Let the tab switch + card-flash commit before tearing down the modal.
     setTimeout(() => closeRef.current?.(), 220)
   }
@@ -183,9 +187,10 @@ export default function DocumentViewer({
   }, [checkId, mode])
 
   const text = state.text || ''
-  const { merged, located, missing, ambiguous, unlocated, spanToMark } = useMemo(() => {
+  const { merged, located, missing, ambiguous, unlocated, spanToMark, statuses } = useMemo(() => {
     const ranges = []
     const unlocated = []
+    const statuses = []
     let foundCount = 0
     let ambiguousCount = 0
     spans.forEach((sp, si) => {
@@ -194,13 +199,17 @@ export default function DocumentViewer({
       if (r.status === 'found') { ranges.push([r.start, r.end, si]); foundCount += 1 }
       else unlocated.push({ span: sp, status: r.status })
       if (r.status === 'ambiguous') ambiguousCount += 1
+      statuses.push(r.status)
     })
     const merged = mergeRanges(ranges)
     const spanToMark = {}
     merged.forEach((mk, mi) => mk.spans.forEach((si) => { spanToMark[si] = mi }))
 
-    return { merged, located: foundCount, missing: unlocated.length - ambiguousCount, ambiguous: ambiguousCount, unlocated, spanToMark }
+    return { merged, located: foundCount, missing: unlocated.length - ambiguousCount, ambiguous: ambiguousCount, unlocated, spanToMark, statuses }
   }, [text, spans])
+  useEffect(() => {
+    if (mode === 'text' && !state.loading && state.available) onPassageStatus?.(statuses)
+  }, [mode, state.loading, state.available, statuses]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const { nodes, findCount } = useMemo(() => {
     // Find-in-document matches (case-insensitive, non-overlapping).
@@ -225,6 +234,7 @@ export default function DocumentViewer({
     const findIndexAt = (s, e) => findMatches.findIndex(([fs, fe]) => s >= fs && e <= fe)
 
     const out = []
+    const buttons = new Set()
     for (let k = 0; k < bounds.length - 1; k++) {
       const s = bounds[k], e = bounds[k + 1]
       if (s >= e) continue
@@ -244,18 +254,30 @@ export default function DocumentViewer({
           boxShadow: isCurrentFind ? '0 0 0 1px var(--color-accent, #3b82f6)' : 'none',
         } : {}),
       }
+      const spanIndex = isAi ? merged[mi].spans[0] : null
+      // One highlight can cover passages of several references ("[1, 2]"); the
+      // label names all of them, the status grid reaches each one directly.
+      const markLabel = isAi ? [...new Set(merged[mi].spans.map(si => spans[si]?.label).filter(Boolean))].join('; ') : undefined
+      const clickable = embedded && isAi && !buttons.has(mi)
+      if (clickable) buttons.add(mi)
+      const Marker = clickable ? 'button' : 'mark'
       out.push(
-        <mark
+        <Marker
           key={`seg${k}`}
-          id={isFind ? `docfind-${fi}` : (isAi ? `docmark-${mi}` : undefined)}
+          type={clickable ? 'button' : undefined}
+          aria-label={clickable ? markLabel : undefined}
+          onClick={clickable ? () => onJumpToReference?.({ ...spans[spanIndex], _i: spanIndex }) : undefined}
+          id={embedded ? undefined : isFind ? `docfind-${fi}` : isAi ? `docmark-${mi}` : undefined}
+          data-text-mark={isAi ? mi : undefined}
+          data-text-find={isFind ? fi : undefined}
           style={style}
         >
           {slice}
-        </mark>
+        </Marker>
       )
     }
     return { nodes: out, findCount: findMatches.length }
-  }, [text, merged, findQuery, currentMatch])
+  }, [text, merged, findQuery, currentMatch, embedded, spans, onJumpToReference])
 
   // Scroll to + briefly flash the focused passage once the text is rendered.
   useEffect(() => {
@@ -263,7 +285,7 @@ export default function DocumentViewer({
     const mi = spanToMark[focusSpanIndex]
     if (mi == null) return
     const t = setTimeout(() => {
-      const el = document.getElementById(`docmark-${mi}`)
+      const el = scrollRef.current?.querySelector(`[data-text-mark="${mi}"]`)
       if (!el) return
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       const prev = el.style.boxShadow
@@ -271,14 +293,14 @@ export default function DocumentViewer({
       setTimeout(() => { el.style.boxShadow = prev }, 1400)
     }, 120)
     return () => clearTimeout(t)
-  }, [state.loading, focusSpanIndex, spanToMark])
+  }, [mode, state.loading, focusSpanIndex, spanToMark, focusRequest])
 
   // Keep the active find match in range and scroll to it.
   useEffect(() => { setCurrentMatch(0) }, [findQuery])
   useEffect(() => {
     if (!findQuery || findCount === 0) return
     const t = setTimeout(() => {
-      const el = document.getElementById(`docfind-${currentMatch}`)
+      const el = scrollRef.current?.querySelector(`[data-text-find="${currentMatch}"]`)
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 30)
     return () => clearTimeout(t)
@@ -304,6 +326,7 @@ export default function DocumentViewer({
   // and in text mode only once the extracted text is available.
   const findAvailable = mode === 'pdf' || (!state.loading && state.available)
   useEffect(() => {
+    if (embedded) return
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
         if (!findAvailable) return
@@ -319,9 +342,9 @@ export default function DocumentViewer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [findOpen, findAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [embedded, findOpen, findAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const markEls = () => Array.from(scrollRef.current?.querySelectorAll('mark') || [])
+  const markEls = () => Array.from(scrollRef.current?.querySelectorAll('mark, button[data-text-mark]') || [])
   const gotoMark = (dir) => {
     const els = markEls()
     if (!els.length) return
@@ -342,11 +365,12 @@ export default function DocumentViewer({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Passages in document" onClick={onClose}
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
+    <div role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true}
+      aria-label="Passages in document" onClick={embedded ? undefined : onClose}
+      style={embedded ? { minWidth: 0 } : { position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
                justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,0.5)' }}>
       <div onClick={(e) => e.stopPropagation()}
-        style={{ width: 'min(900px, 100%)', maxHeight: '90vh', display: 'flex', flexDirection: 'column',
+        style={{ width: embedded ? '100%' : 'min(900px, 100%)', maxHeight: embedded ? 'min(75dvh, 60rem)' : '90vh', display: 'flex', flexDirection: 'column',
                  background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
                  border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden',
                  boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
@@ -356,7 +380,7 @@ export default function DocumentViewer({
             below) so the secondary-bg control buttons read with real contrast
             instead of rendering near-white-on-white. */}
         <div style={{ position: 'sticky', top: 0, zIndex: 5, flexShrink: 0,
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      display: 'flex', flexWrap: embedded ? 'wrap' : undefined, alignItems: 'center', justifyContent: 'space-between', gap: 8,
                       padding: '10px 14px', borderBottom: '1px solid var(--color-border)',
                       background: 'var(--color-bg-tertiary)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -405,7 +429,7 @@ export default function DocumentViewer({
                 <button type="button" onClick={() => gotoMark(1)} style={btn} title="Next passage">↓</button>
               </>
             )}
-            <button type="button" onClick={onClose} style={btn}>Close</button>
+            {!embedded && <button type="button" onClick={onClose} style={btn}>Close</button>}
           </div>
         </div>
 
@@ -413,10 +437,10 @@ export default function DocumentViewer({
                                       background: 'var(--color-bg-secondary)' }}>
           {mode === 'pdf' && (
             <NativePdfViewer
-              checkId={checkId} spans={spans} focusSpanIndex={focusSpanIndex} zoom={zoom}
+              checkId={checkId} spans={spans} focusSpanIndex={focusSpanIndex} focusRequest={focusRequest} exactPassages={embedded} zoom={zoom}
               onJumpToReference={jumpToReference}
               onUnavailable={() => setMode('text')} onLocated={setPdfLocated}
-              onFindController={setPdfFind}
+              onFindController={setPdfFind} onPassageStatus={onPassageStatus}
             />
           )}
           {mode === 'text' && (<>
@@ -446,7 +470,7 @@ export default function DocumentViewer({
                   a paper-coloured card on the muted desk above, a measured
                   column, serif type, and comfortable leading. pre-wrap is
                   kept so the PDF's own line structure is preserved. */}
-              <div style={{ maxWidth: 760 * zoom, margin: '0 auto', padding: '44px 52px',
+              <div style={{ maxWidth: 760 * zoom, margin: '0 auto', padding: embedded ? 'clamp(10px, 4vw, 36px)' : '44px 52px',
                             background: 'var(--color-bg-primary)',
                             border: '1px solid var(--color-border)', borderRadius: 4,
                             boxShadow: '0 1px 3px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.06)',

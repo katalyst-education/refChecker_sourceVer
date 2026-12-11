@@ -1,0 +1,21 @@
+.document-review { display: grid; gap: 1rem; }
+.document-review__split { display: grid; gap: 1rem; min-width: 0; }
+.document-review__reference {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-bg-primary);
+  overflow-wrap: anywhere;
+}
+.document-review__reference h2 { font-size: 1rem; font-weight: 600; }
+.document-review__reference h2:focus { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.document-review__reference details, .document-review__reference > p { font-size: 0.875rem; margin-block: 0.75rem; }
+.document-review__reference summary { cursor: pointer; }
+.document-review__reference ol { display: grid; gap: 0.5rem; padding-inline-start: 1rem; }
+.document-review__reference li button { text-decoration: underline; text-underline-offset: 0.2em; }
+.document-review__reference li button[aria-pressed='true'] { font-weight: 700; }
+@media (min-width: 64rem) {
+  .document-review__split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+  .document-review__reference { max-height: min(75dvh, 60rem); overflow: auto; }
+}

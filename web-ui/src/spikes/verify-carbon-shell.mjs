@@ -9,6 +9,13 @@ try {
   const check = { id: 8, paper_title: 'Fixture paper', paper_source: 'Fixture document', status: 'completed', source_type: 'text', timestamp: '2026-01-01T00:00:00Z' };
   let folder = null;
   let filed = false;
+  const cited = { ref_uid: 'r1', index: 0, title: 'Attention is all you need', authors: ['A. Vaswani'], year: 2016, status: 'error',
+    errors: [{ error_type: 'year', error_details: 'Year mismatch' }], warnings: [],
+    cited_metadata: { title: 'Attention is all you need', authors: ['A. Vaswani'], year: 2016 },
+    corrected_reference: { year: 2017 }, citation_contexts: [{ sentence: 'Transformers were introduced by Vaswani et al.' }] };
+  const repeated = { ref_uid: 'r2', index: 1, title: 'BERT', authors: ['J. Devlin'], year: 2019, status: 'verified', errors: [], warnings: [],
+    citation_contexts: [{ sentence: 'Later we reuse BERT.' }] };
+  let verifyCalls = 0;
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/providers') return route.fulfill({ json: { providers: [] } });
@@ -35,6 +42,17 @@ try {
     if (path === '/api/folders/4/checks/8' && method === 'DELETE') {
       filed = false;
       return route.fulfill({ status: 204 });
+    }
+    if (path === '/api/history/8') return route.fulfill({ json: { ...check, results: [cited, repeated], total_refs: 2 } });
+    if (path === '/api/paper-text/8') {
+      return route.fulfill({ json: { available: true, truncated: false,
+        text: 'Intro. Transformers were introduced by Vaswani et al. Later we reuse BERT. Later we reuse BERT.' } });
+    }
+    if (path === '/api/history/8/references/uid%3Ar1/verify' && method === 'POST') {
+      verifyCalls += 1;
+      const { corrected_reference: _unused, ...rest } = cited;
+      return route.fulfill({ json: { reference: { ...rest, year: 2017, status: 'verified', errors: [],
+        cited_metadata: { ...cited.cited_metadata, year: 2017 } } } });
     }
     return route.fulfill({ status: 404, json: { detail: 'Not configured in shell smoke' } });
   });
@@ -107,6 +125,29 @@ try {
   await page.getByRole('button', { name: 'Back to My folders' }).click();
   await expect(page.getByRole('heading', { name: 'My folders' })).toBeFocused();
   console.log('Production folders: keyboard focus, create, move, export download, unlink and Recent persistence passed');
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('.sidebar-desktop').getByText('Fixture paper').first().click();
+  await page.getByRole('tab', { name: 'Document review' }).click();
+  const review = page.getByRole('region', { name: 'Document review' });
+  const selectedRef = review.getByRole('region', { name: 'Selected reference' });
+  await expect(selectedRef.getByRole('heading', { name: 'Reference 1: Attention is all you need' })).toBeVisible();
+  const anchor = review.getByRole('button', { name: 'Review reference 1, passage 1' });
+  await expect(anchor).toHaveText('Transformers were introduced by Vaswani et al.');
+  await expect(review.getByRole('button', { name: /Review reference 2/ })).toHaveCount(0);
+  await review.getByRole('button', { name: /^Reference 2: BERT/ }).click();
+  await expect(selectedRef.getByText(/Appears several times/)).toBeVisible();
+  await anchor.focus();
+  await page.keyboard.press('Enter');
+  const heading = selectedRef.getByRole('heading', { name: 'Reference 1: Attention is all you need' });
+  await expect(heading).toBeFocused();
+  await selectedRef.getByRole('button', { name: 'Apply fix' }).click();
+  await expect(selectedRef.getByText('applied', { exact: true })).toBeVisible();
+  await expect(selectedRef.getByRole('button', { name: 'Remove' })).toHaveCount(0);
+  await page.getByRole('tab', { name: /^Corrections/ }).click();
+  await expect(page.getByRole('button', { name: /Restore/ })).toBeVisible();
+  if (verifyCalls !== 1) throw new Error('Expected exactly one correction request, got ' + verifyCalls);
+  console.log('Production document review: unique anchor, ambiguity notice, keyboard jump, Apply fix shared with Corrections passed');
 } finally {
   await browser.close();
 }

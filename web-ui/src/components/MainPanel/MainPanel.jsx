@@ -5,6 +5,7 @@ import StatsSection from './StatsSection'
 import ReferenceList from './ReferenceList'
 import ReferenceListControls from './ReferenceListControls'
 import CorrectionsView from './CorrectionsView'
+import PdfReviewWorkspace from './PdfReviewWorkspace'
 import OnboardingBanner from './OnboardingBanner'
 import GlobalDropZone from './GlobalDropZone'
 import SeenReferencesView from './SeenReferencesView'
@@ -194,7 +195,9 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   const referenceLists = hasSelectedCheckData ? selectedCheck.reference_lists || [] : []
   const activeReviewList = !statusFilter.length && reviewTab && reviewTab.checkId === selectedCheckId
     ? referenceLists.find(list => list.id === reviewTab.listId) : null
-  const resultsTab = activeReviewList ? `review:${activeReviewList.id}` : checkTab
+  const canReviewDocument = hasSelectedCheckData && selectedCheckId > 0 && selectedCheck.status === 'completed'
+  const resultsTab = activeReviewList ? `review:${activeReviewList.id}`
+    : checkTab === 'document' && !canReviewDocument ? 'references' : checkTab
   const selectReviewList = useCallback(listId => {
     clearStatusFilter()
     setCheckTab('references')
@@ -363,7 +366,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           Tauri's 'Open With → SourceVerifier' file-open events. */}
       <GlobalDropZone />
 
-      <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
+      <div ref={contentRef} className={`${resultsTab === 'document' ? 'max-w-7xl' : 'max-w-4xl'} mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6`}>
         {/* Global view toggle — switches the whole panel between the
             check view and the Seen References library. */}
         {!uploadFolder && <div className="flex items-center gap-2 text-xs">
@@ -497,6 +500,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
                 return [
                   ['references', 'References', refsForCount.length],
                   ['corrections', 'Corrections', correctionsCount],
+                  ...(canReviewDocument ? [['document', 'Document review', null]] : []),
                   ...referenceLists.map(list => [
                     `review:${list.id}`, list.name, displayRefs.filter(ref => getReviewList(ref) === list.id).length,
                   ]),
@@ -511,7 +515,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
                 />
               ))}
               </div>
-              {hasSelectedCheckData && selectedCheckId > 0 && (
+              {hasSelectedCheckData && selectedCheckId > 0 && resultsTab !== 'document' && (
                 <ReferenceListControls
                   key={`${selectedCheckId}:${activeReviewList?.id || ''}`}
                   checkId={selectedCheckId}
@@ -529,6 +533,9 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
                 activeList={activeReviewList}
               />
             </div>
+            {resultsTab === 'document' && canReviewDocument && <PdfReviewWorkspace key={selectedCheckId}
+              checkId={selectedCheckId} references={displayRefs} sourceType={selectedCheck.source_type}
+              paperSource={selectedCheck.original_filename || displayPaperSource} />}
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
               <CorrectionsView
                 references={displayRefs}

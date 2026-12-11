@@ -17,6 +17,7 @@ vi.mock('./ReferenceList', () => ({
     ? <div>Review list: {activeList.name}</div> : <div>Reference list: {references[0]?.title}</div>,
 }))
 vi.mock('./CorrectionsView', () => ({ default: () => <div>Correction details</div> }))
+vi.mock('./PdfReviewWorkspace', () => ({ default: ({ checkId }) => <div>Reviewing document {checkId}</div> }))
 vi.mock('./OnboardingBanner', () => ({ default: () => null }))
 vi.mock('./GlobalDropZone', () => ({ default: () => null }))
 vi.mock('./SeenReferencesView', () => ({ default: () => null }))
@@ -36,11 +37,19 @@ describe('reference review', () => {
   it('shows verification results and review tools', () => {
     data.history.selectedCheck.citation_order = { badge: { label: 'consistent' } }
     render(<MainPanel />)
-    expect(within(screen.getByRole('tablist', { name: 'Results view' })).getAllByRole('tab').map(el => el.textContent)).toEqual(['References1', 'Corrections0'])
+    expect(within(screen.getByRole('tablist', { name: 'Results view' })).getAllByRole('tab').map(el => el.textContent)).toEqual(['References1', 'Corrections0', 'Document review'])
     expect(screen.getByText('Check summary')).toBeVisible()
     expect(screen.getByText('Retraction screening results')).toBeVisible()
     expect(screen.getByText('Citation numbering consistent')).toBeVisible()
     expect(screen.queryByRole('tab', { name: /Explore literature|Related papers|Suggested papers|Citation graph/ })).toBeNull()
+  })
+
+  it('opens the document for the selected completed check', () => {
+    render(<MainPanel />)
+    tab('Document review')
+    expect(screen.getByText('Reviewing document 12')).toBeVisible()
+    tab(/References/)
+    expect(screen.queryByText('Reviewing document 12')).toBeNull()
   })
 
   it('can open corrections and return to the cited reference', () => {
@@ -67,7 +76,7 @@ describe('reference review', () => {
 
     const results = within(screen.getByRole('tablist', { name: 'Results view' }))
     expect(results.getAllByRole('tab').map(el => el.textContent)).toEqual([
-      'References1', 'Corrections0', 'Further Checks1', 'Could not Find0',
+      'References1', 'Corrections0', 'Document review', 'Further Checks1', 'Could not Find0',
     ])
     act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference', {
       detail: { refId: 'filed-citation' },

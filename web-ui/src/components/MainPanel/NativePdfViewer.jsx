@@ -5,6 +5,7 @@ import { getPaperPdf } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getStatusColors } from '../../utils/statusColors'
 import { usePdfFind } from '../../utils/usePdfFind'
+import { findTextOccurrenceAcrossBreaks } from './textOccurrence'
 
 // Vite resolves `?url` to the emitted worker asset; pdfjs needs it set once.
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -83,14 +84,14 @@ function locate(pageText, rawQuote) {
 // geometry + the current spans, so it can be recomputed cheaply whenever `spans`
 // changes WITHOUT refetching or re-parsing the PDF (which caused the viewer to
 // flip between "Rendering PDF…" and the page). Returns { highlights, located }.
-function computeHighlights(rawPage, spans) {
+function computeHighlights(rawPage, spans, ranges = null) {
   const { pageNumber: n, pageText, items } = rawPage
   const highlights = []
   let located = 0
   ;(spans || []).forEach((sp, si) => {
-    const range = locate(pageText, sp?.quote || '')
+    const range = ranges ? ranges.get(si) : locate(pageText, sp?.quote || '')
     if (!range) return
-    const [qs, qe] = range
+    const [qs, qe, continued = false] = range
     const boxes = items.filter((it) => it.end > qs && it.start < qe && it.w > 0)
     if (!boxes.length) return
     located += 1
@@ -102,7 +103,7 @@ function computeHighlights(rawPage, spans) {
         ? getStatusColors(sp.status)
         : getStatusColors('default'))
     boxes.forEach((b, bi) => highlights.push({
-      spanIndex: si, key: `${n}-${si}-${bi}`,
+      spanIndex: si, primary: bi === 0 && !continued, key: `${n}-${si}-${bi}`,
       x: b.x, y: b.y, w: b.w, h: b.h,
       fill: colors.fill, stroke: colors.stroke,
       span: sp,
@@ -135,7 +136,7 @@ const FIT_FALLBACK = 0.85
 // eslint-disable-next-line react-refresh/only-export-components
 export { locate }
 
-export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController }) {
+export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = null, focusRequest = 0, exactPassages = false, zoom = 1, onJumpToReference, onPassageStatus, onUnavailable, onLocated, onFindController }) {
   // Raw per-page geometry extracted ONCE from the PDF: { pageNumber, width,
   // height, items, pageText }. Highlight rects are derived from this + `spans`
   // separately (see `pages` memo) so a new `spans` array identity never triggers
@@ -170,16 +171,45 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   // what actually affects geometry/colour — not the array's identity (the caller
   // rebuilds the array on every render). Prevents needless highlight recompute.
   const spansKey = useMemo(() => JSON.stringify(
-    (spans || []).map((s) => [s?.quote, s?.status, s?.kind, s?.refId, s?.refIndex, s?.refEntryIndex, s?._i])
+    (spans || []).map((s) => [s?.quote, s?.status, s?.kind, s?.refId, s?.refIndex, s?.refEntryIndex, s?._i, s?.citationContext, s?.label])
   ), [spans])
 
   // Derived pages: raw geometry + highlight rects for the current spans. Recomputed
   // only when the document (rawPages) or the spans' content (spansKey) changes —
   // never resets `status`, never refetches the PDF.
-  const pages = useMemo(
-    () => rawPages.map((rp) => ({ ...rp, highlights: computeHighlights(rp, spans).highlights })),
-    [rawPages, spansKey] // eslint-disable-line react-hooks/exhaustive-deps
-  )
+  const { pages, passageStatus } = useMemo(() => {
+    if (!exactPassages) {
+      return { pages: rawPages.map(rp => ({ ...rp, highlights: computeHighlights(rp, spans).highlights })), passageStatus: null }
+    }
+    // Search across all pages before painting to avoid picking the first of
+    // several matches. Pages are joined by a line break, so a sentence that
+    // continues on the next page is found and highlighted on both pages.
+    let offset = 0
+    const offsets = rawPages.map(page => {
+      const start = offset
+      offset += page.pageText.length + 1
+      return start
+    })
+    const text = rawPages.map(page => page.pageText).join('\n')
+    const ranges = rawPages.map(() => new Map())
+    const statuses = spans.map((span, si) => {
+      const match = findTextOccurrenceAcrossBreaks(text, span.quote, span.citationContext)
+      if (match.status !== 'found') return match.status
+      let continued = false
+      rawPages.forEach((rp, pos) => {
+        const start = Math.max(match.start, offsets[pos])
+        const end = Math.min(match.end, offsets[pos] + rp.pageText.length)
+        if (start >= end) return
+        ranges[pos].set(si, [start - offsets[pos], end - offsets[pos], continued])
+        continued = true
+      })
+      return 'found'
+    })
+    return {
+      pages: rawPages.map((rp, i) => ({ ...rp, highlights: computeHighlights(rp, spans, ranges[i]).highlights })),
+      passageStatus: rawPages.length ? statuses : null,
+    }
+  }, [rawPages, spansKey, exactPassages]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Report how many *distinct* spans located to a highlight (drives the caller's
   // "found N in document" affordance). A span whose quote matches on multiple
@@ -187,11 +217,12 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   // (e.g. "3 of 2 located"). Count unique spanIndexes that produced a highlight.
   const totalLocated = useMemo(() => {
     const located = new Set()
-    rawPages.forEach((rp) => {
-      computeHighlights(rp, spans).highlights.forEach((h) => located.add(h.spanIndex))
-    })
+    pages.forEach(page => page.highlights.forEach(h => located.add(h.spanIndex)))
     return located.size
-  }, [rawPages, spansKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pages])
+  useEffect(() => {
+    if (status === 'ready' && passageStatus) onPassageStatus?.(passageStatus)
+  }, [status, passageStatus]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (status === 'ready') onLocated?.(totalLocated)
   }, [status, totalLocated]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -443,6 +474,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     let raf1 = 0
     let raf2 = 0
     let clearFlash = 0
+    let resetFlash
     const center = (smooth) => {
       const root = containerRef.current
       if (!root) return null
@@ -451,7 +483,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       // fall back to the FIRST located highlight so "View in document" always
       // lands on a highlighted passage instead of dumping the user at page 1.
       const el = root.querySelector(`[data-span="${focusSpanIndex}"]`)
-        || root.querySelector('[data-span]')
+        || (!exactPassages && root.querySelector('[data-span]'))
       if (!el) return null
       el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
       return el
@@ -465,15 +497,17 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
         if (!el) return
         const prev = el.style.boxShadow
         el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
-        clearFlash = setTimeout(() => { el.style.boxShadow = prev }, 1500)
+        resetFlash = () => { el.style.boxShadow = prev }
+        clearFlash = setTimeout(resetFlash, 1500)
       })
     })
     return () => {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
       clearTimeout(clearFlash)
+      resetFlash?.()
     }
-  }, [status, focusSpanIndex, pages, SCALE])
+  }, [status, focusSpanIndex, pages, SCALE, focusRequest, exactPassages])
 
   // R42: scroll the ACTIVE find match into view whenever the current index (or
   // the match set) changes. Each match overlay carries `data-find` = its global
@@ -524,9 +558,12 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
             // the entry was actually located.
             const canJumpInPdf = h.span.refEntryIndex != null && locatedSpanSet.has(h.span.refEntryIndex)
             const clickable = !isRefEntry && (canJumpInPdf || refId != null)
+            const Marker = exactPassages && clickable && h.primary ? 'button' : 'div'
             return (
-              <div
+              <Marker
                 key={h.key}
+                type={Marker === 'button' ? 'button' : undefined}
+                aria-label={Marker === 'button' ? h.span.label : undefined}
                 data-span={h.spanIndex}
                 data-ref={refId != null ? String(refId) : undefined}
                 onClick={clickable ? (e) => { e.stopPropagation(); jumpToReference({ ...h.span, _i: h.spanIndex }) } : undefined}

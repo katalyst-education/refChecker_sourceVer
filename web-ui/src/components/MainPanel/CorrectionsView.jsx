@@ -28,6 +28,7 @@ import {
 import { referenceRowIdentity, toApiReferenceId } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
+import { useSharedCorrectionState } from '../../stores/useCorrectionDecisionsStore'
 import { correctionDisplayNumber, previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../../utils/correctionFields'
 
 /**
@@ -142,7 +143,8 @@ const findReferencePosition = (list, target, fallbackPos = -1) => {
   return fallbackPos >= 0 && fallbackPos < refs.length ? fallbackPos : -1
 }
 
-export default function CorrectionsView({ references, isCheckComplete = false }) {
+export default function CorrectionsView({ references, isCheckComplete = false, focusReferenceKey = null }) {
+  const focused = focusReferenceKey != null
   const format = useStyleStore(s => s.format)
   const setFormat = useStyleStore(s => s.setFormat)
   const styleOptions = useStyleStore(s => s.styleOptions)
@@ -184,13 +186,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   // Per-reference decision state: keyed by ref id (or fallback "ref-N").
   //   { status: 'applied' | 'rejected' | 'edited', text?: string }
   // text is only set when the user explicitly edited the correction.
-  const [decisions, setDecisions] = useState({})
   const [editingKey, setEditingKey] = useState(null)
   const [editBuffer, setEditBuffer] = useState('')
   // Original cited fields supply the Restore request; the store's full
   // _pre_correction snapshot also keeps undo available across tab changes.
-  const [originalSnapshots, setOriginalSnapshots] = useState({})
-  const [correctionPending, setCorrectionPending] = useState({})
   const [correctionErrors, setCorrectionErrors] = useState({})
 
   // Add / Remove / Suggest server actions — delegate to the same hook
@@ -219,6 +218,9 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     handleSuggestAlt,
     isSuggesting,
   } = useReferenceActions()
+  const [decisions, setDecisions] = useSharedCorrectionState(selectedCheckId, 'decisions')
+  const [originalSnapshots, setOriginalSnapshots] = useSharedCorrectionState(selectedCheckId, 'snapshots')
+  const [correctionPending, setCorrectionPending] = useSharedCorrectionState(selectedCheckId, 'pending')
 
   const statusFilter = useCheckStore(s => s.statusFilter)
   const summaryActive = statusFilter.length > 0
@@ -252,6 +254,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
           ref,
           tags: classifyCorrectionReference(ref, isCheckComplete),
           _decisionKey: k,
+          position: i,
           _hasCorrection: hasActionableCorrection(ref, format, i, effectiveOptions),
         }
       })
@@ -265,8 +268,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
       // that the fix landed was the health badge moving. Surfacing
       // accepted rows lets the user reset them via the per-row "Don't
       // apply" / "Reset decisions" buttons or the new "↺ Restore" button.
-      .filter(({ tags, _decisionKey, _hasCorrection }) => (
-        (tags.size > 0 && _hasCorrection) || !!decisions[_decisionKey]
+      .filter(({ ref, tags, _decisionKey, _hasCorrection }) => (
+        (tags.size > 0 && _hasCorrection) || !!decisions[_decisionKey] || (focused && !!ref?._pre_correction)
       ))
       .filter(({ ref }) => getReviewList(ref) === 'automated')
       .sort((a, b) => {
@@ -274,15 +277,16 @@ export default function CorrectionsView({ references, isCheckComplete = false })
         const bi = typeof b.ref?.index === 'number' ? b.ref.index : 999999
         return ai - bi
       })
-  }, [styleFilteredRefs, isCheckComplete, decisions, format, effectiveOptions])
+  }, [styleFilteredRefs, isCheckComplete, decisions, format, effectiveOptions, focused])
 
   const filtered = useMemo(() => {
+    if (focused) return categorized.filter(row => row._decisionKey === focusReferenceKey)
     if (!summaryActive) return categorized
     return categorized.filter(({ tags }) => {
       for (const t of tags) if (statusFilter.includes(t)) return true
       return false
     })
-  }, [categorized, statusFilter, summaryActive])
+  }, [categorized, statusFilter, summaryActive, focused, focusReferenceKey])
 
   const keyFor = (ref, i) => referenceRowIdentity(ref, i)
 
@@ -467,7 +471,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const applyAllVisible = async () => {
     // Capture the current target set and preserve user-edited rows.
     const targets = []
-    filtered.forEach(({ ref }, i) => {
+    filtered.forEach(({ ref, position: i }) => {
       const k = keyFor(ref, i)
       if (decisions[k]?.status === 'edited') return
       // A possible alternative may be a completely different paper. Require
@@ -489,10 +493,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   }
   const resetDecisions = async () => {
     const restored = []
-    for (const { ref } of categorized) {
-      const k = keyFor(ref, 0)
+    for (const { ref, position } of categorized) {
+      const k = keyFor(ref, position)
       if (decisions[k]?.status === 'applied' || decisions[k]?.status === 'edited') {
-        if (await restoreOriginal(ref, 0)) restored.push(k)
+        if (await restoreOriginal(ref, position)) restored.push(k)
       } else restored.push(k)
     }
     setDecisions(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => !restored.includes(key))))
@@ -517,7 +521,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     // Order respects the displayed (filtered + sorted) order so the
     // exported list matches what the user sees.
     return filtered
-      .map(({ ref }, i) => ({ ref, i, key: keyFor(ref, i) }))
+      .map(({ ref, position: i }) => ({ ref, i, key: keyFor(ref, i) }))
       .filter(({ key }) => decisions[key]?.status === 'applied' || decisions[key]?.status === 'edited')
   }, [filtered, decisions])
 
@@ -542,6 +546,17 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     downloadAsFile(acceptedText, filename, mime)
   }
 
+  if (focused && filtered.length === 0) {
+    const position = references.findIndex((ref, i) => referenceRowIdentity(ref, i) === focusReferenceKey)
+    const ref = references[position]
+    return ref ? (
+      <div className="space-y-2 text-sm">
+        <p><strong>Cited:</strong> {renderCited(ref, position) || ref.title || "No citation text available."}</p>
+        <p>No actionable correction for this reference.</p>
+      </div>
+    ) : null
+  }
+
   if (categorized.length === 0) {
     return (
       <div className="rounded-lg border p-6 text-center text-sm" style={{
@@ -559,6 +574,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   return (
     <div className="space-y-3">
+      {!focused && <>
       {/* Toolbar */}
       <div className="p-3 rounded-lg border space-y-2"
         style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
@@ -829,11 +845,13 @@ export default function CorrectionsView({ references, isCheckComplete = false })
         </div>
       )}
 
+      </>}
       {/* Rows */}
       <div className="space-y-2">
-        {filtered.map(({ ref, tags }, i) => {
+        {filtered.map(({ ref, tags, position }) => {
+          const i = position
           const key = keyFor(ref, i)
-          const decision = decisions[key]
+          const decision = decisions[key] || (focused && ref._pre_correction ? { status: 'applied' } : null)
           const isConfirmation = (ref.warnings || []).some(w => w.requires_user_confirmation)
           const keptCited = ref.match_decision === 'kept_cited'
             || (decision?.status === 'rejected' && isConfirmation)
@@ -941,7 +959,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     >↺ Restore</button>
                   )}
                   {correctionErrors[key] && <p role="alert" className="w-full text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>{correctionErrors[key]}</p>}
-                  {(() => {
+                  {/* Remove/Suggest need the undo bar and suggestion panel, which only the Corrections tab shows. */}
+                  {!focused && (() => {
                     const ident = referenceRowIdentity(ref, i)
                     const removing = isRemoving(ident)
                     const suggesting = isSuggesting(ident)

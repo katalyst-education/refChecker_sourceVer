@@ -1,0 +1,14 @@
+.reference-status-raster { display: grid; gap: .75rem; min-width: 0; }
+.reference-status-raster__legend { display: flex; flex-wrap: wrap; gap: .375rem; }
+.reference-status-raster__cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(3rem, 1fr)); gap: .375rem; }
+.reference-status-raster button {
+  min-height: 2rem;
+  padding-inline: .25rem;
+  border: 1px solid var(--raster-stroke, var(--color-border));
+  border-radius: .25rem;
+  color: var(--color-text-primary);
+  background: var(--raster-fill, var(--color-bg-primary));
+}
+.reference-status-raster button[data-dimmed='true'] { background: var(--color-bg-secondary); border-color: var(--color-border); }
+.reference-status-raster button[aria-pressed='true'] { font-weight: 700; box-shadow: inset 0 0 0 1px var(--color-text-primary); }
+.reference-status-raster button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

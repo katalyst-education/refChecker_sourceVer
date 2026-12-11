@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findTextOccurrence } from './textOccurrence';
+import { findTextOccurrence, findTextOccurrenceAcrossBreaks } from './textOccurrence';
 
 const MISSING = { status: 'missing' };
 const AMBIGUOUS = { status: 'ambiguous' };
@@ -257,5 +257,28 @@ describe('findTextOccurrence', () => {
     expect(first.status).toBe('found');
     expect(second).toEqual(first);
     expect(second).not.toBe(first);
+  });
+});
+
+describe('findTextOccurrenceAcrossBreaks', () => {
+  it('bridges a line-break hyphen and maps offsets back to the original text', () => {
+    const text = 'Intro. The method was estab- lished in prior work. End.';
+    const result = findTextOccurrenceAcrossBreaks(text, 'The method was established in prior work');
+    expect(result.status).toBe('found');
+    expect(text.slice(result.start, result.end)).toBe('The method was estab- lished in prior work');
+  });
+
+  it('keeps real compounds and does not bridge before capitals', () => {
+    expect(findTextOccurrenceAcrossBreaks('A Hilbert- Schmidt operator is used here.', 'HilbertSchmidt operator is used').status).toBe('missing');
+  });
+
+  it('prefers the exact match and keeps ambiguity', () => {
+    const text = 'We reuse the dataset here. We reuse the dataset here.';
+    expect(findTextOccurrenceAcrossBreaks(text, 'We reuse the dataset here')).toEqual({ status: 'ambiguous' });
+  });
+
+  it('finds a sentence continuing across a page joined by a line break', () => {
+    const text = ['Page one ends with the cited', 'sentence on page two.'].join('\n');
+    expect(findTextOccurrenceAcrossBreaks(text, 'the cited sentence on page two').status).toBe('found');
   });
 });
