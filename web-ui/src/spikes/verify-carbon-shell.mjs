@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { chromium, expect } from '@playwright/test';
 import { verifyDetail } from './verify-detail.mjs';
+import { verifyArea4 } from './verify-area4.mjs';
 
 // WCAG 2.1 A/AA scan of the current view; serious or critical findings fail.
 async function checkA11y(page, label, include) {
@@ -195,7 +196,7 @@ try {
   await page.locator('.sidebar-drawer').getByRole('button', { name: 'Recent checks' }).click();
   await menu.click();
   await page.locator('.sidebar-drawer').getByRole('button', { name: 'My folders' }).click();
-  await page.getByRole('button', { name: longName + ' (0)' }).click();
+  await page.getByRole('button', { name: longName, exact: true }).click();
   const foldersView = page.getByRole('main', { name: 'My folders' });
   await expect(foldersView.getByRole('heading', { name: longName })).toBeVisible();
   expect(await foldersView.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -362,4 +363,16 @@ try {
   await verifyDetail(page, { expect, checkA11y, shot });
 } finally {
   await detailBrowser.close();
+}
+
+// Area 4 runs in a browser of its own for the same reason.
+const pagesBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+try {
+  const context = await pagesBrowser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => console.error(error));
+  await page.goto(url.href);
+  await verifyArea4(page, { expect, checkA11y, shot });
+} finally {
+  await pagesBrowser.close();
 }

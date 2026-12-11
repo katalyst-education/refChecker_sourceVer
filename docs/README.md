@@ -5,6 +5,8 @@ SourceVerifier exposes one shared verification engine through the Web UI, deskto
 - [Feature overview](FEATURES.md)
 - [Web UI and API guide](web-ui.md)
 - [Design system](design.md)
+- [Carbon check detail](sourceverifier-carbon-check-detail.md)
+- [Carbon pages: library, settings, statistics, folders](sourceverifier-carbon-pages.md)
 - [Project README](../README.md)
 - [Technical paper](../paper/paper.md)
 
