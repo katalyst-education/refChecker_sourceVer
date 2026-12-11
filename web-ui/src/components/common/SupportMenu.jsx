@@ -15,10 +15,10 @@ const SUPPORT_EMAILS = ['ariorad.moniri@live.acibadem.edu.tr', 'mark.russinovich
 const [SUPPORT_TO, ...SUPPORT_CC] = SUPPORT_EMAILS
 const MAILTO_URL = `mailto:${SUPPORT_TO}?cc=${encodeURIComponent(SUPPORT_CC.join(','))}&subject=${encodeURIComponent('SourceVerifier support')}`
 
-function HelpItem({ icon: Icon, title, detail, onClick, done }) {
+function HelpItem({ icon: Icon, title, detail, onClick, done, link }) {
   return (
     <button type="button" className="sv-help__item" onClick={onClick}>
-      <Icon size={16} className={done ? 'sv-help__icon sv-help__icon--done' : 'sv-help__icon'} />
+      <Icon size={16} className={`sv-help__icon${done ? ' sv-help__icon--done' : ''}${link ? ' sv-help__icon--link' : ''}`} />
       <span className="sv-help__text">
         <span className="sv-help__title">{title}</span>
         {detail && <span className="sv-help__detail">{detail}</span>}
@@ -85,9 +85,8 @@ export default function SupportMenu() {
             detail="Optional. Makes checks faster and works without internet." onClick={() => settings('General')} />
           <HelpItem icon={AddIcon} title="Add a Semantic Scholar key" detail="Optional. Raises the rate limit." onClick={() => settings('API Keys')} />
           <div className="sv-help__divider" role="separator" />
-          <HelpItem icon={LaunchIcon} title="Open a GitHub issue" onClick={() => openUrl(ISSUES_URL)} />
-          <HelpItem icon={LaunchIcon} title="SourceVerifier on GitHub" onClick={() => openUrl(UPSTREAM_GITHUB_URL)} />
-          <HelpItem icon={EmailIcon} title="Email support" onClick={emailSupport} />
+          <HelpItem link icon={LaunchIcon} title="Open a GitHub issue" onClick={() => openUrl(ISSUES_URL)} />
+          <HelpItem link icon={EmailIcon} title="Email support" onClick={emailSupport} />
         </div>
       )}
     </div>
