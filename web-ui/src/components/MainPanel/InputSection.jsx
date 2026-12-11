@@ -20,14 +20,14 @@ function getConfigApiKey(keyStore, config) {
 /**
  * Input section for file upload, pasted text, or a bulk list
  */
-export default function InputSection() {
+export default function InputSection({ uploadFolder, onCancelFolderUpload, onFolderUploadStarted }) {
   const [inputMode, setInputMode] = useState('file') // file, text, bulk
   const [hoveredMode, setHoveredMode] = useState(null)
   const [pendingAutoSubmit, setPendingAutoSubmit] = useState(false)
   const [textValue, setTextValue] = useState('')
   const [bulkUrls, setBulkUrls] = useState('')
   const [bulkFiles, setBulkFiles] = useState([])
-  const [bulkMode, setBulkMode] = useState('urls') // urls or files
+  const [bulkMode, setBulkMode] = useState(uploadFolder ? 'files' : 'urls') // urls or files
   const [isSubmitting, setIsSubmitting] = useState(false)
   
   const { 
@@ -59,7 +59,7 @@ export default function InputSection() {
       // Flag for auto-submit once the file lands in state. We don't call
       // handleSubmit synchronously because the new file isn't yet
       // visible in the closure.
-      if (ok) setPendingAutoSubmit(true)
+      if (ok && !uploadFolder) setPendingAutoSubmit(true)
     }
     window.addEventListener('refchecker:open-file', onOpenFile)
 
@@ -92,6 +92,7 @@ export default function InputSection() {
       
       if (inputMode === 'file') {
         formData.append('file', fileUpload.file)
+        if (uploadFolder) formData.append('target_folder_id', String(uploadFolder.id))
       } else {
         formData.append('source_text', textValue)
       }
@@ -148,6 +149,7 @@ export default function InputSection() {
       logger.info('API', 'Sending POST /api/check')
       const response = await api.startCheck(formData)
       const { session_id, check_id, message } = response.data
+      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('API', 'Check started successfully', { session_id, check_id, message })
 
@@ -245,6 +247,7 @@ export default function InputSection() {
         // File batch
         const formData = new FormData()
         bulkFiles.forEach(file => formData.append('files', file))
+        if (uploadFolder) formData.append('target_folder_id', String(uploadFolder.id))
         formData.append('batch_label', bulkFiles.length === 1 ? bulkFiles[0].name : `Batch of ${bulkFiles.length} files`)
         if (config) {
           formData.append('llm_config_id', config.id.toString())
@@ -264,6 +267,7 @@ export default function InputSection() {
       }
 
       const { batch_id, batch_label, checks } = response.data
+      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('Batch', `Started batch ${batch_id} with ${checks.length} papers`)
 
@@ -321,7 +325,7 @@ export default function InputSection() {
 
   // Get selectedCheckId to determine if we're on the "New SourceVerify" placeholder
   const { selectedCheckId } = useHistoryStore.getState()
-  const isNewRefcheckMode = selectedCheckId === -1
+  const isNewRefcheckMode = !!uploadFolder || selectedCheckId === -1
   
   // Only consider it "checking" if we're not in "new SourceVerify" mode
   // This allows starting a new check while another is running
@@ -379,13 +383,18 @@ export default function InputSection() {
         Check Paper References
       </h2>
 
+      {uploadFolder && <div className="mb-4">
+        <p>Upload to folder: <strong>{uploadFolder.name}</strong></p>
+        <p>Only completed checks will be added to this folder.</p>
+        <button type="button" className="underline" disabled={isSubmitting} onClick={onCancelFolderUpload}>Back to My folders</button>
+      </div>}
       {/* Input mode tabs - horizontally scrollable on mobile */}
       <div className="flex gap-2 mb-4 overflow-x-auto pb-1 -mx-1 px-1">
         {[
           { id: 'file', label: 'Upload File' },
           { id: 'text', label: 'Paste Text' },
           { id: 'bulk', label: 'Bulk' },
-        ].map(mode => {
+        ].filter((mode) => !uploadFolder || mode.id !== 'text').map(mode => {
           const isActive = inputMode === mode.id
           const isHovered = !isChecking && !isActive && hoveredMode === mode.id
           return (
@@ -452,6 +461,7 @@ export default function InputSection() {
           <BulkInputZone
             bulkMode={bulkMode}
             setBulkMode={setBulkMode}
+            filesOnly={!!uploadFolder}
             bulkUrls={bulkUrls}
             setBulkUrls={setBulkUrls}
             bulkFiles={bulkFiles}

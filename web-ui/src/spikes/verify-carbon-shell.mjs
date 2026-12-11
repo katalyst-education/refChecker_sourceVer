@@ -78,7 +78,34 @@ try {
   await folderChecks.getByLabel('Actions for Fixture paper').click();
   await folderChecks.getByRole('button', { name: 'Remove from folder' }).click();
   await expect(page.getByText('No checks in this folder yet.')).toBeVisible();
-  await expect(page.locator('.sidebar-desktop').getByText('Fixture paper')).toBeVisible();
+  const historyPaper = page.locator('.sidebar-desktop').getByRole('button', { name: 'Fixture paper', exact: true });
+  await expect(historyPaper).toBeVisible();
+  await historyPaper.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('main', { name: 'SourceVerifier check workspace' })).toBeFocused();
+  await page.locator('.sidebar-desktop').getByRole('button', { name: 'My folders' }).click();
+  const longName = 'WideName'.repeat(14);
+  folder.name = longName;
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.getByRole('button', { name: 'New folder' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'New folder' })).toBeFocused();
+  // Refresh from the fixture with a long title so we exercise narrow dark mode.
+  await menu.click();
+  await page.locator('.sidebar-drawer').getByRole('button', { name: 'Recent checks' }).click();
+  await menu.click();
+  await page.locator('.sidebar-drawer').getByRole('button', { name: 'My folders' }).click();
+  await page.getByRole('button', { name: longName + ' (0)' }).click();
+  const foldersView = page.getByRole('main', { name: 'My folders' });
+  await expect(foldersView.getByRole('heading', { name: longName })).toBeVisible();
+  expect(await foldersView.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Add documents' }).click();
+  await dialog.getByRole('button', { name: 'Upload new files instead' }).click();
+  await expect(page.getByText('Upload to folder:')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Paste Text' })).not.toBeVisible();
+  await page.getByRole('button', { name: 'Back to My folders' }).click();
+  await expect(page.getByRole('heading', { name: 'My folders' })).toBeFocused();
   console.log('Production folders: keyboard focus, create, move, export download, unlink and Recent persistence passed');
 } finally {
   await browser.close();

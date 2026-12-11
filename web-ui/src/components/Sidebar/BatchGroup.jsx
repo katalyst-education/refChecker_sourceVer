@@ -16,6 +16,7 @@ export default function BatchGroup({
   onToggle,
   selectedCheckId,
   onOpenCheck,
+  onFileRecentCheck,
 }) {
   const [isCancelling, setIsCancelling] = useState(false)
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
@@ -139,6 +140,7 @@ export default function BatchGroup({
     // first child. The aggregate counts, budget chip, and per-paper
     // status list live there; users can Open into a specific child
     // from the summary if they want.
+    onOpenCheck?.()
     selectBatch(batchId)
   }
 
@@ -213,13 +215,13 @@ export default function BatchGroup({
                 }}
               />
             ) : (
-              <div 
-                className="text-sm font-medium truncate"
+              <button type="button" onClick={(event) => { event.stopPropagation(); handleHeaderClick() }}
+                className="text-left max-w-full text-sm font-medium truncate"
                 style={{ color: 'var(--color-text-primary)' }}
                 title={batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`}
               >
                 {batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`}
-              </div>
+              </button>
             )}
           </div>
 
@@ -370,6 +372,7 @@ export default function BatchGroup({
               isSelected={item.id === selectedCheckId}
               compact
               onOpenCheck={onOpenCheck}
+              onFileRecentCheck={onFileRecentCheck}
             />
           ))}
         </div>

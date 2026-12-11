@@ -6,7 +6,7 @@ import BatchGroup from './BatchGroup'
 /**
  * Scrollable list of historical checks, with batch grouping
  */
-export default function HistoryList({ onOpenCheck }) {
+export default function HistoryList({ onOpenCheck, onFileRecentCheck }) {
   const { history, selectedCheckId, isLoading, error, scrollTrigger } = useHistoryStore()
   const [showTimeoutMessage, setShowTimeoutMessage] = useState(false)
   const [collapsedBatches, setCollapsedBatches] = useState({})
@@ -183,6 +183,7 @@ export default function HistoryList({ onOpenCheck }) {
               onToggle={() => toggleBatchCollapse(group.batch_id)}
               selectedCheckId={selectedCheckId}
               onOpenCheck={onOpenCheck}
+              onFileRecentCheck={onFileRecentCheck}
             />
           )
         }
@@ -192,6 +193,7 @@ export default function HistoryList({ onOpenCheck }) {
             item={group.item}
             isSelected={group.item.id === selectedCheckId}
             onOpenCheck={onOpenCheck}
+            onFileRecentCheck={onFileRecentCheck}
           />
         )
       })}

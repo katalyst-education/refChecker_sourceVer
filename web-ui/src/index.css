@@ -196,7 +196,8 @@ button:disabled,
 }
 
 .history-item-hoverable:hover .history-item-actions,
-[data-history-item]:hover .history-item-actions {
+[data-history-item]:hover .history-item-actions,
+[data-history-item]:focus-within .history-item-actions {
   opacity: 1;
   pointer-events: auto;
 }

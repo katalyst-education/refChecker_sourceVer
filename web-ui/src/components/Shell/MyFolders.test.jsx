@@ -32,6 +32,18 @@ afterEach(() => {
 })
 
 describe('My folders', () => {
+  it('files a Recent check in the explicitly selected destination', async () => {
+    api.moveFolderChecks.mockResolvedValue()
+    render(<MyFolders recentToFile={{ check: ready }} />)
+    const modal = within(await screen.findByRole('dialog'))
+    const destination = await modal.findByLabelText('Destination folder')
+    expect(modal.getByRole('button', { name: 'Add to folder' })).toBeDisabled()
+    fireEvent.change(destination, { target: { value: '9' } })
+    click('Add to folder', modal)
+    await waitFor(() => expect(api.moveFolderChecks).toHaveBeenCalledWith(9, [2]))
+    expect(api.deleteCheck).not.toHaveBeenCalled()
+  })
+
   it('creates a folder with an optional semester and private note', async () => {
     api.getFolders.mockResolvedValueOnce({ data: [] }).mockResolvedValue({ data: [{ ...folder, term: 'Winter', note: 'Private' }] })
     api.createFolder.mockResolvedValue({ data: folder })
@@ -67,6 +79,24 @@ describe('My folders', () => {
     await waitFor(() => expect(api.unlinkFolderCheck).toHaveBeenCalledWith(9, 2))
     expect(await screen.findByText(/No checks in this folder/)).toBeInTheDocument()
     expect(api.deleteCheck).not.toHaveBeenCalled()
+  })
+
+  it('does not render a removed membership while refresh is delayed or fails', async () => {
+    let rejectRefresh
+    api.getFolderChecks.mockResolvedValueOnce({ data: [ready] }).mockImplementationOnce(() =>
+      new Promise((_resolve, reject) => { rejectRefresh = reject }))
+    api.unlinkFolderCheck.mockResolvedValue()
+    render(<MyFolders />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Course (0)' }))
+    await screen.findByRole('button', { name: 'Ready paper' })
+    fireEvent.click(screen.getByLabelText('Actions for Ready paper'))
+    click('Remove from folder')
+    expect(await screen.findByText('Loading checks…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ready paper' })).not.toBeInTheDocument()
+    rejectRefresh(new Error('offline'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The request failed')
+    expect(screen.queryByRole('button', { name: 'Ready paper' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Course' })).toHaveFocus()
   })
 
   it('downloads the chosen folder report format', async () => {

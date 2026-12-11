@@ -32,7 +32,7 @@ function expandArxivId(source) {
  * @param {boolean} props.isSelected - Whether this item is currently selected
  * @param {boolean} [props.compact=false] - Whether to show in compact mode (for batch groups)
  */
-const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false, onOpenCheck }) {
+const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false, onOpenCheck, onFileRecentCheck }) {
   const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress, selectedCheckId, selectedCheck } = useHistoryStore()
   // Only subscribe to the specific values we need to minimize re-renders
   const currentSessionId = useCheckStore(state => state.sessionId)
@@ -242,13 +242,13 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
             }}
           />
         ) : (
-          <div 
-            className="font-medium text-sm leading-tight overflow-hidden text-ellipsis whitespace-nowrap"
+          <button type="button" onClick={(event) => { event.stopPropagation(); handleClick() }}
+            className="block max-w-full text-left font-medium text-sm leading-tight overflow-hidden text-ellipsis whitespace-nowrap"
             style={{ color: 'var(--color-text-primary)' }}
             title={displayLabel}
           >
             {displayLabel}
-          </div>
+          </button>
         )}
         
         {/* Paper source URL (show if available, but not for pasted text or file uploads which use temp paths) */}
@@ -461,6 +461,9 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
         <div 
           className="history-item-actions absolute top-2 right-2 flex items-center"
         >
+          {item.status === 'completed' && onFileRecentCheck && <button type="button"
+            title="Add to folder" aria-label={'Add ' + displayLabel + ' to folder'} className="p-1 rounded"
+            onClick={(event) => { event.stopPropagation(); onFileRecentCheck(item) }}>＋</button>}
           {/* Gradient fade - always use tertiary since actions only visible on hover */}
           <div 
             className="w-8 h-6"

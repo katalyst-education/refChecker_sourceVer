@@ -19,7 +19,7 @@ const COLLAPSED_KEY = 'refchecker-sidebar-collapsed'
  * On mobile (<=1023px) it renders as a slide-out drawer controlled by
  * `mobileOpen` / `onMobileClose` props from App.
  */
-export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOpenChecks, foldersOpen }) {
+export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOpenChecks, onFileRecentCheck, foldersOpen }) {
   const { fetchConfigs } = useConfigStore()
   const { initializeWithPlaceholder, ensureNewRefcheckItem, selectCheck } = useHistoryStore()
   const status = useCheckStore(s => s.status)
@@ -150,7 +150,7 @@ export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOp
             History
           </h2>
         </div>
-        <HistoryList onOpenCheck={onOpenChecks} />
+        <HistoryList onOpenCheck={onOpenChecks} onFileRecentCheck={onFileRecentCheck} />
       </div>
 
       {/* Settings button */}

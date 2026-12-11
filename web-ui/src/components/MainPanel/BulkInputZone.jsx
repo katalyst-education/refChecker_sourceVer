@@ -11,6 +11,7 @@ export default function BulkInputZone({
   bulkFiles,
   setBulkFiles,
   disabled,
+  filesOnly = false,
 }) {
   const fileInputRef = useRef(null)
   const [hoveredSubMode, setHoveredSubMode] = useState(null)
@@ -70,7 +71,7 @@ export default function BulkInputZone({
   return (
     <div className="space-y-4">
       {/* Sub-mode toggle */}
-      <div className="flex gap-2">
+      {!filesOnly && <div className="flex gap-2">
         {[
           { id: 'urls', label: 'List of URLs' },
           { id: 'files', label: 'Multiple Files / ZIP' },
@@ -105,7 +106,7 @@ export default function BulkInputZone({
             </button>
           )
         })}
-      </div>
+      </div>}
 
       {/* URLs input */}
       {bulkMode === 'urls' && (

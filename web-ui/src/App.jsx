@@ -75,9 +75,27 @@ function App() {
   // Mobile sidebar drawer state
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(false)
+  const [uploadFolder, setUploadFolder] = useState(null)
+  const [recentToFile, setRecentToFile] = useState(null)
+  const [checkNavigation, requestCheckNavigation] = useState(0)
   const selectCheck = useHistoryStore((state) => state.selectCheck)
-  const showFolders = () => { setFoldersOpen(true); setSidebarOpen(false) }
-  const showChecks = () => { setFoldersOpen(false); setSidebarOpen(false) }
+  const clearCheckSelection = useHistoryStore((state) => state.clearSelection)
+  const ensureNewCheck = useHistoryStore((state) => state.ensureNewRefcheckItem)
+  const showFolders = () => { setUploadFolder(null); setRecentToFile(null); setFoldersOpen(true); setSidebarOpen(false) }
+  const fileRecentCheck = (check) => { showFolders(); setRecentToFile({ check }) }
+  const showChecks = () => {
+    if (foldersOpen) requestCheckNavigation((value) => value + 1)
+    setUploadFolder(null)
+    setFoldersOpen(false)
+    setSidebarOpen(false)
+  }
+  const uploadToFolder = ({ id, name }) => {
+    setUploadFolder({ id, name })
+    setFoldersOpen(false)
+    setSidebarOpen(false)
+    ensureNewCheck()
+    selectCheck(-1)
+  }
   const closeSidebar = useCallback(() => setSidebarOpen(false), [])
 
   // Auto-close mobile sidebar when a history item is selected
@@ -133,7 +151,7 @@ function App() {
   return (
     <div className="flex h-screen" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
       {/* Sidebar */}
-      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onOpenFolders={showFolders} onOpenChecks={showChecks} foldersOpen={foldersOpen} />
+      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onOpenFolders={showFolders} onOpenChecks={showChecks} onFileRecentCheck={fileRecentCheck} foldersOpen={foldersOpen} />
       
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -236,9 +254,12 @@ function App() {
         </header>
         
         {/* Main Panel */}
-        <div className={foldersOpen ? 'hidden' : 'contents'}><MainPanel /></div>
+        <div className={foldersOpen ? 'hidden' : 'contents'}>
+          <MainPanel checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
+            onFolderUploadStarted={(folderId) => setUploadFolder((current) => current?.id === folderId ? null : current)} />
+        </div>
         {foldersOpen && <Theme theme={actualTheme === 'dark' ? 'g100' : 'g10'} className="min-h-0 flex flex-1">
-          <MyFolders onBack={showChecks} onOpenCheck={(id) => { showChecks(); selectCheck(id) }} />
+          <MyFolders recentToFile={recentToFile} onBack={showChecks} onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
         </Theme>}
       </div>
 

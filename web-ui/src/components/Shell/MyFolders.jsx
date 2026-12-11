@@ -8,7 +8,7 @@ import './MyFolders.scss'
 const checkTitle = (check) => check.custom_label || check.paper_title || 'Check #' + check.id
 const message = (error) => typeof error?.response?.data?.detail === 'string'
   ? error.response.data.detail : 'The request failed. Please try again.'
-const headings = { create: 'New folder', rename: 'Rename folder', move: 'Add documents', export: 'Export results', delete: 'Delete check' }
+const headings = { create: 'New folder', rename: 'Rename folder', move: 'Add documents', quick: 'Add to folder', export: 'Export results', delete: 'Delete check' }
 
 function FolderDialog({ title, children, busy, canSubmit, danger, onClose, onSubmit }) {
   const ref = useRef(null)
@@ -30,7 +30,7 @@ function FolderDialog({ title, children, busy, canSubmit, danger, onClose, onSub
   </dialog>
 }
 
-export default function MyFolders({ onBack, onOpenCheck }) {
+export default function MyFolders({ onBack, onOpenCheck, onUpload, recentToFile }) {
   const recent = useHistoryStore((state) => state.history)
   const deleteCheck = useHistoryStore((state) => state.deleteCheck)
   const [folders, setFolders] = useState(null)
@@ -42,8 +42,22 @@ export default function MyFolders({ onBack, onOpenCheck }) {
   const [error, setError] = useState('')
   const [dialogError, setDialogError] = useState('')
   const heading = useRef(null)
+  const detailHeading = useRef(null)
+  const dialogLauncher = useRef(null)
+  const focusDetailAfterUpdate = useRef(false)
   const folder = folders?.find((item) => item.id === folderId)
-  const checks = detail?.id === folderId ? detail.checks : null
+  const checks = detail?.id === folderId && detail.revision === revision ? detail.checks : null
+
+  useEffect(() => {
+    if (busy || dialog) return
+    if (focusDetailAfterUpdate.current) {
+      focusDetailAfterUpdate.current = false
+      detailHeading.current?.focus()
+    } else if (dialogLauncher.current?.isConnected) {
+      dialogLauncher.current.focus()
+    }
+    dialogLauncher.current = null
+  }, [busy, dialog])
 
   useEffect(() => { heading.current?.focus() }, [])
   useEffect(() => {
@@ -57,23 +71,32 @@ export default function MyFolders({ onBack, onOpenCheck }) {
     if (folderId == null) return
     const controller = new AbortController()
     getFolderChecks(folderId, controller.signal).then(({ data }) => {
-      if (!controller.signal.aborted) setDetail({ id: folderId, checks: data })
+      if (!controller.signal.aborted) setDetail({ id: folderId, revision, checks: data })
     }).catch((failure) => { if (!controller.signal.aborted) setError(message(failure)) })
     return () => controller.abort()
   }, [folderId, revision])
 
   const open = (type, check) => {
+    dialogLauncher.current = document.activeElement
     setDialogError('')
     setDialog({ type, check, name: type === 'rename' ? folder.name : '', term: '', note: '', ids: [], format: 'html' })
   }
+  useEffect(() => {
+    if (!recentToFile) return
+    dialogLauncher.current = heading.current
+    setDialogError('')
+    setDialog({ type: 'quick', check: recentToFile.check, destination: '' })
+  }, [recentToFile])
+
   const patch = (change) => setDialog((current) => ({ ...current, ...change }))
-  const mutate = async (action, inDialog = true) => {
+  const mutate = async (action, { inDialog = true, reload = true, focusDetail = false } = {}) => {
     setBusy(true)
     setError('')
     setDialogError('')
     try {
       await action()
-      refresh((n) => n + 1)
+      if (reload) refresh((n) => n + 1)
+      if (focusDetail) focusDetailAfterUpdate.current = true
       if (inDialog) setDialog(null)
     } catch (failure) {
       (inDialog ? setDialogError : setError)(message(failure))
@@ -85,6 +108,11 @@ export default function MyFolders({ onBack, onOpenCheck }) {
       setFolderId(data.id)
     } else if (dialog.type === 'rename') await renameFolder(folderId, dialog.name.trim())
     else if (dialog.type === 'move') await moveFolderChecks(folderId, dialog.ids)
+    else if (dialog.type === 'quick') {
+      const target = Number(dialog.destination)
+      await moveFolderChecks(target, [dialog.check.id])
+      setFolderId(target)
+    }
     else if (dialog.type === 'delete') await deleteCheck(dialog.check.id)
     else if (dialog.type === 'export') {
       const format = FORMATS.find((item) => item.id === dialog.format)
@@ -99,10 +127,10 @@ export default function MyFolders({ onBack, onOpenCheck }) {
         throw failure
       }
     }
-  })
+  }, { reload: dialog.type !== 'export', focusDetail: dialog.type === 'delete' })
   const existing = new Set(checks?.map((check) => check.id))
   const candidates = recent.filter((check) => check.id > 0)
-  const canSubmit = dialog && (['delete', 'export'].includes(dialog.type) || (dialog.type === 'move' ? dialog.ids.length > 0 : dialog.name.trim() !== ''))
+  const canSubmit = dialog?.type === 'quick' ? !!dialog.destination : dialog && (['delete', 'export'].includes(dialog.type) || (dialog.type === 'move' ? dialog.ids.length > 0 : dialog.name.trim() !== ''))
 
   return (
     <main className="my-folders" aria-labelledby="my-folders-heading">
@@ -117,11 +145,11 @@ export default function MyFolders({ onBack, onOpenCheck }) {
       {!!folders?.length && <ul aria-label="Folders" className="my-folders__list">
         {folders.map((item) => <li key={item.id}>
           <Button size="sm" disabled={busy} kind={folderId === item.id ? 'secondary' : 'ghost'} aria-current={folderId === item.id ? 'true' : undefined}
-            onClick={() => { setError(''); setFolderId(item.id) }}>{item.name} ({item.check_count})</Button>
+            onClick={() => { if (item.id !== folderId) { setError(''); setDetail(null); setFolderId(item.id) } }}>{item.name} ({item.check_count})</Button>
         </li>)}
       </ul>}
       {folder && <section aria-labelledby="folder-heading" className="my-folders__detail">
-        <h2 id="folder-heading">{folder.name}</h2>
+        <h2 id="folder-heading" ref={detailHeading} tabIndex={-1}>{folder.name}</h2>
         {folder.term && <p>Semester: {folder.term}</p>}
         {folder.note && <p className="my-folders__note">Private note: {folder.note}</p>}
         <div className="my-folders__actions">
@@ -137,7 +165,7 @@ export default function MyFolders({ onBack, onOpenCheck }) {
             <details>
               <summary aria-label={'Actions for ' + checkTitle(check)}>⋯</summary>
               <div className="my-folders__actions">
-                <Button size="sm" kind="ghost" disabled={busy} onClick={() => mutate(() => unlinkFolderCheck(folderId, check.id), false)}>Remove from folder</Button>
+                <Button size="sm" kind="ghost" disabled={busy} onClick={() => mutate(() => unlinkFolderCheck(folderId, check.id), { inDialog: false, focusDetail: true })}>Remove from folder</Button>
                 <Button size="sm" kind="danger--ghost" disabled={busy} onClick={() => open('delete', check)}>Delete check</Button>
               </div>
             </details>
@@ -173,7 +201,17 @@ export default function MyFolders({ onBack, onOpenCheck }) {
             </label>
           })}
           <p>Checks stay in Recent. Moving a check replaces its previous folder, if any.</p>
+          {onUpload && <Button size="sm" kind="ghost" disabled={busy} onClick={() => onUpload(folder)}>Upload new files instead</Button>}
         </fieldset>}
+        {dialog.type === 'quick' && <>
+          <p>Move “{checkTitle(dialog.check)}” to a folder. The check will stay in Recent.</p>
+          {folders?.length ? <label>Destination folder
+            <select autoFocus value={dialog.destination} onChange={(event) => patch({ destination: event.target.value })}>
+              <option value="">Select a folder</option>
+              {folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label> : <p>{error || (folders ? 'Create a folder first, then add this check from Recent.' : 'Loading folders…')}</p>}
+        </>}
         {dialog.type === 'export' && <fieldset>
           <legend>Report format</legend>
           {FORMATS.map((format) => <label key={format.id}>

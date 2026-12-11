@@ -100,13 +100,14 @@ function ResultsTabButton({ active, onClick, label, count }) {
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel() {
+export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const [checkTab, setCheckTab] = useState('references')
   const [reviewTab, setReviewTab] = useState(null)
-  const [globalView, setGlobalView] = useState(null) // 'seen' | null — overrides the per-check views when set
+  const [panelView, setGlobalView] = useState(null) // 'seen' | null — overrides per-check views
+  const globalView = uploadFolder ? null : panelView
 
   const {
     status: checkStoreStatus,
@@ -175,7 +176,12 @@ export default function MainPanel() {
   }, [selectedCheckId, clearStatusFilter])
 
   // Show input when "New SourceVerify" is selected OR no check and idle
-  const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  useEffect(() => {
+    if (uploadFolder || checkNavigation > 0) setGlobalView(null)
+    if (!uploadFolder && checkNavigation > 0) mainRef.current?.focus()
+  }, [checkNavigation, uploadFolder])
+
+  const showInput = !!uploadFolder || isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
   
   // Show content when viewing any check
   const showContent = isViewingCheck
@@ -348,6 +354,8 @@ export default function MainPanel() {
   return (
     <main 
       ref={mainRef}
+      aria-label="SourceVerifier check workspace"
+      tabIndex={-1}
       className="flex-1 relative"
       style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
@@ -358,7 +366,7 @@ export default function MainPanel() {
       <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
         {/* Global view toggle — switches the whole panel between the
             check view and the Seen References library. */}
-        <div className="flex items-center gap-2 text-xs">
+        {!uploadFolder && <div className="flex items-center gap-2 text-xs">
           <ViewToggleButton
             active={globalView == null}
             onClick={() => setGlobalView(null)}
@@ -368,7 +376,7 @@ export default function MainPanel() {
             onClick={() => setGlobalView('seen')}
             title="Every reference SourceVerifier has ever verified, across all checks"
           >Seen References (library)</ViewToggleButton>
-        </div>
+        </div>}
 
         {globalView === 'seen' ? (
           <SeenReferencesView />
@@ -401,7 +409,8 @@ export default function MainPanel() {
         )}
 
         {/* Input Section */}
-        {showInput && <InputSection />}
+        {showInput && <InputSection key={uploadFolder?.id ?? 'regular'} uploadFolder={uploadFolder}
+          onCancelFolderUpload={onCancelFolderUpload} onFolderUploadStarted={onFolderUploadStarted} />}
 
         {/* Status Section */}
         {showContent && (

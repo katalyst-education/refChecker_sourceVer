@@ -6,6 +6,9 @@ vi.mock('../DatabaseAvailability/DatabaseAvailability', () => ({ DatabaseAvailab
 
 const mocks = vi.hoisted(() => ({
   startBatchCheck: vi.fn(),
+  startBatchFileCheck: vi.fn(),
+  startCheckApi: vi.fn(),
+  selectedFile: null,
   startCheck: vi.fn(),
   cancelCheckStore: vi.fn(),
   reset: vi.fn(),
@@ -28,8 +31,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../utils/api', () => ({
   startBatchCheck: mocks.startBatchCheck,
-  startBatchFileCheck: vi.fn(),
-  startCheck: vi.fn(),
+  startBatchFileCheck: mocks.startBatchFileCheck,
+  startCheck: mocks.startCheckApi,
   cancelCheck: vi.fn(),
 }))
 
@@ -88,7 +91,7 @@ vi.mock('../../stores/useKeyStore', () => {
 
 vi.mock('../../hooks/useFileUpload', () => ({
   useFileUpload: () => ({
-    file: null,
+    file: mocks.selectedFile,
     isDragging: false,
     error: null,
     handleDragEnter: vi.fn(),
@@ -103,6 +106,7 @@ vi.mock('../../hooks/useFileUpload', () => ({
 describe('InputSection bulk mode', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.selectedFile = null
 
     mocks.getSelectedConfig.mockReturnValue({
       id: 7,
@@ -135,6 +139,38 @@ describe('InputSection bulk mode', () => {
         ],
       },
     })
+  })
+
+  it.each([true, false])('sets a multipart destination only for a targeted single file (%s)', async (targeted) => {
+    mocks.selectedFile = new File(['paper'], 'paper.txt', { type: 'text/plain' })
+    mocks.startCheckApi.mockResolvedValue({ data: { session_id: 'session', check_id: 42 } })
+    const onStarted = vi.fn()
+    render(<InputSection uploadFolder={targeted ? { id: 8, name: 'Course' } : null} onFolderUploadStarted={onStarted} />)
+    if (targeted) {
+      expect(screen.getByText('Course')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Paste Text' })).not.toBeInTheDocument()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Check References' }))
+    await waitFor(() => expect(mocks.startCheck).toHaveBeenCalled())
+    expect(onStarted.mock.calls).toEqual(targeted ? [[8]] : [])
+    const submitted = mocks.startCheckApi.mock.calls[0][0]
+    expect(submitted.get('target_folder_id')).toBe(targeted ? '8' : null)
+    expect(submitted.get('file').name).toBe('paper.txt')
+  })
+
+  it('uses the existing batch file path with a folder destination', async () => {
+    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'batch', batch_label: 'Batch', checks: [] } })
+    const onStarted = vi.fn()
+    const { container } = render(<InputSection uploadFolder={{ id: 8, name: 'Course' }} onFolderUploadStarted={onStarted} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Bulk' }))
+    expect(screen.queryByRole('button', { name: 'List of URLs' })).not.toBeInTheDocument()
+    const files = [new File(['paper'], 'first.txt'), new File(['paper'], 'second.txt')]
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check 2 Files' }))
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(8))
+    const submitted = mocks.startBatchFileCheck.mock.calls[0][0]
+    expect(submitted.get('target_folder_id')).toBe('8')
+    expect(submitted.getAll('files').map((file) => file.name)).toEqual(['first.txt', 'second.txt'])
   })
 
   it('forwards browser-stored keys when starting a bulk URL batch', async () => {
