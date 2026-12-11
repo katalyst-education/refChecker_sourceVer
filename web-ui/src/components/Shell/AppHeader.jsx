@@ -6,8 +6,10 @@ import './AppShell.scss'
  * Light Carbon-style header from the Figma shell (47:725): tool mark, section
  * tabs, then databases, statistics, help and account controls on the right.
  * Section tabs collapse into the mobile drawer below the lg breakpoint.
+ * On the Settings and Statistics pages no tab is current (`section` is then
+ * not one of the tab ids); the Statistics button marks its own page.
  */
-export default function AppHeader({ section, onNavigate, onOpenStatistics, menuButton, databases, children }) {
+export default function AppHeader({ section, onNavigate, onOpenStatistics, statisticsOpen = false, menuButton, databases, children }) {
   return (
     <header className="sv-header">
       {menuButton}
@@ -25,7 +27,7 @@ export default function AppHeader({ section, onNavigate, onOpenStatistics, menuB
       {databases && <div className="sv-header__databases">{databases}</div>}
       {onOpenStatistics && (
         <button type="button" className="sv-header__icon-button" onClick={onOpenStatistics}
-          aria-label="Statistics" title="Statistics">
+          aria-label="Statistics" title="Statistics" aria-current={statisticsOpen ? 'page' : undefined}>
           <ChartLineIcon size={18} />
         </button>
       )}

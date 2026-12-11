@@ -26,6 +26,17 @@ describe('AppHeader', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Statistics' }))
     expect(onOpenStatistics).toHaveBeenCalledTimes(1)
   })
+
+  it('marks no section tab on the Settings and Statistics pages', () => {
+    const { rerender } = render(<AppHeader section="settings" onNavigate={() => {}} onOpenStatistics={() => {}} />)
+    for (const name of ['Recent checks', 'My folders', 'Reference library']) {
+      expect(screen.getByRole('button', { name, ...any }).getAttribute('aria-current')).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: 'Statistics' }).getAttribute('aria-current')).toBeNull()
+    rerender(<AppHeader section="statistics" statisticsOpen onNavigate={() => {}} onOpenStatistics={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Statistics' }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('button', { name: 'Recent checks', ...any }).getAttribute('aria-current')).toBeNull()
+  })
 })
 
 describe('LeftRail', () => {
@@ -39,5 +50,12 @@ describe('LeftRail', () => {
     rerender(<LeftRail onOpenSettings={onOpenSettings} onLogout={onLogout} />)
     fireEvent.click(screen.getByRole('button', { name: 'Log out', ...any }))
     expect(onLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks Settings while the Settings page is open', () => {
+    const { rerender } = render(<LeftRail onOpenSettings={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Settings', ...any }).getAttribute('aria-current')).toBeNull()
+    rerender(<LeftRail onOpenSettings={() => {}} settingsOpen />)
+    expect(screen.getByRole('button', { name: 'Settings', ...any }).getAttribute('aria-current')).toBe('page')
   })
 })

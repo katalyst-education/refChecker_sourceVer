@@ -1,0 +1,159 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const auth = vi.hoisted(() => ({ state: null }))
+const history = vi.hoisted(() => ({ selectCheck: vi.fn(), clearSelection: vi.fn(), ensureNewRefcheckItem: vi.fn(), selectedCheckId: -1 }))
+
+vi.mock('@carbon/react/es/components/Theme/index.js', () => ({ Theme: ({ children, className }) => <div className={className}>{children}</div> }))
+vi.mock('./components/MainPanel/MainPanel', () => ({ default: ({ view }) => <main aria-label="check workspace" data-view={view ?? 'checks'} /> }))
+vi.mock('./components/Shell/MyFolders', () => ({ default: () => <main aria-label="My folders" /> }))
+vi.mock('./components/Admin/AdminPanel', () => ({
+  default: ({ open, onClose }) => (open ? <main aria-label="Statistics"><button type="button" onClick={onClose}>Close statistics</button></main> : null),
+}))
+vi.mock('./components/Settings/SettingsPanel', async () => {
+  const { useSettingsStore } = await import('./stores/useSettingsStore')
+  function SettingsPanel() {
+    const { isSettingsOpen, initialSection, closeSettings } = useSettingsStore()
+    return isSettingsOpen ? <main aria-label="Settings" data-section={initialSection ?? 'General'}><button type="button" onClick={closeSettings}>Close settings</button></main> : null
+  }
+  return { default: SettingsPanel }
+})
+vi.mock('./components/DebugPanel', () => ({ default: () => null }))
+vi.mock('./components/LiveWebSocketManager', () => ({ default: () => null }))
+vi.mock('./components/ReferenceSearchManager', () => ({ default: () => null }))
+vi.mock('./components/Auth/LoginPage', () => ({ default: () => <p>Login page</p> }))
+vi.mock('./components/Auth/TeamMenu', () => ({ default: () => null }))
+vi.mock('./components/Auth/UserMenu', () => ({
+  default: ({ onOpenAdmin }) => (auth.state.user?.is_admin ? <button type="button" onClick={onOpenAdmin}>Open statistics from the user menu</button> : null),
+}))
+vi.mock('./components/common/SupportMenu', () => ({ default: () => null }))
+vi.mock('./components/DatabaseAvailability/DatabaseAvailability', () => ({ DatabaseAvailabilityHeader: () => null }))
+vi.mock('./hooks/useHistoryBootstrap', () => ({ useHistoryBootstrap: () => {} }))
+vi.mock('./stores/useAuthStore', () => ({ useAuthStore: (select) => (select ? select(auth.state) : auth.state) }))
+vi.mock('./stores/useStyleStore', () => ({ useStyleStore: (select) => select({ loadPreferences: () => {} }) }))
+vi.mock('./stores/useHistoryStore', () => ({ useHistoryStore: (select) => select(history) }))
+vi.mock('./stores/useCheckStore', () => ({ useCheckStore: { getState: () => ({ status: 'idle', reset: () => {} }) } }))
+vi.mock('./utils/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
+
+import App from './App'
+import { useSettingsStore } from './stores/useSettingsStore'
+
+// Tabs and rail are hidden below the lg breakpoint by CSS, and jsdom has no
+// desktop viewport: the hidden landmarks are looked up by their label attribute.
+const any = { hidden: true }
+const nav = (label) => document.querySelector('nav[aria-label="' + label + '"]')
+const tab = (name) => within(nav('SourceVerifier sections')).getByRole('button', { name, ...any })
+const rail = (name) => within(nav('Application')).getByRole('button', { name, ...any })
+const shown = (name) => {
+  const main = screen.queryByRole('main', { name, ...any })
+  return !!main && !main.closest('.hidden')
+}
+const currentTabs = () => ['Recent checks', 'My folders', 'Reference library'].filter(name => tab(name).getAttribute('aria-current') === 'page')
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  auth.state = { user: null, authRequired: false, isLoading: false, init: () => {}, logout: vi.fn() }
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({}) })))
+  useSettingsStore.setState({ isSettingsOpen: false, initialSection: null })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('App shell pages', () => {
+  it('opens Settings as a page from the rail and returns to the view below on a second click', () => {
+    render(<App />)
+    fireEvent.click(tab('My folders'))
+    expect(shown('My folders')).toBe(true)
+    const settings = rail('Settings')
+    settings.focus()
+    fireEvent.click(settings)
+    expect(shown('Settings')).toBe(true)
+    expect(shown('My folders')).toBe(false)
+    expect(screen.getByRole('main', { name: 'My folders', ...any })).toBeInTheDocument()
+    expect(currentTabs()).toEqual([])
+    expect(settings).toHaveAttribute('aria-current', 'page')
+    fireEvent.click(settings)
+    expect(shown('Settings')).toBe(false)
+    expect(shown('My folders')).toBe(true)
+    expect(currentTabs()).toEqual(['My folders'])
+    expect(settings).not.toHaveAttribute('aria-current')
+  })
+
+  it('closes Settings with its own close control and keeps the selected check', () => {
+    render(<App />)
+    fireEvent.click(rail('Settings'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
+    expect(shown('Settings')).toBe(false)
+    expect(shown('check workspace')).toBe(true)
+    expect(history.selectCheck).not.toHaveBeenCalled()
+    expect(history.ensureNewRefcheckItem).not.toHaveBeenCalled()
+  })
+
+  it('shows a deep link into Settings from anywhere, above Statistics', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Statistics' }))
+    expect(shown('Statistics')).toBe(true)
+    act(() => { useSettingsStore.getState().openSettings('API Keys') })
+    expect(shown('Settings')).toBe(true)
+    expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
+    expect(shown('Statistics')).toBe(false)
+    act(() => { useSettingsStore.getState().closeSettings() })
+    expect(shown('Statistics')).toBe(true)
+  })
+
+  it('offers Statistics in the header to the local operator only, as a toggle', () => {
+    render(<App />)
+    const statistics = screen.getByRole('button', { name: 'Statistics' })
+    fireEvent.click(statistics)
+    expect(shown('Statistics')).toBe(true)
+    expect(shown('check workspace')).toBe(false)
+    expect(statistics).toHaveAttribute('aria-current', 'page')
+    expect(currentTabs()).toEqual([])
+    fireEvent.click(statistics)
+    expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
+    expect(shown('check workspace')).toBe(true)
+    expect(currentTabs()).toEqual(['Recent checks'])
+  })
+
+  it('gives a signed-in admin Statistics through the user menu and a way back', () => {
+    auth.state = { ...auth.state, authRequired: true, user: { name: 'Ada', is_admin: true } }
+    render(<App />)
+    expect(screen.queryByRole('button', { name: 'Statistics' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open statistics from the user menu' }))
+    expect(shown('Statistics')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
+    expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
+    expect(shown('check workspace')).toBe(true)
+  })
+
+  it('gives other signed-in users no way to Statistics', () => {
+    auth.state = { ...auth.state, authRequired: true, user: { name: 'Bob', is_admin: false } }
+    render(<App />)
+    expect(screen.queryByRole('button', { name: 'Statistics' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open statistics from the user menu' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
+  })
+
+  it('shows only the login page when sign-in is required and nobody is signed in', () => {
+    auth.state = { ...auth.state, authRequired: true, user: null }
+    render(<App />)
+    expect(screen.getByText('Login page')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Statistics' })).not.toBeInTheDocument()
+    expect(nav('Application')).toBeNull()
+  })
+
+  it('leaves both pages when a section tab is chosen', () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Statistics' }))
+    fireEvent.click(rail('Settings'))
+    expect(shown('Settings')).toBe(true)
+    fireEvent.click(tab('Reference library'))
+    expect(shown('Settings')).toBe(false)
+    expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
+    expect(currentTabs()).toEqual(['Reference library'])
+    expect(screen.getByRole('main', { name: 'check workspace' })).toHaveAttribute('data-view', 'seen')
+  })
+})

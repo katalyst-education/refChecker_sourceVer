@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Theme } from '@carbon/react/es/components/Theme/index.js'
 import ShellMenuButton from './components/Shell/ShellMenuButton'
 import AppHeader from './components/Shell/AppHeader'
@@ -39,9 +39,11 @@ function App() {
   // Lets the header open Settings straight to the Accounts & Teams pane — the
   // canonical entry point for sign-in/teams, reachable even in single-user mode.
   const openSettings = useSettingsStore(s => s.openSettings)
-  // Admin dashboard visibility. Kept in App rather than a store because the
-  // user menu is the only thing that opens it.
-  const [adminOpen, setAdminOpen] = useState(false)
+  const closeSettings = useSettingsStore(s => s.closeSettings)
+  const settingsOpen = useSettingsStore(s => s.isSettingsOpen)
+  // Statistics page visibility. Kept in App rather than a store because only
+  // the header button (local operator) and the admin user menu open it.
+  const [statisticsOpen, setStatisticsOpen] = useState(false)
   useHistoryBootstrap()
 
   // Initialise auth once on mount
@@ -84,6 +86,34 @@ function App() {
   const selectCheck = useHistoryStore((state) => state.selectCheck)
   const clearCheckSelection = useHistoryStore((state) => state.clearSelection)
   const ensureNewCheck = useHistoryStore((state) => state.ensureNewRefcheckItem)
+  // Settings and Statistics are pages outside the three sections: while one is
+  // open no header tab is current. Settings wins when both flags are set, so a
+  // deep link from anywhere (openSettings(section)) always shows.
+  const page = settingsOpen ? 'settings' : statisticsOpen ? 'statistics' : section
+  const closePages = () => { closeSettings(); setStatisticsOpen(false) }
+  // Closing a page returns to the view below it (an open check, an open
+  // folder) and to the control that opened the page.
+  const pageOpener = useRef(null)
+  const pageOpen = page === 'settings' || page === 'statistics'
+  useEffect(() => {
+    if (pageOpen) return
+    const opener = pageOpener.current
+    pageOpener.current = null
+    if (opener?.isConnected && opener.offsetParent !== null) opener.focus()
+  }, [pageOpen])
+  const openSettingsPage = () => {
+    pageOpener.current = document.activeElement
+    setStatisticsOpen(false)
+    openSettings()
+  }
+  const openStatisticsPage = () => {
+    pageOpener.current = document.activeElement
+    closeSettings()
+    setStatisticsOpen(true)
+  }
+  // The rail and header buttons toggle.
+  const toggleSettings = () => (settingsOpen ? closeSettings() : openSettingsPage())
+  const toggleStatistics = () => (page === 'statistics' ? setStatisticsOpen(false) : openStatisticsPage())
   const showFolders = () => { setUploadFolder(null); setSection('folders'); setSidebarOpen(false) }
   const showLibrary = () => { setUploadFolder(null); setSection('library'); setSidebarOpen(false) }
   // "Recent checks" is the start page: input card plus the list of checks.
@@ -97,6 +127,9 @@ function App() {
     selectCheck(-1)
   }
   const navigate = (target) => {
+    // Going to a section is not "closing": focus stays with the chosen tab.
+    pageOpener.current = null
+    closePages()
     if (target === 'folders') showFolders()
     else if (target === 'library') showLibrary()
     else showChecks()
@@ -164,24 +197,25 @@ function App() {
 
   return (
     <Theme theme={carbonTheme} className="sv-shell flex h-screen" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
-      <LeftRail onOpenSettings={() => openSettings()} onLogout={authRequired && user ? logout : undefined} />
+      <LeftRail onOpenSettings={toggleSettings} settingsOpen={page === 'settings'} onLogout={authRequired && user ? logout : undefined} />
 
       {/* Sidebar */}
-      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onNavigate={navigate} section={section}
-        onOpenSettings={() => openSettings()} onLogout={authRequired && user ? logout : undefined} />
+      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onNavigate={navigate} section={page}
+        onOpenSettings={openSettingsPage} onLogout={authRequired && user ? logout : undefined} />
       
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
         <LiveWebSocketManager />
         <ReferenceSearchManager />
         <AppHeader
-          section={section}
+          section={page}
           onNavigate={navigate}
           menuButton={<ShellMenuButton expanded={sidebarOpen} onClick={() => setSidebarOpen(true)} />}
           databases={<DatabaseAvailabilityHeader />}
           // Single-user mode has no user menu; the local operator already has
-          // full database access, so statistics open the admin dashboard directly.
-          onOpenStatistics={!authRequired ? () => setAdminOpen(true) : undefined}
+          // full database access, so the header opens the Statistics page directly.
+          onOpenStatistics={!authRequired ? toggleStatistics : undefined}
+          statisticsOpen={page === 'statistics'}
         >
           {/* Help & support: first steps, GitHub issue, email the maintainers */}
           <SupportMenu />
@@ -189,31 +223,37 @@ function App() {
           {authRequired && user && (
             <div className="sv-header__account">
               <TeamMenu />
-              <UserMenu onOpenAdmin={() => setAdminOpen(true)} />
+              <UserMenu onOpenAdmin={openStatisticsPage} />
             </div>
           )}
         </AppHeader>
         
         {/* Main Panel */}
-        <div className={foldersOpen ? 'hidden' : 'contents'}>
+        <div className={page === 'checks' || page === 'library' ? 'contents' : 'hidden'}>
           <MainPanel checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
+            onStartCheck={showChecks}
             view={section === 'library' ? 'seen' : null}
             onViewChange={(view) => setSection(view === 'seen' ? 'library' : 'checks')}
             onFolderUploadStarted={(folderId) => setUploadFolder((current) => current?.id === folderId ? null : current)} />
         </div>
-        {foldersOpen && <div className="min-h-0 flex flex-1">
-          <MyFolders onBack={showChecks} onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
+        {/* The views below stay mounted (hidden) under an open page, so an open
+            folder, a statistics drill-down or unsaved settings input survive. */}
+        {foldersOpen && <div className={page === 'folders' ? 'min-h-0 flex flex-1' : 'hidden'}>
+          <MyFolders onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
+        </div>}
+        {/* Settings page (rail / menu / deep links through useSettingsStore); renders nothing while closed */}
+        <div className={page === 'settings' ? 'min-h-0 flex flex-1' : 'hidden'}>
+          <SettingsPanel theme={theme} onThemeChange={handleThemeChange} />
+        </div>
+        {/* Statistics page (local operator or admin user menu; the API enforces admin access) */}
+        {statisticsOpen && <div className={page === 'statistics' ? 'min-h-0 flex flex-1' : 'hidden'}>
+          <AdminPanel open onClose={() => setStatisticsOpen(false)} />
         </div>}
       </div>
 
       {/* Debug Panel */}
       <DebugPanel />
 
-      {/* Settings Panel Modal */}
-      <SettingsPanel theme={theme} onThemeChange={handleThemeChange} />
-
-      {/* Admin dashboard (opened from the user menu; admin-only) */}
-      <AdminPanel open={adminOpen} onClose={() => setAdminOpen(false)} />
     </Theme>
   )
 }
