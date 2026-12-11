@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useDocViewerStore } from '../../stores/useDocViewerStore'
@@ -43,6 +43,7 @@ function buildCitationViewerSpans(citationTarget) {
   const hasRefTitle = !!citationTarget.refTitle
   const spans = [{
     quote: citationTarget.text,
+    ...(citationTarget.citationContext && { citationContext: citationTarget.citationContext }),
     status: citationTarget.status,
     refId: citationTarget.refId,
     refTitle: citationTarget.refTitle,
@@ -828,7 +829,7 @@ export default function StatusSection({ reextraction }) {
   }, [citationRequest?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The locatable spans handed to DocumentViewer for the citation view.
-  const citationSpans = buildCitationViewerSpans(citationTarget)
+  const citationSpans = useMemo(() => buildCitationViewerSpans(citationTarget), [citationTarget])
   const closeCitationViewer = () => { setCitationTarget(null); clearCitationRequest() }
 
   // Close thumbnail overlay on Escape key
