@@ -9,7 +9,7 @@ import OnboardingBanner from './OnboardingBanner'
 import StartPage from '../Start/StartPage'
 import CheckDetail from '../Detail/CheckDetail'
 import GlobalDropZone from './GlobalDropZone'
-import SeenReferencesView from './SeenReferencesView'
+import ReferenceLibrary from '../Library/ReferenceLibrary'
 import BatchSummaryView from './BatchSummaryView'
 import HealthBadge from './HealthBadge'
 import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
@@ -51,7 +51,7 @@ function ViewToggleButton({ active, onClick, title, children }) {
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange }) {
+export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange, onStartCheck }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
@@ -84,7 +84,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     providerHealth: s.providerHealth,
     clearStatusFilter: s.clearStatusFilter,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
   // Track scroll position to show/hide scroll-to-top button
   useEffect(() => {
     const mainElement = mainRef.current
@@ -256,6 +256,9 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
 
 
   const showDetail = showContent && globalView !== 'seen' && !isViewingBatch
+  const showLibrary = globalView === 'seen'
+  // "Last seen in" leaves the library and opens that check.
+  const openLibraryCheck = (checkId) => { selectCheck?.(checkId, { force: true }); setGlobalView(null) }
   const viewToggle = (
     <div className="flex items-center gap-2 text-xs">
       <ViewToggleButton active={globalView == null} onClick={() => setGlobalView(null)}>Current check</ViewToggleButton>
@@ -270,7 +273,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
       aria-label="SourceVerifier check workspace"
       tabIndex={-1}
       className="flex-1 relative"
-      style={{ backgroundColor: showStart || showDetail ? 'var(--sv-bg)' : 'var(--color-bg-primary)', overflowY: 'scroll' }}
+      style={{ backgroundColor: showStart || showDetail || showLibrary ? 'var(--sv-bg)' : 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
           Tauri's 'Open With → SourceVerifier' file-open events. */}
@@ -325,10 +328,15 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
             </div>,
           }}
         />
+      ) : showLibrary ? (
+        <>
+          {!viewControlled && <div className="max-w-4xl mx-auto px-4 pt-4 lg:px-6">{viewToggle}</div>}
+          <ReferenceLibrary onOpenCheck={openLibraryCheck} onStartCheck={onStartCheck ?? (() => setGlobalView(null))} />
+        </>
       ) : (
       <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
         {!uploadFolder && !viewControlled && viewToggle}
-        {globalView === 'seen' ? <SeenReferencesView /> : isViewingBatch ? <BatchSummaryView /> : null}
+        {isViewingBatch ? <BatchSummaryView /> : null}
       </div>
       )}
 

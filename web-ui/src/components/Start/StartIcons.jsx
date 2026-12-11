@@ -11,6 +11,8 @@ export const UploadIcon = (props) => svg(<><path d="M6 18 7.41 19.41 15 11.83 15
 export const TextAlignLeftIcon = (props) => svg(<><path d="M12 6H26V8H12z" /><path d="M12 12H22V14H12z" /><path d="M12 18H26V20H12z" /><path d="M12 24H22V26H12z" /><path d="M6 4H8V28H6z" /></>, props)
 export const LayersIcon = (props) => svg(<><path d="M16,24a.9967.9967,0,0,1-.4741-.12l-13-7L3.4741,15.12,16,21.8643,28.5259,15.12l.9482,1.7607-13,7A.9967.9967,0,0,1,16,24Z" /><path d="M16,30a.9967.9967,0,0,1-.4741-.12l-13-7L3.4741,21.12,16,27.8643,28.5259,21.12l.9482,1.7607-13,7A.9967.9967,0,0,1,16,30Z" /><path d="M16,18a.9967.9967,0,0,1-.4741-.12l-13-7a1,1,0,0,1,0-1.7607l13-7a.9982.9982,0,0,1,.9482,0l13,7a1,1,0,0,1,0,1.7607l-13,7A.9967.9967,0,0,1,16,18ZM5.1094,10,16,15.8643,26.8906,10,16,4.1358Z" /></>, props)
 export const ArrowRightIcon = (props) => svg(<><path d="M18 6 16.57 7.393 24.15 15 4 15 4 17 24.15 17 16.57 24.573 18 26 28 16 18 6z" /></>, props)
+export const ArrowLeftIcon = (props) => svg(<><path d="M14 26 15.41 24.59 7.83 17 28 17 28 15 7.83 15 15.41 7.41 14 6 4 16 14 26z" /></>, props)
+export const SearchIcon = (props) => svg(<><path d="M29,27.5859l-7.5521-7.5521a11.0177,11.0177,0,1,0-1.4141,1.4141L27.5859,29ZM4,13a9,9,0,1,1,9,9A9.01,9.01,0,0,1,4,13Z" /></>, props)
 export const CloseIcon = (props) => svg(<><path d="M17.4141 16 24 9.4141 22.5859 8 16 14.5859 9.4143 8 8 9.4141 14.5859 16 8 22.5859 9.4143 24 16 17.4141 22.5859 24 24 22.5859 17.4141 16z" /></>, props)
 export const ChevronRightIcon = (props) => svg(<><path d="M22 16 12 26 10.6 24.6 19.2 16 10.6 7.4 12 6z" /></>, props)
 export const OverflowMenuHorizontalIcon = (props) => svg(<><circle cx="8" cy="16" r="2" /><circle cx="16" cy="16" r="2" /><circle cx="24" cy="16" r="2" /></>, props)

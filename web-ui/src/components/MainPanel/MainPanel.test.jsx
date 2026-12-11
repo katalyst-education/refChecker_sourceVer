@@ -26,7 +26,7 @@ vi.mock('./CorrectionsView', () => ({ default: () => <div>Correction details</di
 vi.mock('./PdfReviewWorkspace', () => ({ default: ({ checkId }) => <div>Reviewing document {checkId}</div> }))
 vi.mock('./OnboardingBanner', () => ({ default: () => null }))
 vi.mock('./GlobalDropZone', () => ({ default: () => null }))
-vi.mock('./SeenReferencesView', () => ({ default: () => null }))
+vi.mock('../Library/ReferenceLibrary', () => ({ default: () => null }))
 vi.mock('./BatchSummaryView', () => ({ default: () => null }))
 vi.mock('./HealthBadge', () => ({ default: () => null }))
 vi.mock('./RetractionResults', () => ({ default: () => <div>Retraction screening results</div> }))

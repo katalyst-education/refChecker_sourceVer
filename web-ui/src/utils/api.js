@@ -232,8 +232,9 @@ export const listLLMModels = (provider, api_key, endpoint) =>
   api.post('/llm-configs/models', { provider, api_key, endpoint })
 
 // Global identity-keyed reference cache ("Seen References" tab)
-export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
-  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}) } })
+// `status` ('verified' | 'unverified') narrows the page on the server.
+export const listSeenReferences = (limit = 200, offset = 0, q = null, status = null) =>
+  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}), ...(status ? { status } : {}) } })
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>

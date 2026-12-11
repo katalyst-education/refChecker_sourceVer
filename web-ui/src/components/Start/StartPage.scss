@@ -526,7 +526,11 @@
 
 // ---- dialogs -----------------------------------------------------------
 .sv-dialog {
+  // Tailwind's reset removes the UA margin that centres a modal <dialog>.
+  margin: auto;
   inline-size: min(480px, calc(100vw - 32px));
+  max-block-size: 85dvh;
+  overflow: auto;
   padding: 0;
   border: 0;
   border-radius: 0;

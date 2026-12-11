@@ -1,0 +1,63 @@
+// Pure helpers for the Reference library rows (GET /api/references/seen).
+
+export const PAGE_SIZE = 25
+export const STATUS_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'verified', label: 'Verified' },
+  { id: 'unverified', label: 'Unverified' },
+]
+
+/** The library knows two states: the stored verdict is "verified", or it is not. */
+export const isVerified = (item) => item?.status === 'verified'
+
+/** The stored verdict when it says more than the two library states (e.g. "warning", "error"). */
+export const storedVerdict = (item) => {
+  const verdict = String(item?.status || '').trim()
+  return verdict && verdict !== 'verified' && verdict !== 'unverified' ? verdict : ''
+}
+
+/** Authors arrive as a JSON array string or as plain text; at most three names are shown. */
+export function formatAuthors(raw) {
+  if (!raw) return ''
+  let authors = raw
+  if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try { authors = JSON.parse(raw) } catch { return raw }
+  }
+  if (!Array.isArray(authors)) return String(authors)
+  const names = authors.map(name => String(name ?? '').trim()).filter(Boolean)
+  return names.slice(0, 3).join(', ') + (names.length > 3 ? ' et al.' : '')
+}
+
+/** "Authors · year · venue"; an unverified row without a venue says that no record was found. */
+export function referenceMeta(item) {
+  const venue = item.venue || (!isVerified(item) && !item.matched_db ? 'no record found' : '')
+  return [formatAuthors(item.authors), item.year, venue].filter(Boolean).join(' · ')
+}
+
+/** Outbound link of a row: DOI, then arXiv, then the verified URL. No search-engine guess. */
+export function externalUrl(item) {
+  if (item.doi) return 'https://doi.org/' + String(item.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
+  if (item.arxiv_id) return 'https://arxiv.org/abs/' + item.arxiv_id
+  if (/^https?:\/\//i.test(item.verified_url || '')) return item.verified_url
+  return null
+}
+
+/** Fallback for rows without an identifier: a title search, labelled as a search in the UI. */
+export const searchUrl = (item) => item.title ? 'https://www.semanticscholar.org/search?q=' + encodeURIComponent(item.title) : null
+
+const number = (value) => Number(value || 0).toLocaleString('en-US')
+
+/** "1–25 of 1,284 references" and "Page 1 of 52" for the pager. */
+export function pageSummary({ offset, shown, matched, pageSize = PAGE_SIZE }) {
+  const pages = Math.max(1, Math.ceil(matched / pageSize))
+  const page = Math.min(pages, Math.floor(offset / pageSize) + 1)
+  const range = shown ? number(offset + 1) + '–' + number(offset + shown) : '0'
+  return {
+    range: range + ' of ' + number(matched) + (matched === 1 ? ' reference' : ' references'),
+    page: 'Page ' + number(page) + ' of ' + number(pages),
+    hasPrevious: offset > 0,
+    hasNext: offset + shown < matched,
+  }
+}
+
+export const formatCount = number
