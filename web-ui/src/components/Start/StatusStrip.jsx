@@ -17,11 +17,12 @@ export default function StatusStrip({ counts }) {
   )
 }
 
-export function StatusLegend() {
+/** Legend of the squares; pages without running checks pass the statuses they can show. */
+export function StatusLegend({ statuses = STRIP_STATUSES }) {
   return (
     <div className="sv-legend">
       <span>Each square is one reference:</span>
-      {STRIP_STATUSES.map(key => (
+      {statuses.map(key => (
         <span key={key} className="sv-legend__item"><span className={'sv-square sv-square--' + key} aria-hidden="true" />{STRIP_LABELS[key]}</span>
       ))}
     </div>

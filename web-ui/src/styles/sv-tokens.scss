@@ -63,6 +63,9 @@
   --sv-shadow-toast: 0 6px 24px 0 rgb(0 0 0 / 30%);
   --sv-shadow-dialog: 0 8px 32px 0 rgb(0 0 0 / 30%);
   --sv-shadow-sheet: -6px 0 10px 0 rgb(0 0 0 / 14%);
+
+  // Section pages (area4-spec): raw hex of the open folder's document area.
+  --sv-layer-sunken: #fafafa;
 }
 
 .dark {
@@ -108,4 +111,5 @@
   --sv-better-bg: #022d0d;
   --sv-toast-bg: #f4f4f4;
   --sv-toast-link: #0f62fe;
+  --sv-layer-sunken: #1c1c1c;
 }

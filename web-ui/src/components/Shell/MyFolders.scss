@@ -1,37 +1,154 @@
-.my-folders {
-  background: var(--cds-background);
-  color: var(--cds-text-primary);
-  padding: clamp(1rem, 3vw, 2.5rem);
-  overflow: auto;
-  flex: 1;
-  min-width: 0;
+// My folders (area4-spec §5, Figma 134:3816 / 152:10833). Page frame, buttons,
+// links, squares and dialogs come from Pages.scss and Start/StartPage.scss.
+.my-folders__head { margin-block-end: 18px; }
+.my-folders__list-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-block-size: 28px; margin-block-end: 10px; }
+.my-folders__count { flex: 1; margin: 0; font-size: 20px; line-height: 28px; font-weight: 400; color: var(--sv-text-primary); white-space: nowrap; }
+.my-folders__list-head .sv-legend { letter-spacing: 0.16px; }
+.my-folders__list { margin: 0; padding: 0; list-style: none; }
+.my-folders__note { margin: 0 0 8px; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-  h1 { font-size: 2rem; margin-block: 0.75rem; }
-  h2 { font-size: 1.5rem; }
-  p { margin-block: 0.5rem; }
-  :focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
+.sv-folder { position: relative; background: var(--sv-layer-01); border: 1px solid var(--sv-border-subtle-00); }
+.sv-folder + .sv-folder { margin-block-start: -1px; }
+.sv-folder--open { padding-inline-start: 2px; }
+.sv-folder--open::before { content: ''; position: absolute; inset-block: -1px; inset-inline-start: -1px; inline-size: 3px; background: var(--sv-primary); }
+
+.sv-folder__row { position: relative; display: flex; align-items: center; gap: 20px; padding: 13px 20px; }
+.sv-folder__row:hover { background: var(--sv-layer-hover-01); }
+.sv-folder--open .sv-folder__row:hover { background: none; }
+.sv-folder__chevron { display: inline-flex; flex: 0 0 20px; justify-content: center; color: var(--sv-text-primary); }
+.sv-folder__info { display: flex; flex: 1 1 0; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.sv-folder__name { margin: 0; font-size: 16px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+.sv-folder__name:focus { outline: none; }
+.sv-folder__name:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: 2px; }
+
+.sv-folder__toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sv-text-primary);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
-.my-folders__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.my-folders__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.25rem; margin-block: 1rem; }
-.my-folders__list li > button { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
-.my-folders__detail h2 { overflow-wrap: anywhere; }
-.my-folders__check details { flex-shrink: 0; max-width: 50%; }
-.my-folders__detail { border-block-start: 1px solid var(--cds-border-subtle); padding-block-start: 1rem; }
-.my-folders__note { white-space: pre-wrap; overflow-wrap: anywhere; }
-.my-folders__check { display: flex; gap: 0.5rem; align-items: flex-start; }
-.my-folders__check summary { cursor: pointer; min-width: 2.5rem; padding: 0.4rem; }
-.my-folders__candidates label, .my-folders__note-label { display: block; padding-block: 0.25rem; }
-.my-folders__dialog {
-  margin: auto;
-  width: min(36rem, calc(100% - 2rem));
-  max-height: 85dvh;
-  padding: 1.5rem;
-  background: var(--cds-layer-01);
-  color: var(--cds-text-primary);
+// The whole row opens or closes the folder.
+.sv-folder__toggle::after { content: ''; position: absolute; inset: 0; }
+.sv-page .sv-folder__toggle:focus-visible { outline: none; }
+.sv-folder__toggle:focus-visible::after { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
+
+.sv-folder__meta { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--sv-text-helper); overflow-wrap: anywhere; }
+.sv-folder__strip { flex: 0 0 260px; min-inline-size: 0; }
+.sv-folder__status { display: flex; flex: 0 0 250px; flex-direction: column; margin: 0; min-inline-size: 0; font-size: 14px; line-height: 20px; color: var(--sv-text-secondary); }
+.sv-folder__status strong { font-weight: 600; color: var(--sv-text-primary); }
+.sv-folder__status--missing strong, .sv-folder-doc__status--missing strong { color: var(--sv-tag-red); }
+.sv-folder__status--good strong, .sv-folder-doc__status--good strong { color: var(--sv-tag-green); }
+
+.sv-folder__documents { padding: 0 20px 14px 60px; background: var(--sv-layer-sunken); border-block-start: 1px solid var(--sv-border-subtle-00); }
+.sv-folder__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-block-size: 38px; padding-block: 12px 8px; font-size: 12.5px; line-height: 18px; }
+.sv-folder__bar-title { flex: 1 1 auto; color: var(--sv-text-secondary); }
+.sv-folder__bar-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.sv-folder__bar .sv-link { display: inline-flex; align-items: center; gap: 6px; min-block-size: 24px; }
+.sv-folder__hint { margin: 0; padding-block: 6px; font-size: 13.5px; line-height: 19px; color: var(--sv-text-secondary); }
+.sv-folder__checks { margin: 0; padding: 0; list-style: none; }
+
+.sv-folder-doc {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-block-size: 56px;
+  padding: 9px 14px;
+  background: var(--sv-layer-01);
+  border: 1px solid var(--sv-border-subtle-00);
 }
-.my-folders__dialog::backdrop { background: rgb(0 0 0 / 60%); }
-.my-folders__dialog h2, .my-folders__dialog label { display: block; margin-block-end: 0.75rem; }
-.my-folders__dialog .my-folders__actions { justify-content: flex-end; margin-block-start: 1.25rem; }
-.my-folders__candidates input { margin-inline-end: 0.5rem; }
-.my-folders__dialog select, .my-folders__dialog input:not([type="checkbox"], [type="radio"]), .my-folders__note-label textarea { display: block; width: 100%; padding: 0.5rem; background: var(--cds-field); border: 1px solid var(--cds-border-strong); }
+
+.sv-folder-doc + .sv-folder-doc { margin-block-start: -1px; }
+.sv-folder-doc__info { display: flex; flex: 1 1 0; flex-direction: column; align-items: flex-start; min-inline-size: 0; }
+
+.sv-folder-doc__open {
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+  font-size: 13.5px;
+  line-height: 19px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sv-folder-doc__open:hover { color: var(--sv-link); text-decoration: underline; }
+// The whole row opens the check (the chevron says so); the menu stays above it.
+.sv-folder-doc__open::after { content: ''; position: absolute; inset: 0; }
+.sv-page .sv-folder-doc__open:focus-visible { outline: none; }
+.sv-folder-doc__open:focus-visible::after { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
+.sv-folder-doc__refs { font-size: 12px; line-height: 17px; color: var(--sv-text-helper); }
+.sv-folder-doc__strip { flex: 0 0 260px; min-inline-size: 0; }
+.sv-folder-doc__strip .sv-square { inline-size: 6px; block-size: 6px; }
+.sv-folder-doc__status { flex: 0 0 230px; margin: 0; min-inline-size: 0; font-size: 13.5px; line-height: 19px; color: var(--sv-text-secondary); }
+.sv-folder-doc__status strong { font-weight: 600; color: var(--sv-text-primary); }
+.sv-folder-doc__menu { position: relative; z-index: 1; flex-shrink: 0; }
+
+.sv-folder-doc__menu summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  color: var(--sv-text-primary);
+  font-size: 16px;
+  line-height: 1;
+  list-style: none;
+  cursor: pointer;
+}
+
+.sv-folder-doc__menu summary::-webkit-details-marker { display: none; }
+.sv-folder-doc__menu summary:hover { background: var(--sv-layer-hover-01); }
+
+.sv-folder-doc__actions {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-inline-size: 180px;
+  padding: 10px 14px;
+  background: var(--sv-layer-01);
+  border: 1px solid var(--sv-border-subtle-00);
+  box-shadow: var(--sv-shadow-menu);
+  font-size: 13.5px;
+  line-height: 19px;
+}
+
+.sv-folder-doc__actions .sv-link { min-block-size: 28px; }
+.sv-folder-doc__delete:not(:disabled) { color: var(--sv-tag-red); }
+.sv-folder-doc__chevron { display: inline-flex; flex: 0 0 16px; color: var(--sv-text-primary); }
+
+// Dialog content of this page.
+.my-folders__choices { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.my-folders__choices legend { margin-block-end: 6px; padding: 0; font-size: 12px; line-height: 16px; letter-spacing: 0.32px; color: var(--sv-text-secondary); }
+.my-folders__choices label { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
+.my-folders__choices input { flex-shrink: 0; margin-block-start: 4px; }
+.my-folders__choices .sv-link { align-self: flex-start; }
+
+// Not drawn in Figma: below the desktop breakpoint squares and status move
+// under the name, and the document area gives up its 60px inset.
+@media (max-width: 1023px) {
+  .sv-folder__row { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 6px 12px; align-items: start; padding: 12px 16px; }
+  .sv-folder__strip, .sv-folder__status { grid-column: 2; }
+  .sv-folder__strip:empty, .sv-folder__status:empty { display: none; }
+  .sv-folder__documents { padding: 0 12px 12px; }
+  .sv-folder-doc { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; grid-template-areas: 'info menu chevron' 'strip strip strip' 'status status status'; gap: 6px 12px; align-items: start; padding: 10px 12px; }
+  .sv-folder-doc__info { grid-area: info; }
+  .sv-folder-doc__strip { grid-area: strip; }
+  .sv-folder-doc__status { grid-area: status; }
+  .sv-folder-doc__menu { grid-area: menu; }
+  .sv-folder-doc__chevron { grid-area: chevron; margin-block-start: 6px; }
+  .sv-folder-doc__strip:empty, .sv-folder-doc__status:empty { display: none; }
+}
