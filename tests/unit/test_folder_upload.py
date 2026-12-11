@@ -4,14 +4,13 @@ from unittest.mock import AsyncMock
 
 import aiosqlite
 import pytest
-import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from backend import check_folders
 from backend.auth import UserInfo
 from backend.database import Database
 
-pytestmark = pytest.mark.asyncio
+pytestmark = pytest.mark.anyio
 
 
 def override_current_user(monkeypatch, app, factory):
@@ -25,7 +24,7 @@ def override_current_user(monkeypatch, app, factory):
         monkeypatch.setitem(app.dependency_overrides, dependency, factory)
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def database(tmp_path):
     db = Database(str(tmp_path / "history.db"))
     await db.init_db()

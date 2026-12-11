@@ -16,7 +16,7 @@ def override_current_user(monkeypatch, app, factory):
     for dependency in candidates - {None}:
         monkeypatch.setitem(app.dependency_overrides, dependency, factory)
 
-pytestmark = pytest.mark.asyncio
+pytestmark = pytest.mark.anyio
 
 SCHEMA = """
 CREATE TABLE check_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NULL,
