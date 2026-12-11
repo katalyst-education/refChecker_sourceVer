@@ -10,9 +10,8 @@ const any = { hidden: true }
 describe('AppHeader', () => {
   it('marks the active section tab and navigates on click', () => {
     const onNavigate = vi.fn()
-    render(<AppHeader section="folders" onNavigate={onNavigate} />)
-    const nav = screen.getByRole('navigation', { name: 'SourceVerifier sections', ...any })
-    expect(nav).toBeTruthy()
+    const { container } = render(<AppHeader section="folders" onNavigate={onNavigate} />)
+    expect(container.querySelector('nav[aria-label="SourceVerifier sections"]')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'My folders', ...any }).getAttribute('aria-current')).toBe('page')
     expect(screen.getByRole('button', { name: 'Recent checks', ...any }).getAttribute('aria-current')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Reference library', ...any }))
