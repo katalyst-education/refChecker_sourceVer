@@ -1,0 +1,152 @@
+import contextlib
+
+import aiosqlite
+import pytest
+
+from backend import check_folders as cf
+
+pytestmark = pytest.mark.asyncio
+
+SCHEMA = """
+CREATE TABLE check_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NULL,
+  name TEXT NOT NULL, term TEXT NULL, note TEXT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE check_history (id INTEGER PRIMARY KEY, user_id INTEGER NULL, folder_id INTEGER NULL,
+  status TEXT, paper_title TEXT, total_refs INTEGER, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+"""
+CHECKS = [(1, 1, "completed"), (2, 1, "completed"), (3, 2, "completed"),
+          (4, 1, "in_progress"), (5, None, "completed")]  # (id, user_id, status)
+
+
+@contextlib.asynccontextmanager
+async def make_db():
+    async with aiosqlite.connect(":memory:") as db:
+        await db.executescript(SCHEMA)
+        await db.executemany(
+            "INSERT INTO check_history (id, user_id, status, paper_title, total_refs) "
+            "VALUES (?, ?, ?, 'paper', 3)", CHECKS)
+        await db.commit()
+        yield db
+
+
+async def folder_of(db, check_id):
+    async with db.execute("SELECT folder_id FROM check_history WHERE id = ?", (check_id,)) as cur:
+        return (await cur.fetchone())[0]
+
+
+async def test_move_is_all_or_nothing():
+    async with make_db() as db:
+        mine = (await cf.create_folder(db, 1, "Mine"))["id"]
+        theirs = (await cf.create_folder(db, 2, "Theirs"))["id"]
+        for bad in ([1, 3], [1, 4], [1, 999], [], list(range(1, 102))):
+            with pytest.raises(cf.InvalidFolderChecks):
+                await cf.move_checks(db, 1, mine, bad)
+        with pytest.raises(cf.FolderNotFound):
+            await cf.move_checks(db, 1, theirs, [1])
+        assert await folder_of(db, 1) is None and await folder_of(db, 3) is None
+        assert await cf.move_checks(db, 1, mine, [2, 1, 2]) == 2
+        assert [c["id"] for c in await cf.list_folder_checks(db, 1, mine)] == [2, 1]
+
+
+async def test_null_owner_is_exact_scope():
+    async with make_db() as db:
+        local = (await cf.create_folder(db, None, "Local"))["id"]
+        await cf.create_folder(db, 1, "Mine")
+        assert [f["name"] for f in await cf.list_folders(db, None)] == ["Local"]
+        assert [f["name"] for f in await cf.list_folders(db, 1)] == ["Mine"]
+        with pytest.raises(cf.FolderNotFound):
+            await cf.move_checks(db, 1, local, [1])
+        with pytest.raises(cf.FolderNotFound):
+            await cf.rename_folder(db, 1, local, "x")
+        with pytest.raises(cf.InvalidFolderChecks):
+            await cf.move_checks(db, None, local, [1])
+        assert await cf.move_checks(db, None, local, [5]) == 1
+        assert (await cf.rename_folder(db, None, local, " Renamed "))["name"] == "Renamed"
+        assert (await cf.list_folders(db, None))[0]["check_count"] == 1
+
+
+async def test_check_lives_in_at_most_one_folder():
+    async with make_db() as db:
+        first = (await cf.create_folder(db, 1, "A"))["id"]
+        second = (await cf.create_folder(db, 1, "B"))["id"]
+        await cf.move_checks(db, 1, first, [1, 2])
+        await cf.move_checks(db, 1, second, [1])
+        assert [c["id"] for c in await cf.list_folder_checks(db, 1, first)] == [2]
+        with pytest.raises(cf.InvalidFolderChecks):
+            await cf.unlink_check(db, 1, first, 1)  # stale removal from the prior folder
+        assert [c["id"] for c in await cf.list_folder_checks(db, 1, second)] == [1]
+
+
+async def test_unlink_keeps_history_row():
+    async with make_db() as db:
+        folder = (await cf.create_folder(db, 1, "A"))["id"]
+        await cf.move_checks(db, 1, folder, [1])
+        with pytest.raises(cf.InvalidFolderChecks):
+            await cf.unlink_check(db, 2, folder, 1)
+        assert await folder_of(db, 1) == folder
+        await cf.unlink_check(db, 1, folder, 1)
+        assert await folder_of(db, 1) is None
+        async with db.execute("SELECT COUNT(*) FROM check_history") as cur:
+            assert (await cur.fetchone())[0] == len(CHECKS)
+        assert await cf.list_folder_checks(db, 1, folder) == []
+
+
+async def test_real_schema_and_folder_api_preserve_recent(tmp_path, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    from backend.auth import UserInfo, require_user
+    from backend.database import Database
+    from backend.main import app
+    from backend import main as api
+
+    database = Database(str(tmp_path / "folders.db"))
+    await database.init_db()
+    first = await database.create_pending_check("Local", "local", "text", user_id=None)
+    other = await database.create_pending_check("Foreign", "foreign", "text", user_id=42)
+    async with aiosqlite.connect(database.db_path) as db:
+        await db.execute("UPDATE check_history SET status = 'completed'")
+        # Reconstruct a pre-feature schema while preserving pre-existing history rows.
+        await db.execute("DROP INDEX idx_check_history_folder_id")
+        await db.execute("ALTER TABLE check_history DROP COLUMN folder_id")
+        await db.execute("DROP TABLE check_folders")
+        await db.commit()
+    await database.init_db()
+    await database.init_db()
+    async with aiosqlite.connect(database.db_path) as db:
+        async with db.execute("SELECT id, folder_id FROM check_history ORDER BY id") as cur:
+            assert await cur.fetchall() == [(first, None), (other, None)]
+    monkeypatch.setattr(api, 'db', database)
+    user_id = 0
+
+    def user():
+        return UserInfo(id=user_id, name="Fixture", provider="local")
+
+    monkeypatch.setitem(app.dependency_overrides, require_user, user)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post("/api/folders", json={"name": "  "})).status_code == 422
+        result = await client.post("/api/folders", json={"name": " Course ", "note": "Mine"})
+        assert result.status_code == 201
+        folder = result.json()
+        assert folder["name"] == "Course"
+        root = f"/api/folders/{folder['id']}"
+        assert (await client.patch(root, json={"name": "New name"})).json()["name"] == "New name"
+        assert (await client.put(root + "/checks", json={"check_ids": [first, other]})).status_code == 422
+        assert (await client.get(root + "/checks")).json() == []
+        assert (await client.put(root + "/checks", json={"check_ids": [first]})).json() == {"moved": 1}
+        listing = await client.get("/api/folders")
+        assert listing.json()[0]["check_count"] == 1
+        assert listing.json()[0]["note"] == "Mine"
+        detail = await database.get_check_by_id(first)
+        assert "folder_id" not in detail
+        assert (await client.get(f"/api/history/{first}")).status_code == 200
+        assert "folder_id" not in (await client.get(f"/api/history/{first}")).json()
+        assert "no-store" in listing.headers["cache-control"]
+        assert "cookie" in listing.headers["vary"].lower()
+        assert (await client.put(root + "/checks", json={"check_ids": [2**63]})).status_code == 422
+        assert (await client.get(f"/api/folders/{2**63}/checks")).status_code == 422
+        user_id = 42
+        assert (await client.get(root + "/checks")).status_code == 404
+        assert (await client.delete(f"{root}/checks/{first}")).status_code == 404
+        user_id = 0
+        assert (await client.delete(f"{root}/checks/{first}")).status_code == 204
+        assert (await client.get(root + "/checks")).json() == []
+        assert {item["id"] for item in await database.get_history()} == {first, other}

@@ -73,6 +73,7 @@ from .refchecker_wrapper import ProgressRefChecker
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
+from .folder_routes import folder_router
 from .reference_result import (
     citation_verification_input,
     derive_corrected_reference,
@@ -3335,6 +3336,21 @@ async def _render_debug_html(check_id: int) -> str:
     # Off the event loop: large reports must not stall other checks' traffic.
     html_str, _, _ = await asyncio.to_thread(render_export, check, "html")
     return html_str
+
+
+@app.middleware("http")
+async def prevent_folder_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.scope.get("route")
+    route_path = getattr(path, "path", request.url.path)
+    if route_path == "/api/folders" or route_path.startswith("/api/folders/"):
+        headers = _private_artifact_headers()
+        response.headers.add_vary_header(headers.pop("Vary"))
+        response.headers.update(headers)
+    return response
+
+
+app.include_router(folder_router(lambda: db))
 
 
 @app.get("/api/history")

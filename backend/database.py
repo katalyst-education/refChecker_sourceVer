@@ -724,6 +724,16 @@ class Database:
                 )
             """)
 
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS check_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER REFERENCES users(id),
+                    name TEXT NOT NULL,
+                    term TEXT,
+                    note TEXT,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             await self._ensure_columns(db)
             await self._migrate_plaintext_secrets(db)
             await self._migrate_stale_verified_identity(db)
@@ -758,12 +768,16 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_check_history_team_id
                 ON check_history(team_id)
             """)
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_check_history_folder_id ON check_history(folder_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_check_folders_user_id ON check_folders(user_id)")
             await db.commit()
 
     async def _ensure_columns(self, db: aiosqlite.Connection):
         """Ensure new columns exist for older databases."""
         async with db.execute("PRAGMA table_info(check_history)") as cursor:
             columns = {row[1] async for row in cursor}
+        if "folder_id" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN folder_id INTEGER REFERENCES check_folders(id)")
         if "source_type" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN source_type TEXT DEFAULT 'url'")
         if "custom_label" not in columns:
@@ -1273,6 +1287,8 @@ class Database:
                 row = await cursor.fetchone()
                 if row:
                     result = dict(row)
+                    # Folder membership is private even when the check is team-shared.
+                    result.pop("folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     citation_order_json = result.pop("citation_order_json", None)
