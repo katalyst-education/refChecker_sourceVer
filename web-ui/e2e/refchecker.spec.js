@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { choosePaperFile } from './helpers.js';
+import { choosePaperFile, openRecentCheck, recentCheckRow, recentChecks, showRecentChecks } from './helpers.js';
 
 async function setupWebSocketMock(page) {
   await page.addInitScript(() => {
@@ -130,21 +130,29 @@ test.describe('SourceVerifier Web UI', () => {
   test('should load the homepage', async ({ page }) => {
     await expect(page.locator('h1')).toContainText('SourceVerifier');
     // Check main panel is visible
-    await expect(page.getByText('Check Paper References')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Check a document' })).toBeVisible();
   });
 
   test('should show file upload by default and no URL field', async ({ page }) => {
-    await expect(page.getByText(/Click to upload/i)).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Upload file' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/Drag files here/i)).toBeVisible();
     await expect(page.getByRole('button', { name: 'URL / ArXiv ID' })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /URL|ArXiv/i })).toHaveCount(0);
     await expect(page.getByPlaceholder(/Enter ArXiv ID/i)).toHaveCount(0);
   });
 
   test('should switch to file upload mode', async ({ page }) => {
-    const fileButton = page.getByRole('button', { name: 'Upload File' });
+    // Upload is the default tab: leave it first, so the click really switches.
+    await page.getByRole('tab', { name: 'Paste text' }).click();
+    await expect(page.getByText(/Drag files here/i)).toHaveCount(0);
+
+    const fileButton = page.getByRole('tab', { name: 'Upload file' });
     await fileButton.click();
 
     await expect(fileButton).toBeVisible();
-    await expect(page.getByText(/Click to upload/i)).toBeVisible();
+    await expect(fileButton).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/Drag files here/i)).toBeVisible();
   });
 
   test('should disable submit button when no file is chosen', async ({ page }) => {
@@ -231,44 +239,49 @@ test.describe('SourceVerifier Web UI', () => {
     await page.goto('/');
 
     // Start first check
-    const sidebar = page.locator('aside.sidebar-desktop');
+    const progress = /Checking, \d+ of \d+|Finding references/;
 
     await choosePaperFile(page, 'paper-one.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
-    await expect(sidebar.getByText('Paper One', { exact: true })).toBeVisible();
-    // During in-progress, the sidebar shows "X/Y" (progress) or "Extracting..."
-    await expect(sidebar.getByText(/\d+\/\d+|Extracting/)).toBeVisible({ timeout: 10000 });
+    // Recent checks (on the start page) replaced the history sidebar.
+    await showRecentChecks(page);
+    await expect(recentChecks(page).getByRole('button', { name: 'Paper One', exact: true })).toBeVisible();
+    // During in-progress, the row shows "Checking, X of Y" or "Finding references…"
+    await expect(recentCheckRow(page, 'Paper One').getByText(progress)).toBeVisible({ timeout: 10000 });
 
-    // Start second check while first is in progress
-    await page.getByRole('button', { name: 'New SourceVerify' }).click();
+    // Start second check while first is in progress (the start page holds the input card)
     await choosePaperFile(page, 'paper-two.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
-    await expect(sidebar.getByText('Paper Two', { exact: true })).toBeVisible();
+    await showRecentChecks(page);
+    await expect(recentChecks(page).getByRole('button', { name: 'Paper Two', exact: true })).toBeVisible();
     // Second check also shows similar progress format
-    await expect(sidebar.getByText(/\d+\/\d+|Extracting/).first()).toBeVisible({ timeout: 10000 });
+    await expect(recentCheckRow(page, 'Paper Two').getByText(progress)).toBeVisible({ timeout: 10000 });
 
     // Switch to Paper Two and confirm its data
-    await sidebar.getByText('Paper Two', { exact: true }).click();
+    await openRecentCheck(page, 'Paper Two');
     await expect(page.getByText('References (1)')).toBeVisible();
     await expect(page.getByText('Paper Two Ref A', { exact: true })).toBeVisible();
     await expect(page.getByText('Paper One Ref B', { exact: true })).not.toBeVisible({ timeout: 1000 });
 
     // Switch to Paper One and confirm its data is intact
-    await sidebar.getByText('Paper One', { exact: true }).click();
+    await showRecentChecks(page);
+    await openRecentCheck(page, 'Paper One');
     await expect(page.getByText('References (2)')).toBeVisible();
     await expect(page.getByText('Paper One Ref A', { exact: true })).toBeVisible();
     await expect(page.getByText('Paper Two Ref A', { exact: true })).not.toBeVisible({ timeout: 1000 });
 
     // Switch to historical completed run and ensure correct results render
-    await sidebar.getByText('Historical Paper', { exact: true }).click();
+    await showRecentChecks(page);
+    await openRecentCheck(page, 'Historical Paper');
     await expect(page.getByText('References (3)')).toBeVisible();
     await expect(page.getByText('Historical Ref A', { exact: true })).toBeVisible();
   });
 
   test('should display history sidebar', async ({ page }) => {
-    await expect(page.locator('aside.sidebar-desktop').getByRole('heading', { name: 'History' })).toBeVisible();
+    // The history now lives in "Recent checks" on the start page.
+    await expect(recentChecks(page).getByRole('heading', { name: 'Recent checks' })).toBeVisible();
   });
 
   test('citation health sits to the right of the reference counts', async ({ page }) => {
@@ -289,7 +302,7 @@ test.describe('SourceVerifier Web UI', () => {
 
     await setupApiMock(page, { history: [check], details: { [check.id]: check } });
     await page.goto('/');
-    await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+    await openRecentCheck(page, check.paper_title);
 
     const counts = page.getByRole('region', { name: 'Reference counts' });
     const total = counts.getByText('of 3', { exact: true });
@@ -543,7 +556,7 @@ test('reference chat sits with Additional Info and opens below its buttons', asy
     route.fulfill({ json: { source: 'tldr', grounding: null } })
   ));
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await openRecentCheck(page, check.paper_title);
 
   const abstract = page.getByRole('button', { name: 'Abstract', exact: true });
   const claim = page.getByRole('button', { name: 'Claim', exact: true });
@@ -601,7 +614,7 @@ test('re-extraction sits next to Chat & Summarize with results in the card foote
   } }));
 
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await openRecentCheck(page, check.paper_title);
   const card = page.getByRole('region', { name: 'Paper status' });
   const share = card.getByRole('button', { name: 'Share results', exact: true });
   const assistant = card.getByRole('button', { name: 'Chat & Summarize', exact: true });
@@ -653,7 +666,7 @@ test('Share results downloads the full list or selected custom lists', async ({ 
     return route.fulfill({ contentType: 'text/html', body: '<html><body>SourceVerifier report</body></html>' });
   });
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await openRecentCheck(page, check.paper_title);
   await page.getByRole('button', { name: 'Share results', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'Share results', exact: true })).toBeVisible();

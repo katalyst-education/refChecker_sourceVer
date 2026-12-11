@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { choosePaperFile } from './helpers.js';
+import { choosePaperFile, openRecentCheck, showRecentChecks } from './helpers.js';
 
 /**
  * Shared mock helpers – keep in sync with other spec files.
@@ -395,8 +395,6 @@ test.describe('UI responsiveness during active scans', () => {
     const { emit } = await setupWebSocketMock(page);
     await page.goto('/');
 
-    const sidebar = page.locator('aside.sidebar-desktop');
-
     // Start the scan
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
@@ -416,9 +414,11 @@ test.describe('UI responsiveness during active scans', () => {
     }
     await emit(SESSION, summaryUpdate(10, TOTAL_REFS));
 
-    // While scan is in progress, click the old history item in sidebar
+    // While scan is in progress, click the old history item in Recent checks
+    // (the start page list that replaced the sidebar).
+    await showRecentChecks(page);
     const clickStart = Date.now();
-    await sidebar.getByText('Old Paper', { exact: true }).click();
+    await openRecentCheck(page, 'Old Paper');
     const clickDuration = Date.now() - clickStart;
 
     // Sidebar click should respond quickly
@@ -429,9 +429,16 @@ test.describe('UI responsiveness during active scans', () => {
     await expect(page.getByText('Old Ref A', { exact: true })).toBeVisible();
 
     // Switch back to the active check
-    await sidebar.getByText('Responsiveness Test Paper').click();
-    // Verify we navigated back — the status section should show the active check
-    await expect(page.getByText('Responsiveness Test Paper').first()).toBeVisible({ timeout: 3000 });
+    await showRecentChecks(page);
+    await openRecentCheck(page, 'Responsiveness Test Paper');
+    // Verify we navigated back — the status section should show the active check.
+    // (The Recent-checks list is hidden in the check view, so the title must
+    // come from the status section; during the live check it may still be the
+    // uploaded file name.)
+    const status = page.getByRole('region', { name: 'Paper status' });
+    await expect(status.getByRole('heading', { name: /Responsiveness Test Paper|responsive\.txt/ })).toBeVisible({ timeout: 3000 });
+    await expect(status.getByText(/Processed 10 of 50 references/)).toBeVisible();
+    await expect(page.getByText('Old Ref A', { exact: true })).toHaveCount(0);
   });
 
   // ---------- Test 5: Main-thread jank measurement during progress updates ----------

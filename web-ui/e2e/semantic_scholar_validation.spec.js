@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openSettings } from './helpers.js';
 
 /**
  * Tests for Semantic Scholar API key validation in the Settings panel.
@@ -54,7 +55,8 @@ async function openApiKeysPanel(page) {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
 
-  await page.locator('aside.sidebar-desktop').getByRole('button', { name: 'Settings' }).click();
+  // Settings sit in the left rail now.
+  await openSettings(page);
   await page.waitForTimeout(300);
   // Use exact match so we hit the Settings side-nav 'API Keys' item, not the
   // onboarding banner's 'Settings → API Keys' deep-link button on the
