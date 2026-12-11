@@ -13,15 +13,24 @@ const api = axios.create({
   withCredentials: true, // send rc_auth cookie on every request
 })
 
+// Private folder notes and validation responses must never enter debug logs.
+const isFolderRequest = (url) => /^\/folders(?:[/?]|$)/.test(url || '')
+const loggedRoute = (url) => isFolderRequest(url) ? '/folders/*' : url
+
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
+    if (isFolderRequest(config.url)) {
+      logger.debug('API', config.method?.toUpperCase() + ' ' + loggedRoute(config.url))
+      return config
+    }
     logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`,
       config.url === '/databases/health' ? { force: config.data?.force === true } : config.data)
     return config
   },
   (error) => {
-    logger.error('API', 'Request error', error)
+    if (isFolderRequest(error.config?.url)) logger.error('API', 'Folder request error')
+    else logger.error('API', 'Request error', error)
     return Promise.reject(error)
   }
 )
@@ -29,14 +38,18 @@ api.interceptors.request.use(
 // Response interceptor: logging + 401 handler
 api.interceptors.response.use(
   (response) => {
-    logger.debug('API', `Response ${response.status} from ${response.config.url}`)
+    logger.debug('API', `Response ${response.status} from ${loggedRoute(response.config.url)}`)
     return response
   },
   (error) => {
     if (error.response?.status === 401) {
       window.dispatchEvent(new CustomEvent('auth:unauthorized'))
     }
-    logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    if (isFolderRequest(error.config?.url)) {
+      logger.error('API', 'Error from ' + loggedRoute(error.config.url), { status: error.response?.status })
+    } else {
+      logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    }
     return Promise.reject(error)
   }
 )
