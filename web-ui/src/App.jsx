@@ -21,6 +21,8 @@ import { useAuthStore } from './stores/useAuthStore'
 import { useSettingsStore } from './stores/useSettingsStore'
 import { useStyleStore } from './stores/useStyleStore'
 import { useHistoryStore } from './stores/useHistoryStore'
+import { useCheckStore } from './stores/useCheckStore'
+import { useHistoryBootstrap } from './hooks/useHistoryBootstrap'
 
 function App() {
   const [theme, setTheme] = useState(() => {
@@ -40,6 +42,7 @@ function App() {
   // Admin dashboard visibility. Kept in App rather than a store because the
   // user menu is the only thing that opens it.
   const [adminOpen, setAdminOpen] = useState(false)
+  useHistoryBootstrap()
 
   // Initialise auth once on mount
   useEffect(() => {
@@ -77,19 +80,21 @@ function App() {
   const [section, setSection] = useState('checks')
   const foldersOpen = section === 'folders'
   const [uploadFolder, setUploadFolder] = useState(null)
-  const [recentToFile, setRecentToFile] = useState(null)
   const [checkNavigation, requestCheckNavigation] = useState(0)
   const selectCheck = useHistoryStore((state) => state.selectCheck)
   const clearCheckSelection = useHistoryStore((state) => state.clearSelection)
   const ensureNewCheck = useHistoryStore((state) => state.ensureNewRefcheckItem)
-  const showFolders = () => { setUploadFolder(null); setRecentToFile(null); setSection('folders'); setSidebarOpen(false) }
+  const showFolders = () => { setUploadFolder(null); setSection('folders'); setSidebarOpen(false) }
   const showLibrary = () => { setUploadFolder(null); setSection('library'); setSidebarOpen(false) }
-  const fileRecentCheck = (check) => { showFolders(); setRecentToFile({ check }) }
+  // "Recent checks" is the start page: input card plus the list of checks.
   const showChecks = () => {
     if (foldersOpen) requestCheckNavigation((value) => value + 1)
     setUploadFolder(null)
     setSection('checks')
     setSidebarOpen(false)
+    ensureNewCheck()
+    if (useCheckStore.getState().status !== 'checking') useCheckStore.getState().reset()
+    selectCheck(-1)
   }
   const navigate = (target) => {
     if (target === 'folders') showFolders()
@@ -162,7 +167,8 @@ function App() {
       <LeftRail onOpenSettings={() => openSettings()} onLogout={authRequired && user ? logout : undefined} />
 
       {/* Sidebar */}
-      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onNavigate={navigate} onOpenChecks={showChecks} onFileRecentCheck={fileRecentCheck} section={section} />
+      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onNavigate={navigate} section={section}
+        onOpenSettings={() => openSettings()} onLogout={authRequired && user ? logout : undefined} />
       
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -196,7 +202,7 @@ function App() {
             onFolderUploadStarted={(folderId) => setUploadFolder((current) => current?.id === folderId ? null : current)} />
         </div>
         {foldersOpen && <div className="min-h-0 flex flex-1">
-          <MyFolders recentToFile={recentToFile} onBack={showChecks} onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
+          <MyFolders onBack={showChecks} onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
         </div>}
       </div>
 

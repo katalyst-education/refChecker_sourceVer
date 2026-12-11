@@ -7,6 +7,7 @@ import ReferenceListControls from './ReferenceListControls'
 import CorrectionsView from './CorrectionsView'
 import PdfReviewWorkspace from './PdfReviewWorkspace'
 import OnboardingBanner from './OnboardingBanner'
+import StartPage from '../Start/StartPage'
 import GlobalDropZone from './GlobalDropZone'
 import SeenReferencesView from './SeenReferencesView'
 import BatchSummaryView from './BatchSummaryView'
@@ -194,6 +195,8 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   }, [checkNavigation, uploadFolder, setGlobalView])
 
   const showInput = !!uploadFolder || isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  // The start page (input card + Recent checks) replaces the check view.
+  const showStart = showInput && globalView !== 'seen' && !isViewingBatch
   
   // Show content when viewing any check
   const showContent = isViewingCheck
@@ -371,12 +374,20 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
       aria-label="SourceVerifier check workspace"
       tabIndex={-1}
       className="flex-1 relative"
-      style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
+      style={{ backgroundColor: showStart ? 'var(--sv-bg)' : 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
           Tauri's 'Open With → SourceVerifier' file-open events. */}
       <GlobalDropZone />
 
+      {showStart ? (
+        <StartPage
+          onOpenCheck={() => mainRef.current?.focus()}
+          onboarding={<OnboardingBanner onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)} />}
+          input={<InputSection key={uploadFolder?.id ?? 'regular'} uploadFolder={uploadFolder}
+            onCancelFolderUpload={onCancelFolderUpload} onFolderUploadStarted={onFolderUploadStarted} />}
+        />
+      ) : (
       <div ref={contentRef} className={`${resultsTab === 'document' ? 'max-w-7xl' : 'max-w-4xl'} mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6`}>
         {/* Global view toggle — switches the whole panel between the
             check view and the Seen References library. */}
@@ -415,17 +426,6 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
             ← Back to batch
           </button>
         )}
-        {/* First-launch guidance — only renders when something's missing */}
-        {showInput && (
-          <OnboardingBanner
-            onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)}
-          />
-        )}
-
-        {/* Input Section */}
-        {showInput && <InputSection key={uploadFolder?.id ?? 'regular'} uploadFolder={uploadFolder}
-          onCancelFolderUpload={onCancelFolderUpload} onFolderUploadStarted={onFolderUploadStarted} />}
-
         {/* Status Section */}
         {showContent && (
           <StatusSection reextraction={{ references: displayRefs, disabled: !isComplete }} />
@@ -558,6 +558,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
         </>
         )}
       </div>
+      )}
 
       {/* Scroll to top button — pinned to the viewport's bottom-right corner,
           but STACKED ABOVE the round debug "</>" toggle (DebugPanel.jsx, which

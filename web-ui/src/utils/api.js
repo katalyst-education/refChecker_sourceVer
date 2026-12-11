@@ -182,6 +182,7 @@ export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}
 export const shareBatchWithTeam = (batchId, teamId) =>
   api.patch(`/batch/${batchId}`, { team_id: teamId })
 export const recheck = (id) => api.post(`/recheck/${id}`)
+export const recheckBatch = (batchId) => api.post(`/recheck/batch/${batchId}`)
 
 // Private folders (independent of batch and history).
 export const getFolders = (signal) => api.get('/folders', { signal })
