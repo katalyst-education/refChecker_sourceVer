@@ -1,10 +1,24 @@
+import AxeBuilder from '@axe-core/playwright';
 import { chromium, expect } from '@playwright/test';
+
+// WCAG 2.1 A/AA scan of the current view; serious or critical findings fail.
+async function checkA11y(page, label, include) {
+  let builder = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
+  if (include) builder = builder.include(include);
+  const { violations } = await builder.analyze();
+  for (const v of violations) console.log('axe ' + label + ': ' + v.impact + ' ' + v.id + ' (' + v.nodes.length + ') ' + v.nodes.slice(0, 3).map(n => n.target.join(' ')).join(' | '));
+  const blocking = violations.filter(v => v.impact === 'serious' || v.impact === 'critical');
+  if (process.env.AXE_DETAILS) for (const v of blocking) for (const n of v.nodes) console.log('  ' + v.id + ': ' + n.html.slice(0, 160) + ' :: ' + (n.any[0]?.message || n.failureSummary || '').slice(0, 200));
+  if (blocking.length) throw new Error('axe ' + label + ': ' + blocking.map(v => v.id).join(', '));
+  console.log('axe ' + label + ': no serious/critical WCAG A/AA violations (' + violations.length + ' minor)');
+}
 
 // Exercise the production entry without credentials or a running backend.
 const url = new URL(process.argv[2] || 'http://127.0.0.1:4175');
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
 try {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
+  const page = await context.newPage();
   page.on('pageerror', (error) => console.error(error));
   const check = { id: 8, paper_title: 'Fixture paper', paper_source: 'Fixture document', status: 'completed', source_type: 'text', timestamp: '2026-01-01T00:00:00Z' };
   let folder = null;
@@ -75,6 +89,7 @@ try {
   console.log('Production shell: mobile keyboard, drawer, live OS theme and desktop visibility passed');
   await page.locator('.sidebar-desktop').getByRole('button', { name: 'My folders' }).click({ timeout: 5000 });
   await expect(page.getByRole('heading', { name: 'My folders' })).toBeFocused();
+  await checkA11y(page, 'My folders', 'main');
   await page.getByRole('button', { name: 'New folder' }).click();
   const dialog = page.getByRole('dialog');
   const name = dialog.getByLabel('Folder name');
@@ -132,11 +147,12 @@ try {
   const review = page.getByRole('region', { name: 'Document review' });
   const selectedRef = review.getByRole('region', { name: 'Selected reference' });
   await expect(selectedRef.getByRole('heading', { name: 'Reference 1: Attention is all you need' })).toBeVisible();
-  const anchor = review.getByRole('button', { name: 'Review reference 1, passage 1' });
-  await expect(anchor).toHaveText('Transformers were introduced by Vaswani et al.');
+  const anchor = review.getByRole('button', { name: 'Transformers were introduced by Vaswani et al. (Review reference 1, passage 1)' });
+  await expect(anchor).toBeVisible();
   await expect(review.getByRole('button', { name: /Review reference 2/ })).toHaveCount(0);
   await review.getByRole('button', { name: /^Reference 2: BERT/ }).click();
   await expect(selectedRef.getByText(/Appears several times/)).toBeVisible();
+  await checkA11y(page, 'Document review', '.document-review');
   await anchor.focus();
   await page.keyboard.press('Enter');
   const heading = selectedRef.getByRole('heading', { name: 'Reference 1: Attention is all you need' });

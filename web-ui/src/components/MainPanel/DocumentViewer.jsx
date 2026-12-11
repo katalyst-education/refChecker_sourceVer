@@ -265,7 +265,6 @@ export default function DocumentViewer({
         <Marker
           key={`seg${k}`}
           type={clickable ? 'button' : undefined}
-          aria-label={clickable ? markLabel : undefined}
           onClick={clickable ? () => onJumpToReference?.({ ...spans[spanIndex], _i: spanIndex }) : undefined}
           id={embedded ? undefined : isFind ? `docfind-${fi}` : isAi ? `docmark-${mi}` : undefined}
           data-text-mark={isAi ? mi : undefined}
@@ -273,6 +272,7 @@ export default function DocumentViewer({
           style={style}
         >
           {slice}
+          {clickable && markLabel && <span className="sr-only"> ({markLabel})</span>}
         </Marker>
       )
     }
@@ -386,8 +386,8 @@ export default function DocumentViewer({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 14 }}>Passages in document</strong>
             {((mode === 'pdf') || (!state.loading && state.available)) && spans.length > 0 && (
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-                <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
+              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', color: 'var(--color-text-primary)', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
                 {' '}{mode === 'pdf' ? pdfLocated : located} of {spans.length} located
                 {mode === 'text' && missing > 0 ? ` · ${missing} not found` : ''}
                 {mode === 'text' && ambiguous > 0 ? ` · ${ambiguous} ambiguous` : ''}
@@ -444,10 +444,10 @@ export default function DocumentViewer({
             />
           )}
           {mode === 'text' && (<>
-          {state.loading && (<div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>Extracting document text…</div>)}
-          {!state.loading && state.error && (<div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>{state.error}</div>)}
+          {state.loading && (<div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>Extracting document text…</div>)}
+          {!state.loading && state.error && (<div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>{state.error}</div>)}
           {!state.loading && !state.error && !state.available && (
-            <div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
+            <div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>
               The original document text isn’t available for this check (a structured source, or the cached
               file was cleared). Re-run the check to view it in context.
             </div>
@@ -456,7 +456,7 @@ export default function DocumentViewer({
             <>
               {unlocated.length > 0 && (
                 <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 6,
-                              background: 'var(--color-bg-tertiary)', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                              background: 'var(--color-bg-tertiary)', fontSize: 12, color: 'var(--color-text-secondary)' }}>
                   Passages without a unique document location:
                   <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
                     {unlocated.slice(0, 6).map(({ span, status }, i) => (
