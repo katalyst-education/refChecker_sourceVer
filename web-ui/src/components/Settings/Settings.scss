@@ -1,0 +1,135 @@
+// Settings page (area4-spec §3, Figma 153:10011).
+.sv-settings__head { align-items: center; margin-block-end: 20px; }
+.sv-settings__layout { display: flex; align-items: flex-start; gap: 32px; }
+
+.sv-settings__nav { display: flex; flex: 0 0 220px; flex-direction: column; min-inline-size: 0; }
+
+.sv-settings__nav-item {
+  position: relative;
+  min-block-size: 40px;
+  padding: 10px 14px 10px 17px;
+  border: 0;
+  background: transparent;
+  color: var(--sv-text-secondary);
+  font-family: var(--sv-font);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sv-settings__nav-item:hover { background: var(--sv-layer-hover-01); color: var(--sv-text-primary); }
+.sv-settings__nav-item[aria-current='page'] { background: var(--sv-layer-01); color: var(--sv-text-primary); font-weight: 500; }
+.sv-settings__nav-item[aria-current='page']::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; inline-size: 3px; background: var(--sv-primary); }
+
+.sv-settings__version { display: flex; flex-direction: column; margin: 16px 0 0; padding-inline-start: 17px; font-size: 12px; line-height: 17px; color: var(--sv-text-helper); }
+
+.sv-settings__content { flex: 1; min-inline-size: 0; }
+.sv-settings__box { padding: 4px 20px; background: var(--sv-layer-01); border: 1px solid var(--sv-border-subtle-00); }
+.sv-settings__box--danger { margin-block-start: 14px; border-color: var(--sv-error); }
+
+.sv-settings__row { padding-block: 14px; }
+.sv-settings__row + .sv-settings__row { border-block-start: 1px solid var(--sv-border-subtle-00); }
+.sv-settings__row-main { display: flex; align-items: center; gap: 24px; }
+.sv-settings__text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.sv-settings__row-title { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--sv-text-primary); }
+.sv-settings__row--danger .sv-settings__row-title { color: var(--sv-tag-red); }
+.sv-settings__hint { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--sv-text-helper); }
+
+.sv-settings__control { display: flex; flex: 0 0 300px; flex-direction: column; align-items: flex-start; gap: 6px; min-inline-size: 0; }
+.sv-settings__select { position: relative; display: block; inline-size: 100%; }
+.sv-settings__select svg { position: absolute; inset-inline-end: 12px; inset-block-start: 12px; color: var(--sv-text-primary); pointer-events: none; }
+
+.sv-settings__field {
+  inline-size: 100%;
+  block-size: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-block-end: 1px solid var(--sv-border-strong-01);
+  border-radius: 0;
+  background: var(--sv-bg);
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+select.sv-settings__field { padding-inline-end: 40px; appearance: none; cursor: pointer; }
+.sv-settings__field--number { inline-size: 120px; }
+.sv-settings__field::placeholder { color: var(--sv-text-helper); opacity: 1; }
+.sv-settings__field[aria-invalid='true'] { border-block-end-color: var(--sv-error); }
+.sv-settings__field-links { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; line-height: 18px; }
+
+.sv-settings__more { font-size: 12.5px; line-height: 18px; text-align: start; }
+
+.sv-settings__buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+// Tertiary button, small (h32). With an icon it keeps Carbon's 64px end padding.
+.sv-settings__button {
+  position: relative;
+  min-block-size: 32px;
+  padding: 6px 16px;
+  border: 1px solid var(--sv-primary);
+  border-radius: 0;
+  background: transparent;
+  color: var(--sv-primary);
+  font-family: var(--sv-font);
+  font-size: 14px;
+  line-height: 18px;
+  letter-spacing: 0.16px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sv-settings__button--icon { padding-inline-end: 64px; }
+.sv-settings__button--icon svg { position: absolute; inset-inline-end: 16px; inset-block-start: 50%; transform: translateY(-50%); }
+.sv-settings__button:hover:not(:disabled) { background: var(--sv-primary); color: var(--sv-text-on-primary); }
+.sv-settings__button:disabled { border-color: var(--sv-border-subtle-01); color: var(--sv-text-helper); cursor: not-allowed; }
+.sv-settings__button--danger { padding-inline: 12px; border-color: var(--sv-error); background: var(--sv-layer-01); color: var(--sv-tag-red); letter-spacing: 0; line-height: 20px; }
+.sv-settings__button--danger:hover:not(:disabled) { background: var(--sv-error); color: var(--sv-text-on-color); }
+
+.sv-settings__below { display: flex; flex-direction: column; gap: 6px; margin-block-start: 8px; min-inline-size: 0; }
+.sv-settings__message { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); overflow-wrap: anywhere; }
+.sv-settings__message--ok { color: var(--sv-tag-green); }
+.sv-settings__message--error { color: var(--sv-tag-red); }
+
+.sv-settings__preview { display: flex; flex-direction: column; gap: 6px; }
+.sv-settings__preview pre { max-block-size: 300px; margin: 0; padding: 8px 12px; overflow: auto; background: var(--sv-bg); border: 1px solid var(--sv-border-subtle-00); color: var(--sv-text-primary); font-size: 11.5px; line-height: 16px; }
+
+// Sections that are not drawn (language models, API keys, accounts) and the
+// database tools inside "General" predate the tokens and read the app theme
+// variables: map those to the page tokens and square off the rounded shapes.
+.sv-settings__content {
+  --color-bg-primary: var(--sv-bg);
+  --color-bg-secondary: var(--sv-layer-01);
+  --color-bg-tertiary: var(--sv-layer-hover-01);
+  --color-border: var(--sv-border-subtle-00);
+  --color-text-primary: var(--sv-text-primary);
+  --color-text-secondary: var(--sv-text-secondary);
+  --color-text-muted: var(--sv-text-helper);
+  --color-accent: var(--sv-primary);
+  --color-success: var(--sv-tag-green);
+  --color-error: var(--sv-tag-red);
+  --color-warning: var(--sv-tag-yellow);
+}
+
+.sv-settings__content :is(.rounded, .rounded-lg, .rounded-xl, .rounded-full) { border-radius: 0; }
+.sv-settings__legacy { padding-block: 8px; font-size: 14px; line-height: 20px; }
+
+// Not drawn in Figma: the side navigation becomes a wrapping row and each
+// control moves below its text.
+@media (max-width: 1023px) {
+  .sv-settings__layout { flex-direction: column; gap: 16px; }
+  .sv-settings__nav { flex: none; flex-flow: row wrap; inline-size: 100%; }
+  .sv-settings__nav-item { padding-inline: 14px; }
+  .sv-settings__nav-item[aria-current='page']::before { inset-block: auto 0; inset-inline: 0; inline-size: auto; block-size: 3px; }
+  .sv-settings__version { flex-basis: 100%; margin-block-start: 8px; padding-inline-start: 0; }
+  .sv-settings__content { inline-size: 100%; }
+}
+
+@media (max-width: 671px) {
+  .sv-settings__box { padding-inline: 16px; }
+  .sv-settings__row-main { flex-direction: column; align-items: stretch; gap: 10px; }
+  .sv-settings__control { flex: none; }
+}

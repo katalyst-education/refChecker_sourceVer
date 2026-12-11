@@ -112,7 +112,7 @@ import SettingsPanel from './SettingsPanel'
 
 async function saveSemanticScholarKey() {
   render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-  fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+  fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
   const semanticScholarSection = screen.getByText('Semantic Scholar API Key').closest('.py-3')
   fireEvent.click(within(semanticScholarSection).getByRole('button', { name: 'Set' }))
   fireEvent.change(within(semanticScholarSection).getByPlaceholderText('Enter API key…'), { target: { value: 'ss-key' } })
@@ -122,7 +122,7 @@ async function saveSemanticScholarKey() {
 
 async function savePaperclipKey() {
   render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-  fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+  fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
   const paperclipSection = screen.getByText('Paperclip API Key').closest('.py-3')
   fireEvent.click(within(paperclipSection).getByRole('button', { name: 'Set' }))
   fireEvent.change(screen.getByPlaceholderText('Enter Paperclip API key…'), { target: { value: 'pc-key' } })
@@ -177,7 +177,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
 
   it('renders Accounts & Teams section in single-user mode without crashing', async () => {
     render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Accounts & Teams' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Accounts & teams' }))
 
     expect(await screen.findByText(/You're in single-user mode\./)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save (keep single-user)' })).toBeInTheDocument()
@@ -186,7 +186,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
   it('allows the extraction LLM to be selected independently in the LLM settings', () => {
     render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'LLM' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Language models' }))
 
     expect(screen.getByText('Extraction LLM')).toBeInTheDocument()
     expect(screen.getByTestId('llm-selector-extraction')).toBeInTheDocument()
@@ -197,7 +197,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
 
   it('updates the Google Books magazine fallback option', async () => {
     render(<SettingsPanel />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
 
     const toggle = await screen.findByRole('checkbox', { name: 'Enable Google Books magazine fallback' })
     expect(toggle).toBeChecked()
@@ -208,7 +208,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
 
   it('stores and activates a Springer Nature key in single-user mode', async () => {
     render(<SettingsPanel />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
     const section = screen.getByText('Springer Nature API Key').closest('.py-3')
     fireEvent.click(within(section).getByRole('button', { name: 'Set' }))
     fireEvent.change(within(section).getByPlaceholderText('Enter Springer Nature API key...'), {
@@ -227,7 +227,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     }))
 
     render(<SettingsPanel />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
     const section = screen.getByText('Springer Nature API Key').closest('.py-3')
     fireEvent.click(within(section).getByRole('button', { name: 'Set' }))
     fireEvent.change(within(section).getByPlaceholderText('Enter Springer Nature API key...'), {
@@ -285,7 +285,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     mocks.getPaperclipKeyStatus.mockResolvedValue({ data: { has_key: true, storage: 'environment' } })
 
     render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
 
     await waitFor(() => {
       expect(screen.getAllByText(/server-provided key is active for all users/i).length).toBe(2)
@@ -304,7 +304,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     mocks.getPaperclipKeyStatus.mockResolvedValue({ data: { has_key: true, storage: 'environment' } })
 
     render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
 
     await waitFor(() => {
       expect(screen.getAllByRole('button', { name: 'Remove' }).length).toBe(3)
@@ -320,7 +320,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     mocks.getPaperclipKeyStatus.mockResolvedValue(envStatus)
 
     render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'API Keys' }))
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
 
     for (const title of ['Semantic Scholar API Key', 'Google Books API Key', 'Springer Nature API Key', 'Paperclip API Key']) {
       const section = screen.getByText(title).closest('.py-3')

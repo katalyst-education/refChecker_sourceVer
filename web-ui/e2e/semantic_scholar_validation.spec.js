@@ -50,7 +50,7 @@ function mockAllApi(page, overrides = {}) {
   });
 }
 
-/** Navigate to Settings → API Keys */
+/** Navigate to Settings → API keys */
 async function openApiKeysPanel(page) {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
@@ -58,14 +58,13 @@ async function openApiKeysPanel(page) {
   // Settings sit in the left rail now.
   await openSettings(page);
   await page.waitForTimeout(300);
-  // Use exact match so we hit the Settings side-nav 'API Keys' item, not the
-  // onboarding banner's 'Settings → API Keys' deep-link button on the
-  // main page that ALSO contains the substring 'API Keys'.
-  await page.getByText('API Keys', { exact: true }).click();
+  // Settings is a page with its own side navigation; scope to it so the
+  // onboarding banner's 'Settings → API Keys' deep link cannot match.
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'API keys', exact: true }).click();
   await page.waitForTimeout(300);
 }
 
-/** The Semantic Scholar row of the API Keys tab (other rows have Set/Save buttons too). */
+/** The Semantic Scholar row of the API keys section (other rows have Set/Save buttons too). */
 function semanticScholarRow(page) {
   return page
     .getByText('Semantic Scholar API Key', { exact: true })

@@ -8,6 +8,13 @@ import { logger } from '../../utils/logger'
 import { invokeTauri, isTauri, openExternal, getAppVersion } from '../../utils/tauriBridge'
 import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
+import SettingsRow from './SettingsRow'
+import StartDialog from '../Start/StartDialog'
+import { ChevronDownIcon, DownloadIcon } from '../Shell/ShellIcons'
+import { CloseIcon } from '../Start/StartIcons'
+import '../Start/StartPage.scss'
+import '../Pages/Pages.scss'
+import './Settings.scss'
 
 const REPO_URL = 'https://github.com/ArioMoniri/refchecker'
 // Bug reports / feature requests go upstream to Mark Russinovich's repo;
@@ -24,7 +31,10 @@ function formatApiError(detail, fallback) {
 }
 
 /**
- * Settings panel component - ChatGPT-style with left navigation
+ * Settings page (Figma 153:10011): side navigation and one box of rows per
+ * section. Only "General" is drawn; the other sections keep their content
+ * inside the same frame. Opened and closed through useSettingsStore, so
+ * every existing deep link (openSettings(section)) still works.
  */
 export default function SettingsPanel({ theme, onThemeChange }) {
   const {
@@ -37,11 +47,12 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     fetchSettings,
     initialSection,
   } = useSettingsStore()
-  const panelRef = useRef(null)
+  const headingRef = useRef(null)
   const [activeSection, setActiveSection] = useState('General')
   const [cacheClearLoading, setCacheClearLoading] = useState(false)
   const [cacheClearSuccess, setCacheClearSuccess] = useState(false)
   const [cacheClearError, setCacheClearError] = useState(null)
+  const [cacheClearConfirm, setCacheClearConfirm] = useState(false)
   const [authenticatedBrowser, setAuthenticatedBrowser] = useState(null)
   const [authenticatedBrowserBusy, setAuthenticatedBrowserBusy] = useState(false)
 
@@ -243,9 +254,34 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       setTimeout(() => setDiagCopied(false), 1500)
     } catch { /* clipboard unavailable */ }
   }
-  const handleDownloadDiagnostics = () => {
-    if (!diagReport) return
-    const text = diagnosticsToText(diagReport)
+  const [diagPreviewOpen, setDiagPreviewOpen] = useState(false)
+  // "Download" and "Preview report" build the report on first use.
+  const ensureDiagnostics = async () => {
+    if (diagReport) return diagReport
+    setDiagBuilding(true)
+    setDiagCopied(false)
+    try {
+      const report = await collectDiagnostics()
+      setDiagReport(report)
+      return report
+    } catch (err) {
+      const failed = { error: err?.message || String(err) }
+      setDiagReport(failed)
+      return failed
+    } finally {
+      setDiagBuilding(false)
+    }
+  }
+  const handlePreviewDiagnostics = async () => {
+    if (diagPreviewOpen) { setDiagPreviewOpen(false); return }
+    await ensureDiagnostics()
+    setDiagPreviewOpen(true)
+  }
+  const handleDownloadDiagnostics = async () => {
+    const report = await ensureDiagnostics()
+    // A failed collection is shown in the preview instead of being downloaded.
+    if (report.error) { setDiagPreviewOpen(true); return }
+    const text = diagnosticsToText(report)
     const blob = new Blob([text], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -346,10 +382,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   }
 
   const handleClearCachedFiles = async () => {
-    if (!window.confirm(
-        'This will permanently delete cached AI responses, references, and downloaded paper data.\n\n' +
-        'Your API keys, settings, and check history will be kept.\n\nAre you sure?'
-    )) return
+    setCacheClearConfirm(false)
     setCacheClearLoading(true)
     setCacheClearSuccess(false)
     setCacheClearError(null)
@@ -519,6 +552,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   // Close on escape key
   useEffect(() => {
     const handleEscape = (e) => {
+      // Escape inside an open dialog closes that dialog, and inside a field it
+      // belongs to the field (clear, close a list); neither closes the page.
+      if (document.querySelector('dialog[open]') || e.target?.closest?.('input, textarea, select')) return
       if (e.key === 'Escape' && isSettingsOpen) {
         closeSettings()
       }
@@ -527,20 +563,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     return () => document.removeEventListener('keydown', handleEscape)
   }, [isSettingsOpen, closeSettings])
 
-  // Close when clicking outside
+  // Settings is a page: move focus to its title when it opens.
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (panelRef.current && !panelRef.current.contains(e.target)) {
-        closeSettings()
-      }
-    }
-    if (isSettingsOpen) {
-      setTimeout(() => {
-        document.addEventListener('mousedown', handleClickOutside)
-      }, 100)
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [isSettingsOpen, closeSettings])
+    if (isSettingsOpen) headingRef.current?.focus()
+  }, [isSettingsOpen])
 
   if (!isSettingsOpen) return null
 
@@ -852,7 +878,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             {authUser.avatar_url ? (
               <img src={authUser.avatar_url} alt={authUser.name || 'User avatar'} className="w-12 h-12 rounded-full object-cover" />
             ) : (
-              <div className="w-12 h-12 rounded-full flex items-center justify-center text-sm font-semibold text-white" style={{ backgroundColor: accent }}>
+              <div className="w-12 h-12 rounded-full flex items-center justify-center text-sm font-semibold" style={{ backgroundColor: accent, color: 'var(--sv-text-on-primary)' }}>
                 {initials}
               </div>
             )}
@@ -944,232 +970,84 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     )
   }
 
+  // Ids are the deep-link names used by openSettings(section); labels follow the design.
   const navItems = [
-    { id: 'General', label: 'General', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    )},
-    { id: 'LLM', label: 'LLM', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 3.75h4.5M9.75 20.25h4.5M6.75 7.5h10.5a2.25 2.25 0 012.25 2.25v4.5a2.25 2.25 0 01-2.25 2.25H6.75a2.25 2.25 0 01-2.25-2.25v-4.5A2.25 2.25 0 016.75 7.5z" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h.01M15 12h.01" />
-      </svg>
-    )},
-    { id: 'API Keys', label: 'API Keys', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
-      </svg>
-    )},
-    { id: 'Accounts', label: 'Accounts & Teams', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
-      </svg>
-    )},
+    { id: 'General', label: 'General' },
+    { id: 'LLM', label: 'Language models' },
+    { id: 'API Keys', label: 'API keys' },
+    { id: 'Accounts', label: 'Accounts & teams' },
   ]
+  const dbPathDirty = dbPathLocal !== (settings.db_path?.value || '')
+  const cacheDirDirty = cacheDirLocal !== (settings.cache_dir?.value || '')
 
   const renderGeneralSection = () => (
-    <div className="space-y-1">
-      {/* App updates — only meaningful inside the Tauri desktop app */}
-      {isTauri() && (
-        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
-            <div>
-              <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>App updates</div>
-              <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-                {appVersion ? `Currently on v${appVersion}` : 'Check the manifest for a newer signed build.'}
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={handleCheckForUpdates}
-                disabled={updateChecking}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                style={{
-                  backgroundColor: 'var(--color-accent, #3b82f6)',
-                  color: 'white',
-                  opacity: updateChecking ? 0.6 : 1,
-                }}
-                type="button"
-              >
+    <>
+      <div className="sv-settings__box">
+        {/* App updates — only meaningful inside the Tauri desktop app */}
+        {isTauri() && (
+          <SettingsRow title="App updates" hint={appVersion ? `Currently on v${appVersion}` : 'Check the manifest for a newer signed build.'}
+            control={<div className="sv-settings__buttons">
+              <button type="button" className="no-hover-fx sv-settings__button" onClick={handleCheckForUpdates} disabled={updateChecking}>
                 {updateChecking ? 'Checking…' : 'Check for updates'}
               </button>
-              <button
-                onClick={handleShowReleaseNotes}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
-                type="button"
-              >
-                Show changes
-              </button>
-            </div>
-          </div>
-          {updateStatus && (
-            <div
-              className="text-xs"
-              style={{
-                color: updateStatus.kind === 'ok'
-                  ? 'var(--color-success, #22c55e)'
-                  : updateStatus.kind === 'error'
-                    ? 'var(--color-error, #ef4444)'
-                    : 'var(--color-text-secondary)',
-              }}
-            >
-              {updateStatus.text}
-            </div>
-          )}
-        </div>
-      )}
+              <button type="button" className="no-hover-fx sv-settings__button" onClick={handleShowReleaseNotes}>Show changes</button>
+            </div>}>
+            {updateStatus && <p className={'sv-settings__message sv-settings__message--' + updateStatus.kind}>{updateStatus.text}</p>}
+          </SettingsRow>
+        )}
 
-      {!multiuser && (
-        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <div>
-              <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-                Authenticated sources
-              </div>
-              <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-                {authenticatedBrowser?.active
-                  ? `Browser session open${authenticatedBrowser.domain ? ` for ${authenticatedBrowser.domain}` : ''}.`
-                  : 'No authenticated source browser is currently open.'}
-              </div>
-              <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
-                When a reference requires sign-in, use "Sign in and retry" on its card. Passwords and MFA stay in the browser; its dedicated local profile can be reused by other protected sites.
-              </div>
-            </div>
-            {authenticatedBrowser?.active && (
-              <button
-                type="button"
-                onClick={closeAuthenticatedBrowser}
-                disabled={authenticatedBrowserBusy}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
-              >
+        {!multiuser && (
+          <SettingsRow title="Authenticated sources"
+            hint={authenticatedBrowser?.active
+              ? `Browser session open${authenticatedBrowser.domain ? ` for ${authenticatedBrowser.domain}` : ''}.`
+              : 'No authenticated source browser is currently open.'}
+            detail={'When a reference requires sign-in, use "Sign in and retry" on its card. Passwords and MFA stay in the browser; its dedicated local profile can be reused by other protected sites.'}
+            control={authenticatedBrowser?.active && (
+              <button type="button" className="no-hover-fx sv-settings__button" onClick={closeAuthenticatedBrowser} disabled={authenticatedBrowserBusy}>
                 {authenticatedBrowserBusy ? 'Closing...' : 'Close browser'}
               </button>
-            )}
-          </div>
-        </div>
-      )}
+            )} />
+        )}
 
-      {/* Theme Setting */}
-      <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div>
-          <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Theme</div>
-        </div>
-        <div className="relative">
-          <select
-            value={theme}
-            onChange={(e) => onThemeChange(e.target.value)}
-            className="appearance-none px-4 py-2 pr-8 rounded-lg border text-sm cursor-pointer"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              minWidth: '120px'
-            }}
-          >
-            <option value="system">System</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-          <svg 
-            className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" 
-            fill="none" 
-            viewBox="0 0 24 24" 
-            stroke="currentColor"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
-        </div>
-      </div>
-
-      {/* Reference Extraction Mode */}
-      {settings.extraction_mode && (
-        <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="flex-1 mr-3">
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              {settings.extraction_mode.label || 'Reference Extraction'}
-            </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              {settings.extraction_mode.description}
-            </div>
-          </div>
-          <div className="relative">
-            <select
-              value={settings.extraction_mode.value || 'cascade'}
-              onChange={(e) => handleSettingChange('extraction_mode', e.target.value)}
-              className="appearance-none px-4 py-2 pr-8 rounded-lg border text-sm cursor-pointer"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-                colorScheme: 'light dark',
-                minWidth: '180px',
-              }}
-            >
-              <option value="cascade" style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}>Cascade (cheap-first)</option>
-              <option value="llm-only" style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}>LLM only</option>
+        <SettingsRow title="Theme" hint="Light, dark, or the same as your system."
+          control={<span className="sv-settings__select">
+            <select aria-label="Theme" className="sv-settings__field" value={theme} onChange={(e) => onThemeChange(e.target.value)}>
+              <option value="system">System</option>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
             </select>
-            <svg
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </div>
-        </div>
-      )}
+            <ChevronDownIcon size={16} />
+          </span>} />
 
-      {/* Concurrency Setting (single-user only) */}
-      {!multiuser && (
-      <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div>
-          <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-            {settings.max_concurrent_checks?.label || 'Concurrent Checks'}
-          </div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-            {settings.max_concurrent_checks?.description || 'Maximum number of references to check simultaneously'}
-          </div>
-        </div>
-        <input
-          type="number"
-          value={settings.max_concurrent_checks?.value ?? 6}
-          min={settings.max_concurrent_checks?.min ?? 1}
-          max={settings.max_concurrent_checks?.max ?? 20}
-          onChange={(e) => handleSettingChange('max_concurrent_checks', e.target.value)}
-          className="px-3 py-2 rounded-lg border text-sm text-center"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            borderColor: 'var(--color-border)',
-            color: 'var(--color-text-primary)',
-            width: '80px',
-          }}
-        />
-      </div>
-      )}
+        {settings.extraction_mode && (
+          <SettingsRow title="Reference extraction" hint="Cascade tries the cheap method first and uses the language model only when needed."
+            control={<span className="sv-settings__select">
+              <select aria-label="Reference extraction" className="sv-settings__field" value={settings.extraction_mode.value || 'cascade'}
+                onChange={(e) => handleSettingChange('extraction_mode', e.target.value)}>
+                <option value="cascade">Cascade (cheap first)</option>
+                <option value="llm-only">Language model only</option>
+              </select>
+              <ChevronDownIcon size={16} />
+            </span>} />
+        )}
 
-      {/* Local reference database status (multi-user admins only). The db_path
-          editor below is single-user-only, so without this an admin on a
-          hosted deployment has no way to tell whether the local Semantic
-          Scholar database is present or how stale its snapshot is. */}
-      {showDbStatus && (
-        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-            Local Reference Databases
-          </div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-            Local lookups avoid the Semantic Scholar API and are far faster.
-          </div>
+        {/* Concurrency (single-user only) */}
+        {!multiuser && (
+          <SettingsRow title="Concurrent checks"
+            hint={`How many references are checked at the same time (${settings.max_concurrent_checks?.min ?? 1} to ${settings.max_concurrent_checks?.max ?? 20}).`}
+            control={<input type="number" aria-label="Concurrent checks" className="sv-settings__field sv-settings__field--number"
+              value={settings.max_concurrent_checks?.value ?? 6}
+              min={settings.max_concurrent_checks?.min ?? 1}
+              max={settings.max_concurrent_checks?.max ?? 20}
+              onChange={(e) => handleSettingChange('max_concurrent_checks', e.target.value)} />} />
+        )}
+
+        {/* Local reference database status (multi-user admins only). The db_path
+            editor below is single-user-only, so without this an admin on a
+            hosted deployment has no way to tell whether the local Semantic
+            Scholar database is present or how stale its snapshot is. */}
+        {showDbStatus && (
+          <SettingsRow title="Local reference databases" hint="Local lookups avoid the Semantic Scholar API and are far faster.">
           {dbStatusError && (
             <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
               Could not load database status: {dbStatusError}
@@ -1254,80 +1132,36 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               )}
             </div>
           )}
-        </div>
-      )}
+          </SettingsRow>
+        )}
 
-      {/* Local Database Directory (single-user only, rendered when setting exists in API response) */}
-      {settings.db_path && !multiuser && (
-        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="mb-2">
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              {settings.db_path.label || 'Local Database'}
-            </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              {settings.db_path.description}
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={dbPathLocal}
-              placeholder="/path/to/local-databases"
-              onChange={(e) => { setDbPathLocal(e.target.value); setDbPathError(null); setDbPathSuccess(null) }}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleDbPathSave() }}
-              className="flex-1 px-3 py-2 rounded-lg border text-sm"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: dbPathError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
-            />
-            <button
-              onClick={handleDbPathSave}
-              disabled={dbPathSaving}
-              className="px-4 py-2 rounded-lg text-sm font-medium"
-              style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
-                opacity: dbPathSaving ? 0.6 : 1,
-              }}
-            >
-              {dbPathSaving ? '...' : 'Save'}
-            </button>
-            <button
-              onClick={() => handleAutoCreate('db_path')}
-              disabled={dbPathSaving}
-              className="px-3 py-2 rounded-lg text-sm font-medium border"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
-              title="Create the default database directory under the app data dir and save it as the setting"
-              type="button"
-            >
-              Use default
-            </button>
-          </div>
-          {dbPathError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{dbPathError}</div>
-          )}
-          {dbPathSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{dbPathSuccess}</div>
-          )}
-          {settings.db_path?.value && settings.db_path?.current_snapshot && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
-              Current Semantic Scholar snapshot: {settings.db_path.current_snapshot}
-            </div>
-          )}
-
+        {/* Local database directory (single-user only, rendered when the setting exists in the API response) */}
+        {settings.db_path && !multiuser && (
+          <SettingsRow title="Local reference databases" hint="Folder with the offline database pack."
+            control={<>
+              <input type="text" aria-label="Local reference databases folder" className="sv-settings__field" aria-invalid={dbPathError ? 'true' : undefined}
+                value={dbPathLocal} placeholder="/path/to/local-databases"
+                onChange={(e) => { setDbPathLocal(e.target.value); setDbPathError(null); setDbPathSuccess(null) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleDbPathSave() }} />
+              <span className="sv-settings__field-links">
+                <button type="button" className="no-hover-fx sv-link" onClick={() => handleAutoCreate('db_path')} disabled={dbPathSaving}
+                  title="Create the default database directory under the app data dir and save it as the setting">Use default</button>
+                {dbPathDirty && <button type="button" className="no-hover-fx sv-link" onClick={handleDbPathSave} disabled={dbPathSaving}
+                  aria-label="Save the local reference databases folder">{dbPathSaving ? 'Saving…' : 'Save'}</button>}
+              </span>
+            </>}>
+            {dbPathError && <p role="alert" className="sv-settings__message sv-settings__message--error">{dbPathError}</p>}
+            {dbPathSuccess && <p className="sv-settings__message sv-settings__message--ok">{dbPathSuccess}</p>}
+            {settings.db_path?.value && settings.db_path?.current_snapshot && (
+              <p className="sv-settings__message">Current Semantic Scholar snapshot: {settings.db_path.current_snapshot}</p>
+            )}
           {/* Build local databases — only useful in the single-user desktop
               flow, so it sits inside the same single-user-gated section. */}
-          <div className="mt-3">
+          <div>
             <button
               onClick={() => setDbBuildOpen((v) => !v)}
-              className="text-xs underline"
-              style={{ color: 'var(--color-accent, #3b82f6)' }}
+              className="no-hover-fx sv-link sv-settings__more"
+              aria-expanded={dbBuildOpen}
               type="button"
             >
               {dbBuildOpen ? 'Hide local database builder' : 'Build local databases (Semantic Scholar, DBLP, OpenAlex)'}
@@ -1373,7 +1207,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                               state.status === 'failed' ? 'var(--color-error, #ef4444)' :
                               state.status === 'cancelled' ? 'var(--color-warning, #f59e0b)' :
                               'var(--color-accent, #3b82f6)',
-                            color: 'white',
+                            color: 'var(--sv-text-on-primary)',
                           }}
                         >
                           {state.status}
@@ -1390,6 +1224,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 </label>
                 <input
                   type="number"
+                  aria-label="OpenAlex minimum year"
                   min="1900"
                   max="2100"
                   step="1"
@@ -1415,7 +1250,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   className="px-3 py-1.5 rounded-lg text-sm font-medium"
                   style={{
                     backgroundColor: 'var(--color-accent, #3b82f6)',
-                    color: 'white',
+                    color: 'var(--sv-text-on-primary)',
                     opacity: dbBuildStarting ? 0.6 : 1,
                   }}
                   type="button"
@@ -1475,197 +1310,74 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               )}
             </div>
           )}
-        </div>
-      )}
+          </SettingsRow>
+        )}
 
-      {/* Cache Directory (single-user only) */}
-      {settings.cache_dir && !multiuser && (
-        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <div className="mb-2">
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              {settings.cache_dir.label || 'Cache Directory'}
-            </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              {settings.cache_dir.description}
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={cacheDirLocal}
-              placeholder="/path/to/cache"
-              onChange={(e) => { setCacheDirLocal(e.target.value); setCacheDirError(null); setCacheDirSuccess(null) }}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleCacheDirSave() }}
-              className="flex-1 px-3 py-2 rounded-lg border text-sm"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: cacheDirError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
-            />
-            <button
-              onClick={handleCacheDirSave}
-              disabled={cacheDirSaving}
-              className="px-4 py-2 rounded-lg text-sm font-medium"
-              style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
-                opacity: cacheDirSaving ? 0.6 : 1,
-              }}
-            >
-              {cacheDirSaving ? '...' : 'Save'}
+        {/* Cache directory (single-user only) */}
+        {settings.cache_dir && !multiuser && (
+          <SettingsRow title="Cache directory" hint="Where downloaded papers and results are kept."
+            control={<>
+              <input type="text" aria-label="Cache directory" className="sv-settings__field" aria-invalid={cacheDirError ? 'true' : undefined}
+                value={cacheDirLocal} placeholder="/path/to/cache"
+                onChange={(e) => { setCacheDirLocal(e.target.value); setCacheDirError(null); setCacheDirSuccess(null) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleCacheDirSave() }} />
+              <span className="sv-settings__field-links">
+                <button type="button" className="no-hover-fx sv-link" onClick={() => handleAutoCreate('cache_dir')} disabled={cacheDirSaving}
+                  title="Create the default cache directory under the app data dir and save it as the setting">Use default</button>
+                {cacheDirDirty && <button type="button" className="no-hover-fx sv-link" onClick={handleCacheDirSave} disabled={cacheDirSaving}
+                  aria-label="Save the cache directory">{cacheDirSaving ? 'Saving…' : 'Save'}</button>}
+              </span>
+            </>}>
+            {cacheDirError && <p role="alert" className="sv-settings__message sv-settings__message--error">{cacheDirError}</p>}
+            {cacheDirSuccess && <p className="sv-settings__message sv-settings__message--ok">{cacheDirSuccess}</p>}
+          </SettingsRow>
+        )}
+
+        {/* Diagnostics: a sanitized JSON report (env, backend health, settings,
+            recent console) that the user can attach to a support request. */}
+        <SettingsRow title="Diagnostics" hint="A report you can attach when you ask for support."
+          control={<div className="sv-settings__buttons">
+            <button type="button" className="no-hover-fx sv-settings__button sv-settings__button--icon" onClick={handleDownloadDiagnostics} disabled={diagBuilding}>
+              Download<DownloadIcon size={16} />
             </button>
-            <button
-              onClick={() => handleAutoCreate('cache_dir')}
-              disabled={cacheDirSaving}
-              className="px-3 py-2 rounded-lg text-sm font-medium border"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
-              title="Create the default cache directory under the app data dir and save it as the setting"
-              type="button"
-            >
-              Use default
-            </button>
-          </div>
-          {cacheDirError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{cacheDirError}</div>
+            <button type="button" className="no-hover-fx sv-settings__button" onClick={handlePreviewDiagnostics} disabled={diagBuilding}
+              aria-expanded={diagPreviewOpen}>Preview report</button>
+          </div>}>
+          {diagBuilding && <p role="status" className="sv-settings__message">Collecting the report…</p>}
+          {diagPreviewOpen && diagReport && (
+            <div className="sv-settings__preview">
+              {diagReport.error
+                ? <p role="alert" className="sv-settings__message sv-settings__message--error">The report could not be collected: {diagReport.error}</p>
+                : <p className="sv-settings__message">API keys, secrets and paths are redacted before display.</p>}
+              <pre tabIndex={0} aria-label="Diagnostic report">{diagnosticsToText(diagReport)}</pre>
+              <span className="sv-settings__field-links">
+                <button type="button" className="no-hover-fx sv-link" onClick={handleCopyDiagnostics}>{diagCopied ? 'Copied' : 'Copy JSON'}</button>
+                <button type="button" className="no-hover-fx sv-link" onClick={handleBuildDiagnostics} disabled={diagBuilding}>Collect again</button>
+                <button type="button" className="no-hover-fx sv-link" onClick={handleOpenIssueWithDiagnostics}
+                  title="Copies the report and opens a new GitHub issue to paste it into">Open issue with report</button>
+              </span>
+            </div>
           )}
-          {cacheDirSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{cacheDirSuccess}</div>
-          )}
-        </div>
+        </SettingsRow>
+      </div>
+
+      <div className="sv-settings__box sv-settings__box--danger">
+        <SettingsRow danger title="Clear cached files"
+          hint="Deletes cached AI responses, the reference library and downloaded papers. Your checks, API keys and settings stay."
+          control={<button type="button" className="no-hover-fx sv-settings__button sv-settings__button--danger" onClick={() => setCacheClearConfirm(true)} disabled={cacheClearLoading}>
+            {cacheClearLoading ? 'Clearing…' : 'Clear cached files'}
+          </button>}>
+          {cacheClearSuccess && <p role="status" className="sv-settings__message sv-settings__message--ok">Cached files cleared. Run a check again to fill the cache.</p>}
+          {cacheClearError && <p role="alert" className="sv-settings__message sv-settings__message--error">{cacheClearError}</p>}
+        </SettingsRow>
+      </div>
+
+      {cacheClearConfirm && (
+        <StartDialog title="Clear cached files" danger onClose={() => setCacheClearConfirm(false)} onSubmit={handleClearCachedFiles}>
+          <p>This permanently deletes cached AI responses, the reference library and downloaded papers. Your checks, API keys and settings stay.</p>
+        </StartDialog>
       )}
-
-      {/* Diagnostics — Settings → General → bottom. Builds a sanitized
-          JSON report (env, backend health, settings, recent console)
-          that the user can paste into a GitHub issue. */}
-      <div className="py-3" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="mb-2">
-          <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Diagnostics</div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-            Build a sanitized report of the running environment for bug reports. API keys, secrets, and paths are redacted before display.
-          </div>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button
-            onClick={handleBuildDiagnostics}
-            disabled={diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium"
-            style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: diagBuilding ? 0.6 : 1 }}
-            type="button"
-          >
-            {diagBuilding ? 'Collecting…' : 'Generate report'}
-          </button>
-          <button
-            onClick={handleCopyDiagnostics}
-            disabled={!diagReport || diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagReport && !diagBuilding ? 1 : 0.5 }}
-            type="button"
-          >
-            {diagCopied ? '✓ Copied' : 'Copy JSON'}
-          </button>
-          <button
-            onClick={handleDownloadDiagnostics}
-            disabled={!diagReport || diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagReport && !diagBuilding ? 1 : 0.5 }}
-            type="button"
-          >
-            Download
-          </button>
-          <button
-            onClick={handleOpenIssueWithDiagnostics}
-            disabled={diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagBuilding ? 0.5 : 1 }}
-            type="button"
-            title="Open a new GitHub issue with the report prefilled"
-          >
-            Open issue with report
-          </button>
-        </div>
-        {diagReport && (
-          <details className="mt-3">
-            <summary className="text-xs cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
-              Preview report (click to expand)
-            </summary>
-            <pre
-              className="text-[11px] p-2 mt-2 rounded overflow-auto"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                color: 'var(--color-text-secondary)',
-                maxHeight: '300px',
-                border: '1px solid var(--color-border)',
-              }}
-            >{diagnosticsToText(diagReport)}</pre>
-          </details>
-        )}
-      </div>
-      {/* ── Danger Zone ─────────────────────────────────── */}
-      <div style={{
-        marginTop: 32,
-        borderTop: '1px solid var(--color-error, #ef4444)',
-        paddingTop: 20,
-      }}>
-        <div style={{
-          fontSize: '0.75rem',
-          fontWeight: 700,
-          letterSpacing: '0.08em',
-          textTransform: 'uppercase',
-          color: 'var(--color-error, #ef4444)',
-          marginBottom: 12,
-        }}>
-          Danger Zone
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 2 }}>
-              Clear Cached Files
-            </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-              Deletes cached AI responses, references, and downloaded paper data.
-              Your API keys, settings, and check history are kept.
-            </div>
-          </div>
-
-          <button
-              onClick={handleClearCachedFiles}
-              disabled={cacheClearLoading}
-              style={{
-                flexShrink: 0,
-                padding: '6px 14px',
-                borderRadius: 8,
-                fontSize: '0.85rem',
-                fontWeight: 500,
-                cursor: cacheClearLoading ? 'not-allowed' : 'pointer',
-                background: 'transparent',
-                border: '1px solid var(--color-error, #ef4444)',
-                color: 'var(--color-error, #ef4444)',
-                opacity: cacheClearLoading ? 0.6 : 1,
-                transition: 'opacity 0.15s',
-              }}
-          >
-            {cacheClearLoading ? 'Clearing…' : 'Clear Cached Files'}
-          </button>
-        </div>
-
-        {cacheClearSuccess && (
-            <div style={{ marginTop: 8, fontSize: '0.8rem', color: 'var(--color-success, #22c55e)' }}>
-              ✓ Cached files cleared successfully. Re-run checks to populate fresh data.
-            </div>
-        )}
-        {cacheClearError && (
-            <div style={{ marginTop: 8, fontSize: '0.8rem', color: 'var(--color-error, #ef4444)' }}>
-              {cacheClearError}
-            </div>
-        )}
-      </div>
-    </div>
+    </>
   )
 
   const renderLLMSection = () => (
@@ -1754,7 +1466,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="mt-2 space-y-2">
             <div className="flex gap-2">
               <input type="email" value={contactEmailDraft} onChange={(e) => setContactEmailDraft(e.target.value)} placeholder="maintainer@example.org" className="flex-1 px-2 py-1.5 text-sm rounded border" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: contactEmailError ? 'var(--color-error)' : 'var(--color-border)', color: 'var(--color-text-primary)' }} disabled={contactEmailSaving} autoFocus onKeyDown={(e) => { if (e.key === 'Enter' && contactEmailDraft.trim()) handleContactEmailSave(); if (e.key === 'Escape') setContactEmailEditing(false) }} />
-              <button onClick={handleContactEmailSave} disabled={contactEmailSaving || !contactEmailDraft.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: contactEmailSaving || !contactEmailDraft.trim() ? 0.5 : 1 }}>Save</button>
+              <button onClick={handleContactEmailSave} disabled={contactEmailSaving || !contactEmailDraft.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'var(--sv-text-on-primary)', opacity: contactEmailSaving || !contactEmailDraft.trim() ? 0.5 : 1 }}>Save</button>
               <button onClick={() => { setContactEmailEditing(false); setContactEmailError(null) }} disabled={contactEmailSaving} className="px-3 py-1.5 text-xs rounded border cursor-pointer" style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}>Cancel</button>
             </div>
             {contactEmailError && <div className="text-xs" style={{ color: 'var(--color-error)' }}>{contactEmailError}</div>}
@@ -1831,7 +1543,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 onClick={handleSsSave}
                 disabled={ssIsSaving || ssIsValidating || !ssApiKey.trim()}
                 className="px-3 py-1.5 text-xs rounded cursor-pointer"
-                style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: ssIsSaving || ssIsValidating || !ssApiKey.trim() ? 0.5 : 1 }}
+                style={{ backgroundColor: 'var(--color-accent)', color: 'var(--sv-text-on-primary)', opacity: ssIsSaving || ssIsValidating || !ssApiKey.trim() ? 0.5 : 1 }}
               >
                 {ssIsValidating ? '…' : ssIsSaving ? '…' : 'Save'}
               </button>
@@ -1890,7 +1602,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 autoFocus
                 onKeyDown={(e) => { if (e.key === 'Enter' && gbApiKey.trim()) handleGbSave(); if (e.key === 'Escape') handleGbCancel() }}
               />
-              <button onClick={handleGbSave} disabled={gbIsSaving || gbIsValidating || !gbApiKey.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: gbIsSaving || gbIsValidating || !gbApiKey.trim() ? 0.5 : 1 }}>
+              <button onClick={handleGbSave} disabled={gbIsSaving || gbIsValidating || !gbApiKey.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'var(--sv-text-on-primary)', opacity: gbIsSaving || gbIsValidating || !gbApiKey.trim() ? 0.5 : 1 }}>
                 {gbIsValidating || gbIsSaving ? '…' : 'Save'}
               </button>
               <button onClick={handleGbCancel} disabled={gbIsSaving || gbIsValidating} className="px-3 py-1.5 text-xs rounded border cursor-pointer" style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}>Cancel</button>
@@ -1936,7 +1648,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 autoFocus
                 onKeyDown={(e) => { if (e.key === 'Enter' && snApiKey.trim()) handleSnSave(); if (e.key === 'Escape') handleSnCancel() }}
               />
-              <button onClick={handleSnSave} disabled={snIsSaving || snIsValidating || !snApiKey.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: snIsSaving || snIsValidating || !snApiKey.trim() ? 0.5 : 1 }}>
+              <button onClick={handleSnSave} disabled={snIsSaving || snIsValidating || !snApiKey.trim()} className="px-3 py-1.5 text-xs rounded cursor-pointer" style={{ backgroundColor: 'var(--color-accent)', color: 'var(--sv-text-on-primary)', opacity: snIsSaving || snIsValidating || !snApiKey.trim() ? 0.5 : 1 }}>
                 {snIsValidating || snIsSaving ? 'Checking...' : 'Save'}
               </button>
               <button onClick={handleSnCancel} disabled={snIsSaving || snIsValidating} className="px-3 py-1.5 text-xs rounded border cursor-pointer" style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}>Cancel</button>
@@ -1954,7 +1666,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" min="0.34" max="10" step="0.01" value={settings?.open_library_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0.34) updateSetting('open_library_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" aria-label="Open Library rate limit, seconds between requests" min="0.34" max="10" step="0.01" value={settings?.open_library_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0.34) updateSetting('open_library_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -1968,7 +1680,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" min="0" max="10" step="0.1" value={settings?.google_books_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0) updateSetting('google_books_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" aria-label="Google Books request delay in seconds" min="0" max="10" step="0.1" value={settings?.google_books_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0) updateSetting('google_books_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -1999,7 +1711,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" min="10" max="60" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 10} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 10 && value <= 60) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" aria-label="DBLP request delay in seconds" min="10" max="60" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 10} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 10 && value <= 60) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -2018,6 +1730,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="flex items-center gap-2 ml-4">
             <input
                 type="number"
+                aria-label="Semantic Scholar rate limit, seconds between requests"
                 min="1.0"
                 max="10.0"
                 step="0.1"
@@ -2116,7 +1829,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 className="px-3 py-1.5 text-xs rounded cursor-pointer"
                 style={{
                   backgroundColor: 'var(--color-accent)',
-                  color: 'white',
+                  color: 'var(--sv-text-on-primary)',
                   opacity: pcIsSaving || !pcApiKey.trim() ? 0.5 : 1,
                 }}
               >
@@ -2142,105 +1855,43 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     </div>
   )
 
+  const activeLabel = navItems.find((n) => n.id === activeSection)?.label || activeSection
+
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
-    >
-      <div
-        ref={panelRef}
-        className="rounded-2xl shadow-2xl overflow-hidden flex"
-        style={{ 
-          backgroundColor: 'var(--color-bg-secondary)',
-          width: '680px',
-          maxWidth: '90vw',
-          height: '620px',
-          maxHeight: '95vh',
-        }}
-      >
-        {/* Left Navigation */}
-        <div 
-          className="w-48 flex-shrink-0 border-r py-4"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)' }}
-        >
-          {/* Header with close */}
-          <div className="px-4 mb-4 flex items-center gap-2">
-            <button
-              onClick={closeSettings}
-              className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-            <span className="font-semibold" style={{ color: 'var(--color-text-primary)' }}>Settings</span>
-          </div>
-          
-          {/* Nav items */}
-          <nav className="space-y-1 px-3">
+    <main className="sv-page sv-settings" aria-labelledby="settings-heading">
+      <div className="sv-page__column">
+        <div className="sv-page__head sv-settings__head">
+          <h2 id="settings-heading" className="sv-page__title sv-page__heading" tabIndex={-1} ref={headingRef}>Settings</h2>
+          <button type="button" className="no-hover-fx sv-page__close" onClick={closeSettings} aria-label="Close settings" title="Close settings (Esc)">
+            <CloseIcon size={20} />
+          </button>
+        </div>
+        <div className="sv-settings__layout">
+          <nav className="sv-settings__nav" aria-label="Settings sections">
             {navItems.map(item => (
-              <button
-                key={item.id}
-                onClick={() => setActiveSection(item.id)}
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer text-left"
-                style={{
-                  backgroundColor: activeSection === item.id ? 'var(--color-bg-tertiary)' : 'transparent',
-                  color: activeSection === item.id ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-                }}
-              >
-                {/* Icon never shrinks; the label takes the rest and stays
-                    LEFT-aligned even when it wraps to two lines (e.g. "Accounts
-                    & Teams") instead of reading centered. */}
-                <span className="flex-none flex items-center">{item.icon}</span>
-                <span className="flex-1 text-left leading-snug">{item.label}</span>
-              </button>
+              <button key={item.id} type="button" className="no-hover-fx sv-settings__nav-item"
+                aria-current={activeSection === item.id ? 'page' : undefined} onClick={() => setActiveSection(item.id)}>{item.label}</button>
             ))}
+            <p className="sv-settings__version">
+              {appVersion && <span>Desktop v{appVersion}</span>}
+              <span>{appVersion ? 'Engine' : 'Version'} {version || '—'}</span>
+            </p>
           </nav>
 
-          <div className="px-4 mt-6 text-xs leading-relaxed" style={{ color: 'var(--color-text-muted)' }}>
-            {appVersion && (
-              <div>
-                Desktop <span style={{ color: 'var(--color-text-secondary)' }}>v{appVersion}</span>
-              </div>
-            )}
-            <div>
-              {appVersion ? 'Engine' : 'Version'} {version || '—'}
-            </div>
-          </div>
-        </div>
-
-        {/* Right Content */}
-        <div className="flex-1 flex flex-col min-w-0">
-          {/* Header */}
-          <div className="px-6 py-4 border-b text-left" style={{ borderColor: 'var(--color-border)' }}>
-            {/* Use the nav LABEL (e.g. "Accounts & Teams") not the section id
-                ("Accounts"), so the header matches the sidebar entry. */}
-            <h2 className="text-lg font-semibold text-left" style={{ color: 'var(--color-text-primary)' }}>
-              {navItems.find((n) => n.id === activeSection)?.label || activeSection}
-            </h2>
-          </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto px-6 py-4">
+          <section className="sv-settings__content" aria-label={activeLabel}>
             {isLoading ? (
-              <div className="flex items-center justify-center py-8">
-                <svg className="animate-spin h-6 w-6" style={{ color: 'var(--color-accent)' }} fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-              </div>
+              <p role="status" className="sv-page__status">Loading settings…</p>
             ) : (
               <>
                 {activeSection === 'General' && renderGeneralSection()}
-                {activeSection === 'LLM' && renderLLMSection()}
-                {activeSection === 'API Keys' && renderAPIKeysSection()}
-                {activeSection === 'Accounts' && renderAccountsSection()}
+                {activeSection === 'LLM' && <div className="sv-settings__box sv-settings__legacy">{renderLLMSection()}</div>}
+                {activeSection === 'API Keys' && <div className="sv-settings__box sv-settings__legacy">{renderAPIKeysSection()}</div>}
+                {activeSection === 'Accounts' && <div className="sv-settings__box sv-settings__legacy">{renderAccountsSection()}</div>}
               </>
             )}
-          </div>
+          </section>
         </div>
       </div>
-    </div>
+    </main>
   )
 }
