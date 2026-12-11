@@ -117,7 +117,7 @@ class TestOpenAlexIntegration:
         """Create OpenAlexChecker instance."""
         return OpenAlexChecker()
     
-    @patch('requests.Session.get')
+    @patch('requests.get')
     def test_search_by_doi_success(self, mock_get, openalex_checker):
         """Test successful DOI search."""
         mock_response = Mock()
@@ -134,14 +134,10 @@ class TestOpenAlexIntegration:
         
         result = openalex_checker.search_works("10.1000/test")
         
-        assert result is not None
-        if isinstance(result, list) and len(result) > 0:
-            paper = result[0]
-            assert isinstance(paper, dict)
-        elif isinstance(result, dict):
-            assert 'title' in result or 'doi' in result
-    
-    @patch('requests.Session.get')
+        mock_get.assert_called_once()
+        assert result == mock_response.json.return_value['results']
+
+    @patch('requests.get')
     def test_search_with_invalid_response(self, mock_get, openalex_checker):
         """Test handling of invalid API response."""
         mock_response = Mock()
@@ -151,8 +147,8 @@ class TestOpenAlexIntegration:
         
         result = openalex_checker.search_works("Test Paper")
         
-        # OpenAlex returns list, might be empty or have results
-        assert isinstance(result, (list, type(None)))
+        mock_get.assert_called_once()
+        assert result == []
 
 
 @pytest.mark.skipif(not CROSSREF_AVAILABLE, reason="CrossRef checker not available")
