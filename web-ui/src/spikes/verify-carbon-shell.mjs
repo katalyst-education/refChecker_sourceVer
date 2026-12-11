@@ -29,6 +29,9 @@ try {
       }
       return route.fulfill({ json: filed ? [check] : [] });
     }
+    if (path === '/api/folders/4/export' && new URL(route.request().url()).searchParams.get('fmt') === 'md') {
+      return route.fulfill({ contentType: 'text/markdown', body: '# Folder report' });
+    }
     if (path === '/api/folders/4/checks/8' && method === 'DELETE') {
       filed = false;
       return route.fulfill({ status: 204 });
@@ -66,11 +69,17 @@ try {
   await dialog.getByRole('button', { name: 'Add documents' }).click();
   const folderChecks = page.getByRole('list', { name: 'Folder checks' });
   await expect(folderChecks.getByRole('button', { name: 'Fixture paper' })).toBeVisible();
+  await page.getByRole('button', { name: 'Export results' }).click();
+  await dialog.getByRole('radio', { name: 'Markdown' }).check();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), dialog.getByRole('button', { name: 'Export results' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('Course.md');
   await folderChecks.getByLabel('Actions for Fixture paper').click();
   await folderChecks.getByRole('button', { name: 'Remove from folder' }).click();
   await expect(page.getByText('No checks in this folder yet.')).toBeVisible();
   await expect(page.locator('.sidebar-desktop').getByText('Fixture paper')).toBeVisible();
-  console.log('Production folders: keyboard focus, create, move, unlink and Recent persistence passed');
+  console.log('Production folders: keyboard focus, create, move, export download, unlink and Recent persistence passed');
 } finally {
   await browser.close();
 }

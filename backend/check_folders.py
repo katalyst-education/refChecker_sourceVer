@@ -5,6 +5,8 @@ self-validating statement, hence atomic by itself. The caller (DB class) must ``
 after a successful return and ``rollback()`` if anything raises. FolderNotFound and
 InvalidFolderChecks are raised only when no row was changed.
 """
+import json
+
 import aiosqlite
 
 MAX_MOVE_IDS = 100
@@ -111,3 +113,26 @@ async def unlink_check(db: aiosqlite.Connection, user_id, folder_id, check_id):
     changed, _ = await _write(db, sql, (check_id, user_id, folder_id, folder_id, user_id))
     if not changed:
         raise InvalidFolderChecks(check_id)
+
+
+async def load_report(db: aiosqlite.Connection, user_id, folder_id):
+    """Return the folder name and completed member content from one read snapshot."""
+    rows = await _rows(
+        db,
+        "SELECT f.name, h.id, h.paper_title, h.custom_label, h.timestamp, h.results_json "
+        "FROM check_folders f LEFT JOIN check_history h ON h.folder_id = f.id "
+        "AND h.user_id IS f.user_id AND h.status = 'completed' "
+        "WHERE f.id = ? AND f.user_id IS ? ORDER BY h.timestamp DESC, h.id DESC",
+        (folder_id, user_id),
+    )
+    if not rows:
+        raise FolderNotFound(folder_id)
+    label = rows[0]["name"]
+    checks = []
+    for row in rows:
+        if row["id"] is not None:
+            row.pop("name")
+            results = json.loads(row.pop("results_json") or "[]")
+            row["results"] = [ref for ref in results if isinstance(ref, dict)] if isinstance(results, list) else []
+            checks.append(row)
+    return label, checks

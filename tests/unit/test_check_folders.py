@@ -150,3 +150,55 @@ async def test_real_schema_and_folder_api_preserve_recent(tmp_path, monkeypatch)
         assert (await client.delete(f"{root}/checks/{first}")).status_code == 204
         assert (await client.get(root + "/checks")).json() == []
         assert {item["id"] for item in await database.get_history()} == {first, other}
+
+
+async def test_folder_report_exports_only_current_owner_members(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    from httpx import ASGITransport, AsyncClient
+
+    from backend import export, main as api
+    from backend.auth import UserInfo, require_user
+    from backend.database import Database
+
+    database = Database(str(tmp_path / "report.db"))
+    await database.init_db()
+    monkeypatch.setattr(api, "db", database)
+    user_id = 0
+    monkeypatch.setitem(api.app.dependency_overrides, require_user,
+                        lambda: UserInfo(id=user_id, name="Fixture", provider="local"))
+    own = await database.create_pending_check("Own completed paper", "local", "text")
+    unfiled = await database.create_pending_check("Unfiled paper", "local", "text")
+    foreign = await database.create_pending_check("Foreign paper", "local", "text", user_id=42)
+    pending = await database.create_pending_check("Pending paper", "local", "text")
+    async with aiosqlite.connect(database.db_path) as connection:
+        folder_id = (await cf.create_folder(connection, None, "Course", "Private term", "Private note"))["id"]
+        empty_id = (await cf.create_folder(connection, None, "Empty"))["id"]
+        await connection.execute("UPDATE check_history SET status = 'completed' WHERE id != ?", (pending,))
+        # Corrupt/cross-owner membership should not be exposed even if present.
+        await connection.executemany("UPDATE check_history SET folder_id = ? WHERE id = ?",
+                                     [(folder_id, own), (folder_id, foreign), (folder_id, pending)])
+        await connection.commit()
+    async with AsyncClient(transport=ASGITransport(app=api.app), base_url="http://test") as client:
+        path = f"/api/folders/{folder_id}/export"
+        assert (await client.get(path, params={"fmt": "csv"})).status_code == 422
+        assert (await client.get(f"/api/folders/{empty_id}/export")).status_code == 404
+        for fmt in ("html", "md", "docx"):
+            report = await client.get(path, params={"fmt": fmt})
+            assert report.status_code == 200
+            assert report.headers["content-disposition"] == f'attachment; filename="Course.{fmt}"'
+            assert "no-store" in report.headers["cache-control"]
+            body = report.text if fmt != "docx" else zipfile.ZipFile(io.BytesIO(report.content)).read("word/document.xml").decode()
+            assert "Own completed paper" in body
+            assert not any(secret in body for secret in ("Foreign paper", "Pending paper", "Unfiled paper", "Private term", "Private note"))
+        # The PDF engine is optional; the route must forward the format and the exact snapshot.
+        def render_pdf(checks, **kwargs):
+            assert [item["paper_title"] for item in checks] == ["Own completed paper"]
+            return b"%PDF-test"
+        monkeypatch.setattr(export, "render_batch_to_pdf", render_pdf)
+        pdf = await client.get(path, params={"fmt": "pdf"})
+        assert pdf.headers["content-type"] == "application/pdf"
+        assert pdf.content == b"%PDF-test"
+        user_id = 42
+        assert (await client.get(path)).status_code == 404

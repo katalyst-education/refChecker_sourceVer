@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import Button from '@carbon/react/es/components/Button/index.js'
 import { useHistoryStore } from '../../stores/useHistoryStore'
-import { createFolder, getFolders, getFolderChecks, moveFolderChecks, renameFolder, unlinkFolderCheck } from '../../utils/api'
+import { createFolder, exportFolderFile, getFolders, getFolderChecks, moveFolderChecks, renameFolder, unlinkFolderCheck } from '../../utils/api'
+import { downloadBlob, safeName, FORMATS } from '../../utils/reportDownload'
 import './MyFolders.scss'
 
 const checkTitle = (check) => check.custom_label || check.paper_title || 'Check #' + check.id
 const message = (error) => typeof error?.response?.data?.detail === 'string'
   ? error.response.data.detail : 'The request failed. Please try again.'
-const headings = { create: 'New folder', rename: 'Rename folder', move: 'Add documents', delete: 'Delete check' }
+const headings = { create: 'New folder', rename: 'Rename folder', move: 'Add documents', export: 'Export results', delete: 'Delete check' }
 
 function FolderDialog({ title, children, busy, canSubmit, danger, onClose, onSubmit }) {
   const ref = useRef(null)
@@ -63,7 +64,7 @@ export default function MyFolders({ onBack, onOpenCheck }) {
 
   const open = (type, check) => {
     setDialogError('')
-    setDialog({ type, check, name: type === 'rename' ? folder.name : '', term: '', note: '', ids: [] })
+    setDialog({ type, check, name: type === 'rename' ? folder.name : '', term: '', note: '', ids: [], format: 'html' })
   }
   const patch = (change) => setDialog((current) => ({ ...current, ...change }))
   const mutate = async (action, inDialog = true) => {
@@ -85,10 +86,23 @@ export default function MyFolders({ onBack, onOpenCheck }) {
     } else if (dialog.type === 'rename') await renameFolder(folderId, dialog.name.trim())
     else if (dialog.type === 'move') await moveFolderChecks(folderId, dialog.ids)
     else if (dialog.type === 'delete') await deleteCheck(dialog.check.id)
+    else if (dialog.type === 'export') {
+      const format = FORMATS.find((item) => item.id === dialog.format)
+      try {
+        const { data } = await exportFolderFile(folderId, format.id)
+        downloadBlob(data, safeName(folder.name) + '.' + format.ext)
+      } catch (failure) {
+        const data = failure?.response?.data
+        if (typeof data?.text === 'function') {
+          try { failure.response.data = JSON.parse(await data.text()) } catch { /* use generic error */ }
+        }
+        throw failure
+      }
+    }
   })
   const existing = new Set(checks?.map((check) => check.id))
   const candidates = recent.filter((check) => check.id > 0)
-  const canSubmit = dialog && (dialog.type === 'delete' || (dialog.type === 'move' ? dialog.ids.length > 0 : dialog.name.trim() !== ''))
+  const canSubmit = dialog && (['delete', 'export'].includes(dialog.type) || (dialog.type === 'move' ? dialog.ids.length > 0 : dialog.name.trim() !== ''))
 
   return (
     <main className="my-folders" aria-labelledby="my-folders-heading">
@@ -112,6 +126,7 @@ export default function MyFolders({ onBack, onOpenCheck }) {
         {folder.note && <p className="my-folders__note">Private note: {folder.note}</p>}
         <div className="my-folders__actions">
           <Button size="sm" disabled={!checks || busy} onClick={() => open('move')}>Add documents</Button>
+          <Button size="sm" kind="secondary" disabled={!checks?.length || busy} onClick={() => open('export')}>Export results</Button>
           <Button size="sm" kind="ghost" disabled={busy} onClick={() => open('rename')}>Rename folder</Button>
         </div>
         {!checks && !error && <p role="status">Loading checks…</p>}
@@ -158,6 +173,14 @@ export default function MyFolders({ onBack, onOpenCheck }) {
             </label>
           })}
           <p>Checks stay in Recent. Moving a check replaces its previous folder, if any.</p>
+        </fieldset>}
+        {dialog.type === 'export' && <fieldset>
+          <legend>Report format</legend>
+          {FORMATS.map((format) => <label key={format.id}>
+            <input type="radio" name="report-format" value={format.id} checked={dialog.format === format.id}
+              onChange={() => patch({ format: format.id })} /> {format.label}
+          </label>)}
+          <p>Downloads the completed checks in this folder without the private note or semester.</p>
         </fieldset>}
         {dialog.type === 'delete' && <p>Delete “{checkTitle(dialog.check)}” from SourceVerifier, including Recent? This cannot be undone.</p>}
       </FolderDialog>}

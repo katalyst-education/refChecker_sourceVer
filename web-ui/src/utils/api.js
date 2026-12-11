@@ -178,6 +178,10 @@ export const getFolderChecks = (id, signal) => api.get('/folders/' + id + '/chec
 export const moveFolderChecks = (id, checkIds) => api.put('/folders/' + id + '/checks', { check_ids: checkIds })
 export const unlinkFolderCheck = (id, checkId) => api.delete('/folders/' + id + '/checks/' + checkId)
 
+export const exportFolderFile = (id, fmt) => api.get('/folders/' + id + '/export', {
+  params: { fmt }, responseType: 'blob', timeout: 120000,
+})
+
 // Admin operations
 export const clearCache = () => api.delete('/admin/cache')
 export const clearCachedFiles = () => api.delete('/admin/cache-files')

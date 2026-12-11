@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MyFolders from './MyFolders'
 
 const api = vi.hoisted(() => ({
-  createFolder: vi.fn(), getFolders: vi.fn(), getFolderChecks: vi.fn(),
+  createFolder: vi.fn(), exportFolderFile: vi.fn(), downloadBlob: vi.fn(), getFolders: vi.fn(), getFolderChecks: vi.fn(),
   moveFolderChecks: vi.fn(), renameFolder: vi.fn(), unlinkFolderCheck: vi.fn(), deleteCheck: vi.fn(),
 }))
 const ready = { id: 2, paper_title: 'Ready paper', status: 'completed' }
 const pending = { id: 3, paper_title: 'Pending paper', status: 'in_progress' }
 vi.mock('../../utils/api', () => api)
+vi.mock('../../utils/reportDownload', async (original) => ({ ...await original(), downloadBlob: api.downloadBlob }))
 vi.mock('../../stores/useHistoryStore', () => ({ useHistoryStore: (select) => select({ history: [ready, pending], deleteCheck: api.deleteCheck }) }))
 
 const click = (name, root = screen) => fireEvent.click(root.getByRole('button', { name }))
@@ -66,6 +67,21 @@ describe('My folders', () => {
     await waitFor(() => expect(api.unlinkFolderCheck).toHaveBeenCalledWith(9, 2))
     expect(await screen.findByText(/No checks in this folder/)).toBeInTheDocument()
     expect(api.deleteCheck).not.toHaveBeenCalled()
+  })
+
+  it('downloads the chosen folder report format', async () => {
+    const blob = new Blob(['folder report'])
+    api.getFolderChecks.mockResolvedValue({ data: [ready] })
+    api.exportFolderFile.mockResolvedValue({ data: blob })
+    render(<MyFolders />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Course (0)' }))
+    await screen.findByRole('button', { name: 'Ready paper' })
+    click('Export results')
+    const modal = within(screen.getByRole('dialog'))
+    fireEvent.click(modal.getByRole('radio', { name: 'Word' }))
+    click('Export results', modal)
+    await waitFor(() => expect(api.downloadBlob).toHaveBeenCalledWith(blob, 'Course.docx'))
+    expect(api.exportFolderFile).toHaveBeenCalledWith(9, 'docx')
   })
 
   it('keeps rename open after a failed request', async () => {

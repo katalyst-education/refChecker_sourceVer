@@ -1,13 +1,15 @@
 """Private check folder endpoints; sharing and check deletion stay separate."""
 
+import asyncio
+import re
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field, StrictInt, StringConstraints
 
-from . import check_folders
+from . import check_folders, export
 from .auth import UserInfo, get_user_id_filter, require_user
 
 FolderName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -75,5 +77,22 @@ def folder_router(get_database):
     async def unlink_check(folder_id: SQLiteId, check_id: SQLiteId, user: CurrentUser):
         await run(check_folders.unlink_check, user, folder_id, check_id, write=True)
         return Response(status_code=204)
+
+    @router.get("/{folder_id}/export")
+    async def download_report(folder_id: SQLiteId, user: CurrentUser,
+                              fmt: Literal["html", "md", "pdf", "docx"] = "html"):
+        label, checks = await run(check_folders.load_report, user, folder_id)
+        if not checks:
+            raise HTTPException(404, "No completed checks in this folder")
+        try:
+            content, media_type, extension = await asyncio.to_thread(
+                export.render_batch_export, checks, fmt, label=label,
+            )
+        except export.PdfEngineUnavailableError as exc:
+            raise HTTPException(501, "PDF export is unavailable. Choose a different format.") from exc
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", label)[:80].strip(".-") or "folder-report"
+        return Response(content, media_type=media_type, headers={
+            "Content-Disposition": f'attachment; filename="{name}.{extension}"',
+        })
 
     return router
