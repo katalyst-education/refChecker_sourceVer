@@ -15,6 +15,8 @@ const LIVE = ['checking', 'in_progress']
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many)
 
 const emptyCounts = () => Object.fromEntries(STRIP_STATUSES.map(status => [status, 0]))
+const isNumber = value => typeof value === 'number' && Number.isFinite(value)
+const count = value => (isNumber(value) ? value : 0)
 
 /** Maps one reference to its strip square. */
 export function stripStatus(reference, isComplete) {
@@ -55,12 +57,18 @@ export function summarizeCheck(item, sources = {}) {
   const counts = emptyCounts()
   const automated = references.filter(reference => reference && getReviewList(reference) === 'automated')
   for (const reference of automated) counts[stripStatus(reference, isComplete)] += 1
+  let verified = summary.references.verified
   if (!automated.length && summary.processedRefs > 0) {
     // Older rows without saved references: fall back to the stored counters.
+    // Without a stored verified count, derive it like the Summary does
+    // (MainPanel): processed references minus the stored issue counters.
+    if (!isNumber(stats.refs_verified) && !isNumber(stats.verified_count)) {
+      verified = Math.max(0, summary.processedRefs - count(stats.errors_count) - count(stats.warnings_count) - count(stats.unverified_count))
+    }
     counts.error = summary.references.errors
     counts.warning = summary.references.warnings
     counts.unverified = Math.max(0, summary.references.unverified - summary.references.errors)
-    counts.verified = summary.references.verified
+    counts.verified = verified
   }
   if (!isComplete) {
     const shown = STRIP_STATUSES.reduce((sum, key) => sum + counts[key], 0)
@@ -71,7 +79,7 @@ export function summarizeCheck(item, sources = {}) {
     counts,
     totalRefs: summary.totalRefs,
     processedRefs: summary.processedRefs,
-    verified: summary.references.verified,
+    verified,
     errors: summary.references.errors,
     warnings: summary.references.warnings,
     unverified: summary.references.unverified,

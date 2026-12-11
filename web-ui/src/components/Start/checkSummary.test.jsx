@@ -94,6 +94,25 @@ describe('Recent-checks rows choose the same reference source as the selected Su
   )
 })
 
+describe('Recent-checks rows for history rows without saved references', () => {
+  // A reconciled older row: counters only, no references and no stored verified count.
+  const legacy = { id: 99, status: 'completed', total_refs: 14, processed_refs: 14,
+    errors_count: 1, warnings_count: 0, unverified_count: 0, refs_with_errors: 0, refs_with_warnings_only: 0, results: [] }
+
+  it('derives the verified count like the Summary and shows it in the strip', () => {
+    const summary = summarizeCheck(legacy, { style })
+    expect(summary.totalRefs).toBe(14)
+    expect(summary.verified).toBe(13)
+    expect(summary.counts).toEqual({ error: 0, warning: 0, corrected: 0, verified: 13, unverified: 0, pending: 0 })
+    expect(describeCheck(summary)).toEqual({ tone: 'good', headline: 'All good.', detail: '13 verified' })
+  })
+
+  it('keeps a stored verified count', () => {
+    expect(summarizeCheck({ ...legacy, refs_verified: 11 }, { style }).verified).toBe(11)
+    expect(summarizeCheck({ ...legacy, verified_count: 12 }, { style }).verified).toBe(12)
+  })
+})
+
 describe('row headlines', () => {
   const base = { status: 'completed', totalRefs: 10, processedRefs: 10, verified: 10, errors: 0, warnings: 0, unverified: 0, corrected: 0 }
   it('describes the four design states', () => {
