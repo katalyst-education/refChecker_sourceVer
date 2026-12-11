@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { chromium, expect } from '@playwright/test';
+import { verifyDetail } from './verify-detail.mjs';
 
 // WCAG 2.1 A/AA scan of the current view; serious or critical findings fail.
 async function checkA11y(page, label, include) {
@@ -17,7 +18,7 @@ async function checkA11y(page, label, include) {
 const shot = async (page, name) => {
   if (!process.env.SHOT_DIR) return;
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
+  await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png`, timeout: 15_000 });
 };
 
 // Exercise the production entry without credentials or a running backend.
@@ -209,7 +210,10 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
   await page.getByRole('region', { name: 'Recent checks' }).getByRole('button', { name: 'Fixture paper', exact: true }).click();
-  await page.getByRole('tab', { name: 'Document review' }).click();
+  // Area 3: the original document and the corrections overview moved to "More views".
+  const moreViews = page.getByRole('button', { name: 'More views' });
+  await moreViews.click();
+  await page.getByRole('menuitem', { name: 'Original document' }).click();
   const review = page.getByRole('region', { name: 'Document review' });
   const selectedRef = review.getByRole('region', { name: 'Selected reference' });
   await expect(selectedRef.getByRole('heading', { name: 'Reference 1: Attention is all you need' })).toBeVisible();
@@ -226,7 +230,9 @@ try {
   await selectedRef.getByRole('button', { name: 'Apply fix' }).click();
   await expect(selectedRef.getByText('applied', { exact: true })).toBeVisible();
   await expect(selectedRef.getByRole('button', { name: 'Remove' })).toHaveCount(0);
-  await page.getByRole('tab', { name: /^Corrections/ }).click();
+  await page.getByRole('button', { name: 'Back to the document view' }).click();
+  await moreViews.click();
+  await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
   await expect(page.getByRole('button', { name: /Restore/ })).toBeVisible();
   if (verifyCalls !== 1) throw new Error('Expected exactly one correction request, got ' + verifyCalls);
   console.log('Production document review: unique anchor, ambiguity notice, keyboard jump, Apply fix shared with Corrections passed');
@@ -335,6 +341,25 @@ try {
   await checkA11y(page, 'Empty start page', 'main');
   await shot(page, 'start-1440-empty');
   console.log('Production start page: empty state passed');
+
 } finally {
   await browser.close();
+}
+
+// Release Chromium's document/axe/canvas state before exercising Area 3.
+const detailBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+try {
+  const context = await detailBrowser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: 'light' });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => console.error(error));
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/auth/providers') return route.fulfill({ json: { providers: [] } });
+    if (path === '/api/llm-configs') return route.fulfill({ json: [{ id: 1, name: 'Local vLLM', provider: 'vllm', model: 'ds41', is_default: true, has_key: true }] });
+    return route.fulfill({ status: 404, json: { detail: 'Not in the fixture' } });
+  });
+  await page.goto(url.href);
+  await verifyDetail(page, { expect, checkA11y, shot });
+} finally {
+  await detailBrowser.close();
 }

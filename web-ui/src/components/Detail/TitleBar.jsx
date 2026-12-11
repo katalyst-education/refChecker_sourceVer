@@ -1,0 +1,68 @@
+import DetailButton from './DetailButton'
+import { ArrowLeftIcon, CloseIcon, RenewIcon, ShareIcon } from './DetailIcons'
+import { metaParts } from './detailModel'
+
+/** "36 references: 33 verified, 1 corrected, 2 warnings · 1 removed" (§1, §12). */
+function MetaLine({ total, counts, removed }) {
+  const parts = metaParts(counts)
+  return (
+    <p className="sv-title__meta">
+      {total + (total === 1 ? ' reference' : ' references') + (parts.length ? ': ' : '')}
+      {parts.map(([status, n, word], i) => (
+        <span key={status}>{i > 0 && ', '}<strong className={'sv-meta--' + status}>{n + ' ' + word}</strong></span>
+      ))}
+      {removed > 0 && ' · ' + removed + ' removed'}
+    </p>
+  )
+}
+
+/** Spinner + "Checking reference 22 of 36 · …" + progress bar (§16). */
+function ProgressLine({ processed, total, counts }) {
+  const current = Math.min(processed + 1, total)
+  const sofar = [counts.verified + ' verified', counts.warning && counts.warning + (counts.warning === 1 ? ' warning' : ' warnings'),
+    counts.error && counts.error + (counts.error === 1 ? ' error' : ' errors')].filter(Boolean).join(', ')
+  const percent = total > 0 ? Math.min(100, (processed / total) * 100) : 0
+  return (
+    <div className="sv-title__progress">
+      <p className="sv-title__progress-line" role="status">
+        <span className="sv-dspinner" aria-hidden="true" />
+        <span>{total > 0 ? <>Checking reference <strong>{current + ' of ' + total}</strong>{' · ' + sofar + ' so far'}</> : 'Starting the check…'}</span>
+      </p>
+      <div className="sv-title__bar" role="progressbar" aria-label="Check progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+        <span style={{ inlineSize: percent + '%' }} />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Title bar of the check (§1, §16): back link, file name (the page h2), meta
+ * or progress line, tabs, and Re-check / Cancel check / Share results.
+ */
+export default function TitleBar({ fileName, onBack, total, counts, removed, inProgress, progress, tabs,
+  recheck, onCancelCheck, canCancel, onShare, canShare, more }) {
+  return (
+    <header className={'sv-title' + (inProgress ? ' sv-title--progress' : '')}>
+      <div className="sv-title__main">
+        <button type="button" className="no-hover-fx sv-title__back" onClick={onBack}>
+          <ArrowLeftIcon size={14} /> Recent checks
+        </button>
+        <h2 className="sv-title__name">{fileName}</h2>
+        {inProgress
+          ? <ProgressLine processed={progress.processed} total={progress.total} counts={counts} />
+          : <MetaLine total={total} counts={counts} removed={removed} />}
+        {tabs}
+      </div>
+      <div className="sv-title__actions">
+        {inProgress ? (
+          <DetailButton kind="tertiary" size="lg" icon={CloseIcon} width={159} disabled={!canCancel} onClick={onCancelCheck}>Cancel check</DetailButton>
+        ) : recheck && (
+          <DetailButton kind="tertiary" size="lg" icon={RenewIcon} width={273} disabled={recheck.disabled} onClick={recheck.onClick}
+            title="Read the document once more and re-check the error and unverified references.">{recheck.label}</DetailButton>
+        )}
+        <DetailButton kind="primary" size="lg" icon={ShareIcon} width={165} disabled={!canShare} onClick={onShare}>Share results</DetailButton>
+        {more}
+      </div>
+    </header>
+  )
+}

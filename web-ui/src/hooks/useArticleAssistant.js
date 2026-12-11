@@ -178,12 +178,13 @@ export default function useArticleAssistant({ checkId, reference = null, active 
     }
   }
 
-  const sendChat = async () => {
-    const q = input.trim()
+  // `question` sends a suggested question instead of the typed text.
+  const sendChat = async (question) => {
+    const q = (typeof question === 'string' ? question : input).trim()
     if (!q || chat.loading) return
     const nextMessages = [...messages, { role: 'user', content: q }]
     setMessages(nextMessages)
-    setInput('')
+    if (typeof question !== 'string') setInput('')
     setChat({ loading: true, error: null })
     try {
       // Reference mode prepends the reference's own real context as a leading

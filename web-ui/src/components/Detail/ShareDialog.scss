@@ -1,0 +1,56 @@
+// Share results dialog (detail-spec §13). Native <dialog>; the backdrop is the scrim.
+.sv-share {
+  box-sizing: border-box;
+  inline-size: 600px;
+  max-inline-size: calc(100vw - 32px);
+  max-block-size: calc(100vh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--sv-layer-01);
+  box-shadow: var(--sv-shadow-dialog);
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+}
+.sv-share[open] { display: flex; flex-direction: column; }
+.sv-share::backdrop { background: var(--sv-dialog-scrim); }
+.sv-share :is(p, h2) { margin: 0; }
+.sv-share :is(button, input, summary):focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
+.sv-share__head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 20px 12px; }
+.sv-share__titles { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.sv-share__title { font-size: 20px; font-weight: 400; line-height: 28px; }
+.sv-share__sub { font-size: 12.5px; line-height: 18px; color: var(--sv-text-helper); overflow-wrap: anywhere; }
+.sv-share__close { display: inline-flex; padding: 0; border: 0; background: none; color: var(--sv-text-primary); cursor: pointer; }
+.sv-share__body { overflow-y: auto; padding: 0 20px 4px; }
+.sv-share__summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 10px 12px; background: var(--sv-bg); font-size: 13px; line-height: 18px; }
+.sv-share__summary strong { font-weight: 500; }
+.sv-share__count { display: inline-flex; align-items: center; gap: 6px; }
+.sv-share__count > span { inline-size: 8px; block-size: 8px; background: var(--sv-border-strong-01); }
+.sv-share__count--verified > span { background: var(--sv-success); }
+.sv-share__count--warning > span { background: var(--sv-warning); }
+.sv-share__count--error > span { background: var(--sv-error); }
+.sv-share__count--corrected > span { background: var(--sv-corrected); }
+.sv-share__count--unverified > span { background: var(--sv-unverified); }
+.sv-share__download { min-inline-size: 167px; }
+.sv-share__preview { margin-block-start: 8px; font-size: 12.5px; line-height: 18px; }
+.sv-share__preview summary { color: var(--sv-link); cursor: pointer; }
+.sv-share__preview canvas { margin-block-start: 8px; max-inline-size: 100%; }
+.sv-share__label { margin-block-start: 16px !important; padding: 0; font-size: 12px; line-height: 17px; letter-spacing: 0.32px; text-transform: uppercase; color: var(--sv-text-helper); }
+.sv-share__formats { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; }
+.sv-share__format { box-sizing: border-box; block-size: 32px; padding: 0 14px; border: 1px solid var(--sv-border-strong-01); border-radius: 0; background: var(--sv-layer-01); color: var(--sv-text-primary); font: inherit; font-size: 13.5px; line-height: 19px; cursor: pointer; }
+.sv-share__format:hover:not(.is-selected) { background: var(--sv-layer-hover-01); }
+.sv-share__format.is-selected { border-color: var(--sv-primary); background: var(--sv-primary); color: var(--sv-text-on-primary); }
+.sv-share__helper { margin-block-start: 5px !important; font-size: 12.5px; line-height: 18px; color: var(--sv-text-helper); }
+.sv-share__include { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.sv-share__include legend { float: left; inline-size: 100%; }
+.sv-share__include > div { clear: both; }
+.sv-share__check { position: relative; display: flex; align-items: center; gap: 10px; margin-block-start: 9px; font-size: 13.5px; line-height: 19px; cursor: pointer; }
+.sv-share__check input { position: absolute; inline-size: 16px; block-size: 16px; margin: 0; opacity: 0; cursor: pointer; }
+.sv-share__box { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; inline-size: 16px; block-size: 16px; border: 1px solid var(--sv-text-primary); color: var(--sv-text-on-color); }
+.sv-share__check input:checked + .sv-share__box { border-color: var(--sv-primary); background: var(--sv-primary); }
+.sv-share__check input:focus-visible + .sv-share__box { outline: 2px solid var(--sv-focus); outline-offset: 1px; }
+.sv-share__check input:disabled + .sv-share__box { opacity: 0.5; }
+.sv-share__error { margin-block-start: 8px !important; font-size: 13px; color: var(--sv-tag-red); }
+.sv-share__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 20px 18px; }
+.sv-share__note { flex: 1 1 220px; font-size: 13px; line-height: 18px; color: var(--sv-text-secondary); }

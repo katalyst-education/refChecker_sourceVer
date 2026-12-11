@@ -1,0 +1,46 @@
+// Local Carbon v11 button copy of the detail frames (detail-spec §0).
+// Unlayered on purpose: index.css has unlayered element rules.
+.sv-dbtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+  font-family: var(--sv-font);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.16px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sv-dbtn--lg { block-size: 40px; padding-block: 10px; padding-inline-end: 16px; }
+.sv-dbtn--sm { block-size: 32px; padding-block: 6px; padding-inline-end: 8px; }
+.sv-dbtn--icon { padding-inline-end: 40px; }
+.sv-dbtn--compact { padding-inline-end: 3px; }
+.sv-dbtn--compact.sv-dbtn--icon { padding-inline-end: 31px; }
+.sv-dbtn--compact .sv-dbtn__icon { inset-inline-end: 9px; }
+.sv-dbtn__label { overflow: hidden; text-overflow: ellipsis; }
+.sv-dbtn__icon { position: absolute; inset-inline-end: 16px; inset-block-start: 50%; transform: translateY(-50%); }
+
+.sv-dbtn--primary { background: var(--sv-primary); color: var(--sv-text-on-primary); }
+.sv-dbtn--primary:hover:not(:disabled) { background: #2d4076; }
+.sv-dbtn--primary:active:not(:disabled) { background: #22315b; }
+.dark .sv-dbtn--primary:hover:not(:disabled) { background: #adc2ff; }
+.dark .sv-dbtn--primary:active:not(:disabled) { background: #c5d3ff; }
+.sv-dbtn--tertiary { border-color: var(--sv-primary); background: transparent; color: var(--sv-primary); }
+.sv-dbtn--tertiary:hover:not(:disabled) { background: var(--sv-primary); color: var(--sv-text-on-primary); }
+.sv-dbtn--on-white { background: var(--sv-layer-01); }
+.sv-dbtn--danger { background: var(--sv-error); color: var(--sv-text-on-color); }
+.sv-dbtn--danger:hover:not(:disabled) { background: #b81922; }
+.dark .sv-dbtn--danger { color: #161616; }
+.dark .sv-dbtn--danger:hover:not(:disabled) { background: #ff8389; }
+.sv-dbtn:disabled { border-color: transparent; background: var(--sv-border-subtle-01); color: var(--sv-text-on-color); cursor: not-allowed; }
+.sv-dbtn--tertiary:disabled { border-color: var(--sv-border-subtle-01); background: transparent; color: var(--sv-text-helper); }
+.sv-dbtn:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; box-shadow: inset 0 0 0 3px var(--sv-layer-01); }

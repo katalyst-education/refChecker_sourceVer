@@ -1,0 +1,266 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCheckStore } from '../../stores/useCheckStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useStyleStore } from '../../stores/useStyleStore'
+import useCancelCheck from '../../hooks/useCancelCheck'
+import useReferenceListMutations from '../../hooks/useReferenceListMutations'
+import useReferenceReextraction from '../../hooks/useReferenceReextraction'
+import { ReextractionFeedback } from '../MainPanel/ReferenceReextractionButton'
+import ShareModal from '../Modals/ShareModal'
+import CheckTabs from './CheckTabs'
+import ChatSummarize from './ChatSummarize'
+import CitationViewerHost from './CitationViewerHost'
+import DocumentView from './DocumentView'
+import EditEntryPopover from './EditEntryPopover'
+import InfoSheet from './InfoSheet'
+import ListNamePopover from './ListNamePopover'
+import MarginNote from './MarginNote'
+import MoreViewsMenu from './MoreViewsMenu'
+import RemovePopover from './RemovePopover'
+import SidePanel from './SidePanel'
+import TitleBar from './TitleBar'
+import UndoToast from './UndoToast'
+import DetailCard from './card/DetailCard'
+import { buildDetailRows, countStatuses, matchesView } from './detailModel'
+import Paper from './paper/Paper'
+import { ListBar } from './paper/PaperBars'
+import useDetailActions from './useDetailActions'
+import { ArrowLeftIcon } from './DetailIcons'
+import LegacyReferenceDetails from './LegacyReferenceDetails'
+import './Detail.scss'
+
+const NARROW = '(max-width: 1099px)'
+
+function useNarrow() {
+  const query = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(NARROW) : null
+  const [narrow, setNarrow] = useState(() => !!query?.matches)
+  useEffect(() => {
+    if (!query) return undefined
+    const onChange = () => setNarrow(query.matches)
+    query.addEventListener?.('change', onChange)
+    return () => query.removeEventListener?.('change', onChange)
+  }, [query])
+  return narrow
+}
+
+const ALT_VIEWS = { corrections: 'Corrections overview', document: 'Original document', classic: 'Classic reference list', details: 'Check details' }
+
+/**
+ * Check-detail page (Figma 77:3465 ff., detail-spec): title bar with tabs,
+ * document view with paper, reference card and side panel, the Chat &
+ * summarize tab, list tabs, remove/undo and sharing. Views the frames do not
+ * draw stay reachable through the "More views" menu (\`legacy\`).
+ */
+export default function CheckDetail({ checkId, references, stats, isComplete, inProgress, lists, fileName,
+  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false }) {
+  const format = useStyleStore(s => s.format)
+  const canMove = checkId > 0 && isComplete && lists.length > 0
+  const { refs, corrections, forRow, remove } = useDetailActions({ checkId, format, canMove })
+  const rows = useMemo(() => buildDetailRows(references, { format, decisions: corrections.decisions, isComplete }),
+    [references, format, corrections.decisions, isComplete])
+  const counts = useMemo(() => countStatuses(rows), [rows])
+  const narrow = useNarrow()
+  const [tab, setTab] = useState('references')
+  const [filter, setFilter] = useState(null)
+  const [selectedId, setSelectedId] = useState(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [entryPopover, setEntryPopover] = useState(null)
+  const [toast, setToast] = useState(null)
+  const [removedRows, setRemovedRows] = useState({})
+  const [shareOpen, setShareOpen] = useState(false)
+  const [altView, setAltView] = useState(null)
+  const [expandAll, setExpandAll] = useState(false)
+  const [listAction, setListAction] = useState(null)
+  const entryRefs = useRef({})
+  const sheetTrigger = useRef(null)
+  const moreButtonRef = useRef(null)
+  const backButtonRef = useRef(null)
+  useEffect(() => {
+    if (altView) backButtonRef.current?.focus()
+  }, [altView])
+  const renameRef = useRef(null)
+  const deleteRef = useRef(null)
+  const listMutations = useReferenceListMutations(checkId)
+  const reextraction = useReferenceReextraction({ checkId, references })
+  const { canCancel, cancel } = useCancelCheck()
+
+  const listId = tab.startsWith('list:') ? tab.slice(5) : null
+  const activeList = listId ? lists.find(list => list.id === listId) : null
+  const view = { listId: activeList ? listId : null, status: filter }
+  const viewRows = rows.filter(row => matchesView(row, view))
+  const selectedRow = viewRows.find(row => row.id === selectedId) || null
+  const noteRow = !selectedRow && inProgress
+    ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
+
+  const select = useCallback(id => {
+    setSelectedId(current => (current === id ? null : id))
+    setSheetOpen(false)
+    setEntryPopover(null)
+  }, [])
+
+  // A citation highlight in the original document links back to its reference.
+  useEffect(() => {
+    const onFocus = event => {
+      const refId = event.detail?.refId
+      if (refId == null) return
+      const row = rows.find(item => String(item.ref.id ?? item.position) === String(refId) || item.id === String(refId))
+      if (!row) return
+      setAltView(null)
+      setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
+      setFilter(current => (current && current !== row.status ? null : current))
+      setSelectedId(row.id)
+      requestAnimationFrame(() => entryRefs.current[row.id]?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }))
+    }
+    window.addEventListener('refchecker:focus-reference', onFocus)
+    return () => window.removeEventListener('refchecker:focus-reference', onFocus)
+  }, [rows])
+
+  const squares = useMemo(() => {
+    const list = rows.map(row => ({ key: row.id, number: row.number, row }))
+    const removed = [...refs.removedRefs].sort((a, b) => (a._originalPosition ?? 0) - (b._originalPosition ?? 0))
+    for (const snapshot of removed) {
+      const at = Math.min(Math.max(0, snapshot._originalPosition ?? list.length), list.length)
+      list.splice(at, 0, { key: snapshot._stashKey, removed: true, number: removedRows[snapshot._stashKey]?.number ?? at + 1 })
+    }
+    return list
+  }, [rows, refs.removedRefs, removedRows])
+  // The bibliography is editable; the excerpt still represents the source document.
+  const removedCitations = refs.removedRefs.map(snapshot => removedRows[snapshot._stashKey]).filter(Boolean)
+  const removedCount = refs.removedRefs.length
+
+  const heading = activeList
+    ? viewRows.length + ' of ' + rows.length + ' references in this list'
+    : removedCount ? rows.length + ' references · ' + removedCount + ' removed' : 'All ' + rows.length + ' references'
+
+  const removeRow = async row => {
+    const result = await remove(row)
+    if (!result) return
+    const { snapshot, libraryRemoved } = result
+    setRemovedRows(prev => ({ ...prev, [snapshot._stashKey]: row }))
+    setToast({ snapshot, number: row.number, libraryRemoved })
+    setEntryPopover(null)
+    setSelectedId(null)
+  }
+  const restoreRemoved = async snapshot => {
+    if (await refs.handleRestoreRef(snapshot)) {
+      setToast(current => current?.snapshot === snapshot ? null : current)
+      setRemovedRows(current => {
+        const next = { ...current }
+        delete next[snapshot._stashKey]
+        return next
+      })
+    }
+  }
+
+  const tools = checkId > 0 ? {
+    onEdit: (row, anchor) => setEntryPopover({ kind: 'edit', id: row.id, anchor }),
+    onRemove: (row, anchor) => setEntryPopover({ kind: 'remove', id: row.id, anchor }),
+  } : null
+  const entryPopoverNode = selectedRow && entryPopover?.id === selectedRow.id && (entryPopover.kind === 'remove'
+    ? <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
+    : <EditEntryPopover row={selectedRow} onSave={(row, overrides) => refs.handleEditMetadata(row.raw, row.position, overrides)}
+      onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />)
+
+  const card = selectedRow && (
+    <DetailCard key={selectedRow.id} row={selectedRow} format={format} actions={forRow(selectedRow)} lists={lists}
+      canSaveToList={canMove} sheetOpen={sheetOpen} onOpenSheet={event => {
+        sheetTrigger.current = event.currentTarget
+        setSheetOpen(true)
+      }}
+      onClose={() => { setSelectedId(null); setSheetOpen(false) }} />
+  )
+
+  const listBar = activeList && (
+    <>
+      <ListBar list={activeList} count={viewRows.length} total={rows.length} renameRef={renameRef} deleteRef={deleteRef}
+        onRename={() => { listMutations.setError(''); setListAction('rename') }}
+        onDelete={() => { listMutations.setError(''); setListAction('delete') }} />
+      {listAction && (
+        <ListNamePopover action={listAction} list={activeList} busy={listMutations.busy} error={listMutations.error}
+          className="sv-pop--listbar" returnFocus={listAction === 'rename' ? renameRef : deleteRef}
+          onClose={() => setListAction(null)}
+          onSubmit={async name => {
+            const result = await listMutations.run(listAction, { list: activeList, name })
+            if (!result.ok) return
+            setListAction(null)
+            if (listAction === 'delete') setTab('references')
+          }} />
+      )}
+    </>
+  )
+
+  const documentView = (
+    <DocumentView entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
+      paper={<Paper rows={viewRows} allRows={rows} removedCitations={removedCitations} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
+        entryRefs={entryRefs} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        onClearFilter={() => setFilter(null)} listBar={listBar}
+        popover={<>{entryPopoverNode}{narrow && card}</>} />}
+      card={narrow ? null : card}
+      note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
+      sidePanel={<SidePanel heading={heading} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
+        dimmed={row => !matchesView(row, view)} onSelect={id => { setAltView(null); select(id) }}
+        onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
+        removed={refs.removedRefs.map(snapshot => ({ snapshot, number: removedRows[snapshot._stashKey]?.number ?? snapshot._originalPosition + 1 }))}
+        restoreBusy={refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
+      sheet={sheetOpen && selectedRow && (
+        <InfoSheet key={selectedRow.id} row={selectedRow} checkId={checkId} onClose={() => {
+          setSheetOpen(false)
+          sheetTrigger.current?.focus()
+        }}
+          details={<LegacyReferenceDetails row={selectedRow} refs={refs} lists={lists} canMove={canMove} isComplete={isComplete} total={rows.length} />} />
+      )} />
+  )
+
+  const recheck = checkId > 0 ? {
+    label: reextraction.active || reextraction.starting ? 'Re-checking open references…' : 'Re-check open references (' + reextraction.count + ')',
+    disabled: !isComplete || reextraction.starting || reextraction.active || reextraction.recovering || !!reextraction.recoveryError || reextraction.count === 0,
+    onClick: reextraction.start,
+  } : null
+  const moreViews = Object.entries(ALT_VIEWS)
+    .filter(([key]) => (key !== 'document' || canReviewDocument) && legacy[key])
+    .map(([key, label]) => ({ key, label }))
+
+  return (
+    <div className="sv-detail">
+      <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} inProgress={inProgress}
+        progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length }}
+        onBack={() => {
+          const history = useHistoryStore.getState()
+          history.ensureNewRefcheckItem?.()
+          if (useCheckStore.getState().status !== 'checking') useCheckStore.getState().reset?.()
+          history.selectCheck(-1)
+        }}
+        recheck={recheck} canCancel={canCancel} onCancelCheck={cancel} canShare={checkId > 0 && isComplete}
+        onShare={() => setShareOpen(true)}
+        more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}
+        tabs={<CheckTabs tab={altView ? null : tab} lists={checkId > 0 ? lists : []}
+          countFor={id => rows.filter(row => row.listId === id).length}
+          onTab={key => { setAltView(null); setTab(key); setEntryPopover(null); setListAction(null) }}
+          canCreateList={checkId > 0 && isComplete} listMutations={listMutations}
+          onListCreated={list => list && setTab('list:' + list.id)} />} />
+      <div className="sv-detail__notices">
+        {notices}
+        {checkId > 0 && <ReextractionFeedback state={reextraction} />}
+      </div>
+      {altView ? (
+        <section className="sv-altview" aria-labelledby="sv-altview-title">
+          <button ref={backButtonRef} type="button" className="no-hover-fx sv-title__back" onClick={() => {
+            setAltView(null)
+            moreButtonRef.current?.focus()
+          }}>
+            <ArrowLeftIcon size={14} /> Back to the document view
+          </button>
+          <h3 id="sv-altview-title" className="sv-altview__title">{ALT_VIEWS[altView]}</h3>
+          {altView === 'classic' ? legacy.classic(activeList) : legacy[altView]}
+        </section>
+      ) : loading && rows.length === 0 ? (
+        <p className="sv-detail__loading" role="status"><span className="sv-dspinner" aria-hidden="true" /> Loading references…</p>
+      ) : tab === 'chat'
+        ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
+        : documentView}
+      {toast && <UndoToast number={toast.number} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
+      {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
+    </div>
+  )
+}

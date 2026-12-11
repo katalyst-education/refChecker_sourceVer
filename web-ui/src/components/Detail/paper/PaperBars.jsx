@@ -1,0 +1,55 @@
+import { CloseIcon, ListIcon } from '../DetailIcons'
+import { STATUS_LABEL } from '../detailModel'
+
+/** "Showing 2 of 36 references" + status chip + Show all (§6). */
+export function FilterLine({ status, shown, total, onClear }) {
+  return (
+    <div className="sv-filterline" role="status">
+      <span>{'Showing ' + shown + ' of ' + total + ' references'}</span>
+      <span className={'sv-filterchip sv-filterchip--' + status}>
+        <span className="sv-swatch sv-swatch--8" aria-hidden="true" />
+        {STATUS_LABEL[status]}
+        <button type="button" className="no-hover-fx sv-filterchip__clear" aria-label={'Clear the ' + STATUS_LABEL[status] + ' filter'} onClick={onClear}>
+          <CloseIcon size={11} />
+        </button>
+      </span>
+      <span className="sv-spacer" />
+      <button type="button" className="no-hover-fx sv-dlink" onClick={onClear}>Show all</button>
+    </div>
+  )
+}
+
+/** "List Further checks · 3 of 36 references" + Rename / Delete list (§14). */
+export function ListBar({ list, count, total, onRename, onDelete, renameRef, deleteRef }) {
+  return (
+    <div className="sv-listbar">
+      <ListIcon size={13} />
+      <span>List <strong>{list.name}</strong>{' · ' + count + ' of ' + total + ' references'}</span>
+      <span className="sv-spacer" />
+      <button ref={renameRef} type="button" className="no-hover-fx sv-dlink" onClick={onRename}>Rename</button>
+      <button ref={deleteRef} type="button" className="no-hover-fx sv-dlink" onClick={onDelete}>Delete list</button>
+    </div>
+  )
+}
+
+/** Dashed row before the first unchecked entry while the check runs (§16). */
+export function StillChecking({ from, to }) {
+  return (
+    <li className="sv-stillchecking">
+      <div role="status"><span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
+        {from === to ? 'Reference ' + from + ' is still being checked' : 'References ' + from + ' to ' + to + ' are still being checked'}</div>
+    </li>
+  )
+}
+
+/** "· · ·" row for omitted entries; expands the full list on click (§4). */
+export function GapRow({ rows, onExpand }) {
+  const first = rows[0].number
+  const last = rows[rows.length - 1].number
+  return (
+    <li className="sv-gap">
+      <button type="button" className="no-hover-fx sv-gap__btn" onClick={onExpand}
+        aria-label={'Show ' + rows.length + ' more references (' + first + ' to ' + last + ')'} />
+    </li>
+  )
+}

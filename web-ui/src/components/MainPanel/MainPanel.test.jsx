@@ -3,11 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainPanel from './MainPanel'
 
 const data = vi.hoisted(() => ({ check: {}, history: {}, createList: vi.fn() }))
-vi.mock('../../stores/useCheckStore', () => ({ useCheckStore: (select) => select(data.check) }))
-vi.mock('../../stores/useHistoryStore', () => ({
-  useHistoryStore: Object.assign(() => data.history, { getState: () => data.history }),
+vi.mock('../../stores/useCheckStore', () => ({
+  useCheckStore: Object.assign((select) => select ? select(data.check) : data.check, { getState: () => data.check }),
 }))
-vi.mock('../../utils/api', async load => ({ ...await load(), createReferenceList: data.createList }))
+vi.mock('../../stores/useHistoryStore', () => ({
+  useHistoryStore: Object.assign((select) => select ? select(data.history) : data.history, { getState: () => data.history }),
+}))
+vi.mock('../../utils/api', async load => ({
+  ...await load(),
+  createReferenceList: data.createList,
+  getReferenceReextractions: vi.fn().mockResolvedValue({ data: { operations: [] } }),
+}))
 vi.mock('../../stores/useStyleStore', () => ({ useStyleStore: (select) => select({ format: 'apa', styleOptions: {} }) }))
 vi.mock('./InputSection', () => ({ default: () => null }))
 vi.mock('./StatusSection', () => ({ default: () => <div>Paper status</div> }))
@@ -28,39 +34,49 @@ vi.mock('./CitationIntegrity', () => ({ default: ({ report }) => <div>Citation n
 
 beforeEach(() => {
   data.check = { status: 'idle', references: [], stats: {}, currentCheckId: null, clearStatusFilter: vi.fn(), statusFilter: [] }
-  data.history = { selectedCheckId: 12, selectedCheck: { id: 12, status: 'completed', total_refs: 1, paper_title: 'Paper A', results: [{ title: 'Reference A', status: 'verified', errors: [], warnings: [] }] } }
+  data.history = { selectedCheckId: 12, selectedCheck: { id: 12, status: 'completed', total_refs: 1, paper_title: 'Paper A', results: [{ id: 'ref-a', title: 'Reference A', status: 'verified', errors: [], warnings: [] }] } }
 })
 
 const tab = (name) => fireEvent.click(screen.getByRole('tab', { name }))
+const openView = (name) => {
+  fireEvent.click(screen.getByRole('button', { name: 'More views' }))
+  fireEvent.click(screen.getByRole('menuitem', { name }))
+}
 
 describe('reference review', () => {
   it('shows verification results and review tools', () => {
     data.history.selectedCheck.citation_order = { badge: { label: 'consistent' } }
     render(<MainPanel />)
-    expect(within(screen.getByRole('tablist', { name: 'Results view' })).getAllByRole('tab').map(el => el.textContent)).toEqual(['References1', 'Corrections0', 'Document review'])
-    expect(screen.getByText('Check summary')).toBeVisible()
+    const tabs = within(screen.getByRole('tablist', { name: 'Check views' }))
+    expect(tabs.getAllByRole('tab').map(el => el.textContent)).toEqual(['References', 'Chat & summarize'])
+    expect(tabs.getByRole('tab', { name: 'References' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('heading', { name: 'Paper A' }).parentElement).toHaveTextContent('1 reference: 1 verified')
     expect(screen.getByText('Retraction screening results')).toBeVisible()
     expect(screen.getByText('Citation numbering consistent')).toBeVisible()
     expect(screen.queryByRole('tab', { name: /Explore literature|Related papers|Suggested papers|Citation graph/ })).toBeNull()
+    openView('Check details')
+    expect(screen.getByText('Check summary')).toBeVisible()
   })
 
   it('opens the document for the selected completed check', () => {
     render(<MainPanel />)
-    tab('Document review')
+    openView('Original document')
     expect(screen.getByText('Reviewing document 12')).toBeVisible()
-    tab(/References/)
-    expect(screen.queryByText('Reviewing document 12')).toBeNull()
+    tab('References')
+    expect(screen.queryByText('Reviewing document 12')).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Document' })).toBeVisible()
   })
 
   it('can open corrections and return to the cited reference', () => {
     render(<MainPanel />)
-    tab(/Corrections/)
+    openView('Corrections overview')
     expect(screen.getByText('Correction details')).toBeVisible()
-    act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference')))
-    expect(screen.getByText('Reference list: Reference A')).toBeVisible()
+    act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId: 'ref-a' } })))
+    expect(screen.queryByText('Correction details')).not.toBeInTheDocument()
+    expect(screen.getByRole('article', { name: 'Reference A' })).toBeVisible()
   })
 
-  it('opens saved review lists in the results menu and adds a custom tab for this check', async () => {
+  it('opens saved review lists and adds a custom tab for this check', async () => {
     const further = { id: 'further_checks', name: 'Further Checks' }
     const missing = { id: 'could_not_find', name: 'Could not Find' }
     const created = { id: 'custom', name: 'Ask librarian' }
@@ -72,22 +88,32 @@ describe('reference review', () => {
       data.history.selectedCheck.reference_lists = lists
     })
     data.createList.mockResolvedValue({ data: { list: created, lists: [further, missing, created] } })
-    render(<MainPanel />)
+    const { rerender } = render(<MainPanel />)
 
-    const results = within(screen.getByRole('tablist', { name: 'Results view' }))
+    const results = within(screen.getByRole('tablist', { name: 'Check views' }))
     expect(results.getAllByRole('tab').map(el => el.textContent)).toEqual([
-      'References1', 'Corrections0', 'Document review', 'Further Checks1', 'Could not Find0',
+      'References', 'Chat & summarize', 'Further Checks1', 'Could not Find0',
     ])
-    act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference', {
-      detail: { refId: 'filed-citation' },
-    })))
+    tab(/^Further Checks/)
+    const paper = within(screen.getByRole('region', { name: 'Document' }))
+    expect(paper.getByRole('button', { name: /Filed citation/ })).toBeVisible()
+    expect(paper.queryByRole('button', { name: /Reference A/ })).not.toBeInTheDocument()
+    openView('Classic reference list')
     expect(screen.getByText('Review list: Further Checks')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: '+ New list' }))
+    const back = screen.getByRole('button', { name: 'Back to the document view' })
+    expect(back).toHaveFocus()
+    fireEvent.click(back)
+    expect(screen.getByRole('button', { name: 'More views' })).toHaveFocus()
+    expect(results.getByRole('tab', { name: /^Further Checks/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'New list' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'List name' }), { target: { value: 'Ask librarian' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create list' }))
 
-    await waitFor(() => expect(results.getByRole('tab', { name: /Ask librarian/ })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(data.history.updateCheckReferenceLists).toHaveBeenCalledWith(12, [further, missing, created]))
+    rerender(<MainPanel />)
+    expect(results.getByRole('tab', { name: /Ask librarian/ })).toHaveAttribute('aria-selected', 'true')
     expect(data.createList).toHaveBeenCalledWith(12, 'Ask librarian')
-    expect(screen.getByText('Review list: Ask librarian')).toBeVisible()
+    // The alternate view unmounts the original document region.
+    expect(within(screen.getByRole('region', { name: 'Document' })).getByText('No references in this list yet.')).toBeVisible()
   })
 })

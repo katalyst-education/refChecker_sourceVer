@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+
+const overview = page => page.getByRole('complementary', { name: 'References overview' });
 import { choosePaperFile, openRecentCheck, showRecentChecks } from './helpers.js';
 
 /**
@@ -174,7 +176,7 @@ test.describe('UI responsiveness during active scans', () => {
     // Start the check
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Extract references
     await emit(SESSION, {
@@ -197,18 +199,16 @@ test.describe('UI responsiveness during active scans', () => {
         await emit(SESSION, summaryUpdate(i, TOTAL_REFS, errs, warns));
       }
     }
-    expect(Date.now() - burstStart).toBeGreaterThanOrEqual(0);
+    expect(Date.now() - burstStart).toBeLessThan(8000);
 
     // After burst, the UI must be interactive: we test by clicking a button
     // and checking it responds within a reasonable time (< 2s).
     const interactionStart = Date.now();
 
-    // Scroll the reference list - this requires the main thread to be free
-    const main = page.locator('main');
-    await main.evaluate((el) => el.scrollTo({ top: 9999 }));
-
-    // The last reference should be visible after scroll
-    await expect(page.getByText(`Reference ${TOTAL_REFS}`, { exact: true })).toBeVisible({ timeout: 3000 });
+    const last = overview(page).getByRole('button', { name: new RegExp('^Reference ' + TOTAL_REFS + ': .* — Error$') });
+    await last.click({ timeout: 3000 });
+    await expect(last).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('article', { name: 'Reference ' + TOTAL_REFS })).toBeVisible();
     const interactionDuration = Date.now() - interactionStart;
 
     // The interaction should be quick (< 3s). If the UI were blocked,
@@ -216,7 +216,7 @@ test.describe('UI responsiveness during active scans', () => {
     expect(interactionDuration).toBeLessThan(3000);
 
     // Verify correct reference count rendered
-    await expect(page.getByText(`References (${TOTAL_REFS})`)).toBeVisible();
+    await expect(overview(page).getByText(`All ${TOTAL_REFS} references`)).toBeVisible();
   });
 
   // ---------- Test 2: Window resize is responsive during scan ----------
@@ -227,7 +227,7 @@ test.describe('UI responsiveness during active scans', () => {
     // Start the check
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Extract references
     await emit(SESSION, {
@@ -269,22 +269,22 @@ test.describe('UI responsiveness during active scans', () => {
     expect(resizeDuration).toBeLessThan(5000);
 
     // UI should still be functional after resize stress
-    await expect(page.getByText(`References (${TOTAL_REFS})`)).toBeVisible({ timeout: 3000 });
+    await expect(overview(page).getByText(`All ${TOTAL_REFS} references`)).toBeVisible({ timeout: 3000 });
 
     // Verify the cancel button is still clickable (UI not frozen)
-    const cancelBtn = page.getByRole('main').getByRole('button', { name: 'Cancel' });
+    const cancelBtn = page.getByRole('main').getByRole('button', { name: 'Cancel check' });
     await expect(cancelBtn).toBeEnabled({ timeout: 2000 });
   });
 
   // ---------- Test 3: Memoization correctness ----------
-  test('reference cards update correctly with memoized rendering', async ({ page }) => {
+  test('reference statuses update independently as results arrive', async ({ page }) => {
     const { emit } = await setupWebSocketMock(page);
     await page.goto('/');
 
     // Start check
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Extract a smaller set of references
     const smallCount = 6;
@@ -297,7 +297,7 @@ test.describe('UI responsiveness during active scans', () => {
     await page.waitForTimeout(200);
 
     // All 6 should initially be pending (clock icons or similar)
-    await expect(page.getByText(`References (${smallCount})`)).toBeVisible();
+    await expect(overview(page).getByText(`All ${smallCount} references`)).toBeVisible();
 
     // Emit results one-by-one and check each card updates
     // Ref 1: verified
@@ -305,37 +305,16 @@ test.describe('UI responsiveness during active scans', () => {
     await emit(SESSION, summaryUpdate(1, smallCount));
     await page.waitForTimeout(100);
 
-    // Ref 1 should show checkmark (verified)
-    const ref1Card = page.locator('.divide-y > div').nth(0);
-    await expect(ref1Card.locator('svg circle[fill="var(--color-success)"]')).toBeVisible({ timeout: 2000 });
-
-    // Ref 2: error
+    const square = (i, status) => overview(page).getByRole('button', { name: new RegExp('^Reference ' + i + ': .* — ' + status + '$') });
+    await expect(square(1, 'Verified')).toBeVisible({ timeout: 2000 });
     await emit(SESSION, refResult(2, 'error'));
     await emit(SESSION, summaryUpdate(2, smallCount, 1));
-    await page.waitForTimeout(100);
-
-    // Ref 2 should show error icon (circle with error color)
-    const ref2Card = page.locator('.divide-y > div').nth(1);
-    await expect(ref2Card.locator('svg circle[fill="var(--color-error)"]')).toBeVisible({ timeout: 2000 });
-
-    // Ref 1 should STILL show verified (not regressed)
-    await expect(ref1Card.locator('svg circle[fill="var(--color-success)"]')).toBeVisible();
-
-    // Ref 3: warning
+    await expect(square(2, 'Error')).toBeVisible({ timeout: 2000 });
+    await expect(square(1, 'Verified')).toBeVisible();
     await emit(SESSION, refResult(3, 'warning'));
     await emit(SESSION, summaryUpdate(3, smallCount, 1, 1));
-    await page.waitForTimeout(100);
-
-    // Warning icon uses a triangle path, not a circle
-    const ref3Card = page.locator('.divide-y > div').nth(2);
-    await expect(ref3Card.locator('svg path[fill="var(--color-warning)"]')).toBeVisible({ timeout: 2000 });
-
-    // Refs 4-6 should still show pending/checking (not yet processed)
-    const ref4Card = page.locator('.divide-y > div').nth(3);
-    const ref4HasSpinner = await ref4Card.locator('svg.animate-spin').count();
-    const ref4HasClock = await ref4Card.locator('svg path[d*="M12 7v5l3 2"]').count();
-    // Should have either spinner or clock (pending state)
-    expect(ref4HasSpinner + ref4HasClock).toBeGreaterThan(0);
+    await expect(square(3, 'Warning')).toBeVisible({ timeout: 2000 });
+    for (let i = 4; i <= 6; i++) await expect(square(i, 'Not checked yet')).toBeVisible();
 
     // Complete remaining refs
     for (let i = 4; i <= smallCount; i++) {
@@ -346,7 +325,7 @@ test.describe('UI responsiveness during active scans', () => {
 
     // All refs should now show final status
     // Summary should show all as processed
-    await expect(page.getByText(`of ${smallCount}`, { exact: true })).toBeVisible({ timeout: 2000 });
+    await expect(page.getByRole('progressbar', { name: 'Check progress' })).toHaveAttribute('aria-valuenow', '100', { timeout: 2000 });
 
     // Complete the check
     await emit(SESSION, {
@@ -366,7 +345,8 @@ test.describe('UI responsiveness during active scans', () => {
 
     await page.waitForTimeout(300);
     // Status should show completed
-    await expect(page.getByText('Check completed')).toBeVisible({ timeout: 3000 });
+    await expect(page.getByText('6 references: 4 verified, 1 warning, 1 error')).toBeVisible({ timeout: 3000 });
+    await expect(page.getByRole('button', { name: 'Share results' })).toBeEnabled();
   });
 
   // ---------- Test 4: Sidebar interaction during scan ----------
@@ -398,7 +378,7 @@ test.describe('UI responsiveness during active scans', () => {
     // Start the scan
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Extract and start emitting results
     await emit(SESSION, {
@@ -425,8 +405,8 @@ test.describe('UI responsiveness during active scans', () => {
     expect(clickDuration).toBeLessThan(2000);
 
     // Should show the old paper's references
-    await expect(page.getByText('References (2)')).toBeVisible({ timeout: 3000 });
-    await expect(page.getByText('Old Ref A', { exact: true })).toBeVisible();
+    await expect(overview(page).getByText('All 2 references')).toBeVisible({ timeout: 3000 });
+    await expect(overview(page).getByRole('button', { name: /Reference 1: Old Ref A/ })).toBeVisible();
 
     // Switch back to the active check
     await showRecentChecks(page);
@@ -435,10 +415,10 @@ test.describe('UI responsiveness during active scans', () => {
     // (The Recent-checks list is hidden in the check view, so the title must
     // come from the status section; during the live check it may still be the
     // uploaded file name.)
-    const status = page.getByRole('region', { name: 'Paper status' });
+    const status = page.getByRole('main');
     await expect(status.getByRole('heading', { name: /Responsiveness Test Paper|responsive\.txt/ })).toBeVisible({ timeout: 3000 });
-    await expect(status.getByText(/Processed 10 of 50 references/)).toBeVisible();
-    await expect(page.getByText('Old Ref A', { exact: true })).toHaveCount(0);
+    await expect(status.getByRole('progressbar', { name: 'Check progress' })).toHaveAttribute('aria-valuenow', '20');
+    await expect(overview(page).getByRole('button', { name: /Reference 1: Old Ref A/ })).toHaveCount(0);
   });
 
   // ---------- Test 5: Main-thread jank measurement during progress updates ----------
@@ -449,7 +429,7 @@ test.describe('UI responsiveness during active scans', () => {
     // Start the check
     await choosePaperFile(page, 'responsive.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Extract references
     await emit(SESSION, {
@@ -511,15 +491,17 @@ test.describe('UI responsiveness during active scans', () => {
     expect(jankStats.maxFrame).toBeLessThan(500);
 
     // Also verify the progress bar reached ~100%
-    const progressText = await page.locator('main').locator('text=/\\d+% complete/').first().textContent();
-    expect(parseInt(progressText)).toBeGreaterThanOrEqual(90);
+    const bar = page.getByRole('progressbar', { name: 'Check progress' });
+    await expect(bar).toHaveAttribute('aria-valuenow', '100');
+    expect(jankStats.totalFrames).toBeGreaterThan(0);
 
     // Verify a resize works right now
     const origSize = page.viewportSize();
     await page.setViewportSize({ width: 800, height: 500 });
     await page.waitForTimeout(100);
     // The progress bar should still be visible after resize
-    await expect(page.locator('main').locator('text=/\\d+% complete/').first()).toBeVisible({ timeout: 1000 });
+    await expect(bar).toBeVisible({ timeout: 1000 });
+    await expect(bar).toHaveAttribute('aria-valuenow', '100');
     await page.setViewportSize(origSize);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { exportCheckFile, exportBatchFile } from '../../utils/api'
 import ShareAnimationCanvas from './ShareAnimationCanvas'
 import { useCheckStore } from '../../stores/useCheckStore'
@@ -8,10 +8,23 @@ import { buildReferenceSummary, getReviewList } from '../../utils/referenceStatu
 import { filterIssuesForStyle } from '../../utils/formatters'
 
 import { downloadBlob, safeName, FORMATS } from '../../utils/reportDownload'
+import { CloseIcon, DownloadIcon, CheckmarkIcon } from '../Detail/DetailIcons'
+import { metaParts } from '../Detail/detailModel'
+import '../Detail/DetailButton.scss'
+import '../Detail/ShareDialog.scss'
 
 const BUILT_IN_LIST_IDS = new Set(['further_checks', 'could_not_find'])
 
-export default function ShareModal({ checkId, batchId, title, onClose }) {
+export default function ShareModal({ checkId, batchId, title, detailSummary, onClose }) {
+  const dialogRef = useRef(null)
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal()
+      else dialog.setAttribute('open', '')
+    }
+    return () => { if (typeof dialog.close === 'function') dialog.close(); else dialog.removeAttribute('open') }
+  }, [])
   const isBatch = !!batchId
   const checkStore = useCheckStore()
   const selectedCheck = useHistoryStore((s) => s.selectedCheck)
@@ -127,105 +140,92 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     }
   }
 
-  const pill = (active) => ({
-    background: active ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
-    color: active ? '#fff' : 'var(--color-text-primary)',
-    borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
-  })
+  const formatLabel = FORMATS.find((f) => f.id === fmt)?.label
+  const visibleTotal = detailSummary?.total ?? summary.stats.total
+  const summaryParts = detailSummary ? metaParts(detailSummary.counts) : [
+    ['verified', summary.stats.verified, 'verified'],
+    ['warning', summary.stats.warnings, summary.stats.warnings === 1 ? 'warning' : 'warnings'],
+    ['error', summary.stats.errors, summary.stats.errors === 1 ? 'error' : 'errors'],
+  ].filter(([, n]) => n > 0)
+  const checkbox = (key, label, checked, onChange) => (
+    <label key={key} className="sv-share__check">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="sv-share__box" aria-hidden="true">{checked && <CheckmarkIcon size={12} />}</span>
+      {label}
+    </label>
+  )
 
   return (
-    <div className="fixed inset-0 z-[1100] flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.5)' }} onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()}
-        className="w-full rounded-xl overflow-hidden"
-        style={{ maxWidth: 580, maxHeight: '92vh', overflowY: 'auto', background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
-        {/* Header */}
-        <div className="px-5 pt-5 pb-4 text-center relative" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={onClose} aria-label="Close" className="absolute top-3 right-3 p-1" style={{ color: 'var(--color-text-muted)' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-          </button>
-          <h2 className="text-lg font-bold" style={{ color: 'var(--color-text-primary)' }}>{isBatch ? 'Share batch results' : 'Share results'}</h2>
-          <p className="text-sm mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
-            Includes the summary, verdict, and selected references.
-          </p>
+    <dialog ref={dialogRef} className="sv-share" aria-labelledby="sv-share-title"
+      onCancel={(event) => { event.preventDefault(); onClose() }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div className="sv-share__head">
+        <div className="sv-share__titles">
+          <h2 id="sv-share-title" className="sv-share__title">{isBatch ? 'Share batch results' : 'Share results'}</h2>
+          <p className="sv-share__sub">{(title ? title + ' · ' : '') + 'summary, verdict and the selected references'}</p>
         </div>
-
-        <div className="px-5 py-4 space-y-4">
-          {/* Walkthrough video — the animated summary for THIS check, shown in
-              the download banner (auto-generated per check, reflects its real
-              per-article numbers — identical to the Summary bar). No record /
-              download button: it's a live preview. R23: plays ONCE and then
-              FREEZES on its final frame, and STAYS MOUNTED so the top never
-              blanks. `animKey` remounts the canvas on each open so the
-              animation restarts from frame zero (close+reopen replays once,
-              then holds). */}
-          {!isBatch && summary.stats.total > 0 && (
-            <ShareAnimationCanvas
-              key={animKey}
-              title={title}
-              stats={summary.stats}
-              height={248}
-            />
-          )}
-
-          {/* Format selector */}
-          <div>
-            <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>Format</div>
-            <div className="grid grid-cols-4 gap-2">
-              {FORMATS.map((f) => (
-                <button key={f.id} type="button" onClick={() => setFmt(f.id)} title={f.hint}
-                  className="px-2 py-2 rounded-md text-sm font-medium border text-center transition-colors"
-                  style={pill(fmt === f.id)}>
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <fieldset className="space-y-1.5" disabled={isDownloading}>
-            <legend className="sr-only">References to download</legend>
-            <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-              <input type="checkbox" checked={selectedListIds === null}
-                onChange={(e) => setSelectedListIds(e.target.checked ? null : [])} />
-              Full Reference List
-            </label>
-            {customLists.map((list) => (
-              <label key={list.id} className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-                <input type="checkbox" checked={selectedLists?.includes(list.id) ?? false}
-                  onChange={(e) => setSelectedListIds(e.target.checked
-                    ? [...(selectedLists || []), list.id]
-                    : selectedLists.filter((id) => id !== list.id))} />
-                {list.label}
-              </label>
-            ))}
-          </fieldset>
-
-          <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-            <input type="checkbox" checked={corrections} onChange={(e) => setCorrections(e.target.checked)} />
-            Include suggested corrections
-            <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>(verified-source fixes)</span>
-          </label>
-
-          {isDownloading && (
-            <div className="text-xs text-center" style={{ color: 'var(--color-text-muted)' }}>
-              Building your {FORMATS.find((f) => f.id === fmt)?.label} report…
-            </div>
-          )}
-
-          {error && <div className="text-sm" style={{ color: 'var(--color-error)' }}>{error}</div>}
-        </div>
-
-        <div className="px-5 py-3 flex justify-end" style={{ borderTop: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={handleDownload} disabled={!canDownload}
-            className="px-3 py-2 rounded-md text-sm font-medium inline-flex items-center gap-1.5"
-            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: canDownload ? 1 : 0.6 }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
-            {isDownloading ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
-          </button>
-        </div>
+        <button type="button" onClick={onClose} aria-label="Close" className="no-hover-fx sv-share__close"><CloseIcon size={20} /></button>
       </div>
-    </div>
+
+      <div className="sv-share__body">
+        {!isBatch && visibleTotal > 0 && (
+          <div className="sv-share__summary">
+            <strong>{visibleTotal + (visibleTotal === 1 ? ' reference' : ' references')}</strong>
+            {summaryParts.map(([status, n, word]) => (
+              <span key={status} className={'sv-share__count sv-share__count--' + status}><span aria-hidden="true" />{n + ' ' + word}</span>
+            ))}
+          </div>
+        )}
+        {!isBatch && summary.stats.total > 0 && (
+          // The animated summary is not part of the frames; it stays one click away.
+          <details className="sv-share__preview">
+            <summary className="no-hover-fx">Animated summary</summary>
+            <ShareAnimationCanvas key={animKey} title={title} stats={summary.stats} height={248} />
+          </details>
+        )}
+
+        <p className="sv-share__label" id="sv-share-format">Format</p>
+        <div className="sv-share__formats" role="group" aria-labelledby="sv-share-format">
+          {FORMATS.map((f) => (
+            <button key={f.id} type="button" onClick={() => setFmt(f.id)} aria-pressed={fmt === f.id}
+              className={'no-hover-fx sv-share__format' + (fmt === f.id ? ' is-selected' : '')}>{f.label}</button>
+          ))}
+        </div>
+        <p className="sv-share__helper">{FORMAT_HELP[fmt]}</p>
+
+        <fieldset className="sv-share__include" disabled={isDownloading}>
+          <legend className="sv-share__label">Include</legend>
+          <div role="group" aria-label="References to download">
+            {checkbox('full', 'Full reference list', selectedListIds === null, (checked) => setSelectedListIds(checked ? null : []))}
+            {customLists.map((list) => checkbox(list.id, list.label, selectedLists?.includes(list.id) ?? false, (checked) => setSelectedListIds(checked
+              ? [...(selectedLists || []), list.id]
+              : selectedLists.filter((id) => id !== list.id))))}
+          </div>
+          {checkbox('corrections', 'Suggested corrections', corrections, setCorrections)}
+        </fieldset>
+
+        {isDownloading && <p className="sv-share__helper" role="status">{'Building your ' + formatLabel + ' report…'}</p>}
+        {error && <p className="sv-share__error" role="alert">{error}</p>}
+      </div>
+
+      <div className="sv-share__foot">
+        <p className="sv-share__note">The file is saved to your computer. Nothing is sent to anyone.</p>
+        <button type="button" className="no-hover-fx sv-dbtn sv-dbtn--tertiary sv-dbtn--sm" style={{ inlineSize: 76, paddingInlineStart: 16 }} onClick={onClose}>
+          <span className="sv-dbtn__label">Cancel</span>
+        </button>
+        <button type="button" onClick={handleDownload} disabled={!canDownload}
+          className="no-hover-fx sv-dbtn sv-dbtn--primary sv-dbtn--sm sv-dbtn--icon sv-share__download" style={{ paddingInlineStart: 16 }}>
+          <span className="sv-dbtn__label">{isDownloading ? 'Preparing…' : 'Download ' + formatLabel}</span>
+          <DownloadIcon size={16} className="sv-dbtn__icon" />
+        </button>
+      </div>
+    </dialog>
   )
 }
 
-
+const FORMAT_HELP = {
+  html: 'Self-contained web page that opens in any browser.',
+  pdf: 'Print-ready document with the same content.',
+  md: 'Plain text with Markdown formatting that language models can read.',
+  docx: 'Word document you can edit.',
+}
