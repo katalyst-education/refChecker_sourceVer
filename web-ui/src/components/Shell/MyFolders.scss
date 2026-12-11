@@ -1,0 +1,34 @@
+.my-folders {
+  background: var(--cds-background);
+  color: var(--cds-text-primary);
+  padding: clamp(1rem, 3vw, 2.5rem);
+  overflow: auto;
+  flex: 1;
+  min-width: 0;
+
+  h1 { font-size: 2rem; margin-block: 0.75rem; }
+  h2 { font-size: 1.5rem; }
+  p { margin-block: 0.5rem; }
+  :focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
+}
+
+.my-folders__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.my-folders__list { display: grid; gap: 0.25rem; margin-block: 1rem; }
+.my-folders__detail { border-block-start: 1px solid var(--cds-border-subtle); padding-block-start: 1rem; }
+.my-folders__note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.my-folders__check { display: flex; gap: 0.5rem; align-items: flex-start; }
+.my-folders__check summary { cursor: pointer; min-width: 2.5rem; padding: 0.4rem; }
+.my-folders__candidates label, .my-folders__note-label { display: block; padding-block: 0.25rem; }
+.my-folders__dialog {
+  margin: auto;
+  width: min(36rem, calc(100% - 2rem));
+  max-height: 85dvh;
+  padding: 1.5rem;
+  background: var(--cds-layer-01);
+  color: var(--cds-text-primary);
+}
+.my-folders__dialog::backdrop { background: rgb(0 0 0 / 60%); }
+.my-folders__dialog h2, .my-folders__dialog label { display: block; margin-block-end: 0.75rem; }
+.my-folders__dialog .my-folders__actions { justify-content: flex-end; margin-block-start: 1.25rem; }
+.my-folders__candidates input { margin-inline-end: 0.5rem; }
+.my-folders__dialog input:not([type="checkbox"]), .my-folders__note-label textarea { display: block; width: 100%; padding: 0.5rem; background: var(--cds-field); border: 1px solid var(--cds-border-strong); }

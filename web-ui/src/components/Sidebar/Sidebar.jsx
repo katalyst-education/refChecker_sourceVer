@@ -19,7 +19,7 @@ const COLLAPSED_KEY = 'refchecker-sidebar-collapsed'
  * On mobile (<=1023px) it renders as a slide-out drawer controlled by
  * `mobileOpen` / `onMobileClose` props from App.
  */
-export default function Sidebar({ mobileOpen, onMobileClose }) {
+export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOpenChecks, foldersOpen }) {
   const { fetchConfigs } = useConfigStore()
   const { initializeWithPlaceholder, ensureNewRefcheckItem, selectCheck } = useHistoryStore()
   const status = useCheckStore(s => s.status)
@@ -101,6 +101,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
       <div className="flex-shrink-0 pl-3 pr-11 py-3">
         <button 
           onClick={() => {
+            onOpenChecks?.()
             ensureNewRefcheckItem()
             if (status !== 'checking') {
               reset()
@@ -134,6 +135,11 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
         </button>
       </div>
 
+      <nav className="flex shrink-0 flex-wrap gap-2 px-4 py-2 text-sm" aria-label="SourceVerifier sections">
+        <button type="button" className="min-h-8 px-2 cursor-pointer underline" aria-current={!foldersOpen ? 'page' : undefined} onClick={onOpenChecks}>Recent checks</button>
+        <button type="button" className="min-h-8 px-2 cursor-pointer underline" aria-current={foldersOpen ? 'page' : undefined} onClick={onOpenFolders}>My folders</button>
+      </nav>
+
       {/* History Section - scrollable */}
       <div className="flex-1 flex flex-col overflow-hidden min-h-0">
         <div className="px-4 py-3">
@@ -144,7 +150,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
             History
           </h2>
         </div>
-        <HistoryList />
+        <HistoryList onOpenCheck={onOpenChecks} />
       </div>
 
       {/* Settings button */}
@@ -250,6 +256,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
         />
       )}
       <aside
+        inert={!mobileOpen}
         className="sidebar-drawer fixed inset-y-0 left-0 z-50 flex flex-col w-72"
         style={{
           backgroundColor: 'var(--color-bg-secondary)',

@@ -170,6 +170,14 @@ export const shareBatchWithTeam = (batchId, teamId) =>
   api.patch(`/batch/${batchId}`, { team_id: teamId })
 export const recheck = (id) => api.post(`/recheck/${id}`)
 
+// Private folders (independent of batch and history).
+export const getFolders = (signal) => api.get('/folders', { signal })
+export const createFolder = (body) => api.post('/folders', body)
+export const renameFolder = (id, name) => api.patch('/folders/' + id, { name })
+export const getFolderChecks = (id, signal) => api.get('/folders/' + id + '/checks', { signal })
+export const moveFolderChecks = (id, checkIds) => api.put('/folders/' + id + '/checks', { check_ids: checkIds })
+export const unlinkFolderCheck = (id, checkId) => api.delete('/folders/' + id + '/checks/' + checkId)
+
 // Admin operations
 export const clearCache = () => api.delete('/admin/cache')
 export const clearCachedFiles = () => api.delete('/admin/cache-files')

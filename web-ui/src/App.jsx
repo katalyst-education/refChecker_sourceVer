@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Theme } from '@carbon/react/es/components/Theme/index.js'
 import ShellMenuButton from './components/Shell/ShellMenuButton'
+import MyFolders from './components/Shell/MyFolders'
 import Sidebar from './components/Sidebar/Sidebar'
 import MainPanel from './components/MainPanel/MainPanel'
 import DebugPanel from './components/DebugPanel'
@@ -73,6 +74,10 @@ function App() {
 
   // Mobile sidebar drawer state
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [foldersOpen, setFoldersOpen] = useState(false)
+  const selectCheck = useHistoryStore((state) => state.selectCheck)
+  const showFolders = () => { setFoldersOpen(true); setSidebarOpen(false) }
+  const showChecks = () => { setFoldersOpen(false); setSidebarOpen(false) }
   const closeSidebar = useCallback(() => setSidebarOpen(false), [])
 
   // Auto-close mobile sidebar when a history item is selected
@@ -128,7 +133,7 @@ function App() {
   return (
     <div className="flex h-screen" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
       {/* Sidebar */}
-      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} />
+      <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onOpenFolders={showFolders} onOpenChecks={showChecks} foldersOpen={foldersOpen} />
       
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -231,7 +236,10 @@ function App() {
         </header>
         
         {/* Main Panel */}
-        <MainPanel />
+        <div className={foldersOpen ? 'hidden' : 'contents'}><MainPanel /></div>
+        {foldersOpen && <Theme theme={actualTheme === 'dark' ? 'g100' : 'g10'} className="min-h-0 flex flex-1">
+          <MyFolders onBack={showChecks} onOpenCheck={(id) => { showChecks(); selectCheck(id) }} />
+        </Theme>}
       </div>
 
       {/* Debug Panel */}

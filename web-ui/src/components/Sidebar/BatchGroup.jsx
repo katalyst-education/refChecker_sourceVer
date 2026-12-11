@@ -15,6 +15,7 @@ export default function BatchGroup({
   isCollapsed,
   onToggle,
   selectedCheckId,
+  onOpenCheck,
 }) {
   const [isCancelling, setIsCancelling] = useState(false)
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
@@ -368,6 +369,7 @@ export default function BatchGroup({
               item={item}
               isSelected={item.id === selectedCheckId}
               compact
+              onOpenCheck={onOpenCheck}
             />
           ))}
         </div>

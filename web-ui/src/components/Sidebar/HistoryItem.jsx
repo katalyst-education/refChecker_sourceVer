@@ -32,7 +32,7 @@ function expandArxivId(source) {
  * @param {boolean} props.isSelected - Whether this item is currently selected
  * @param {boolean} [props.compact=false] - Whether to show in compact mode (for batch groups)
  */
-const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false }) {
+const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false, onOpenCheck }) {
   const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress, selectedCheckId, selectedCheck } = useHistoryStore()
   // Only subscribe to the specific values we need to minimize re-renders
   const currentSessionId = useCheckStore(state => state.sessionId)
@@ -90,7 +90,9 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
   const unverifiedCount = summaryCounts.references.unverified
 
   const handleClick = () => {
-    if (!isEditing && !isSelected) {
+    if (isEditing) return
+    onOpenCheck?.()
+    if (!isSelected) {
       logger.info('HistoryItem', `Selecting check ${item.id}`)
       selectCheck(item.id)
     }
