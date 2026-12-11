@@ -778,6 +778,8 @@ class Database:
             columns = {row[1] async for row in cursor}
         if "folder_id" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN folder_id INTEGER REFERENCES check_folders(id)")
+        if "pending_folder_id" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN pending_folder_id INTEGER")
         if "source_type" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN source_type TEXT DEFAULT 'url'")
         if "custom_label" not in columns:
@@ -1289,6 +1291,7 @@ class Database:
                     result = dict(row)
                     # Folder membership is private even when the check is team-shared.
                     result.pop("folder_id", None)
+                    result.pop("pending_folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     citation_order_json = result.pop("citation_order_json", None)
@@ -1386,7 +1389,8 @@ class Database:
                                     paper_identifier_type: Optional[str] = None,
                                     paper_identifier_value: Optional[str] = None,
                                     paper_key: Optional[str] = None,
-                                    batch_size: Optional[int] = None) -> int:
+                                    batch_size: Optional[int] = None,
+                                    *, pending_folder_id: Optional[int] = None) -> int:
         """Create a pending check entry before verification starts"""
         async with aiosqlite.connect(self.db_path) as db:
             cursor = await db.execute("""
@@ -1395,8 +1399,9 @@ class Database:
                  suggestions_count, unverified_count, results_json, llm_provider, llm_model,
                  status,
                  batch_id, batch_label, original_filename, user_id, started_at, input_bytes,
-                 source_host, paper_identifier_type, paper_identifier_value, paper_key, batch_size)
-                VALUES (?, ?, ?, 0, 0, 0, 0, 0, '[]', ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 source_host, paper_identifier_type, paper_identifier_value, paper_key, batch_size,
+                 pending_folder_id)
+                VALUES (?, ?, ?, 0, 0, 0, 0, 0, '[]', ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 paper_title,
                 paper_source,
@@ -1414,6 +1419,7 @@ class Database:
                 paper_identifier_value,
                 paper_key,
                 batch_size,
+                pending_folder_id,
             ))
             await db.commit()
             return cursor.lastrowid
@@ -1453,7 +1459,8 @@ class Database:
                                     bibliography_source_kind: Optional[str] = None,
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
-                                    citation_order: Optional[Dict[str, Any]] = None) -> bool:
+                                    citation_order: Optional[Dict[str, Any]] = None,
+                                    *, complete_folder_upload: bool = False) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         results = ensure_reference_uids(results)
         async with aiosqlite.connect(self.db_path) as db:
@@ -1524,12 +1531,25 @@ class Database:
                 updates.append("failure_class = ?")
                 params.append(failure_class)
 
+            where = "id = ?"
+            if complete_folder_upload:
+                if status != "completed":
+                    raise ValueError("Folder assignment requires successful completion")
+                where += " AND status = 'in_progress' AND pending_folder_id IS NOT NULL"
+                # If the folder no longer exists for this owner, keep the check in Recent.
+                updates.extend([
+                    "folder_id = (SELECT f.id FROM check_folders f WHERE f.id = check_history.pending_folder_id "
+                    "AND f.user_id IS check_history.user_id)",
+                    "pending_folder_id = NULL",
+                ])
             params.append(check_id)
-            await db.execute(
-                f"UPDATE check_history SET {', '.join(updates)} WHERE id = ?",
+            cursor = await db.execute(
+                f"UPDATE check_history SET {', '.join(updates)} WHERE {where}",
                 params,
             )
             await db.commit()
+            if complete_folder_upload and not cursor.rowcount:
+                return False
 
         # Backstop: when a check finishes, walk every result and upsert
         # it into the Seen-Refs library. Without this, refs that didn't
@@ -1636,7 +1656,8 @@ class Database:
                                   failure_class: Optional[str] = None,
                                   cancel_reason: Optional[str] = None,
                                   completed_at: Optional[str] = None,
-                                  duration_ms: Optional[int] = None) -> bool:
+                                  duration_ms: Optional[int] = None,
+                                  *, only_in_progress: bool = False) -> bool:
         """Update just the status of a check"""
         async with aiosqlite.connect(self.db_path) as db:
             updates = ["status = ?"]
@@ -1653,13 +1674,17 @@ class Database:
             if duration_ms is not None:
                 updates.append("duration_ms = ?")
                 params.append(duration_ms)
+            where = "id = ?"
+            if only_in_progress:
+                where += " AND status = 'in_progress'"
+                updates.append("pending_folder_id = NULL")
             params.append(check_id)
-            await db.execute(
-                f"UPDATE check_history SET {', '.join(updates)} WHERE id = ?",
+            cursor = await db.execute(
+                f"UPDATE check_history SET {', '.join(updates)} WHERE {where}",
                 params,
             )
             await db.commit()
-            return True
+            return bool(cursor.rowcount) if only_in_progress else True
 
     async def update_check_extraction_method(self, check_id: int, extraction_method: str) -> bool:
         """Update the extraction method for a check"""
@@ -1695,7 +1720,8 @@ class Database:
         """Mark any in-progress checks as cancelled (e.g., after a server restart)."""
         async with aiosqlite.connect(self.db_path) as db:
             cursor = await db.execute(
-                "UPDATE check_history SET status = 'cancelled' WHERE status = 'in_progress'"
+                "UPDATE check_history SET status = 'cancelled', pending_folder_id = NULL "
+                "WHERE status = 'in_progress'"
             )
             await db.commit()
             return cursor.rowcount
@@ -1848,6 +1874,7 @@ class Database:
                 "status = ?",
                 "completed_at = ?",
                 "cancel_reason = ?",
+                "pending_folder_id = NULL",
                 "total_refs = ?",
                 "errors_count = ?",
                 "warnings_count = ?",
@@ -1874,13 +1901,13 @@ class Database:
             ]
 
 
-            params.append(check_id)
-            await db.execute(
-                f"UPDATE check_history SET {', '.join(updates)} WHERE id = ?",
+            params.extend((check_id, row["status"]))
+            cursor = await db.execute(
+                f"UPDATE check_history SET {', '.join(updates)} WHERE id = ? AND status = ?",
                 params,
             )
             await db.commit()
-            return terminal_status
+            return terminal_status if cursor.rowcount else None
 
     async def reconcile_stale_in_progress(
         self,
@@ -4088,7 +4115,7 @@ class Database:
                 cursor = await db.execute(
                     f"""
                     UPDATE check_history
-                    SET status = 'cancelled'
+                    SET status = 'cancelled', pending_folder_id = NULL
                     WHERE batch_id = ? AND user_id = ?
                           AND status NOT IN ({placeholders})
                     """,
@@ -4098,7 +4125,7 @@ class Database:
                 cursor = await db.execute(
                     f"""
                     UPDATE check_history
-                    SET status = 'cancelled'
+                    SET status = 'cancelled', pending_folder_id = NULL
                     WHERE batch_id = ?
                           AND status NOT IN ({placeholders})
                     """,

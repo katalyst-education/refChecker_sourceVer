@@ -40,7 +40,7 @@ def _name(name):
     return name
 
 
-async def _folder(db, user_id, folder_id):
+async def get_owned_folder(db, user_id, folder_id):
     sql = f"SELECT {_COLS} FROM check_folders WHERE id = ? AND user_id IS ?"
     rows = await _rows(db, sql, (folder_id, user_id))
     if not rows:
@@ -61,7 +61,7 @@ async def list_folders(db: aiosqlite.Connection, user_id):
 async def create_folder(db: aiosqlite.Connection, user_id, name, term=None, note=None):
     sql = "INSERT INTO check_folders (user_id, name, term, note) VALUES (?, ?, ?, ?)"
     _, folder_id = await _write(db, sql, (user_id, _name(name), term, note))
-    return await _folder(db, user_id, folder_id)
+    return await get_owned_folder(db, user_id, folder_id)
 
 
 async def rename_folder(db: aiosqlite.Connection, user_id, folder_id, name):
@@ -69,11 +69,11 @@ async def rename_folder(db: aiosqlite.Connection, user_id, folder_id, name):
     changed, _ = await _write(db, sql, (_name(name), folder_id, user_id))
     if not changed:
         raise FolderNotFound(folder_id)
-    return await _folder(db, user_id, folder_id)
+    return await get_owned_folder(db, user_id, folder_id)
 
 
 async def list_folder_checks(db: aiosqlite.Connection, user_id, folder_id):
-    await _folder(db, user_id, folder_id)
+    await get_owned_folder(db, user_id, folder_id)
     return await _rows(
         db,
         "SELECT id, status, paper_title, total_refs, timestamp FROM check_history "
@@ -99,7 +99,7 @@ async def move_checks(db: aiosqlite.Connection, user_id, folder_id, check_ids):
         (folder_id, user_id, *ids, folder_id, user_id, user_id, *ids, len(ids)),
     )
     if changed != len(ids):  # the statement matched nothing, so nothing was written
-        await _folder(db, user_id, folder_id)  # raises FolderNotFound
+        await get_owned_folder(db, user_id, folder_id)  # raises FolderNotFound
         raise InvalidFolderChecks("checks must all be owned and completed")
     return changed
 

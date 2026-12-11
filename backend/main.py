@@ -60,7 +60,7 @@ if (
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 import aiosqlite
-from . import admin_insights
+from . import admin_insights, check_folders
 from .database import (
     ReferenceSearchLimitReached,
     db,
@@ -2672,6 +2672,19 @@ async def presence_endpoint(websocket: WebSocket, room_id: str):
         await presence.leave(websocket, room_id)
 
 
+async def _validate_upload_folder(target_folder_id: Optional[int], user_id: Optional[int]) -> None:
+    if target_folder_id is None:
+        return
+    # Also enforce the bound for direct callers of the route (outside FastAPI).
+    if type(target_folder_id) is not int or not 1 <= target_folder_id <= check_folders.MAX_SQLITE_ID:
+        raise HTTPException(422, "Invalid target folder ID")
+    async with aiosqlite.connect(db.db_path) as connection:
+        try:
+            await check_folders.get_owned_folder(connection, user_id, target_folder_id)
+        except check_folders.FolderNotFound as exc:
+            raise HTTPException(404, "Folder not found") from exc
+
+
 @app.post("/api/check")
 async def start_check(
     source_type: str = Form(...),
@@ -2689,6 +2702,7 @@ async def start_check(
     springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    target_folder_id: Optional[int] = Form(None, gt=0, le=check_folders.MAX_SQLITE_ID),
 ):
     """
     Start a new reference check
@@ -2711,6 +2725,11 @@ async def start_check(
     try:
         source_value = _form_default_value(source_value)
         file = _form_default_value(file)
+        user_id = get_user_id_filter(current_user)
+        target_folder_id = _form_default_value(target_folder_id)
+        if target_folder_id is not None and (source_type != "file" or not file):
+            raise HTTPException(422, "A target folder requires a file upload")
+        await _validate_upload_folder(target_folder_id, user_id)
         source_text = _form_default_value(source_text)
         llm_config_id = _form_default_value(llm_config_id)
         llm_provider = _form_default_value(llm_provider)
@@ -2729,8 +2748,6 @@ async def start_check(
         # Generate session ID
         session_id = str(uuid.uuid4())
         check_started_at = utcnow_sqlite()
-
-        user_id = get_user_id_filter(current_user)
 
         # API keys from form (browser storage) take precedence over stored keys.
         logger.info(f"API key from form: {'present' if api_key else 'MISSING'}, use_llm={use_llm}, provider={llm_provider}")
@@ -2869,6 +2886,7 @@ async def start_check(
             paper_identifier_value=source_identity.get("paper_identifier_value"),
             paper_key=source_identity.get("paper_key"),
             batch_size=1,
+            pending_folder_id=target_folder_id,
         )
         logger.info(f"Created pending check with ID {check_id}")
 
@@ -2910,10 +2928,13 @@ async def start_check(
                 timeout_seconds=llm_timeout_seconds,
                 paperclip_api_key=paperclip_api_key,
                 springer_nature_api_key=springer_nature_api_key,
+                folder_upload=target_folder_id is not None,
             )
         )
         slot_acquired = False  # ownership transferred to run_check's finally block
         active_checks[session_id] = {"task": task, "cancel_event": cancel_event, "check_id": check_id, "user_id": user_id}
+        if target_folder_id is not None:
+            active_checks[session_id]["folder_upload"] = True
 
         return {
             "session_id": session_id,
@@ -2953,6 +2974,7 @@ async def run_check(
     context_length: Optional[int] = None,
     timeout_seconds: Optional[int] = None,
     springer_nature_api_key: Optional[str] = None,
+    *, folder_upload: bool = False,
 ):
     """
     Run reference check in background and emit progress updates
@@ -2978,6 +3000,8 @@ async def run_check(
     run_status = "error"
     cache_dir = None
     try:
+        if folder_upload and cancel_event.is_set():
+            raise asyncio.CancelledError
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
         paperclip_api_key = await _resolve_paperclip_api_key(paperclip_api_key)
@@ -2998,6 +3022,8 @@ async def run_check(
         # Wait for WebSocket to connect (give client time to establish connection)
         logger.info(f"Waiting for WebSocket connection for session {session_id}...")
         for _ in range(30):  # Wait up to 3 seconds
+            if folder_upload and cancel_event.is_set():
+                raise asyncio.CancelledError
             if session_id in manager.active_connections:
                 logger.info(f"WebSocket connected for session {session_id}")
                 break
@@ -3008,10 +3034,19 @@ async def run_check(
         # Track accumulated results for incremental saving
         accumulated_results = []
         last_save_count = 0  # Track when we last saved to reduce lock contention
+        completion_event = None
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, last_save_count
+            nonlocal accumulated_results, last_save_count, completion_event
+            if folder_upload:
+                if cancel_event.is_set():
+                    raise asyncio.CancelledError
+                if event_type == "completed":
+                    completion_event = {**data, "check_id": check_id}
+                    return
+                if event_type == "error":
+                    return  # run_check emits the error after persisting the terminal status.
             if event_type == "provider_health":
                 try:
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
@@ -3127,6 +3162,8 @@ async def run_check(
 
         # Run the check
         result = await checker.check_paper(paper_source, source_type)
+        if folder_upload and cancel_event.is_set():
+            raise asyncio.CancelledError
         if "provider_health" in result:
             try:
                 await db.update_check_provider_health(check_id, result["provider_health"])
@@ -3153,7 +3190,7 @@ async def run_check(
             result.get("bibliography_source_kind")
             or infer_bibliography_source_kind(result.get("extraction_method"))
         )
-        await db.update_check_results(
+        results_saved = await db.update_check_results(
             check_id=check_id,
             paper_title=result_title,
             total_refs=result["summary"]["total_refs"],
@@ -3177,7 +3214,15 @@ async def run_check(
             issue_type_counts=issue_type_counts,
             cache_hit=cache_hit,
             bibliography_source_kind=bibliography_source_kind,
+            complete_folder_upload=folder_upload,
         )
+        if folder_upload:
+            if not results_saved:
+                # Cancellation or orphan reconciliation may have won the terminal write.
+                raise asyncio.CancelledError
+            run_status = "completed"
+            if completion_event is not None:
+                await manager.send_message(session_id, "completed", completion_event)
 
         if retraction_dois(result["references"]):
             schedule_retraction_screening(db, check_id)
@@ -3244,13 +3289,21 @@ async def run_check(
         logger.info(f"Check cancelled: {session_id}")
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
-        await db.update_check_status(
+        status_saved = await db.update_check_status(
             check_id,
             'cancelled',
             cancel_reason='user_requested',
             completed_at=completed_at,
             duration_ms=duration_ms,
+            only_in_progress=folder_upload,
         )
+        if folder_upload and not status_saved:
+            # A cancel endpoint may already have saved the cancellation. Never emit
+            # a conflicting terminal event if completion or reconciliation won.
+            row = await db.get_check_by_id(check_id)
+            run_status = row["status"] if row else "cancelled"
+            if run_status != "cancelled" or not row:
+                return
         await _log_usage_event_safe(
             "check.cancelled",
             user_id=user_id,
@@ -3269,13 +3322,20 @@ async def run_check(
         logger.error(f"Error in run_check: {e}", exc_info=True)
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
-        await db.update_check_status(
+        status_saved = await db.update_check_status(
             check_id,
             'error',
             failure_class=type(e).__name__,
             completed_at=completed_at,
             duration_ms=duration_ms,
+            only_in_progress=folder_upload,
         )
+        if folder_upload and not status_saved:
+            row = await db.get_check_by_id(check_id)
+            run_status = row["status"] if row else "error"
+            if run_status == "cancelled":
+                await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
+            return
         await _log_usage_event_safe(
             "check.failed",
             user_id=user_id,
@@ -5027,10 +5087,19 @@ async def cancel_check(
     if not active:
         raise HTTPException(status_code=404, detail="Active check not found")
     user_id = get_user_id_filter(current_user)
-    if user_id is not None and active.get("user_id") != user_id:
+    folder_upload = active.get("folder_upload", False)
+    if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    active["cancel_event"].set()
-    active["task"].cancel()
+    if folder_upload:
+        # Race the atomic completion in SQLite, not by interrupting its commit await.
+        if await db.update_check_status(
+            active["check_id"], "cancelled", cancel_reason="user_requested",
+            completed_at=utcnow_sqlite(), only_in_progress=True,
+        ):
+            active["cancel_event"].set()
+    else:
+        active["cancel_event"].set()
+        active["task"].cancel()
     await _log_usage_event_safe(
         "check.cancel_requested",
         current_user=current_user,
@@ -5250,6 +5319,7 @@ async def start_batch_check_files(
     springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    target_folder_id: Optional[int] = Form(None, gt=0, le=check_folders.MAX_SQLITE_ID),
 ):
     """
     Start a batch of reference checks from uploaded files.
@@ -5279,6 +5349,8 @@ async def start_batch_check_files(
         started_at = utcnow_sqlite()
 
         user_id = get_user_id_filter(current_user)
+        target_folder_id = _form_default_value(target_folder_id)
+        await _validate_upload_folder(target_folder_id, user_id)
         uploads_dir = get_uploads_dir() / str(user_id)
         uploads_dir.mkdir(parents=True, exist_ok=True)
         
@@ -5407,6 +5479,7 @@ async def start_batch_check_files(
                 started_at=started_at,
                 input_bytes=file_size,
                 batch_size=len(files_to_process),
+                pending_folder_id=target_folder_id,
             )
 
             await _log_usage_event_safe(
@@ -5444,6 +5517,7 @@ async def start_batch_check_files(
                     context_length=llm_context_length,
                     timeout_seconds=llm_timeout_seconds,
                     paperclip_api_key=paperclip_api_key,
+                    folder_upload=target_folder_id is not None,
                 )
             )
             active_checks[session_id] = {
@@ -5453,6 +5527,8 @@ async def start_batch_check_files(
                 "batch_id": batch_id,
                 "user_id": user_id,
             }
+            if target_folder_id is not None:
+                active_checks[session_id]["folder_upload"] = True
 
             checks.append({
                 "session_id": session_id,
@@ -5540,7 +5616,10 @@ async def cancel_batch(
         for session_id, meta in list(active_checks.items()):
             if meta.get("batch_id") == batch_id and (user_id is None or meta.get("user_id") == user_id):
                 meta["cancel_event"].set()
-                meta["task"].cancel()
+                # Targeted workers stop cooperatively; cancelling their task can
+                # interrupt notification after a completion that already won.
+                if not meta.get("folder_upload"):
+                    meta["task"].cancel()
                 cancelled_sessions += 1
         
         logger.info(f"Cancelled batch {batch_id}: {cancelled_sessions} active, {db_cancelled} in DB")
