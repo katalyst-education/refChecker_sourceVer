@@ -23,7 +23,7 @@ export function stripStatus(reference, isComplete) {
   const status = getEffectiveReferenceStatus(reference, isComplete)
   if (status === 'error' || status === 'warning' || status === 'unverified') return status
   if (status === 'pending' || status === 'checking' || status === 'unchecked') return 'pending'
-  return reference?._pre_correction ? 'corrected' : 'verified'
+  return reference?.correction_applied === true ? 'corrected' : 'verified'
 }
 
 function styleFiltered(references, style) {
@@ -57,7 +57,8 @@ export function summarizeCheck(item, sources = {}) {
   const counts = emptyCounts()
   const automated = references.filter(reference => reference && getReviewList(reference) === 'automated')
   for (const reference of automated) counts[stripStatus(reference, isComplete)] += 1
-  let verified = summary.references.verified
+  // The shared summary includes successful corrections among verified references.
+  let verified = Math.max(0, summary.references.verified - counts.corrected)
   if (!automated.length && summary.processedRefs > 0) {
     // Older rows without saved references: fall back to the stored counters.
     // Without a stored verified count, derive it like the Summary does
@@ -172,7 +173,7 @@ export function describeCheck(summary, { batch = false } = {}) {
       detail: join([scope(summary.documentsMissing), verified ? verified + ' verified' : '', correctedText]) }
   }
   if (!totalRefs) return { tone: 'neutral', headline: 'No references found.', detail: '' }
-  return { tone: 'good', headline: 'All good.', detail: join([batch ? plural(summary.documents, 'document', 'documents') : '', verified + ' verified', correctedText]) }
+  return { tone: 'good', headline: 'All good.', detail: join([batch ? plural(summary.documents, 'document', 'documents') : '', verified || !corrected ? verified + ' verified' : '', correctedText]) }
 }
 
 const DAY = 24 * 60 * 60 * 1000

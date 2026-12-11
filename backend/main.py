@@ -38,7 +38,9 @@ if _SOURCE_ROOT.is_dir():
 
 from refchecker.__version__ import __version__
 from refchecker.checkers.dblp import DBLPReferenceChecker
-from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed
+from refchecker.utils.reference_metadata import (
+    CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed, cited_metadata_snapshot,
+)
 from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
 from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
@@ -9093,6 +9095,11 @@ async def _verify_single_reference_impl(
     if expected_reference is not None and original_reference != expected_reference:
         raise HTTPException(status_code=409, detail="The reference changed before verification started.")
     target = citation_verification_input(original_reference)
+    # This provenance belongs to the saved citation, not to the verifier.
+    target.pop("correction_applied", None)
+    original_citation = cited_metadata_snapshot(target)
+    correction_applied = False
+    correction_overwritten = False
     logger.info(
         "Per-ref verify target resolved: route_ref_id=%r idx=%s stored_index=%r title=%r",
         ref_id,
@@ -9110,6 +9117,7 @@ async def _verify_single_reference_impl(
     if body and body.restore_extracted:
         try:
             restore_extracted_reference_metadata(target)
+            correction_overwritten = True
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -9120,6 +9128,7 @@ async def _verify_single_reference_impl(
                 body.overrides or {},
                 edited_by=getattr(current_user, "id", None),
             )
+            correction_overwritten = original_citation != cited_metadata_snapshot(target)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -9129,7 +9138,9 @@ async def _verify_single_reference_impl(
             target, findings, candidate=target.get("corrected_reference"),
         )
         if corrected:
+            before_apply = cited_metadata_snapshot(target)
             target = apply_correction_patch(target, corrected)
+            correction_applied = before_apply != cited_metadata_snapshot(target)
             # Drop the cached "errors / warnings" from the previous run so
             # the badge isn't penalised by stale issues that the fix resolved.
             target["errors"] = []
@@ -9146,7 +9157,10 @@ async def _verify_single_reference_impl(
         and isinstance(getattr(body, 'overrides', None), dict)
         and body.overrides
     ):
+        before_overrides = cited_metadata_snapshot(target)
         apply_reference_overrides(target, body.overrides, replace_components=True)
+        if before_overrides != cited_metadata_snapshot(target):
+            correction_overwritten = True
         # Reset the verify cache so the verifier runs fresh against the
         # restored metadata rather than replaying the last result.
         target["errors"] = []
@@ -9248,11 +9262,14 @@ async def _verify_single_reference_impl(
             )
         fresh_reference = extracted_references[fresh_idx]
     if fresh_reference is not None:
+        before_extraction = cited_metadata_snapshot(target)
         for field in (*CITED_REFERENCE_FIELDS, *REFERENCE_SOURCE_FIELDS, "raw", "type"):
             if field in fresh_reference:
                 target[field] = fresh_reference[field]
             else:
                 target.pop(field, None)
+        if before_extraction != cited_metadata_snapshot(target):
+            correction_overwritten = True
         # These describe a previous verification, correction, or document
         # context and must not survive a new source extraction.
         for field in (
@@ -9262,6 +9279,31 @@ async def _verify_single_reference_impl(
             "matched_db", "enrichment", "citation_context", "errors", "warnings",
         ):
             target.pop(field, None)
+
+    async def persist_verified_row(updated):
+        # Both replay and fresh verification must derive the same per-check
+        # marker. A provider outage is not a successful correction check.
+        updated.pop("correction_applied", None)
+        if not correction_overwritten:
+            citation_changed = original_citation != cited_metadata_snapshot(citation_verification_input(updated))
+            if citation_changed and correction_applied:
+                provider_failure = any(
+                    finding.get("verification_reason") == "provider_failure"
+                    for finding in [*(updated.get("errors") or []), *(updated.get("warnings") or [])]
+                )
+                if not provider_failure:
+                    updated["correction_applied"] = True
+            elif not citation_changed and original_reference.get("correction_applied") is True:
+                updated["correction_applied"] = True
+        if cancel_event and cancel_event.is_set():
+            from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+            raise VerificationCancelled('Reference verification cancelled')
+        decision = await db.replace_check_reference_if_unchanged(
+            check_id, original_reference, updated, user_id=user_id,
+        )
+        if decision != "saved":
+            raise HTTPException(status_code=409, detail="The reference changed during verification; its newer data was preserved.")
+        screen_changed_doi(db, check_id, original_reference, updated)
 
     # Try the global identity cache first unless caller explicitly forced a
     # fresh all-databases re-search.
@@ -9324,10 +9366,7 @@ async def _verify_single_reference_impl(
                 updated["corrected_reference"],
                 [*(updated.get("errors") or []), *(updated.get("warnings") or [])],
             )
-        decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
-        if decision != 'saved':
-            raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
-        screen_changed_doi(db, check_id, original_reference, updated)
+        await persist_verified_row(updated)
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -9386,13 +9425,7 @@ async def _verify_single_reference_impl(
         enrich_enabled=True,
     )
     updated = merge_fresh_verification(target, projection)
-    if cancel_event and cancel_event.is_set():
-        from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
-        raise VerificationCancelled('Reference verification cancelled')
-    decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
-    if decision != 'saved':
-        raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
-    screen_changed_doi(db, check_id, original_reference, updated)
+    await persist_verified_row(updated)
 
     # Manual-edit provenance belongs to the current check; do not copy it to
     # the global identity cache.

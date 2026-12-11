@@ -94,6 +94,31 @@ describe('Recent-checks rows choose the same reference source as the selected Su
   )
 })
 
+describe('persisted corrections in Recent checks', () => {
+  it('uses the server marker, not the local undo snapshot or a truthy non-boolean value', () => {
+    const summary = summarizeCheck(savedCheck([
+      reference('verified', { correction_applied: true }),
+      reference('verified', { _pre_correction: { status: 'warning' } }),
+      reference('verified', { correction_applied: false, _pre_correction: { status: 'warning' } }),
+      reference('verified', { correction_applied: 'true' }),
+    ]))
+    expect(summary.counts).toMatchObject({ corrected: 1, verified: 3 })
+    expect(describeCheck(summary).detail).toBe('3 verified · 1 corrected by you')
+  })
+
+  it('keeps error, warning, unverified and pending ahead of the marker', () => {
+    const summary = summarizeCheck(savedCheck([
+      reference('error', { correction_applied: true, errors: [{ error_type: 'title' }] }),
+      reference('warning', { correction_applied: true, warnings: [warning()] }),
+      reference('unverified', { correction_applied: true, errors: [unverified()] }),
+      reference('pending', { correction_applied: true }),
+      reference('verified'),
+    ]))
+    expect(summary.counts).toEqual({ error: 1, warning: 1, corrected: 0, verified: 1, unverified: 1, pending: 1 })
+    expect(summary).toMatchObject({ verified: 1, corrected: 0 })
+  })
+})
+
 describe('Recent-checks rows for history rows without saved references', () => {
   // A reconciled older row: counters only, no references and no stored verified count.
   const legacy = { id: 99, status: 'completed', total_refs: 14, processed_refs: 14,

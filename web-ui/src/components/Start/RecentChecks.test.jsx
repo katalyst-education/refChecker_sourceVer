@@ -61,6 +61,27 @@ describe('Recent checks list', () => {
     expect(within(batch).getByText('2 documents · 2 verified')).toBeVisible()
   })
 
+  it('shows a corrected square and status on a cold history row without opening it', () => {
+    useHistoryStore.setState({ history: [{ ...paper, total_refs: 1, results: [ref('verified', { correction_applied: true })] }] })
+    render(<RecentChecks />)
+
+    const fixture = row('Fixture paper')
+    expect(within(fixture).getByRole('img')).toHaveAccessibleName('1 reference: 1 corrected')
+    expect(fixture.querySelector('.sv-square')).toHaveAttribute('data-status', 'corrected')
+    expect(within(fixture).getByText('1 corrected by you', { exact: true })).toBeVisible()
+    expect(actions.selectCheck).not.toHaveBeenCalled()
+  })
+
+  it('aggregates corrected and verified squares separately in a cold batch', () => {
+    useHistoryStore.setState({ history: [{ ...child(21), results: [ref('verified', { correction_applied: true })] }, child(22)] })
+    render(<RecentChecks />)
+
+    const batch = row('Semester theses')
+    expect(within(batch).getByRole('img')).toHaveAccessibleName('2 references: 1 corrected, 1 verified')
+    expect(within(batch).getByText('2 documents · 1 verified · 1 corrected by you', { exact: true })).toBeVisible()
+    expect(actions.selectBatch).not.toHaveBeenCalled()
+  })
+
   it('opens a check or a batch from the whole row', () => {
     const onOpenCheck = vi.fn()
     render(<RecentChecks onOpenCheck={onOpenCheck} />)

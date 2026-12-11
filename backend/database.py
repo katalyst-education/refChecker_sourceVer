@@ -3223,7 +3223,8 @@ class Database:
 
         result_json = json.dumps({
             field: value for field, value in ref.items()
-            if field not in REFERENCE_SOURCE_FIELDS and field not in {"review_list", "review_revision"}
+            if field not in REFERENCE_SOURCE_FIELDS
+            and field not in {"review_list", "review_revision", "correction_applied"}
         }, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
@@ -3285,7 +3286,10 @@ class Database:
             result = json.loads(row.get("result_json") or "{}")
         except (TypeError, ValueError):
             return {}
-        return result if isinstance(result, dict) else {}
+        if not isinstance(result, dict):
+            return {}
+        result.pop("correction_applied", None)
+        return result
 
     @classmethod
     def _cached_citation_year_matches(cls, ref: Dict[str, Any], result: Dict[str, Any]) -> bool:
