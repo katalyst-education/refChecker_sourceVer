@@ -10,11 +10,6 @@ import {
   saveCustomCitationStyle,
   deleteCustomCitationStyle,
 } from '../../utils/formatters'
-import {
-  decideReferenceWarning,
-  verifyReferenceInCheck,
-} from '../../utils/api'
-import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import { SuggestAltPanel } from './ReferenceActionsBar'
@@ -25,11 +20,11 @@ import {
   classifyCorrectionReference,
   hasActionableCorrection,
 } from '../../utils/correctionUtils'
-import { referenceRowIdentity, toApiReferenceId } from '../../utils/referenceIdentity'
+import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
-import { useSharedCorrectionState } from '../../stores/useCorrectionDecisionsStore'
-import { correctionDisplayNumber, previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../../utils/correctionFields'
+import useCorrectionActions from '../../hooks/useCorrectionActions'
+import { correctionDisplayNumber } from '../../utils/correctionFields'
 
 /**
  * Mirrors the chip ids exposed by the Summary panel above the tab.
@@ -115,33 +110,6 @@ const STYLE_FONT = {
   plaintext: "'Charter', 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Times New Roman', Times, Georgia, serif",
 }
 
-// Locate the same logical reference without ever comparing one row's `id`
-// against another row's `index`. Numeric ids and citation indices frequently
-// overlap (for example id=14 on citation index=15), and coalescing the two
-// identities caused a warning decision for one row to overwrite its neighbour.
-const findReferencePosition = (list, target, fallbackPos = -1) => {
-  const refs = Array.isArray(list) ? list : []
-  if (target?.ref_uid != null && String(target.ref_uid) !== '') {
-    const byUid = refs.findIndex(ref => String(ref?.ref_uid || '') === String(target.ref_uid))
-    if (byUid >= 0) return byUid
-  }
-  if (target?.id != null && String(target.id) !== '') {
-    const byId = refs.findIndex(item => item?.id != null && String(item.id) === String(target.id))
-    if (byId >= 0) return byId
-  }
-  if (target?.index != null && String(target.index) !== '') {
-    const byIndex = refs.findIndex(item => item?.index != null && String(item.index) === String(target.index))
-    if (byIndex >= 0) return byIndex
-  }
-  const title = String(target?.title || '').trim().toLowerCase()
-  if (title) {
-    const hits = refs
-      .map((item, pos) => ({ item, pos }))
-      .filter(({ item }) => String(item?.title || '').trim().toLowerCase() === title)
-    if (hits.length === 1) return hits[0].pos
-  }
-  return fallbackPos >= 0 && fallbackPos < refs.length ? fallbackPos : -1
-}
 
 export default function CorrectionsView({ references, isCheckComplete = false, focusReferenceKey = null }) {
   const focused = focusReferenceKey != null
@@ -188,9 +156,6 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   // text is only set when the user explicitly edited the correction.
   const [editingKey, setEditingKey] = useState(null)
   const [editBuffer, setEditBuffer] = useState('')
-  // Original cited fields supply the Restore request; the store's full
-  // _pre_correction snapshot also keeps undo available across tab changes.
-  const [correctionErrors, setCorrectionErrors] = useState({})
 
   // Add / Remove / Suggest server actions — delegate to the same hook
   // the References tab uses. This gives the Corrections view the same
@@ -218,9 +183,11 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
     handleSuggestAlt,
     isSuggesting,
   } = useReferenceActions()
-  const [decisions, setDecisions] = useSharedCorrectionState(selectedCheckId, 'decisions')
-  const [originalSnapshots, setOriginalSnapshots] = useSharedCorrectionState(selectedCheckId, 'snapshots')
-  const [correctionPending, setCorrectionPending] = useSharedCorrectionState(selectedCheckId, 'pending')
+  const {
+    decisions, setDecisions, originalSnapshots, correctionPending, correctionErrors,
+    setDecision, applyAndReverify, restoreOriginal, rejectCorrection,
+  } = useCorrectionActions(selectedCheckId)
+  const keyFor = (ref, i) => referenceRowIdentity(ref, i)
 
   const statusFilter = useCheckStore(s => s.statusFilter)
   const summaryActive = statusFilter.length > 0
@@ -288,7 +255,6 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
     })
   }, [categorized, statusFilter, summaryActive, focused, focusReferenceKey])
 
-  const keyFor = (ref, i) => referenceRowIdentity(ref, i)
 
   const renderCorrected = (ref, i) => {
     const k = keyFor(ref, i)
@@ -298,174 +264,6 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   }
   const renderCited = (ref, i) => {
     try { return exportReferenceAsStyle(citedReferenceShell(ref), format, i, effectiveOptions) } catch { return '' }
-  }
-
-  const setDecision = (k, payload) => {
-    setDecisions(prev => {
-      const next = { ...prev }
-      if (payload === null) delete next[k]
-      else next[k] = payload
-      return next
-    })
-  }
-
-  // Snapshot the ref's pre-fix metadata so the "↺ Restore" button can
-  // roll it back. Idempotent — the first snapshot wins, so re-applying
-  // a fix doesn't overwrite the original cited values.
-  const snapshotIfMissing = (k, ref) => {
-    setOriginalSnapshots(prev => {
-      if (prev[k]) return prev
-      return {
-        ...prev,
-        [k]: snapshotCorrectionFields(ref.cited_metadata || ref, true),
-      }
-    })
-  }
-
-  const commitCorrectionResponse = (ref, updated, restoring = false) => {
-    const checkStore = useCheckStore.getState()
-    const currentRefs = checkStore.references || []
-    const currentPos = findReferencePosition(currentRefs, ref)
-    const withUndo = previous => reconcileCorrectionResponse(
-      restoring ? previous : previewCorrection(previous, {}), updated, restoring,
-    )
-    if (currentPos >= 0 && (!checkStore.currentCheckId || String(checkStore.currentCheckId) === String(selectedCheckId))) {
-      checkStore.updateReference(currentPos, withUndo(currentRefs[currentPos]), { replace: true })
-    }
-    const historyStore = useHistoryStore.getState()
-    const historyRefs = historyStore.selectedCheck?.results || []
-    const historyPos = findReferencePosition(historyRefs, ref)
-    if (historyPos >= 0 && String(historyStore.selectedCheck?.id) === String(selectedCheckId)) {
-      historyStore.updateHistoryReference(selectedCheckId, historyPos, withUndo(historyRefs[historyPos]), { replace: true })
-    }
-  }
-
-  const setCorrectionError = (k, error) => {
-    setCorrectionErrors(prev => ({ ...prev, [k]: error?.response?.data?.detail || error?.message || 'The reference could not be updated. Please try again.' }))
-  }
-
-  // When the user accepts a correction we trigger a live re-verify so
-  // the badge / status updates without waiting for a full re-run.
-  const applyAndReverify = async (ref, i) => {
-    const k = keyFor(ref, i)
-    if (correctionPending[k]) return
-    snapshotIfMissing(k, ref)
-    if (!selectedCheckId) {
-      setDecision(k, { status: 'applied' })
-      return
-    }
-    setCorrectionPending(prev => ({ ...prev, [k]: true }))
-    setCorrectionErrors(prev => ({ ...prev, [k]: null }))
-    if (selectedCheckId) {
-      const apiRefId = toApiReferenceId(ref, i)
-      try {
-        const response = await verifyReferenceInCheck(selectedCheckId, apiRefId, {
-          apply_correction: true,
-          expected_id: ref?.id ?? null,
-          expected_index: ref?.index ?? null,
-          expected_title: ref?.title ?? null,
-        })
-        const updated = response?.data?.reference
-        if (!updated) throw new Error('The server returned no updated reference. Please try again.')
-        commitCorrectionResponse(ref, updated)
-        setDecision(k, { status: 'applied' })
-      } catch (error) {
-        setCorrectionError(k, error)
-      } finally {
-        setCorrectionPending(prev => ({ ...prev, [k]: false }))
-      }
-    }
-  }
-
-  // Roll an applied fix back to the pre-fix snapshot. Re-runs the
-  // verifier against the original cited values so the badge / status
-  // returns to what it was before the user accepted the fix. No-op when
-  // we don't have a snapshot (e.g. user typed an edit without first
-  // accepting, or the snapshot map was cleared on tab unmount).
-  const restoreOriginal = async (ref, i) => {
-    const k = keyFor(ref, i)
-    if (correctionPending[k]) return false
-    const snap = originalSnapshots[k] || (ref._pre_correction && snapshotCorrectionFields(
-      ref._pre_correction.cited_metadata || ref._pre_correction, true,
-    ))
-    if (!snap) {
-      // No snapshot — best we can do is drop the local decision so the
-      // row falls back to its current (post-fix) DB state. The user
-      // would need a full re-check to revert.
-      setDecision(k, null)
-      return true
-    }
-    if (!selectedCheckId) {
-      setDecision(k, null)
-      return true
-    }
-    setCorrectionPending(prev => ({ ...prev, [k]: true }))
-    setCorrectionErrors(prev => ({ ...prev, [k]: null }))
-    const apiRefId = toApiReferenceId(ref, i)
-    try {
-      const response = await verifyReferenceInCheck(selectedCheckId, apiRefId, {
-        overrides: snap,
-        expected_id: ref?.id ?? null,
-        expected_index: ref?.index ?? null,
-        expected_title: ref?.title ?? null,
-      })
-      const updated = response?.data?.reference
-      if (!updated) throw new Error('The server returned no restored reference. Please try again.')
-      commitCorrectionResponse(ref, updated, true)
-      setDecision(k, null)
-    } catch (error) {
-      setCorrectionError(k, error)
-      return false
-    } finally {
-      setCorrectionPending(prev => ({ ...prev, [k]: false }))
-    }
-    // Drop the snapshot so a subsequent Apply Fix captures a fresh one.
-    setOriginalSnapshots(prev => {
-      const next = { ...prev }
-      delete next[k]
-      return next
-    })
-    return true
-  }
-
-  // Restore an accepted correction before recording a rejection.
-  const rejectCorrection = async (ref, i, k) => {
-    const prevStatus = decisions[k]?.status
-    if (prevStatus === 'applied' || prevStatus === 'edited') {
-      if (!await restoreOriginal(ref, i)) return
-    }
-    setDecision(k, { status: 'rejected' })
-
-    const confirmation = (ref.warnings || []).find(w => w.requires_user_confirmation)
-    if (confirmation && selectedCheckId) {
-      try {
-        const response = await decideReferenceWarning(
-          selectedCheckId,
-          toApiReferenceId(ref, i),
-          {
-            warning_type: confirmation.error_type || confirmation.warning_type,
-            decision: 'dismissed',
-            expected_id: ref?.id ?? null,
-            expected_index: ref?.index ?? null,
-            expected_title: ref?.title ?? null,
-          },
-        )
-        const updated = response?.data?.reference
-        if (updated) {
-          const currentRefs = useCheckStore.getState().references || []
-          const currentPos = findReferencePosition(currentRefs, ref)
-          if (currentPos >= 0) useCheckStore.getState().updateReference(currentPos, updated)
-
-          const historyRefs = useHistoryStore.getState().selectedCheck?.results || []
-          const historyPos = findReferencePosition(historyRefs, ref)
-          if (historyPos >= 0) {
-            useHistoryStore.getState().updateHistoryReference(selectedCheckId, historyPos, updated)
-          }
-        }
-      } catch {
-        // Keep the local decision visible; the user can retry after reopening.
-      }
-    }
   }
 
   const applyAllVisible = async () => {
