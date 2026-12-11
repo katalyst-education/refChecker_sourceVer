@@ -10358,6 +10358,7 @@ async def list_seen_references(
     limit: int = 200,
     offset: int = 0,
     q: Optional[str] = None,
+    status: Optional[Literal["verified", "unverified"]] = None,
     current_user: UserInfo = Depends(require_user),
 ):
     """Page through the global identity-keyed reference cache.
@@ -10365,17 +10366,26 @@ async def list_seen_references(
     Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
-    title/authors/doi when supplied."""
+    title/authors/doi when supplied. status narrows the page to verified or
+    unverified rows; matched is the number of rows for the search and status,
+    and counts gives the rows per status for the search."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    rows = await db.list_verified_references(limit=limit, offset=offset, q=q)
+    rows = await db.list_verified_references(limit=limit, offset=offset, q=q, status=status)
     total = await db.count_verified_references()
+    counts = {
+        "all": await db.count_verified_references(q=q),
+        "verified": await db.count_verified_references(q=q, status="verified"),
+    }
+    counts["unverified"] = counts["all"] - counts["verified"]
     # v0.7.69: surface recent-growth so the FE chip can answer "is the
     # count actually stuck or just an old snapshot?" without forcing
     # users to dig through logs.
     recent_growth = await db.verified_references_recent_growth()
     return {
         "total": total,
+        "matched": counts[status or "all"],
+        "counts": counts,
         "limit": limit,
         "offset": offset,
         "items": rows,

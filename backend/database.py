@@ -3666,7 +3666,27 @@ class Database:
                 out.append(comparison)
         return out
 
-    async def list_verified_references(self, limit: int = 200, offset: int = 0, q: Optional[str] = None) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _seen_references_filter(q: Optional[str] = None, status: Optional[str] = None):
+        """WHERE clause and parameters shared by the Seen Refs list and its counts.
+
+        status is "verified" or "unverified"; unverified means every row whose
+        stored verdict is not exactly "verified".
+        """
+        clauses: List[str] = []
+        params: List[Any] = []
+        if q:
+            like = f"%{q.lower()}%"
+            clauses.append("(LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?)")
+            params.extend([like, like, like])
+        if status == "verified":
+            clauses.append("status = 'verified'")
+        elif status == "unverified":
+            clauses.append("COALESCE(status, '') != 'verified'")
+        return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+    async def list_verified_references(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
+                                       status: Optional[str] = None) -> List[Dict[str, Any]]:
         """Page through the identity-keyed reference table for the Seen Refs tab."""
         # Pull last_seen_check_id / last_seen_paper_title via safe column
         # references — the columns may not exist on very old DBs since
@@ -3677,36 +3697,25 @@ class Database:
             "verified_url, matched_db, status, times_seen, "
             "first_seen, last_seen, last_seen_check_id, last_seen_paper_title"
         )
+        where, params = self._seen_references_filter(q, status)
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
-            if q:
-                like = f"%{q.lower()}%"
-                cursor = await db.execute(
-                    f"""
-                    SELECT {select_cols}
-                    FROM verified_reference_identity
-                    WHERE LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?
-                    ORDER BY last_seen DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (like, like, like, limit, offset),
-                )
-            else:
-                cursor = await db.execute(
-                    f"""
-                    SELECT {select_cols}
-                    FROM verified_reference_identity
-                    ORDER BY last_seen DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (limit, offset),
-                )
+            cursor = await db.execute(
+                f"""
+                SELECT {select_cols}
+                FROM verified_reference_identity{where}
+                ORDER BY last_seen DESC
+                LIMIT ? OFFSET ?
+                """,
+                (*params, limit, offset),
+            )
             rows = await cursor.fetchall()
             return [dict(r) for r in rows]
 
-    async def count_verified_references(self) -> int:
+    async def count_verified_references(self, q: Optional[str] = None, status: Optional[str] = None) -> int:
+        where, params = self._seen_references_filter(q, status)
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute("SELECT COUNT(*) FROM verified_reference_identity")
+            cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
             row = await cursor.fetchone()
             return int(row[0] if row else 0)
 
