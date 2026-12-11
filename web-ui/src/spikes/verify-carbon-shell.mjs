@@ -237,7 +237,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
   const start = page.getByRole('main', { name: 'SourceVerifier check workspace' });
-  await expect(start.getByRole('heading', { level: 1, name: 'Check a document' })).toBeVisible();
+  await expect(start.getByRole('heading', { level: 2, name: 'Check a document' })).toBeVisible();
   const tabs = start.getByRole('tablist', { name: 'How to add the document' });
   await expect(tabs.getByRole('tab')).toHaveText(['Upload file', 'Paste text', 'Bulk']);
   await expect(tabs.getByRole('tab', { name: 'Upload file' })).toHaveAttribute('aria-selected', 'true');
