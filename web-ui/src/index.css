@@ -30,8 +30,8 @@
   --color-text-tertiary: #9aa0ad;
   --color-accent-muted: rgba(16, 163, 127, 0.12);
   /* Structural tokens for a calmer, Mac-native feel: system font stack
-     (SF/-apple-system first), radii, card shadow, panel surface. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+     (IBM Plex Sans, bundled, then SF/-apple-system), radii, card shadow, panel surface. */
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -109,7 +109,7 @@ button, input, select, textarea { font: inherit; }
 
 /* Base styles */
 html {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 body {
@@ -179,68 +179,10 @@ button:disabled,
   background: linear-gradient(90deg, var(--color-accent) 0%, var(--color-info) 100%);
 }
 
-/* History item hover - uses CSS :hover for proper behavior when items shift under cursor */
-.history-item-hoverable {
-  background-color: transparent;
-}
-
-.history-item-hoverable:hover {
-  background-color: var(--color-bg-tertiary);
-}
-
-/* Hide action buttons by default, show on hover */
-.history-item-actions {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.history-item-hoverable:hover .history-item-actions,
-[data-history-item]:hover .history-item-actions,
-[data-history-item]:focus-within .history-item-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Hide cancel button by default, show on hover */
-.history-item-cancel {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.history-item-hoverable:hover .history-item-cancel,
-[data-history-item]:hover .history-item-cancel {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* ── Mobile responsive ── */
 
-/* Sidebar drawer */
-.sidebar-drawer {
-  transition: transform 0.25s ease;
-}
-
-.sidebar-backdrop {
-  transition: opacity 0.25s ease;
-}
-
-/* On touch devices, always show history-item actions (no hover) */
-@media (hover: none) {
-  .history-item-actions,
-  .history-item-cancel {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-/* Tablet and below: use drawer instead of desktop sidebar */
+/* Tablet and below */
 @media (max-width: 1023px) {
-  .sidebar-desktop {
-    display: none;
-  }
-
   .mobile-break-url {
     word-break: break-all;
   }

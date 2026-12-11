@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@carbon/react": "1.122.1",
+    "@ibm/plex-sans": "2.0.0",
     "@tauri-apps/api": "^2.11.0",
     "animejs": "^3.2.2",
     "axios": "^1.20.0",
