@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DocumentViewer, { CITE_FOCUS_ZOOM } from './DocumentViewer'
 
@@ -88,4 +88,33 @@ describe('DocumentViewer focus zoom (R12)', () => {
     expect(screen.queryByTestId('pdf-zoom')).toBeNull()
     expect(await screen.findByText(/Recovered DOCX text is visible here\./)).toBeInTheDocument()
   })
+})
+
+it('does not highlight a repeated citation passage at an arbitrary location', async () => {
+  const quote = 'A repeated passage can have more than one anchor.'
+  getPaperTextMock.mockResolvedValueOnce({ data: { text: quote + ' Then: ' + quote, available: true } })
+  const { container } = render(
+    <DocumentViewer checkId={3} sourceType="text" spans={[{ quote }]} onClose={vi.fn()} />,
+  )
+  expect(await screen.findByText(/0 of 1 located.*1 ambiguous/)).toBeInTheDocument()
+  expect(container.querySelector('mark[id^="docmark-"]')).toBeNull()
+})
+
+it('highlights and focuses a unique sentence even when context has truncation gaps', async () => {
+  const sentence = 'The cited method improves accuracy [1].'
+  const before = 'Previous sentence beginning ' + 'x'.repeat(132)
+  const after = 'Next sentence starts here.'
+  const scroll = vi.fn()
+  const originalScroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+  try {
+    getPaperTextMock.mockResolvedValueOnce({ data: { text: before + ' … end of previous sentence. ' + sentence + ' ' + after, available: true } })
+    render(<DocumentViewer checkId={4} sourceType="text" focusSpanIndex={0} spans={[
+      { quote: [before, sentence, after].join(' '), citationContext: { sentence, before, after } },
+    ]} onClose={vi.fn()} />)
+    expect(await screen.findByText(sentence, { selector: 'mark' })).toHaveAttribute('id', 'docmark-0')
+    await waitFor(() => expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' }))
+  } finally {
+    HTMLElement.prototype.scrollIntoView = originalScroll
+  }
 })

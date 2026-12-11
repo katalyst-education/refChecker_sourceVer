@@ -4,6 +4,7 @@ import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { ZoomControls, FindBar } from '../common/ViewerControls'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import NativePdfViewer from './NativePdfViewer'
+import { findTextOccurrence } from './textOccurrence'
 
 /**
  * In-document highlighter. Fetches the extracted body text of a check's source
@@ -18,26 +19,7 @@ import NativePdfViewer from './NativePdfViewer'
  * open — used by the "click a citation passage → see it in the document" flow.
  */
 
-const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const URL_OR_DOI_RE = /(https?:\/\/[^\s)<>"']+|\bdoi:\s*10\.\d{4,9}\/[^\s)<>"']+|\b10\.\d{4,9}\/[^\s)<>"']{3,})/gi
-
-function findRange(text, rawQuote) {
-  const quote = (rawQuote || '').replace(/[……]+\s*$/, '').replace(/\.\.\.\s*$/, '').trim()
-  if (quote.length < 8) return null
-  let idx = text.indexOf(quote)
-  if (idx >= 0) return [idx, idx + quote.length]
-  const words = quote.split(/\s+/).filter(Boolean).slice(0, 16).map(ESC)
-  if (words.length < 3) return null
-  try {
-    const re = new RegExp(words.join('\\s+'), 'i')
-    const m = re.exec(text)
-    if (m) {
-      const len = Math.min(Math.max(m[0].length, quote.length), 700)
-      return [m.index, Math.min(text.length, m.index + len)]
-    }
-  } catch { /* bad regex — ignore */ }
-  return null
-}
 
 // Wrap URLs / DOIs in a plain text slice as themed, app-opened links.
 function linkify(text, keyPrefix) {
@@ -200,19 +182,27 @@ export default function DocumentViewer({
     return () => { alive = false }
   }, [checkId, mode])
 
-  const { nodes, located, missing, spanToMark, findCount } = useMemo(() => {
-    const text = state.text || ''
-    if (!text) return { nodes: [text], located: 0, missing: spans.length, spanToMark: {}, findCount: 0 }
+  const text = state.text || ''
+  const { merged, located, missing, ambiguous, unlocated, spanToMark } = useMemo(() => {
     const ranges = []
+    const unlocated = []
     let foundCount = 0
+    let ambiguousCount = 0
     spans.forEach((sp, si) => {
-      const r = findRange(text, sp?.quote || '')
-      if (r) { ranges.push([r[0], r[1], si]); foundCount += 1 }
+      const context = sp?.citationContext
+      const r = findTextOccurrence(text, context?.sentence ?? sp?.quote, context)
+      if (r.status === 'found') { ranges.push([r.start, r.end, si]); foundCount += 1 }
+      else unlocated.push({ span: sp, status: r.status })
+      if (r.status === 'ambiguous') ambiguousCount += 1
     })
     const merged = mergeRanges(ranges)
     const spanToMark = {}
     merged.forEach((mk, mi) => mk.spans.forEach((si) => { spanToMark[si] = mi }))
 
+    return { merged, located: foundCount, missing: unlocated.length - ambiguousCount, ambiguous: ambiguousCount, unlocated, spanToMark }
+  }, [text, spans])
+
+  const { nodes, findCount } = useMemo(() => {
     // Find-in-document matches (case-insensitive, non-overlapping).
     const findMatches = []
     const q = (findQuery || '').trim()
@@ -264,8 +254,8 @@ export default function DocumentViewer({
         </mark>
       )
     }
-    return { nodes: out, located: foundCount, missing: spans.length - foundCount, spanToMark, findCount: findMatches.length }
-  }, [state.text, spans, findQuery, currentMatch])
+    return { nodes: out, findCount: findMatches.length }
+  }, [text, merged, findQuery, currentMatch])
 
   // Scroll to + briefly flash the focused passage once the text is rendered.
   useEffect(() => {
@@ -376,6 +366,7 @@ export default function DocumentViewer({
                 <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
                 {' '}{mode === 'pdf' ? pdfLocated : located} of {spans.length} located
                 {mode === 'text' && missing > 0 ? ` · ${missing} not found` : ''}
+                {mode === 'text' && ambiguous > 0 ? ` · ${ambiguous} ambiguous` : ''}
                 {mode === 'text' && state.truncated ? ' · truncated' : ''}
                 {mode === 'pdf' ? ' · native PDF' : ''}
               </span>
@@ -439,13 +430,13 @@ export default function DocumentViewer({
           )}
           {!state.loading && !state.error && state.available && (
             <>
-              {missing > 0 && (
+              {unlocated.length > 0 && (
                 <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 6,
                               background: 'var(--color-bg-tertiary)', fontSize: 12, color: 'var(--color-text-muted)' }}>
-                  {missing} passage{missing === 1 ? '' : 's'} couldn’t be located (PDF layout differences):
+                  Passages without a unique document location:
                   <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    {spans.filter((sp) => !findRange(state.text, sp?.quote || '')).slice(0, 6).map((sp, i) => (
-                      <li key={i} style={{ marginBottom: 2 }}>“{(sp.quote || '').slice(0, 120)}…”</li>
+                    {unlocated.slice(0, 6).map(({ span, status }, i) => (
+                      <li key={i} style={{ marginBottom: 2 }}>“{(span?.quote || '').slice(0, 120)}…” — {status === 'ambiguous' ? 'multiple matches' : 'not found'}</li>
                     ))}
                   </ul>
                 </div>
