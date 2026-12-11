@@ -5,6 +5,17 @@ import pytest
 
 from backend import check_folders as cf
 
+
+def override_current_user(monkeypatch, app, factory):
+    """Override every live require_user: other tests reload backend.auth/main."""
+    import sys
+
+    from backend import folder_routes
+    candidates = {sys.modules['backend.auth'].require_user, folder_routes.require_user,
+                  getattr(sys.modules.get('backend.main'), 'require_user', None)}
+    for dependency in candidates - {None}:
+        monkeypatch.setitem(app.dependency_overrides, dependency, factory)
+
 pytestmark = pytest.mark.asyncio
 
 SCHEMA = """
@@ -93,7 +104,7 @@ async def test_unlink_keeps_history_row():
 async def test_real_schema_and_folder_api_preserve_recent(tmp_path, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
-    from backend.auth import UserInfo, require_user
+    from backend.auth import UserInfo
     from backend.database import Database
     from backend.main import app
     from backend import main as api
@@ -120,7 +131,7 @@ async def test_real_schema_and_folder_api_preserve_recent(tmp_path, monkeypatch)
     def user():
         return UserInfo(id=user_id, name="Fixture", provider="local")
 
-    monkeypatch.setitem(app.dependency_overrides, require_user, user)
+    override_current_user(monkeypatch, app, user)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.post("/api/folders", json={"name": "  "})).status_code == 422
         result = await client.post("/api/folders", json={"name": " Course ", "note": "Mine"})
@@ -159,15 +170,15 @@ async def test_folder_report_exports_only_current_owner_members(tmp_path, monkey
     from httpx import ASGITransport, AsyncClient
 
     from backend import export, main as api
-    from backend.auth import UserInfo, require_user
+    from backend.auth import UserInfo
     from backend.database import Database
 
     database = Database(str(tmp_path / "report.db"))
     await database.init_db()
     monkeypatch.setattr(api, "db", database)
     user_id = 0
-    monkeypatch.setitem(api.app.dependency_overrides, require_user,
-                        lambda: UserInfo(id=user_id, name="Fixture", provider="local"))
+    override_current_user(monkeypatch, api.app,
+                          lambda: UserInfo(id=user_id, name="Fixture", provider="local"))
     own = await database.create_pending_check("Own completed paper", "local", "text")
     unfiled = await database.create_pending_check("Unfiled paper", "local", "text")
     foreign = await database.create_pending_check("Foreign paper", "local", "text", user_id=42)

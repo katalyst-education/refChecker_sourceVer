@@ -8,10 +8,21 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from backend import check_folders
-from backend.auth import UserInfo, require_user
+from backend.auth import UserInfo
 from backend.database import Database
 
 pytestmark = pytest.mark.asyncio
+
+
+def override_current_user(monkeypatch, app, factory):
+    """Override every live require_user: other tests reload backend.auth/main."""
+    import sys
+
+    from backend import folder_routes
+    candidates = {sys.modules['backend.auth'].require_user, folder_routes.require_user,
+                  getattr(sys.modules.get('backend.main'), 'require_user', None)}
+    for dependency in candidates - {None}:
+        monkeypatch.setitem(app.dependency_overrides, dependency, factory)
 
 
 @pytest_asyncio.fixture
@@ -26,8 +37,8 @@ def configure_api(monkeypatch, tmp_path, database, user_id):
 
     monkeypatch.setattr(api, 'db', database)
     monkeypatch.setattr(api, 'get_uploads_dir', lambda: tmp_path / 'uploads')
-    monkeypatch.setitem(api.app.dependency_overrides, require_user,
-                        lambda: UserInfo(id=user_id, provider='local', name='Fixture'))
+    override_current_user(monkeypatch, api.app,
+                          lambda: UserInfo(id=user_id, provider='local', name='Fixture'))
     return api
 
 
