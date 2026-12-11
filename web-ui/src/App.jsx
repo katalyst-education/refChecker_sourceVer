@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
+import { Theme } from '@carbon/react/es/components/Theme/index.js'
+import ShellMenuButton from './components/Shell/ShellMenuButton'
 import Sidebar from './components/Sidebar/Sidebar'
 import MainPanel from './components/MainPanel/MainPanel'
 import DebugPanel from './components/DebugPanel'
@@ -26,6 +28,9 @@ function App() {
     return saved || 'system'
   })
 
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const actualTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
+
   // Auth state
   const { user, authRequired, isLoading: authLoading, init: initAuth } = useAuthStore()
   const loadStylePreferences = useStyleStore(s => s.loadPreferences)
@@ -50,27 +55,17 @@ function App() {
   useEffect(() => {
     logger.debug('App', `Theme changed to: ${theme}`)
     
-    // Determine the actual theme (dark or light) based on setting
-    let actualTheme = theme
-    if (theme === 'system') {
-      actualTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-    }
-    
     document.documentElement.classList.toggle('dark', actualTheme === 'dark')
     localStorage.setItem('refchecker-theme', theme)
-  }, [theme])
+  }, [theme, actualTheme])
 
   // Listen for system theme changes when in 'system' mode
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-    const handleChange = () => {
-      if (theme === 'system') {
-        document.documentElement.classList.toggle('dark', mediaQuery.matches)
-      }
-    }
+    const handleChange = (event) => setSystemDark(event.matches)
     mediaQuery.addEventListener('change', handleChange)
     return () => mediaQuery.removeEventListener('change', handleChange)
-  }, [theme])
+  }, [])
 
   const handleThemeChange = (newTheme) => {
     setTheme(newTheme)
@@ -148,17 +143,9 @@ function App() {
           }}
         >
           <div className="flex items-center gap-2 lg:gap-3">
-            {/* Hamburger menu - mobile only */}
-            <button
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-md transition-colors hover:bg-[var(--color-bg-tertiary)]"
-              style={{ color: 'var(--color-text-primary)' }}
-              aria-label="Open menu"
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </button>
+            <Theme theme={actualTheme === 'dark' ? 'g100' : 'g10'} className="lg:hidden bg-transparent">
+              <ShellMenuButton expanded={sidebarOpen} onClick={() => setSidebarOpen(true)} />
+            </Theme>
             {/* SourceVerifier Icon */}
             <svg 
               className="w-8 h-8 flex-shrink-0"

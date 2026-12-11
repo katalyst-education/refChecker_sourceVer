@@ -15,7 +15,7 @@ WORKDIR /build
 COPY web-ui/package*.json ./
 
 # Install dependencies
-RUN npm ci --no-audit --no-fund
+RUN IBM_TELEMETRY_DISABLED=true npm ci --no-audit --no-fund
 
 # Copy source and build
 COPY web-ui/ ./

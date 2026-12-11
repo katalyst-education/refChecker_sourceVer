@@ -137,6 +137,8 @@ jobs:
       - name: Install tauri-app deps
         working-directory: tauri-app
         run: npm ci
+        env:
+          IBM_TELEMETRY_DISABLED: "true"
 
       # ---------------------------------------------------------------
       # Apple signing (only runs when APPLE_CERTIFICATE secret is set)

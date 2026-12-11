@@ -1,4 +1,6 @@
+@layer theme, base, carbon, components, utilities;
 @import "tailwindcss";
+@source not "./spikes";
 
 /* Theme variables - ChatGPT-inspired palette */
 :root {
