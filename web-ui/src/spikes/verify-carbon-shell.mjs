@@ -13,6 +13,13 @@ async function checkA11y(page, label, include) {
   console.log('axe ' + label + ': no serious/critical WCAG A/AA violations (' + violations.length + ' minor)');
 }
 
+// Optional evidence screenshots; the pause lets theme transitions settle.
+const shot = async (page, name) => {
+  if (!process.env.SHOT_DIR) return;
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` });
+};
+
 // Exercise the production entry without credentials or a running backend.
 const url = new URL(process.argv[2] || 'http://127.0.0.1:4175');
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
@@ -73,6 +80,7 @@ try {
   await page.goto(url.href);
   const menu = page.getByRole('button', { name: 'Open menu' });
   await expect(menu).toBeVisible();
+  await shot(page, 'shell-390-light');
   await expect(menu).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('.cds--g10').filter({ has: menu })).toBeVisible();
   await menu.focus();
@@ -87,7 +95,26 @@ try {
   await page.setViewportSize({ width: 1200, height: 900 });
   await expect(menu).not.toBeVisible();
   console.log('Production shell: mobile keyboard, drawer, live OS theme and desktop visibility passed');
-  await page.locator('.sidebar-desktop').getByRole('button', { name: 'My folders' }).click({ timeout: 5000 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const sections = page.getByRole('navigation', { name: 'SourceVerifier sections' });
+  await expect(sections.getByRole('button', { name: 'Recent checks' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation', { name: 'Application' }).getByRole('button', { name: 'Settings' })).toBeVisible();
+  await shot(page, 'shell-1440-light');
+  const help = page.getByRole('button', { name: 'Help & support' });
+  await help.click();
+  await expect(page.getByRole('group', { name: 'Help & support' }).getByText('First steps')).toBeVisible();
+  await checkA11y(page, 'Help menu', '.sv-header');
+  await shot(page, 'shell-1440-help');
+  await page.keyboard.press('Escape');
+  await expect(help).toBeFocused();
+  await sections.getByRole('button', { name: 'Reference library' }).click();
+  await expect(sections.getByRole('button', { name: 'Reference library' })).toHaveAttribute('aria-current', 'page');
+  await sections.getByRole('button', { name: 'Recent checks' }).click();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  console.log('Production shell: header tabs, left rail and help popover passed');
+  await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'My folders' }).click({ timeout: 5000 });
   await expect(page.getByRole('heading', { name: 'My folders' })).toBeFocused();
   await checkA11y(page, 'My folders', 'main');
   await page.getByRole('button', { name: 'New folder' }).click();
@@ -116,7 +143,7 @@ try {
   await historyPaper.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main', { name: 'SourceVerifier check workspace' })).toBeFocused();
-  await page.locator('.sidebar-desktop').getByRole('button', { name: 'My folders' }).click();
+  await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'My folders' }).click();
   const longName = 'WideName'.repeat(14);
   folder.name = longName;
   await page.setViewportSize({ width: 320, height: 800 });

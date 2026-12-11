@@ -6,6 +6,7 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { logger } from '../../utils/logger'
+import { SHELL_SECTIONS } from '../Shell/shellSections'
 
 const MIN_WIDTH = 220
 const MAX_WIDTH = 500
@@ -19,7 +20,7 @@ const COLLAPSED_KEY = 'refchecker-sidebar-collapsed'
  * On mobile (<=1023px) it renders as a slide-out drawer controlled by
  * `mobileOpen` / `onMobileClose` props from App.
  */
-export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOpenChecks, onFileRecentCheck, foldersOpen }) {
+export default function Sidebar({ mobileOpen, onMobileClose, onNavigate, onOpenChecks, onFileRecentCheck, section = 'checks' }) {
   const { fetchConfigs } = useConfigStore()
   const { initializeWithPlaceholder, ensureNewRefcheckItem, selectCheck } = useHistoryStore()
   const status = useCheckStore(s => s.status)
@@ -135,9 +136,11 @@ export default function Sidebar({ mobileOpen, onMobileClose, onOpenFolders, onOp
         </button>
       </div>
 
-      <nav className="flex shrink-0 flex-wrap gap-2 px-4 py-2 text-sm" aria-label="SourceVerifier sections">
-        <button type="button" className="min-h-8 px-2 cursor-pointer underline" aria-current={!foldersOpen ? 'page' : undefined} onClick={onOpenChecks}>Recent checks</button>
-        <button type="button" className="min-h-8 px-2 cursor-pointer underline" aria-current={foldersOpen ? 'page' : undefined} onClick={onOpenFolders}>My folders</button>
+      {/* Below lg the header tabs are hidden; the drawer carries the sections. */}
+      <nav className="flex shrink-0 flex-wrap gap-2 px-4 py-2 text-sm lg:hidden" aria-label="SourceVerifier sections (menu)">
+        {SHELL_SECTIONS.map(({ id, label }) => (
+          <button key={id} type="button" className="min-h-8 px-2 cursor-pointer underline" aria-current={section === id ? 'page' : undefined} onClick={() => onNavigate?.(id)}>{label}</button>
+        ))}
       </nav>
 
       {/* History Section - scrollable */}

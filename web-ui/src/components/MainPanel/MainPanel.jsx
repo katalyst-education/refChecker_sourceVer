@@ -101,13 +101,24 @@ function ResultsTabButton({ active, onClick, label, count }) {
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted }) {
+export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const [checkTab, setCheckTab] = useState('references')
   const [reviewTab, setReviewTab] = useState(null)
-  const [panelView, setGlobalView] = useState(null) // 'seen' | null — overrides per-check views
+  // 'seen' | null — overrides per-check views. The shell header controls it
+  // when `view` is passed; otherwise the panel keeps its own toggle.
+  const viewControlled = view !== undefined
+  const [ownView, setOwnView] = useState(null)
+  const panelView = viewControlled ? view : ownView
+  const viewPropsRef = useRef({ viewControlled, view, onViewChange })
+  viewPropsRef.current = { viewControlled, view, onViewChange }
+  const setGlobalView = useCallback((next) => {
+    const current = viewPropsRef.current
+    if (!current.viewControlled) setOwnView(next)
+    else if (next !== current.view) current.onViewChange?.(next)
+  }, [])
   const globalView = uploadFolder ? null : panelView
 
   const {
@@ -180,7 +191,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   useEffect(() => {
     if (uploadFolder || checkNavigation > 0) setGlobalView(null)
     if (!uploadFolder && checkNavigation > 0) mainRef.current?.focus()
-  }, [checkNavigation, uploadFolder])
+  }, [checkNavigation, uploadFolder, setGlobalView])
 
   const showInput = !!uploadFolder || isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
   
@@ -266,7 +277,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [displayRefs, globalView, resultsTab, statusFilter.length, selectedCheckId, selectReviewList])
+  }, [displayRefs, globalView, resultsTab, statusFilter.length, selectedCheckId, selectReviewList, setGlobalView])
   useEffect(() => {
     const pending = pendingReferenceFocus.current
     if (pending && pending.checkId === selectedCheckId && resultsTab === pending.targetTab) {
@@ -369,7 +380,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
       <div ref={contentRef} className={`${resultsTab === 'document' ? 'max-w-7xl' : 'max-w-4xl'} mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6`}>
         {/* Global view toggle — switches the whole panel between the
             check view and the Seen References library. */}
-        {!uploadFolder && <div className="flex items-center gap-2 text-xs">
+        {!uploadFolder && !viewControlled && <div className="flex items-center gap-2 text-xs">
           <ViewToggleButton
             active={globalView == null}
             onClick={() => setGlobalView(null)}
