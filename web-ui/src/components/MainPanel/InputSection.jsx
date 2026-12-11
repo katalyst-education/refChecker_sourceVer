@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
-import Button from '../common/Button'
+import { useEffect, useId, useRef, useState } from 'react'
 import FileDropZone from './FileDropZone'
 import BulkInputZone from './BulkInputZone'
-import { DatabaseAvailabilityPanel } from '../DatabaseAvailability/DatabaseAvailability'
+import FolderTarget from '../Start/FolderTarget'
+import { ArrowRightIcon, LayersIcon, TextAlignLeftIcon, UploadIcon } from '../Start/StartIcons'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -17,17 +17,33 @@ function getConfigApiKey(keyStore, config) {
   return keyStore.getKey(`llm:${config.id}`) || keyStore.getKey(config.provider)
 }
 
+const MODES = [
+  { id: 'file', label: 'Upload file', Icon: UploadIcon },
+  { id: 'text', label: 'Paste text', Icon: TextAlignLeftIcon },
+  { id: 'bulk', label: 'Bulk', Icon: LayersIcon },
+]
+
+function extractionModelLabel(config) {
+  if (!config) return 'none (heuristic extraction)'
+  return [config.provider, config.model].filter(Boolean).join(' / ') || config.name || 'configured model'
+}
+
+const wordCount = (text) => (text.trim().match(/\S+/g) || []).length
+
 /**
- * Input section for file upload, pasted text, or a bulk list
+ * Input card of the start page (Figma 47:699 / 150:4790 / 150:6152):
+ * contained tabs for upload, pasted text and bulk, with the submit column.
  */
-export default function InputSection() {
+export default function InputSection({ uploadFolder, onCancelFolderUpload, onFolderUploadStarted }) {
   const [inputMode, setInputMode] = useState('file') // file, text, bulk
-  const [hoveredMode, setHoveredMode] = useState(null)
   const [pendingAutoSubmit, setPendingAutoSubmit] = useState(false)
+  const [targetFolderId, setTargetFolderId] = useState(null)
+  const tabIds = useId()
+  const tabRefs = useRef({})
   const [textValue, setTextValue] = useState('')
   const [bulkUrls, setBulkUrls] = useState('')
   const [bulkFiles, setBulkFiles] = useState([])
-  const [bulkMode, setBulkMode] = useState('urls') // urls or files
+  const [bulkMode, setBulkMode] = useState('files') // files or urls
   const [isSubmitting, setIsSubmitting] = useState(false)
   
   const { 
@@ -59,7 +75,7 @@ export default function InputSection() {
       // Flag for auto-submit once the file lands in state. We don't call
       // handleSubmit synchronously because the new file isn't yet
       // visible in the closure.
-      if (ok) setPendingAutoSubmit(true)
+      if (ok && !uploadFolder) setPendingAutoSubmit(true)
     }
     window.addEventListener('refchecker:open-file', onOpenFile)
 
@@ -92,6 +108,8 @@ export default function InputSection() {
       
       if (inputMode === 'file') {
         formData.append('file', fileUpload.file)
+        const folderId = uploadFolder?.id ?? targetFolderId
+        if (folderId != null) formData.append('target_folder_id', String(folderId))
       } else {
         formData.append('source_text', textValue)
       }
@@ -148,6 +166,7 @@ export default function InputSection() {
       logger.info('API', 'Sending POST /api/check')
       const response = await api.startCheck(formData)
       const { session_id, check_id, message } = response.data
+      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('API', 'Check started successfully', { session_id, check_id, message })
 
@@ -245,6 +264,8 @@ export default function InputSection() {
         // File batch
         const formData = new FormData()
         bulkFiles.forEach(file => formData.append('files', file))
+        const folderId = uploadFolder?.id ?? targetFolderId
+        if (folderId != null) formData.append('target_folder_id', String(folderId))
         formData.append('batch_label', bulkFiles.length === 1 ? bulkFiles[0].name : `Batch of ${bulkFiles.length} files`)
         if (config) {
           formData.append('llm_config_id', config.id.toString())
@@ -264,6 +285,7 @@ export default function InputSection() {
       }
 
       const { batch_id, batch_label, checks } = response.data
+      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('Batch', `Started batch ${batch_id} with ${checks.length} papers`)
 
@@ -321,7 +343,7 @@ export default function InputSection() {
 
   // Get selectedCheckId to determine if we're on the "New SourceVerify" placeholder
   const { selectedCheckId } = useHistoryStore.getState()
-  const isNewRefcheckMode = selectedCheckId === -1
+  const isNewRefcheckMode = !!uploadFolder || selectedCheckId === -1
   
   // Only consider it "checking" if we're not in "new SourceVerify" mode
   // This allows starting a new check while another is running
@@ -362,148 +384,121 @@ export default function InputSection() {
     }))
   }
 
+  const modes = MODES.filter((mode) => !uploadFolder || mode.id !== 'text')
+  const selectMode = (id) => { if (!isChecking) setInputMode(id) }
+  const onTabKey = (event) => {
+    const index = modes.findIndex((mode) => mode.id === inputMode)
+    const next = event.key === 'ArrowRight' ? modes[(index + 1) % modes.length]
+      : event.key === 'ArrowLeft' ? modes[(index - 1 + modes.length) % modes.length]
+        : event.key === 'Home' ? modes[0] : event.key === 'End' ? modes[modes.length - 1] : null
+    if (!next || isChecking) return
+    event.preventDefault()
+    setInputMode(next.id)
+    tabRefs.current[next.id]?.focus()
+  }
+  const config = getSelectedExtractionConfig?.() || getSelectedConfig?.()
+  const bulkUrlCount = bulkUrls.split('\n').filter(u => u.trim()).length
+  const isBulk = inputMode === 'bulk'
+  const submitLabel = !isBulk ? 'Check references'
+    : bulkMode === 'urls' ? `Check ${bulkUrlCount} ${bulkUrlCount === 1 ? 'paper' : 'papers'}`
+      : `Check ${bulkFiles.length} ${bulkFiles.length === 1 ? 'file' : 'files'}`
+  const submitDisabled = isSubmitting || (isBulk
+    ? (bulkMode === 'urls' ? !bulkUrls.trim() : bulkFiles.length === 0)
+    : (inputMode === 'file' ? !fileUpload.file : !textValue.trim()))
+  const folderField = (
+    <FolderTarget value={targetFolderId} onChange={setTargetFolderId} lockedFolder={uploadFolder} disabled={isChecking || isSubmitting} />
+  )
+  const words = wordCount(textValue)
+
   return (
-    <div
-      className="rounded-lg border p-4 lg:p-6"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-      onDragOver={handleBannerDragOver}
-      onDrop={handleBannerDrop}
-    >
-      <h2
-        className="text-lg font-semibold mb-4"
-        style={{ color: 'var(--color-text-primary)' }}
-      >
-        Check Paper References
-      </h2>
-
-      {/* Input mode tabs - horizontally scrollable on mobile */}
-      <div className="flex gap-2 mb-4 overflow-x-auto pb-1 -mx-1 px-1">
-        {[
-          { id: 'file', label: 'Upload File' },
-          { id: 'text', label: 'Paste Text' },
-          { id: 'bulk', label: 'Bulk' },
-        ].map(mode => {
-          const isActive = inputMode === mode.id
-          const isHovered = !isChecking && !isActive && hoveredMode === mode.id
-          return (
-          <button
-            key={mode.id}
-            onClick={() => setInputMode(mode.id)}
-            disabled={isChecking}
-            className="px-3 py-2 text-sm font-medium rounded-lg transition-colors duration-150 whitespace-nowrap flex-shrink-0"
-            style={{
-              backgroundColor: isHovered
-                ? 'var(--color-bg-hover)'
-                : 'var(--color-bg-primary)',
-              color: isActive
-                ? 'var(--color-text-primary)'
-                : 'var(--color-text-secondary)',
-              border: (isActive || isHovered)
-                ? '1px solid var(--color-accent)'
-                : '1px solid var(--color-border)',
-              cursor: isChecking ? 'not-allowed' : 'pointer',
-            }}
-            onMouseEnter={() => setHoveredMode(mode.id)}
-            onMouseLeave={() => setHoveredMode(prev => (prev === mode.id ? null : prev))}
-          >
-            {mode.label}
+    <section className="sv-input" aria-label="Check a document" onDragOver={handleBannerDragOver} onDrop={handleBannerDrop}>
+      {uploadFolder && (
+        <div className="sv-input__folder">
+          <p>Upload to folder: <strong>{uploadFolder.name}</strong>. Only completed checks will be added to this folder.</p>
+          <button type="button" className="no-hover-fx sv-link" disabled={isSubmitting} onClick={onCancelFolderUpload}>Back to My folders</button>
+        </div>
+      )}
+      <div className="sv-tabs" role="tablist" aria-label="How to add the document" onKeyDown={onTabKey}>
+        {modes.map(({ id, label, Icon }) => (
+          <button key={id} type="button" role="tab" id={tabIds + id} ref={(node) => { tabRefs.current[id] = node }}
+            className="no-hover-fx sv-tabs__tab" aria-selected={inputMode === id} aria-controls={tabIds + 'panel'}
+            tabIndex={inputMode === id ? 0 : -1} disabled={isChecking && inputMode !== id} onClick={() => selectMode(id)}>
+            <Icon size={15} />{label}
           </button>
-          )
-        })}
+        ))}
       </div>
 
-      {/* Input area based on mode */}
-      <div className="mb-4">
-        {inputMode === 'file' && (
-          <FileDropZone 
-            file={fileUpload.file}
-            isDragging={fileUpload.isDragging}
-            error={fileUpload.error}
-            onDragEnter={fileUpload.handleDragEnter}
-            onDragLeave={fileUpload.handleDragLeave}
-            onDragOver={fileUpload.handleDragOver}
-            onDrop={fileUpload.handleDrop}
-            onFileSelect={fileUpload.handleInputChange}
-            onClear={fileUpload.clearFile}
-            disabled={isChecking}
-          />
-        )}
+      <div className="sv-input__body" role="tabpanel" id={tabIds + 'panel'} aria-labelledby={tabIds + inputMode}>
+        <div className="sv-input__area">
+          {inputMode === 'file' && (
+            <>
+              <FileDropZone
+                file={fileUpload.file}
+                isDragging={fileUpload.isDragging}
+                error={fileUpload.error}
+                onDragEnter={fileUpload.handleDragEnter}
+                onDragLeave={fileUpload.handleDragLeave}
+                onDragOver={fileUpload.handleDragOver}
+                onDrop={fileUpload.handleDrop}
+                onFileSelect={fileUpload.handleInputChange}
+                onClear={fileUpload.clearFile}
+                disabled={isChecking}
+              />
+              {(fileUpload.file || uploadFolder) && folderField}
+            </>
+          )}
 
-        {inputMode === 'text' && (
-          <textarea
-            value={textValue}
-            onChange={(e) => setTextValue(e.target.value)}
-            placeholder="Paste bibliography text here..."
-            disabled={isChecking}
-            rows={6}
-            className="w-full px-4 py-3 rounded-lg border focus:outline-none focus:ring-2 resize-y"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
-          />
-        )}
+          {inputMode === 'text' && (
+            <>
+              <div className="sv-paste">
+                <textarea
+                  className="sv-textarea sv-paste__textarea"
+                  aria-label="Pasted text"
+                  value={textValue}
+                  onChange={(e) => setTextValue(e.target.value)}
+                  placeholder="Paste the document or its bibliography here…"
+                  disabled={isChecking}
+                />
+                <span className="sv-paste__fade" aria-hidden="true" />
+              </div>
+              <div className="sv-input__info">
+                <span>About {words.toLocaleString('en-US')} {words === 1 ? 'word' : 'words'} pasted</span>
+                <span>References are found in the text automatically. You don’t need to cut out the reference list.</span>
+                <span className="sv-input__spacer" />
+                <button type="button" className="no-hover-fx sv-link" disabled={isChecking || !textValue} onClick={() => setTextValue('')}>Clear</button>
+              </div>
+            </>
+          )}
 
-        {inputMode === 'bulk' && (
-          <BulkInputZone
-            bulkMode={bulkMode}
-            setBulkMode={setBulkMode}
-            bulkUrls={bulkUrls}
-            setBulkUrls={setBulkUrls}
-            bulkFiles={bulkFiles}
-            setBulkFiles={setBulkFiles}
-            disabled={isChecking}
-          />
-        )}
+          {inputMode === 'bulk' && (
+            <BulkInputZone
+              bulkMode={bulkMode}
+              setBulkMode={setBulkMode}
+              filesOnly={!!uploadFolder}
+              bulkUrls={bulkUrls}
+              setBulkUrls={setBulkUrls}
+              bulkFiles={bulkFiles}
+              setBulkFiles={setBulkFiles}
+              disabled={isChecking}
+              folderField={bulkMode === 'files' || uploadFolder ? folderField : null}
+            />
+          )}
+        </div>
+
+        <div className="sv-input__submit">
+          <p className="sv-input__model">Extraction model: {extractionModelLabel(config)}</p>
+          {isComplete ? (
+            <button type="button" className="no-hover-fx sv-button sv-button--primary sv-input__button" onClick={handleRestart}>
+              New check<ArrowRightIcon size={16} />
+            </button>
+          ) : !isChecking && (
+            <button type="button" className="no-hover-fx sv-button sv-button--primary sv-input__button" aria-busy={isSubmitting || undefined}
+              disabled={submitDisabled} onClick={isBulk ? handleBulkSubmit : handleSubmit}>
+              {isSubmitting ? 'Starting…' : submitLabel}<ArrowRightIcon size={16} />
+            </button>
+          )}
+        </div>
       </div>
-
-      <DatabaseAvailabilityPanel />
-
-      {/* Action buttons */}
-      <div className="flex items-center gap-3">
-        {!isChecking && !isComplete && inputMode !== 'bulk' && (
-          <Button 
-            onClick={handleSubmit}
-            loading={isSubmitting}
-            disabled={
-              (inputMode === 'file' && !fileUpload.file) ||
-              (inputMode === 'text' && !textValue.trim())
-            }
-          >
-            Check References
-          </Button>
-        )}
-
-        {!isChecking && !isComplete && inputMode === 'bulk' && (
-          <Button 
-            onClick={handleBulkSubmit}
-            loading={isSubmitting}
-            disabled={
-              (bulkMode === 'urls' && !bulkUrls.trim()) ||
-              (bulkMode === 'files' && bulkFiles.length === 0)
-            }
-          >
-            {bulkMode === 'urls' 
-              ? `Check ${bulkUrls.split('\n').filter(u => u.trim()).length || 0} ${bulkUrls.split('\n').filter(u => u.trim()).length === 1 ? 'Paper' : 'Papers'}`
-              : `Check ${bulkFiles.length} ${bulkFiles.length === 1 ? 'File' : 'Files'}`
-            }
-          </Button>
-        )}
-
-        {isComplete && (
-          <Button 
-            onClick={handleRestart}
-          >
-            New Check
-          </Button>
-        )}
-      </div>
-    </div>
+    </section>
   )
 }
-
-

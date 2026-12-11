@@ -14,6 +14,18 @@ const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
 const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
 
 /**
+ * Processed count for a history row reconciled with its detail. Prefers the
+ * backend value; older API responses omit it, and then a completed check has
+ * processed all of its references (as buildReferenceSummary assumes), while a
+ * running one counts the results that already have a status.
+ */
+export function reconciledProcessedRefs(detail, results = []) {
+  if (detail?.processed_refs != null) return detail.processed_refs
+  if (detail?.status === 'completed' && !results.length) return detail.total_refs || 0
+  return results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+}
+
+/**
  * Store for check history management
  */
 export const useHistoryStore = create((set, get) => ({
@@ -107,7 +119,7 @@ export const useHistoryStore = create((set, get) => ({
           // Prefer backend progress; processed count is pipeline progress, not a
           // status bucket. The fallback is only for older API responses.
           const results = Array.isArray(detail.results) ? detail.results : []
-          const processedRefs = detail.processed_refs ?? results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+          const processedRefs = reconciledProcessedRefs(detail, results)
 
           // Update the item with full progress info
           historyWorking = historyWorking.map(h => h.id === item.id
@@ -301,7 +313,7 @@ export const useHistoryStore = create((set, get) => ({
             // Prefer backend progress; processed count is pipeline progress, not
             // a status bucket. The fallback is only for older API responses.
             const results = Array.isArray(detail.results) ? detail.results : []
-            const processedRefs = detail.processed_refs ?? results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+            const processedRefs = reconciledProcessedRefs(detail, results)
 
             // Update the item with full progress info
             historyWorking = historyWorking.map(h => h.id === item.id

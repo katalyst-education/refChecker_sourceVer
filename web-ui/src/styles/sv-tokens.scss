@@ -1,0 +1,115 @@
+// SourceVerifier design tokens. Light values are the exact colours of the
+// Figma start/recent-checks frames (start-spec section 0); components below
+// components/Start and the database drawer use only these variables.
+// The design has no dark frames; .dark maps each token to its Carbon g100 role.
+:root {
+  --sv-font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  --sv-bg: #f4f4f4;
+  --sv-layer-01: #ffffff;
+  --sv-layer-hover-01: #e8e8e8;
+  --sv-border-subtle-00: #e0e0e0;
+  --sv-border-subtle-01: #c6c6c6;
+  --sv-border-strong-01: #8d8d8d;
+
+  --sv-primary: #354b8a;
+  --sv-primary-tint: #edf0f8;
+  --sv-text-on-primary: #ffffff;
+  --sv-text-on-color: #ffffff;
+
+  --sv-text-primary: #161616;
+  --sv-text-secondary: #525252;
+  --sv-text-helper: #6f6f6f;
+  --sv-link: #0f62fe;
+  --sv-focus: #0f62fe;
+
+  --sv-success: #24a148;
+  --sv-warning: #f1c21b;
+  --sv-error: #da1e28;
+  --sv-corrected: #4589ff;
+  --sv-unverified: #8d8d8d;
+  --sv-not-checked: #ffffff;
+
+  --sv-tag-green: #0e6027;
+  --sv-tag-red: #a2191f;
+  --sv-tag-yellow: #684e00;
+  --sv-warning-bg: #fcf4d6;
+
+  --sv-scrim: rgb(22 22 22 / 28%);
+  --sv-shadow-menu: 0 6px 24px rgb(0 0 0 / 22%);
+  --sv-shadow-drawer: -8px 0 12px rgb(0 0 0 / 16%);
+
+  // Check detail (detail-spec §17). Variable-bound values first, then the
+  // raw hex values the frames use (Carbon palette name in the comment).
+  --sv-font-serif: 'IBM Plex Serif', Georgia, 'Times New Roman', serif;
+  --sv-corrected-bg: #f6f9ff;        // Concept 3/fixed-background
+  --sv-success-bg: #defbe6;          // Concept 3/green-background
+  --sv-paper-text: #262626;          // gray-90
+  --sv-text-disabled: #a8a8a8;       // gray-40: neutral entries, zero counts
+  --sv-gray-80: #393939;             // unverified tag text
+  --sv-divider: #f0f0f0;             // link-row divider
+  --sv-suggested: #b28600;           // yellow-50: wavy "suggested" underline
+  --sv-corrected-text: #0043ce;      // blue-70
+  --sv-corrected-tag-bg: #d0e2ff;    // blue-20
+  --sv-corrected-banner-bg: #edf5ff; // blue-10
+  --sv-deleted-bg: #ffd7d9;          // red-20: deleted text, error tag
+  --sv-error-banner-bg: #fff1f1;     // red-10
+  --sv-better-bg: #f3fcf5;           // better-match box (no Carbon match)
+  --sv-toast-bg: #262626;            // gray-90
+  --sv-toast-link: #78a9ff;          // blue-40
+  --sv-dialog-scrim: rgb(22 22 22 / 50%);
+  --sv-shadow-card: 0 4px 16px 0 rgb(0 0 0 / 18%);
+  --sv-shadow-popover: 0 6px 24px 0 rgb(0 0 0 / 28%);
+  --sv-shadow-toast: 0 6px 24px 0 rgb(0 0 0 / 30%);
+  --sv-shadow-dialog: 0 8px 32px 0 rgb(0 0 0 / 30%);
+  --sv-shadow-sheet: -6px 0 10px 0 rgb(0 0 0 / 14%);
+
+  // Section pages (area4-spec): raw hex of the open folder's document area.
+  --sv-layer-sunken: #fafafa;
+}
+
+.dark {
+  --sv-bg: #161616;
+  --sv-layer-01: #262626;
+  --sv-layer-hover-01: #333333;
+  --sv-border-subtle-00: #393939;
+  --sv-border-subtle-01: #525252;
+
+  --sv-primary: #8ea6e8;
+  --sv-primary-tint: #262f47;
+  --sv-text-on-primary: #161616;
+
+  --sv-text-primary: #f4f4f4;
+  --sv-text-secondary: #c6c6c6;
+  --sv-text-helper: #a8a8a8;
+  --sv-link: #78a9ff;
+  --sv-focus: #ffffff;
+
+  --sv-success: #42be65;
+  --sv-error: #fa4d56;
+  --sv-not-checked: #262626;
+
+  --sv-tag-green: #6fdc8c;
+  --sv-tag-red: #ffb3b8;
+  --sv-tag-yellow: #f1c21b;
+  --sv-warning-bg: #3d3300;
+
+  --sv-scrim: rgb(0 0 0 / 50%);
+
+  --sv-corrected-bg: #001d6c;
+  --sv-success-bg: #044317;
+  --sv-paper-text: #f4f4f4;
+  --sv-text-disabled: #6f6f6f;
+  --sv-gray-80: #e0e0e0;
+  --sv-divider: #393939;
+  --sv-suggested: #f1c21b;
+  --sv-corrected-text: #78a9ff;
+  --sv-corrected-tag-bg: #002d9c;
+  --sv-corrected-banner-bg: #001d6c;
+  --sv-deleted-bg: #750e13;
+  --sv-error-banner-bg: #520408;
+  --sv-better-bg: #022d0d;
+  --sv-toast-bg: #f4f4f4;
+  --sv-toast-link: #0f62fe;
+  --sv-layer-sunken: #1c1c1c;
+}

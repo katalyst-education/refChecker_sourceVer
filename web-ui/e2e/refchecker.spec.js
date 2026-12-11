@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { choosePaperFile } from './helpers.js';
+import { choosePaperFile, openRecentCheck, recentCheckRow, recentChecks, showRecentChecks } from './helpers.js';
 
 async function setupWebSocketMock(page) {
   await page.addInitScript(() => {
@@ -130,21 +130,29 @@ test.describe('SourceVerifier Web UI', () => {
   test('should load the homepage', async ({ page }) => {
     await expect(page.locator('h1')).toContainText('SourceVerifier');
     // Check main panel is visible
-    await expect(page.getByText('Check Paper References')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Check a document' })).toBeVisible();
   });
 
   test('should show file upload by default and no URL field', async ({ page }) => {
-    await expect(page.getByText(/Click to upload/i)).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Upload file' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/Drag files here/i)).toBeVisible();
     await expect(page.getByRole('button', { name: 'URL / ArXiv ID' })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /URL|ArXiv/i })).toHaveCount(0);
     await expect(page.getByPlaceholder(/Enter ArXiv ID/i)).toHaveCount(0);
   });
 
   test('should switch to file upload mode', async ({ page }) => {
-    const fileButton = page.getByRole('button', { name: 'Upload File' });
+    // Upload is the default tab: leave it first, so the click really switches.
+    await page.getByRole('tab', { name: 'Paste text' }).click();
+    await expect(page.getByText(/Drag files here/i)).toHaveCount(0);
+
+    const fileButton = page.getByRole('tab', { name: 'Upload file' });
     await fileButton.click();
 
     await expect(fileButton).toBeVisible();
-    await expect(page.getByText(/Click to upload/i)).toBeVisible();
+    await expect(fileButton).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/Drag files here/i)).toBeVisible();
   });
 
   test('should disable submit button when no file is chosen', async ({ page }) => {
@@ -173,7 +181,7 @@ test.describe('SourceVerifier Web UI', () => {
     await submitButton.click();
 
     // Should show cancel button (indicating checking state)
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check', exact: true })).toBeVisible();
   });
 
   test('isolates concurrent sessions, history clicks, and per-paper references', async ({ page }) => {
@@ -231,44 +239,49 @@ test.describe('SourceVerifier Web UI', () => {
     await page.goto('/');
 
     // Start first check
-    const sidebar = page.locator('aside.sidebar-desktop');
+    const progress = /Checking, \d+ of \d+|Finding references/;
 
     await choosePaperFile(page, 'paper-one.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
-    await expect(sidebar.getByText('Paper One', { exact: true })).toBeVisible();
-    // During in-progress, the sidebar shows "X/Y" (progress) or "Extracting..."
-    await expect(sidebar.getByText(/\d+\/\d+|Extracting/)).toBeVisible({ timeout: 10000 });
+    // Recent checks (on the start page) replaced the history sidebar.
+    await showRecentChecks(page);
+    await expect(recentChecks(page).getByRole('button', { name: 'Paper One', exact: true })).toBeVisible();
+    // During in-progress, the row shows "Checking, X of Y" or "Finding references…"
+    await expect(recentCheckRow(page, 'Paper One').getByText(progress)).toBeVisible({ timeout: 10000 });
 
-    // Start second check while first is in progress
-    await page.getByRole('button', { name: 'New SourceVerify' }).click();
+    // Start second check while first is in progress (the start page holds the input card)
     await choosePaperFile(page, 'paper-two.txt');
     await page.getByRole('button', { name: 'Check References' }).click();
 
-    await expect(sidebar.getByText('Paper Two', { exact: true })).toBeVisible();
+    await showRecentChecks(page);
+    await expect(recentChecks(page).getByRole('button', { name: 'Paper Two', exact: true })).toBeVisible();
     // Second check also shows similar progress format
-    await expect(sidebar.getByText(/\d+\/\d+|Extracting/).first()).toBeVisible({ timeout: 10000 });
+    await expect(recentCheckRow(page, 'Paper Two').getByText(progress)).toBeVisible({ timeout: 10000 });
 
     // Switch to Paper Two and confirm its data
-    await sidebar.getByText('Paper Two', { exact: true }).click();
-    await expect(page.getByText('References (1)')).toBeVisible();
-    await expect(page.getByText('Paper Two Ref A', { exact: true })).toBeVisible();
-    await expect(page.getByText('Paper One Ref B', { exact: true })).not.toBeVisible({ timeout: 1000 });
+    await openRecentCheck(page, 'Paper Two');
+    await expect(page.getByRole('complementary', { name: 'References overview' }).getByText('All 1 references')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper Two Ref A/ })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper One Ref B/ })).not.toBeVisible({ timeout: 1000 });
 
     // Switch to Paper One and confirm its data is intact
-    await sidebar.getByText('Paper One', { exact: true }).click();
-    await expect(page.getByText('References (2)')).toBeVisible();
-    await expect(page.getByText('Paper One Ref A', { exact: true })).toBeVisible();
-    await expect(page.getByText('Paper Two Ref A', { exact: true })).not.toBeVisible({ timeout: 1000 });
+    await showRecentChecks(page);
+    await openRecentCheck(page, 'Paper One');
+    await expect(page.getByRole('complementary', { name: 'References overview' }).getByText('All 2 references')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper One Ref A/ })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper Two Ref A/ })).not.toBeVisible({ timeout: 1000 });
 
     // Switch to historical completed run and ensure correct results render
-    await sidebar.getByText('Historical Paper', { exact: true }).click();
-    await expect(page.getByText('References (3)')).toBeVisible();
-    await expect(page.getByText('Historical Ref A', { exact: true })).toBeVisible();
+    await showRecentChecks(page);
+    await openRecentCheck(page, 'Historical Paper');
+    await expect(page.getByRole('complementary', { name: 'References overview' }).getByText('All 3 references')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Historical Ref A/ })).toBeVisible();
   });
 
   test('should display history sidebar', async ({ page }) => {
-    await expect(page.locator('aside.sidebar-desktop').getByRole('heading', { name: 'History' })).toBeVisible();
+    // The history now lives in "Recent checks" on the start page.
+    await expect(recentChecks(page).getByRole('heading', { name: 'Recent checks' })).toBeVisible();
   });
 
   test('citation health sits to the right of the reference counts', async ({ page }) => {
@@ -289,8 +302,22 @@ test.describe('SourceVerifier Web UI', () => {
 
     await setupApiMock(page, { history: [check], details: { [check.id]: check } });
     await page.goto('/');
-    await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+    await openRecentCheck(page, check.paper_title);
 
+    const main = page.getByRole('main');
+    const side = main.getByRole('complementary', { name: 'References overview' });
+    const paper = main.getByRole('region', { name: 'Document' });
+    const warning = side.getByRole('button', { name: /^Warning 1$/ });
+    await expect(main.getByText('3 references: 1 verified, 1 warning, 1 error')).toBeVisible();
+    await warning.click();
+    await expect(warning).toHaveAttribute('aria-pressed', 'true');
+    await expect(paper.getByText('Showing 1 of 3 references')).toBeVisible();
+    await expect(paper.getByRole('button', { name: /Ref B/ })).toBeVisible();
+    await expect(paper.getByRole('button', { name: /Ref [AC]/ })).toHaveCount(0);
+    await side.getByRole('button', { name: 'Show all' }).click();
+    await expect(paper.getByRole('button', { name: /Ref A/ })).toBeVisible();
+    await main.getByRole('button', { name: 'More views' }).click();
+    await main.getByRole('menuitem', { name: 'Check details' }).click();
     const counts = page.getByRole('region', { name: 'Reference counts' });
     const total = counts.getByText('of 3', { exact: true });
     const health = counts.getByText('Citation health', { exact: true });
@@ -354,7 +381,7 @@ test.describe('SourceVerifier Web UI', () => {
     await page.getByRole('button', { name: 'Check References' }).click();
 
     // Wait for check to start - use the Cancel button in main panel, not sidebar
-    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check' })).toBeVisible();
 
     // Emit WebSocket messages to simulate check completion
     const sessionId = 'sess-counts-test';
@@ -408,35 +435,21 @@ test.describe('SourceVerifier Web UI', () => {
       refs_verified: 2,
     });
 
-    await expect(page.getByRole('region', { name: 'Reference counts' })).toBeVisible();
-    
-    // Verify the issue chips show correct counts. These chips count REFERENCES
-    // per issue type (matching the References status row), NOT raw issue items —
-    // so Ref 3 (which has an error AND a warning) is an error reference, leaving
-    // exactly 1 warning-only reference (Ref 2). 1 error ref, 1 warning-only ref,
-    // 1 suggestion-only ref.
-    // The chips show only the number; their tooltip says what is counted.
-    await expect(page.getByTitle('2 references fully verified', { exact: true })).toHaveText('2');
-    await expect(page.getByTitle('1 reference with an error', { exact: true })).toHaveText('1');
-    await expect(page.getByTitle('1 reference with a warning only', { exact: true })).toHaveText('1');
-    await expect(page.getByTitle('1 reference with a suggestion only', { exact: true })).toHaveText('1');
-    
-    // Verify suggestion is displayed as "Suggestion:" not "Error:"
-    await expect(page.getByText('Suggestion Ref', { exact: true })).toBeVisible();
-    // Click to expand if needed
-    const suggestionRef = page.getByText('Suggestion Ref', { exact: true });
-    await suggestionRef.click();
-    
-    // The suggestion should show "Suggestion:" label with the arXiv URL
-    await expect(page.getByText(/Suggestion:.*arXiv/i)).toBeVisible();
-    
-    // Verify the suggestion ref card specifically doesn't have "Error:" for the arXiv content
-    // Get the parent container of the Suggestion Ref and verify it doesn't contain "Error:" before "arXiv"
-    const suggestionCard = page.locator('.divide-y > div').filter({ hasText: 'Suggestion Ref' });
-    // The suggestion card should contain "Suggestion:" but NOT "Error:" before the arXiv URL
-    await expect(suggestionCard.getByText(/Suggestion:.*arXiv/i)).toBeVisible();
-    // The arXiv text should not be labeled as "Error" in this card
-    await expect(suggestionCard.locator('text=/^Error:.*arXiv/i')).not.toBeVisible();
+    const main = page.getByRole('main');
+    await expect(main.getByText('4 references: 2 verified, 1 warning, 1 error')).toBeVisible();
+    const overview = main.getByRole('complementary', { name: 'References overview' });
+    await expect(overview.getByRole('button', { name: 'Verified 2', exact: true })).toBeVisible();
+    await expect(overview.getByRole('button', { name: 'Error 1', exact: true })).toBeVisible();
+    await expect(overview.getByRole('button', { name: 'Warning 1', exact: true })).toBeVisible();
+    await overview.getByRole('button', { name: /Reference 4: Suggestion Ref/ }).click();
+    const suggestionCard = main.getByRole('article', { name: 'Suggestion Ref' });
+    await expect(suggestionCard.getByText(/Reference could include arXiv URL/)).toBeVisible();
+    await expect(suggestionCard.getByText('Verified', { exact: true })).toBeVisible();
+    await expect(suggestionCard.getByText(/^Error:.*arXiv/i)).toHaveCount(0);
+    // The finer-grained suggestion counts remain available in Check details.
+    await main.getByRole('button', { name: 'More views' }).click();
+    await main.getByRole('menuitem', { name: 'Check details' }).click();
+    await expect(main.getByTitle('1 reference with a suggestion only', { exact: true })).toHaveText('1');
   });
 });
 
@@ -470,7 +483,7 @@ test('completed scans show citation numbering and only surface actual retraction
   await page.goto('/');
   await choosePaperFile(page, 'example.com-study.txt');
   await page.getByRole('button', { name: 'Check References' }).click();
-  await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Cancel check', exact: true })).toBeVisible();
 
   const completed = {
     ...state.details[checkId],
@@ -492,23 +505,17 @@ test('completed scans show citation numbering and only surface actual retraction
 
   const main = page.getByRole('main');
   await expect(main.getByRole('region', { name: 'Citation numbering' })).toContainText('Reference index 1 is used by two entries.');
-  const paperCard = main.getByRole('region', { name: 'Paper status' });
-  const share = paperCard.getByRole('button', { name: 'Share results', exact: true });
-  const assistant = paperCard.getByRole('button', { name: 'Chat & Summarize', exact: true });
-  const status = paperCard.getByText(/Completed • .* checked|Check completed/);
-  await expect(share).toBeVisible();
-  await expect(assistant).toBeVisible();
-  await expect(status).toBeVisible();
-  const statusBounds = await status.boundingBox();
-  const assistantBounds = await assistant.boundingBox();
-  expect(assistantBounds.y).toBeGreaterThanOrEqual(statusBounds.y + statusBounds.height);
-  expect(Math.abs(assistantBounds.x - statusBounds.x)).toBeLessThanOrEqual(1);
+  const share = main.getByRole('button', { name: 'Share results', exact: true });
+  const assistant = main.getByRole('tab', { name: 'Chat & summarize', exact: true });
+  await expect(share).toBeEnabled();
+  await expect(main.getByText('1 reference: 1 verified')).toBeVisible();
   await assistant.click();
-  await expect(paperCard.getByRole('tab', { name: 'Summarize', exact: true })).toBeVisible();
-  await expect(paperCard.getByRole('tab', { name: 'Chat', exact: true })).toBeVisible();
+  await expect(assistant).toHaveAttribute('aria-selected', 'true');
+  await expect(main.getByRole('heading', { name: 'Summary of this check' })).toBeVisible();
+  await expect(main.getByRole('textbox', { name: 'Ask about this paper or its references' })).toBeVisible();
   await expect(share).toBeVisible();
-  await paperCard.getByRole('button', { name: 'Close assistant' }).click();
-  await expect(paperCard.getByRole('button', { name: 'Close assistant' })).toHaveCount(0);
+  await main.getByRole('tab', { name: 'References', exact: true }).click();
+  await expect(main.getByRole('region', { name: 'Document' })).toBeVisible();
   await expect(main.getByRole('button', { name: /check citation numbering|check for retractions|gap finder|similar papers/i })).toHaveCount(0);
   await expect(main.getByRole('tab', { name: /similar papers|related papers|citation graph/i })).toHaveCount(0);
   await expect(main.getByRole('region', { name: 'Retracted references' })).toHaveCount(0);
@@ -522,7 +529,7 @@ test('completed scans show citation numbering and only surface actual retraction
   expect(usageRequests).toEqual([]);
 });
 
-test('reference chat sits with Additional Info and opens below its buttons', async ({ page }) => {
+test('reference chat opens with abstract and claim and grounds the request', async ({ page }) => {
   const check = {
     id: 403,
     paper_title: 'Paper With Reference Chat',
@@ -539,45 +546,43 @@ test('reference chat sits with Additional Info and opens below its buttons', asy
     }],
   };
   await setupApiMock(page, { history: [check], details: { [check.id]: check } });
+  await page.route('**/api/llm-configs', route => route.fulfill({ json: [
+    { id: 8, name: 'Chat fixture', provider: 'vllm', model: 'test-model', is_default: true, has_key: true },
+  ] }));
   await page.route('**/api/check/403/reference-fulltext', route => (
     route.fulfill({ json: { source: 'tldr', grounding: null } })
   ));
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await openRecentCheck(page, check.paper_title);
 
-  const abstract = page.getByRole('button', { name: 'Abstract', exact: true });
-  const claim = page.getByRole('button', { name: 'Claim', exact: true });
-  const chat = page.getByRole('button', { name: 'Chat about this reference' });
-  await expect(abstract).toBeVisible();
-  await expect(claim).toBeVisible();
-  await expect(chat).toBeVisible();
-  const abstractBox = await abstract.boundingBox();
-  const claimBox = await claim.boundingBox();
-  const chatBox = await chat.boundingBox();
-  expect(claimBox.x).toBeGreaterThan(abstractBox.x + abstractBox.width);
-  const gapAfterClaim = chatBox.x - claimBox.x - claimBox.width;
-  expect(gapAfterClaim).toBeGreaterThan(0);
-  expect(gapAfterClaim).toBeLessThan(8);
-  expect(Math.abs(chatBox.y + chatBox.height / 2 - abstractBox.y - abstractBox.height / 2)).toBeLessThan(2);
-  const buttonColors = button => button.evaluate(element => {
-    const { color, backgroundColor, borderColor } = getComputedStyle(element);
-    return { color, backgroundColor, borderColor };
+  await page.getByRole('button', { name: /Reference 1: Reference With An Abstract/ }).click();
+  const about = page.getByRole('button', { name: /^About this paper/ });
+  await about.click();
+  const sheet = page.getByRole('dialog', { name: 'Reference With An Abstract' });
+  await expect(sheet.getByRole('heading', { name: 'Abstract', exact: true })).toBeVisible();
+  await expect(sheet.getByText('An example abstract.')).toBeVisible();
+  await expect(sheet.getByText('An example claim.')).toBeVisible();
+  const question = sheet.getByRole('textbox', { name: 'Ask about this reference' });
+  await expect(question).toBeEnabled();
+  await question.fill('Who wrote it?');
+  let body;
+  await page.route('**/api/check/403/chat', route => {
+    body = route.request().postDataJSON();
+    return route.fulfill({ json: { source: 'abstract', answer: 'The abstract does not identify an author.' } });
   });
-  expect(await buttonColors(chat)).toEqual(await buttonColors(abstract));
-
-  await chat.click();
-  const details = page.getByRole('tablist').filter({ has: page.getByRole('tab', { name: 'Chat', exact: true }) });
-  await expect(details).toBeVisible();
-  const updatedAbstractBox = await abstract.boundingBox();
-  const detailsBox = await details.boundingBox();
-  expect(detailsBox.y).toBeGreaterThan(updatedAbstractBox.y + updatedAbstractBox.height);
-  expect(detailsBox.x).toBeLessThan(updatedAbstractBox.x);
-  expect(detailsBox.x + detailsBox.width).toBeGreaterThan(chatBox.x + chatBox.width);
-  await page.getByRole('button', { name: 'Close assistant' }).click();
-  await expect(chat).toBeVisible();
+  await question.press('Enter');
+  await expect(sheet.getByText('The abstract does not identify an author.')).toBeVisible();
+  expect(body.llm_config_id).toBe(8);
+  expect(body.messages).toEqual([
+    { role: 'user', content: expect.stringContaining('Abstract: An example abstract.') },
+    { role: 'user', content: 'Who wrote it?' },
+  ]);
+  await sheet.getByRole('button', { name: 'Close additional information' }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(about).toBeFocused();
 });
 
-test('re-extraction sits next to Chat & Summarize with results in the card footer', async ({ page }) => {
+test('re-extraction sits in the detail actions and preserves operation history', async ({ page }) => {
   const check = {
     id: 405,
     paper_title: 'Paper With Re-extraction History',
@@ -601,23 +606,22 @@ test('re-extraction sits next to Chat & Summarize with results in the card foote
   } }));
 
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
-  const card = page.getByRole('region', { name: 'Paper status' });
+  await openRecentCheck(page, check.paper_title);
+  const card = page.getByRole('main');
   const share = card.getByRole('button', { name: 'Share results', exact: true });
-  const assistant = card.getByRole('button', { name: 'Chat & Summarize', exact: true });
-  const action = card.getByRole('button', { name: 'Re-extract errors & unverified (1)' });
+  const action = card.getByRole('button', { name: 'Re-check open references (1)' });
   const feedback = card.getByRole('region', { name: 'Reference re-extraction results' });
   const history = feedback.getByText('Previous re-extractions (1)', { exact: true });
 
   await expect(share).toBeVisible();
   await expect(action).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Re-extract errors & unverified (1)' })).toHaveCount(1);
+  await expect(action).toHaveCount(1);
   await expect(feedback.getByRole('status')).toHaveText(completion);
-  const assistantBounds = await assistant.boundingBox();
+  const shareBounds = await share.boundingBox();
   const actionBounds = await action.boundingBox();
   const feedbackBounds = await feedback.boundingBox();
-  expect(actionBounds.x).toBeGreaterThanOrEqual(assistantBounds.x + assistantBounds.width);
-  expect(actionBounds.y).toBeLessThan(assistantBounds.y + assistantBounds.height);
+  expect(shareBounds.x).toBeGreaterThanOrEqual(actionBounds.x + actionBounds.width);
+  expect(actionBounds.y).toBeLessThan(shareBounds.y + shareBounds.height);
   expect(feedbackBounds.y).toBeGreaterThan(actionBounds.y + actionBounds.height);
 
   const priorRun = feedback.getByText(`Completed: ${previous}`, { exact: true });
@@ -625,7 +629,7 @@ test('re-extraction sits next to Chat & Summarize with results in the card foote
   await history.click();
   await expect(priorRun).toBeVisible();
 
-  await page.setViewportSize({ width: 375, height: 812 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(share).toBeVisible();
   await expect(action).toBeVisible();
   expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
@@ -653,16 +657,16 @@ test('Share results downloads the full list or selected custom lists', async ({ 
     return route.fulfill({ contentType: 'text/html', body: '<html><body>SourceVerifier report</body></html>' });
   });
   await page.goto('/');
-  await page.locator('aside.sidebar-desktop').getByText(check.paper_title, { exact: true }).click();
+  await openRecentCheck(page, check.paper_title);
   await page.getByRole('button', { name: 'Share results', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'Share results', exact: true })).toBeVisible();
-  await expect(page.getByText('Includes the summary, verdict, and selected references.')).toBeVisible();
+  await expect(page.getByText(/summary, verdict and the selected references/)).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /summary|verdict|issues to address/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
   const lists = page.getByRole('group', { name: 'References to download' });
   await expect(lists.getByRole('checkbox')).toHaveCount(3);
-  const fullList = lists.getByRole('checkbox', { name: 'Full Reference List' });
+  const fullList = lists.getByRole('checkbox', { name: 'Full reference list' });
   const librarian = lists.getByRole('checkbox', { name: 'Ask the librarian' });
   const followUp = lists.getByRole('checkbox', { name: 'Follow-up' });
   await expect(fullList).toBeChecked();

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import aiosqlite
 import pytest
+from fastapi import HTTPException
 
 from backend.database import Database, current_verification_logic_version
 from backend.reference_result import project_verification_result
@@ -72,7 +73,8 @@ async def _save_row(database, check_id, changes):
     return (await database.get_check_references(check_id))[0]
 
 
-def test_endpoint_applies_and_restores_every_publication_field(endpoint):
+@pytest.mark.parametrize('restore_from_cache', [False, True])
+def test_endpoint_applies_and_restores_every_publication_field(endpoint, restore_from_cache):
     main, database, check_id, user, inputs, verifier = endpoint
 
     async def scenario():
@@ -93,22 +95,245 @@ def test_endpoint_applies_and_restores_every_publication_field(endpoint):
             assert applied['reference'][field] == persisted[field] == value
             assert persisted['cited_metadata'][field] == value
         assert persisted['ref_uid'] == original['ref_uid']
+        assert applied['reference']['correction_applied'] is True
+        assert persisted['correction_applied'] is True
 
+        if restore_from_cache:
+            cached_row = project_verification_result(original, {**original, '_matched_database': 'CrossRef'},
+                                                     [], 'https://example.test/cached', enrich_enabled=False)
+            await database.upsert_verified_reference(main.merge_fresh_verification(original, cached_row))
         restored = await main._verify_single_reference_impl(
             check_id, route, main._VerifySingleRequest(overrides=ORIGINAL_FIELDS), user,
         )
+        assert restored['from_cache'] is restore_from_cache
         persisted = (await database.get_check_references(check_id))[0]
         for field, value in ORIGINAL_FIELDS.items():
-            assert inputs[1][field] == value
+            if not restore_from_cache:
+                assert inputs[1][field] == value
             assert restored['reference'][field] == persisted[field] == value
             assert persisted['cited_metadata'][field] == value
+        assert 'correction_applied' not in restored['reference']
+        assert 'correction_applied' not in persisted
         assert persisted['authors'] == original['authors']
         assert persisted['title'] == original['title']
         assert len(await database.get_check_references(check_id)) == 1
 
     asyncio.run(scenario())
-    assert verifier.call_count == 2
+    assert verifier.call_count == (1 if restore_from_cache else 2)
     main._create_document_reextractor.assert_not_awaited()
+
+
+@pytest.mark.parametrize('cache_hit', [False, True])
+def test_corrected_survives_history_reload_and_same_citation_reverify(endpoint, monkeypatch, cache_hit):
+    main, database, check_id, user, inputs, verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        other_id = await database.create_pending_check('Same citation in another check', 'other', source_type='text')
+        other_row = {**row, 'volume': '13', 'corrected_reference': None}
+        await database.replace_check_references(other_id, [other_row])
+        if cache_hit:
+            cached_row = project_verification_result(other_row, {**other_row, '_matched_database': 'CrossRef'},
+                                                     [], 'https://example.test/cached', enrich_enabled=False)
+            await database.upsert_verified_reference(cached_row)
+
+        applied = await main.verify_single_reference(check_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        assert applied['from_cache'] is cache_hit
+        assert applied['reference']['correction_applied'] is True
+        assert verifier.call_count == (0 if cache_hit else 1)
+        cached = await database.lookup_verified_reference(other_row)
+        assert 'correction_applied' not in cached['result_json']
+        # Even an externally supplied cache payload cannot grant the badge.
+        async with aiosqlite.connect(database.db_path) as connection:
+            await connection.execute(
+                "UPDATE verified_reference_identity SET result_json = json_set(result_json, '$.correction_applied', json('true')) WHERE identity_key = ?",
+                (cached['identity_key'],),
+            )
+            await connection.commit()
+
+        # Re-open the SQLite file and run the actual history/detail handlers.
+        monkeypatch.setattr(main, 'db', Database(database.db_path))
+        history = {check['id']: check for check in await main.get_history(current_user=user)}
+        detail = await main.get_check_detail(check_id, current_user=user)
+        for reopened in (history[check_id], detail):
+            persisted = reopened['results'][0]
+            assert persisted['correction_applied'] is True
+            assert persisted['ref_uid'] == row['ref_uid']
+            assert persisted['cited_metadata']['volume'] == '13'
+        assert 'correction_applied' not in history[other_id]['results'][0]
+
+        # No-op Apply checks the same global cache identity without inheriting the badge.
+        other = await main.verify_single_reference(other_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        assert other['from_cache'] is True
+        assert 'correction_applied' not in other['reference']
+        assert 'correction_applied' not in (await main.db.get_check_references(other_id))[0]
+
+        verified = await main.verify_single_reference(check_id, route, None, user)
+        assert verified['reference']['correction_applied'] is True
+        assert 'correction_applied' not in inputs[-1]
+
+    asyncio.run(scenario())
+
+
+def test_endpoint_noop_ignores_client_and_verifier_markers(endpoint):
+    main, database, check_id, user, _inputs, verifier = endpoint
+    original_verify = verifier.side_effect
+
+    def noisy_verifier(paper, reference, **kwargs):
+        findings, url, data = original_verify(paper, reference, **kwargs)
+        reference['correction_applied'] = data['correction_applied'] = True
+        return findings, url, data
+
+    verifier.side_effect = noisy_verifier
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '12'}})
+        response = await main.verify_single_reference(
+            check_id, f"uid:{row['ref_uid']}",
+            main._VerifySingleRequest(apply_correction=True, overrides={'correction_applied': True}), user,
+        )
+        assert response['from_cache'] is False
+        assert 'correction_applied' not in response['reference']
+        assert 'correction_applied' not in (await database.get_check_references(check_id))[0]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('failure', ['exception', 'provider_failure', 'partial_provider_failure', 'conflict'])
+def test_endpoint_failed_apply_does_not_set_marker(endpoint, monkeypatch, failure):
+    main, database, check_id, user, _inputs, verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        body = main._VerifySingleRequest(apply_correction=True)
+        if failure.endswith('provider_failure'):
+            verifier.side_effect = None
+            verifier.return_value = ([{'error_type': 'unverified', 'verification_reason': 'provider_failure',
+                                       'sources_negative': int(failure.startswith('partial'))}], None, None)
+            response = await main.verify_single_reference(check_id, route, body, user)
+            assert 'correction_applied' not in response['reference']
+        else:
+            if failure == 'exception':
+                verifier.side_effect = RuntimeError('verification unavailable')
+            else:
+                compare_and_swap = database.replace_check_reference_if_unchanged
+
+                async def concurrent_write(*args, **kwargs):
+                    await _save_row(database, check_id, {'volume': '99'})
+                    return await compare_and_swap(*args, **kwargs)
+
+                monkeypatch.setattr(database, 'replace_check_reference_if_unchanged', concurrent_write)
+            with pytest.raises(HTTPException) as error:
+                await main.verify_single_reference(check_id, route, body, user)
+            assert error.value.status_code == (500 if failure == 'exception' else 409)
+            assert await database.lookup_verified_reference(row) is None
+        persisted = (await database.get_check_references(check_id))[0]
+        assert 'correction_applied' not in persisted
+        if not failure.endswith('provider_failure'):
+            assert persisted['volume'] == ('12' if failure == 'exception' else '99')
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_cache_hit_leaves_original_row(endpoint, monkeypatch):
+    from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+
+    main, database, check_id, user, _inputs, verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        corrected = {**row, 'volume': '13'}
+        cached = project_verification_result(corrected, {**corrected, '_matched_database': 'CrossRef'}, [],
+                                             'https://example.test/cached', enrich_enabled=False)
+        await database.upsert_verified_reference(cached)
+        cancel_event = asyncio.Event()
+        lookup = database.lookup_verified_reference
+
+        async def cancel_during_lookup(target):
+            result = await lookup(target)
+            assert result
+            cancel_event.set()
+            return result
+
+        monkeypatch.setattr(database, 'lookup_verified_reference', cancel_during_lookup)
+        with pytest.raises(VerificationCancelled):
+            await main._verify_single_reference_impl(
+                check_id, f"uid:{row['ref_uid']}", main._VerifySingleRequest(apply_correction=True), user,
+                cancel_event=cancel_event,
+            )
+        verifier.assert_not_called()
+        assert (await database.get_check_references(check_id))[0] == row
+
+    asyncio.run(scenario())
+
+
+def test_reverify_drops_marker_if_verifier_changes_saved_cited_fields(endpoint):
+    main, database, check_id, user, _inputs, verifier = endpoint
+    original_verify = verifier.side_effect
+
+    def verify_with_cited_change(paper, reference, **kwargs):
+        reference['volume'] = '14'
+        return original_verify(paper, reference, **kwargs)
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        await main.verify_single_reference(check_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        verifier.side_effect = verify_with_cited_change
+        updated = await main.verify_single_reference(check_id, route, None, user)
+        assert 'correction_applied' not in updated['reference']
+        persisted = (await database.get_check_references(check_id))[0]
+        assert persisted['cited_metadata']['volume'] == '14'
+        assert 'correction_applied' not in persisted
+
+    asyncio.run(scenario())
+
+
+def test_reextract_keeps_marker_until_it_replaces_citation(endpoint):
+    main, database, check_id, user, _inputs, _verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        applied = await main.verify_single_reference(check_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        fresh = {**applied['reference']['cited_metadata'], 'correction_applied': True}
+        body = main._VerifySingleRequest(force_all_databases=True)
+        unchanged = await main._verify_single_reference_impl(check_id, route, body, user, source_reference=fresh)
+        assert unchanged['reference']['correction_applied'] is True
+        restored = await main._verify_single_reference_impl(
+            check_id, route, body, user, source_reference={**fresh, 'volume': '12'},
+        )
+        assert 'correction_applied' not in restored['reference']
+        persisted = (await database.get_check_references(check_id))[0]
+        assert 'correction_applied' not in persisted
+        assert persisted['ref_uid'] == row['ref_uid']
+        assert persisted['cited_metadata']['volume'] == '12'
+
+    asyncio.run(scenario())
+
+
+def test_recheck_starts_a_new_check_without_copying_saved_corrections(endpoint, monkeypatch):
+    main, database, check_id, user, _inputs, _verifier = endpoint
+    run_check = AsyncMock()
+    monkeypatch.setattr(main, 'run_check', run_check)
+    monkeypatch.setattr(main, 'active_checks', {})
+    monkeypatch.setattr(main, '_log_usage_event_safe', AsyncMock())
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        await main.verify_single_reference(
+            check_id, f"uid:{row['ref_uid']}", main._VerifySingleRequest(apply_correction=True), user,
+        )
+        recheck = await main.recheck(check_id, user)
+        await main.active_checks[recheck['session_id']]['task']
+        assert recheck['check_id'] != check_id
+        assert await database.get_check_references(recheck['check_id']) == []
+        assert (await database.get_check_references(check_id))[0]['correction_applied'] is True
+        assert run_check.await_args.args[1:4] == (recheck['check_id'], 'test-input', 'text')
+
+    asyncio.run(scenario())
 
 
 def test_endpoint_preserves_review_only_authors_while_applying_supported_volume(endpoint):

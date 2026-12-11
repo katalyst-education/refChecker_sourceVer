@@ -1,0 +1,39 @@
+import { paperItems } from '../detailModel'
+import { FilterLine, GapRow, StillChecking } from './PaperBars'
+import PaperBody from './PaperBody'
+import PaperEntry from './PaperEntry'
+
+/**
+ * The paper sheet (§4, §6, §14, §16): body excerpt, "References" heading and
+ * the bibliography entries of the current view.
+ */
+export default function Paper({ rows, allRows, removedCitations, view, selectedId, onSelect, format, entryRefs, tools, popover,
+  inProgress, emphasizedCitationId, expandAll, onExpand, listBar, onClearFilter }) {
+  const filtered = !!view.status || !!view.listId
+  const items = filtered
+    ? rows.map(row => ({ type: 'entry', row }))
+    : paperItems(rows, { selectedId, expandAll })
+  const firstUnchecked = inProgress ? rows.find(row => row.status === 'not-checked') : null
+  const lastNumber = rows[rows.length - 1]?.number
+  return (
+    <section className="sv-paper" aria-label="Document">
+      <PaperBody rows={allRows} removedCitations={removedCitations} selectedId={selectedId} emphasizedCitationId={emphasizedCitationId} onSelect={onSelect} />
+      <h3 className="sv-paper__heading">References</h3>
+      {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
+      {listBar}
+      {rows.length === 0 && <p className="sv-paper__empty">{view.listId ? 'No references in this list yet.' : 'No references match this filter.'}</p>}
+      <ol className="sv-paper__entries">
+        {items.map(item => {
+          if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />
+          const { row } = item
+          return [
+            row === firstUnchecked && <StillChecking key="still" from={row.number} to={lastNumber} />,
+            <PaperEntry key={row.id} ref={node => { entryRefs.current[row.id] = node }} row={row} format={format}
+              selected={row.id === selectedId} onSelect={onSelect} tools={inProgress ? null : tools}
+              popover={row.id === selectedId ? popover : null} />,
+          ]
+        })}
+      </ol>
+    </section>
+  )
+}

@@ -1,175 +1,163 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import Button from '../common/Button'
 import { useDatabaseHealth } from '../../hooks/useDatabaseHealth'
-import { useHistoryStore } from '../../stores/useHistoryStore'
-import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { CheckmarkIcon, ChevronDownIcon } from '../Shell/ShellIcons'
+import { CloseIcon, RenewIcon, WarningAltIcon } from '../Start/StartIcons'
 import {
   availabilityTone, DATABASE_HEALTH_STALE_MS, healthAgeLabel, healthProviders, providerStatus, summarizeHealth,
 } from '../../utils/databaseHealth'
 import './DatabaseAvailability.css'
+import './DatabaseDrawer.scss'
 
-function ProviderStatus({ provider }) {
-  const status = providerStatus(provider)
-  return (
-    <span className={`database-availability-status database-availability-${status.tone}`}>
-      <span aria-hidden="true">{status.symbol}</span><span>{status.label}</span>
-    </span>
-  )
+function retryRemaining(provider, now) {
+  if (!(provider.retry_after_seconds > 0)) return null
+  const checkedAt = provider.checked_at ? Date.parse(provider.checked_at) : null
+  return Math.max(0, Math.ceil(provider.retry_after_seconds - (checkedAt ? (now - checkedAt) / 1000 : 0)))
 }
 
-function ProviderRow({ provider, now }) {
+function ProblemRow({ provider, now }) {
   const status = providerStatus(provider)
-  const checkedAt = provider.checked_at ? Date.parse(provider.checked_at) : null
-  const retryRemaining = provider.retry_after_seconds > 0
-    ? Math.max(0, Math.ceil(provider.retry_after_seconds - (checkedAt ? (now - checkedAt) / 1000 : 0))) : null
-  const probeTitle = provider.probe?.title || provider.probe_title || provider.test_reference?.title
-  const freshness = typeof provider.freshness === 'string' ? provider.freshness : provider.freshness?.status
+  const retry = retryRemaining(provider, now)
   return (
-    <li className="database-availability-provider">
-      <details>
-        <summary>
-          <span className="database-availability-provider-name">
-            {provider.label || provider.provider}
-            {provider.kind === 'local' && <span className="database-availability-local">Local</span>}
-          </span>
-          <ProviderStatus provider={provider} />
-        </summary>
-        <div className="database-availability-provider-detail">
-          <p>{provider.detail || (status.tone === 'success' ? provider.kind === 'local' ? 'A read-only database query succeeded.' : 'The expected test reference was found.' : status.label)}</p>
-          {probeTitle && <p>Test reference: {probeTitle}</p>}
-          {provider.probe?.identifier && <p>Test identifier: {provider.probe.identifier}</p>}
-          {retryRemaining != null && retryRemaining > 0 && <p>Retry available in {retryRemaining} seconds.</p>}
-          {Number.isFinite(provider.duration_ms) && <p>Response time: {provider.duration_ms >= 1000 ? `${(provider.duration_ms / 1000).toFixed(1)} s` : `${provider.duration_ms} ms`}</p>}
-          {freshness && <p>Snapshot freshness: {freshness}</p>}
-          {provider.snapshot_release && <p>Snapshot release: {provider.snapshot_release}</p>}
-          {Number.isFinite(provider.snapshot_age_days) && <p>Snapshot age: {provider.snapshot_age_days} days</p>}
-          {provider.status === 'credentials' && (
-            <Button type="button" variant="outline" size="pill" onClick={() => useSettingsStore.getState().openSettings('API Keys')}>Open API Keys</Button>
-          )}
-        </div>
-      </details>
+    <li className="sv-db__row sv-db__row--problem">
+      <WarningAltIcon size={16} className="sv-db__warning-icon" />
+      <div className="sv-db__name-block">
+        <span className="sv-db__name">{provider.label || provider.provider}{provider.kind === 'local' && <span className="sv-db__pill">Local</span>}</span>
+        <span className="sv-db__reason">
+          {provider.detail || status.label}
+          {retry > 0 && <> Retry available in {retry} seconds.</>}
+          {provider.status === 'credentials' && <>{' '}<button type="button" className="no-hover-fx sv-link" onClick={() => useSettingsStore.getState().openSettings('API Keys')}>Open API Keys</button></>}
+        </span>
+      </div>
+      <span className="sv-db__problem-status">{status.label}</span>
     </li>
   )
 }
 
-function AvailabilityContent({ health, compact = false, closeButton = null }) {
-  const [expanded, setExpanded] = useState(false)
+function ProviderRow({ provider }) {
+  const status = providerStatus(provider)
+  return (
+    <li className="sv-db__row">
+      <span className="sv-db__name">{provider.label || provider.provider}{provider.kind === 'local' && <span className="sv-db__pill">Local</span>}</span>
+      <span className="sv-db__spacer" />
+      <span className={'sv-db__status sv-db__status--' + status.tone}>
+        {status.tone === 'success' && <CheckmarkIcon size={14} />}{status.label}
+      </span>
+    </li>
+  )
+}
+
+/** Summary line, tone and intro text shared by the trigger and the drawer. */
+function describeHealth(health) {
   const { active, available, issues, inactive } = summarizeHealth(health.providers)
-  const stale = health.checkedAt && health.now - health.checkedAt > DATABASE_HEALTH_STALE_MS
-  const titleId = useId()
-  const listId = useId()
+  const stale = !!health.checkedAt && health.now - health.checkedAt > DATABASE_HEALTH_STALE_MS
   const summary = health.loading ? 'Checking databases…' : health.error ? 'Availability refresh failed'
     : stale ? 'Availability observation expired'
-      : active.length ? `${available} of ${active.length} available` : 'Availability unchecked'
-  const summaryTone = health.loading || stale || !active.length ? 'muted'
-    : health.error ? 'warning' : availabilityTone(available, active.length)
-  const rows = compact || expanded ? [...issues, ...active.filter(row => !issues.includes(row))] : issues
+      : active.length ? available + ' of ' + active.length + ' available' : 'Availability unchecked'
+  const tone = health.loading || stale || !active.length ? 'muted' : health.error ? 'warning' : availabilityTone(available, active.length)
+  const intro = health.error ? health.error
+    : health.loading && !health.providers.length ? 'Looking up a known reference in each configured database.'
+      : stale ? 'Check again for a current observation. The previous results appear below.'
+        : issues.length ? 'Verification can continue. Some references may remain unverified while these sources need attention.'
+          : active.length ? 'The configured database checks succeeded.'
+            : 'Availability checks use real references and the configured database connections.'
+  const trigger = health.loading ? 'Checking…' : health.error ? 'Check failed' : stale ? 'Stale'
+    : issues.length ? issues.length + (issues.length === 1 ? ' issue' : ' issues') : active.length ? 'Available' : 'Unchecked'
+  return { active, issues, inactive, stale, summary, tone, intro, trigger }
+}
 
+function DatabaseDrawer({ health, info, onClose, closeRef, titleId }) {
+  const drawer = useRef(null)
+  const rows = info.active.filter(provider => !info.issues.includes(provider))
+  const onKeyDown = (event) => {
+    if (event.key !== 'Tab') return
+    const focusable = [...drawer.current.querySelectorAll('button:not([disabled]), summary, [href]')]
+    if (!focusable.length) return
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+  }
   return (
-    <section className={`database-availability-content ${compact ? 'database-availability-compact' : ''}`} aria-labelledby={titleId}>
-      <div className="database-availability-heading">
-        <h3 id={titleId}>Database availability</h3>
-        {closeButton}
-        <span className={`database-availability-summary database-availability-${summaryTone}`} role="status">{summary}</span>
-      </div>
-      {health.error ? (
-        <p className="database-availability-description" role="status">{health.error}</p>
-      ) : health.loading && !health.providers.length ? (
-        <p className="database-availability-description">Looking up a known reference in each configured database.</p>
-      ) : stale ? (
-        <p className="database-availability-description">Check again for a current observation. The previous results appear below.</p>
-      ) : issues.length ? (
-        <p className="database-availability-description">Verification can continue. Some references may remain unverified while these sources need attention.</p>
-      ) : active.length ? (
-        <p className="database-availability-description">The configured database checks succeeded.</p>
-      ) : (
-        <p className="database-availability-description">Availability checks use real references and the configured database connections.</p>
-      )}
-      {!!rows.length && (
-        <ul className="database-availability-list" id={listId}>
-          {rows.map(provider => <ProviderRow key={provider.provider} provider={provider} now={health.now} />)}
-        </ul>
-      )}
-      <div className="database-availability-actions">
-        {!compact && active.length > issues.length && (
-          <button type="button" className="database-availability-text-button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls={listId}>
-            {expanded ? 'Show issues only' : 'Show all databases'} <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span>
+    <>
+      <div className="sv-db__scrim" aria-hidden="true" onClick={onClose} />
+      <aside ref={drawer} className="sv-db__drawer" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+        <div className="sv-db__header">
+          <div>
+            <h2 id={titleId} className="sv-db__title">Database availability</h2>
+            <p className={'sv-db__summary sv-db__summary--' + info.tone} role="status">{info.summary}</p>
+          </div>
+          <button ref={closeRef} type="button" className="no-hover-fx sv-db__close" aria-label="Close database availability" onClick={onClose}>
+            <CloseIcon size={20} />
           </button>
-        )}
-        <Button type="button" variant="outline" size="pill" loading={health.loading} disabled={health.loading} onClick={() => health.refresh({ force: true })}>Check again</Button>
-      </div>
-      {!!inactive.length && (
-        <details className="database-availability-inactive">
-          <summary>{inactive.length} optional source{inactive.length === 1 ? '' : 's'} disabled or unconfigured</summary>
-          <ul className="database-availability-list">{inactive.map(provider => <ProviderRow key={provider.provider} provider={provider} now={health.now} />)}</ul>
-        </details>
-      )}
-      <p className="database-availability-time">{health.loading ? 'Checking now…' : healthAgeLabel(health.checkedAt, health.now)}</p>
-    </section>
+        </div>
+        <p className="sv-db__intro">{info.intro}</p>
+        <div className="sv-db__body">
+          {(info.issues.length > 0 || rows.length > 0) && (
+            <ul className="sv-db__list" aria-label="Databases">
+              {info.issues.map(provider => <ProblemRow key={provider.provider} provider={provider} now={health.now} />)}
+              {rows.map(provider => <ProviderRow key={provider.provider} provider={provider} />)}
+            </ul>
+          )}
+          {info.inactive.length > 0 && (
+            <details className="sv-db__inactive">
+              <summary className="no-hover-fx">{info.inactive.length} optional source{info.inactive.length === 1 ? '' : 's'} disabled or unconfigured</summary>
+              <ul className="sv-db__list">{info.inactive.map(provider => <ProviderRow key={provider.provider} provider={provider} />)}</ul>
+            </details>
+          )}
+        </div>
+        <div className="sv-db__footer">
+          <span className="sv-db__time">{health.loading ? 'Checking now…' : healthAgeLabel(health.checkedAt, health.now)}</span>
+          <button type="button" className="no-hover-fx sv-button sv-button--tertiary sv-db__again" aria-disabled={health.loading || undefined}
+            aria-busy={health.loading || undefined} onClick={() => { if (!health.loading) health.refresh({ force: true }) }}>
+            Check again<RenewIcon size={16} />
+          </button>
+        </div>
+      </aside>
+    </>
   )
 }
 
-export function DatabaseAvailabilityPanel() {
-  const health = useDatabaseHealth()
-  return <div className="database-availability-panel"><AvailabilityContent health={health} /></div>
-}
-
-export function DatabaseAvailabilityIndicator() {
+/**
+ * Header trigger "Databases · n issues" (Figma 47:2047) with the right-hand
+ * availability drawer. Fed by the shared database-health store; "Check
+ * again" forces a fresh probe.
+ */
+export function DatabaseAvailabilityHeader() {
   const health = useDatabaseHealth()
   const [open, setOpen] = useState(false)
-  const containerRef = useRef(null)
   const triggerRef = useRef(null)
   const closeRef = useRef(null)
-  const popupId = useId()
-  const { active, available, issues } = summarizeHealth(health.providers)
-  const stale = health.checkedAt && health.now - health.checkedAt > DATABASE_HEALTH_STALE_MS
-  const label = health.loading ? 'Checking…' : health.error ? 'Check failed' : stale ? 'Stale'
-    : issues.length ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : active.length ? 'Available' : 'Unchecked'
-  const tone = health.loading || stale || !active.length ? 'muted' : health.error ? 'warning' : availabilityTone(available, active.length)
+  const titleId = useId()
+  const info = describeHealth(health)
+  const dot = info.issues.length || health.error ? 'warning' : info.active.length && !info.stale ? 'success' : 'muted'
 
   useEffect(() => {
-    if (!open) return
+    if (!open) return undefined
     closeRef.current?.focus()
-    const pointerDown = event => {
-      if (!containerRef.current?.contains(event.target)) setOpen(false)
+    // Escape closes the drawer wherever focus is (e.g. after a re-render).
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setOpen(false)
+      triggerRef.current?.focus()
     }
-    const keyDown = event => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setOpen(false)
-        triggerRef.current?.focus()
-      }
-    }
-    document.addEventListener('pointerdown', pointerDown)
-    document.addEventListener('keydown', keyDown)
-    return () => {
-      document.removeEventListener('pointerdown', pointerDown)
-      document.removeEventListener('keydown', keyDown)
-    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
   }, [open])
+  const close = () => { setOpen(false); triggerRef.current?.focus() }
 
   return (
-    <div className="database-availability-indicator" ref={containerRef}>
-      <button ref={triggerRef} type="button" className={`database-availability-trigger database-availability-${tone}`} aria-label={`Database availability: ${label}`} aria-expanded={open} aria-controls={popupId} aria-haspopup="dialog" onClick={() => setOpen(value => !value)}>
-        <span className="database-availability-dot" aria-hidden="true" /><span className="database-availability-trigger-label">Databases · </span><span>{label}</span><span aria-hidden="true">⌄</span>
+    <div className="sv-db">
+      <button ref={triggerRef} type="button" className="no-hover-fx sv-db__trigger"
+        aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(value => !value)}>
+        <span className={'sv-db__dot sv-db__dot--' + dot} aria-hidden="true" />
+        <span className="sv-db__trigger-label"><span className="sv-db__trigger-prefix">Databases ·</span>{' '}{info.trigger}</span>
+        <ChevronDownIcon size={14} />
       </button>
-      {open && (
-        <div className="database-availability-popover" id={popupId} role="dialog" aria-label="Database availability">
-          <AvailabilityContent health={health} compact closeButton={<button type="button" ref={closeRef} className="database-availability-close" aria-label="Close database availability" onClick={() => { setOpen(false); triggerRef.current?.focus() }}>×</button>} />
-        </div>
-      )}
+      {open && <DatabaseDrawer health={health} info={info} onClose={close} closeRef={closeRef} titleId={titleId} />}
     </div>
   )
-}
-
-export function DatabaseAvailabilityHeader() {
-  const selectedCheckId = useHistoryStore(state => state.selectedCheckId)
-  const selectedCheck = useHistoryStore(state => state.selectedCheck)
-  const currentCheckId = useCheckStore(state => state.currentCheckId)
-  const viewingDocument = Number.isInteger(selectedCheckId) && selectedCheckId > 0
-    && (selectedCheck?.id === selectedCheckId || currentCheckId === selectedCheckId)
-  return viewingDocument ? <DatabaseAvailabilityIndicator /> : null
 }
 
 export function DatabaseCoverageNotice({ snapshot }) {

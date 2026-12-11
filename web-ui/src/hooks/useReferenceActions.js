@@ -156,8 +156,9 @@ export default function useReferenceActions() {
     }
   }
 
+  // Resolves to the undo snapshot when the reference was removed, else null.
   const handleRemoveRef = async (ref, i) => {
-    if (!selectedCheckId) return
+    if (!selectedCheckId) return null
     const ident = referenceRowIdentity(ref, i)
     const apiRefId = toApiReferenceId(ref, i)
     enterBusy(setRemoveBusy, ident)
@@ -198,6 +199,7 @@ export default function useReferenceActions() {
       useHistoryStore.getState().removeHistoryReference(selectedCheckId, ident)
       if (useHistoryStore.getState().selectedCheckId === selectedCheckId) setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
       await reloadCheck()
+      return snapshot
     } catch (e) {
       // Server rejected the delete — put the ref back so the optimistic
       // remove doesn't strand the UI in a worse state than it started.
@@ -206,6 +208,7 @@ export default function useReferenceActions() {
       }
       if (removedFromHistory) useHistoryStore.getState().restoreHistoryReference(selectedCheckId, removedFromHistory, originalPosition)
       alert(e?.response?.data?.detail || e?.message || 'Remove failed')
+      return null
     } finally {
       leaveBusy(setRemoveBusy, ident)
     }
@@ -266,6 +269,7 @@ export default function useReferenceActions() {
       // reload picks up the real persisted row (with the server-assigned
       // manual-XXX id) and replaces our placeholder.
       await reloadCheck()
+      return true
     } catch (e) {
       // Roll back the optimistic restore and put the ref back in the trash.
       try {
@@ -273,6 +277,7 @@ export default function useReferenceActions() {
       } catch { /* */ }
       if (useHistoryStore.getState().selectedCheckId === selectedCheckId) setRemovedRefs(prev => [snapshot, ...prev])
       alert(e?.response?.data?.detail || e?.message || 'Restore failed')
+      return false
     } finally {
       setGlobalBusy(null)
     }

@@ -1,0 +1,38 @@
+import { getStatusColors } from '../../utils/statusColors'
+import './ReferenceStatusRaster.css'
+
+const statusLabels = {
+  website_verified: ['✓', 'Website verified'], verified: ['✓', 'Verified'], warning: ['!', 'Warning'], error: ['×', 'Error'],
+  suggestion: ['↗', 'Suggestion'], unverified: ['?', 'Unverified'],
+  checking: ['…', 'Checking'], pending: ['…', 'Pending'], unchecked: ['–', 'Unchecked'],
+}
+const statusMeta = (status) => statusLabels[status] || ['–', 'Unknown status']
+
+export default function ReferenceStatusRaster({ rows, selectedId, activeStatus, onSelect, onFilter }) {
+  const statuses = [...new Set(rows.map((row) => row.status))]
+  return (
+    <div className="reference-status-raster">
+      <div role="group" aria-label="Filter references by status" className="reference-status-raster__legend">
+        {statuses.map((status) => {
+          const [symbol, label] = statusMeta(status)
+          return <button key={status} type="button" aria-pressed={status === activeStatus}
+            onClick={() => onFilter(status === activeStatus ? null : status)}>
+            <span aria-hidden="true">{symbol} </span>{label}
+          </button>
+        })}
+      </div>
+      <div role="group" aria-label="Reference status raster" className="reference-status-raster__cells">
+        {rows.map(({ id, number, title, status }) => {
+          const [symbol, label] = statusMeta(status)
+          const { fill, stroke } = getStatusColors(status)
+          return <button key={id} type="button" aria-pressed={selectedId === id}
+            aria-label={'Reference ' + number + ': ' + (title || 'Untitled') + ' — ' + label}
+            data-dimmed={activeStatus != null && activeStatus !== status}
+            style={{ '--raster-fill': fill, '--raster-stroke': stroke }} onClick={() => onSelect(id)}>
+            <span aria-hidden="true">{number} <span>{symbol}</span></span>
+          </button>
+        })}
+      </div>
+    </div>
+  )
+}

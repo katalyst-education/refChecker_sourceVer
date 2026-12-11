@@ -1,0 +1,144 @@
+// Databases trigger + drawer (start-spec §7/§8, Figma 47:2047). Colours: sv-tokens only.
+// Unlayered on purpose: index.css has unlayered element rules (e.g. button { font: inherit }).
+// The trigger draws its own 1px side borders (§7).
+.sv-header__databases:has(.sv-db) { padding: 0; border: 0; }
+
+.sv-db { display: flex; align-self: stretch; }
+
+.sv-db__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 189px;
+  block-size: 48px;
+  padding: 0 14px;
+  border: 0;
+  border-inline: 1px solid var(--sv-border-subtle-00);
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+  font-size: 13.5px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sv-db__trigger:hover { background: var(--sv-layer-hover-01); }
+.sv-db__trigger[aria-expanded='true'] { background: var(--sv-bg); border-block-end-color: var(--sv-primary); }
+.sv-db__trigger:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
+.sv-db__trigger-label { flex: 1; text-align: start; }
+
+.sv-db__dot { inline-size: 8px; block-size: 8px; border-radius: 50%; flex-shrink: 0; background: var(--sv-border-strong-01); }
+.sv-db__dot--warning { background: var(--sv-warning); }
+.sv-db__dot--success { background: var(--sv-success); }
+
+.sv-db__scrim {
+  position: fixed;
+  inset: 48px 0 0 0;
+  z-index: 60;
+  background: var(--sv-scrim);
+}
+
+.sv-db__drawer {
+  position: fixed;
+  inset-block: 48px 0;
+  inset-inline-end: 0;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(420px, 100vw);
+  background: var(--sv-layer-01);
+  border-inline-start: 1px solid var(--sv-border-subtle-00);
+  box-shadow: var(--sv-shadow-drawer);
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+  text-align: start;
+}
+
+@media (min-width: 1024px) {
+  .sv-db__scrim { inset-inline-start: 48px; }
+}
+
+.sv-db__header { display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px 12px; }
+.sv-db__header > div { flex: 1; min-inline-size: 0; }
+.sv-db__title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 400; }
+.sv-db__summary { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--sv-text-secondary); }
+.sv-db__summary--success { color: var(--sv-tag-green); }
+.sv-db__summary--warning { color: var(--sv-tag-yellow); }
+.sv-db__summary--error { color: var(--sv-tag-red); }
+
+.sv-db__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 32px;
+  block-size: 32px;
+  margin: -4px -6px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--sv-text-primary);
+  cursor: pointer;
+}
+
+.sv-db__close:hover { background: var(--sv-layer-hover-01); }
+
+.sv-db__intro { margin: 0; padding: 0 20px 14px; font-size: 13px; line-height: 18px; color: var(--sv-text-secondary); }
+
+.sv-db__body { flex: 1; min-block-size: 0; overflow-y: auto; border-block-start: 1px solid var(--sv-border-subtle-00); }
+.sv-db__list { margin: 0; padding: 0; list-style: none; }
+
+.sv-db__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 35px;
+  padding: 0 20px;
+  border-block-end: 1px solid var(--sv-border-subtle-00);
+  font-size: 13.5px;
+  line-height: 18px;
+}
+
+.sv-db__row--problem { align-items: flex-start; padding: 10px 20px; background: var(--sv-warning-bg); }
+.sv-db__warning-icon { flex-shrink: 0; margin-block-start: 1px; color: var(--sv-text-primary); }
+.sv-db__name-block { display: flex; flex-direction: column; flex: 1; min-inline-size: 0; }
+.sv-db__name { display: inline-flex; align-items: center; gap: 8px; min-inline-size: 0; overflow-wrap: anywhere; }
+.sv-db__reason { font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); overflow-wrap: anywhere; }
+.sv-db__problem-status { flex-shrink: 0; font-size: 12.5px; line-height: 18px; font-weight: 500; color: var(--sv-tag-red); }
+.sv-db__spacer { flex: 1; }
+
+.sv-db__pill {
+  padding: 0 7px;
+  border: 1px solid var(--sv-border-strong-01);
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--sv-text-secondary);
+}
+
+.sv-db__status { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-db__status--success { color: var(--sv-tag-green); }
+.sv-db__status--warning { color: var(--sv-tag-yellow); }
+.sv-db__status--error { color: var(--sv-tag-red); }
+
+.sv-db__inactive { padding: 10px 20px; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-db__inactive > summary { cursor: pointer; }
+.sv-db__inactive .sv-db__row { padding-inline: 0; }
+
+.sv-db__footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  border-block-start: 1px solid var(--sv-border-subtle-00);
+}
+
+.sv-db__time { flex: 1; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-db__again { inline-size: 160px; block-size: 34px; }
+
+@media (max-width: 639px) {
+  .sv-db__trigger { min-inline-size: 0; padding: 0 10px; }
+  .sv-db__trigger-prefix { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sv-db__drawer { inline-size: 100vw; border-inline-start: 0; }
+  header:has(.sv-db) .header-title-text { display: none; }
+}

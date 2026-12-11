@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
 // API layer — addReferenceToCheck is the only call the add form makes (plus a
@@ -51,6 +51,7 @@ vi.mock('../../stores/useCheckStore', () => ({ useCheckStore: mkStore(checkState
 vi.mock('../../stores/useStyleStore', () => ({ useStyleStore: mkStore(styleState) }))
 
 import CorrectionsView from './CorrectionsView'
+import { referenceRowIdentity } from '../../utils/referenceIdentity'
 
 // One flagged reference so `categorized` is non-empty and the toolbar (which
 // hosts the "+ Add reference" toggle) renders instead of the empty state.
@@ -391,5 +392,45 @@ describe('CorrectionsView — correction numbering', () => {
     expect(correctionDisplayNumber({ index: 2, extraction_provenance: { entry_number: 14 } })).toBe(14)
     expect(correctionDisplayNumber({ index: 0 })).toBe(1)
     expect(correctionDisplayNumber({})).toBe('?')
+  })
+})
+
+
+describe('CorrectionsView — shared document review state', () => {
+  const flagged = (extra = {}) => ({
+    index: 2, title: 'Legacy flagged reference', status: 'error',
+    errors: [{ error_type: 'doi', error_details: 'DOI mismatch' }], warnings: [],
+    corrected_reference: { doi: '10.1000/corrected' }, ...extra,
+  })
+  const clean = { index: 1, title: 'Clean reference', status: 'verified', errors: [], warnings: [] }
+
+  it('keys bulk decisions by list position, matching the rendered rows', async () => {
+    const refs = [clean, flagged()]
+    checkState.references = refs
+    verifyReferenceInCheck.mockResolvedValue({ data: { reference: { ...refs[1], errors: [], corrected_reference: null } } })
+    render(<CorrectionsView references={refs} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+    await waitFor(() => expect(verifyReferenceInCheck).toHaveBeenCalledWith(5, 'index:2', expect.anything()))
+    expect(await screen.findByText('applied')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reset decisions' })).toBeEnabled()
+  })
+
+  it('shows a decision made in Document review in the Corrections tab', async () => {
+    const ref = flagged({ ref_uid: 'shared-uid' })
+    checkState.references = [ref]
+    verifyReferenceInCheck.mockResolvedValue({ data: { reference: { ...ref, errors: [], corrected_reference: null } } })
+    render(<>
+      <div data-testid="review"><CorrectionsView references={[ref]} isCheckComplete focusReferenceKey={referenceRowIdentity(ref, 0)} /></div>
+      <div data-testid="tab"><CorrectionsView references={[ref]} isCheckComplete /></div>
+    </>)
+    const review = within(screen.getByTestId('review'))
+    expect(review.queryByRole('button', { name: 'Remove' })).toBeNull()
+    expect(review.queryByRole('button', { name: 'Suggest alternative' })).toBeNull()
+    fireEvent.click(review.getByRole('button', { name: 'Apply fix' }))
+    const tab = within(screen.getByTestId('tab'))
+    expect(tab.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+    expect(await tab.findByText('applied')).toBeInTheDocument()
+    expect(tab.getByRole('button', { name: /Restore/ })).toBeInTheDocument()
+    expect(verifyReferenceInCheck).toHaveBeenCalledTimes(1)
   })
 })

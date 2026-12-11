@@ -208,8 +208,8 @@ describe('ShareModal video counts equal the StatsSection results bar (R45 / Bug-
 describe('report downloads', () => {
   it('defaults to the full reference list and has a single download button', () => {
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
-    const corrections = screen.getByRole('checkbox', { name: /include suggested corrections/i })
-    expect(screen.getByRole('checkbox', { name: 'Full Reference List' })).toBeChecked()
+    const corrections = screen.getByRole('checkbox', { name: 'Suggested corrections' })
+    expect(screen.getByRole('checkbox', { name: 'Full reference list' })).toBeChecked()
     expect(screen.getAllByRole('button', { name: /^Download / })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: /quick link|publish to web|done/i })).toBeNull()
     fireEvent.click(corrections)
@@ -228,7 +228,7 @@ describe('report downloads', () => {
       { id: 'library', name: 'Ask librarian' },
     ]
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
-    const full = screen.getByRole('checkbox', { name: 'Full Reference List' })
+    const full = screen.getByRole('checkbox', { name: 'Full reference list' })
     const review = screen.getByRole('checkbox', { name: 'Review with colleague' })
     const library = screen.getByRole('checkbox', { name: 'Ask librarian' })
     const download = screen.getByRole('button', { name: 'Download HTML' })

@@ -3,11 +3,13 @@ import InputSection from './InputSection'
 import StatusSection from './StatusSection'
 import StatsSection from './StatsSection'
 import ReferenceList from './ReferenceList'
-import ReferenceListControls from './ReferenceListControls'
 import CorrectionsView from './CorrectionsView'
+import PdfReviewWorkspace from './PdfReviewWorkspace'
 import OnboardingBanner from './OnboardingBanner'
+import StartPage from '../Start/StartPage'
+import CheckDetail from '../Detail/CheckDetail'
 import GlobalDropZone from './GlobalDropZone'
-import SeenReferencesView from './SeenReferencesView'
+import ReferenceLibrary from '../Library/ReferenceLibrary'
 import BatchSummaryView from './BatchSummaryView'
 import HealthBadge from './HealthBadge'
 import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
@@ -16,11 +18,7 @@ import CitationIntegrity from './CitationIntegrity'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
-import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter, getReviewList } from '../../utils/referenceStatus'
-import { CITATION_STYLE_DEFAULTS, filterIssuesForStyle } from '../../utils/formatters'
-import { classifyCorrectionReference, hasActionableCorrection } from '../../utils/correctionUtils'
 
 /**
  * Segmented toggle for the panel-level view switch (Current check / Seen
@@ -50,63 +48,26 @@ function ViewToggleButton({ active, onClick, title, children }) {
 }
 
 /**
- * A results-strip tab. Hovering an inactive tab previews the active
- * treatment (accent text + a faint accent underline) so it reads as
- * clickable. The generic background tint from the global hover baseline is
- * suppressed (`no-hover-fx`) to keep the tab strip clean.
- */
-function ResultsTabButton({ active, onClick, label, count }) {
-  const [hover, setHover] = useState(false)
-  const accent = 'var(--color-accent, #3b82f6)'
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      className="no-hover-fx min-w-0 max-w-full break-words px-3 py-1.5 text-sm font-medium transition-colors"
-      style={{
-        color: active || hover ? accent : 'var(--color-text-secondary)',
-        borderBottom: active
-          ? `2px solid ${accent}`
-          : hover
-            ? '2px solid var(--color-accent-muted, rgba(16,163,127,0.35))'
-            : '2px solid transparent',
-        marginBottom: '-1px',
-        cursor: 'pointer',
-      }}
-    >
-      {label}
-      {count != null && (
-        <span
-          className="ml-1.5 text-xs px-1.5 py-0.5 rounded-full transition-colors"
-          style={{
-            backgroundColor: active
-              ? 'var(--color-accent-muted, rgba(59,130,246,0.15))'
-              : 'var(--color-bg-tertiary)',
-            color: active || hover ? accent : 'var(--color-text-secondary)',
-          }}
-        >
-          {count}
-        </span>
-      )}
-    </button>
-  )
-}
-
-/**
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel() {
+export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange, onStartCheck }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
-  const [checkTab, setCheckTab] = useState('references')
-  const [reviewTab, setReviewTab] = useState(null)
-  const [globalView, setGlobalView] = useState(null) // 'seen' | null — overrides the per-check views when set
+  // 'seen' | null — overrides per-check views. The shell header controls it
+  // when `view` is passed; otherwise the panel keeps its own toggle.
+  const viewControlled = view !== undefined
+  const [ownView, setOwnView] = useState(null)
+  const panelView = viewControlled ? view : ownView
+  const viewPropsRef = useRef({ viewControlled, view, onViewChange })
+  viewPropsRef.current = { viewControlled, view, onViewChange }
+  const setGlobalView = useCallback((next) => {
+    const current = viewPropsRef.current
+    if (!current.viewControlled) setOwnView(next)
+    else if (next !== current.view) current.onViewChange?.(next)
+  }, [])
+  const globalView = uploadFolder ? null : panelView
 
   const {
     status: checkStoreStatus,
@@ -115,7 +76,6 @@ export default function MainPanel() {
     currentCheckId,
     providerHealth: checkStoreProviderHealth,
     clearStatusFilter,
-    statusFilter,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     references: s.references,
@@ -123,22 +83,8 @@ export default function MainPanel() {
     currentCheckId: s.currentCheckId,
     providerHealth: s.providerHealth,
     clearStatusFilter: s.clearStatusFilter,
-    statusFilter: s.statusFilter,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch } = useHistoryStore()
-  // Subscribe so the tab badges re-evaluate the style-aware corrections
-  // count whenever the user flips the citation style dropdown.
-  const { activeStyle, activeStyleOptions } = useStyleStore(useShallow(s => ({
-    activeStyle: s.format,
-    activeStyleOptions: s.styleOptions,
-  })))
-  const activeStyleDefaults = CITATION_STYLE_DEFAULTS[activeStyle] || {}
-  const activeEffectiveOptions = {
-    max_authors: activeStyleOptions.max_authors ?? activeStyleDefaults.max_authors,
-    et_al_threshold: activeStyleOptions.et_al_threshold ?? activeStyleDefaults.et_al_threshold,
-    include_url: activeStyleOptions.include_url ?? activeStyleDefaults.include_url,
-  }
-
+  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
   // Track scroll position to show/hide scroll-to-top button
   useEffect(() => {
     const mainElement = mainRef.current
@@ -175,7 +121,14 @@ export default function MainPanel() {
   }, [selectedCheckId, clearStatusFilter])
 
   // Show input when "New SourceVerify" is selected OR no check and idle
-  const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  useEffect(() => {
+    if (uploadFolder || checkNavigation > 0) setGlobalView(null)
+    if (!uploadFolder && checkNavigation > 0) mainRef.current?.focus()
+  }, [checkNavigation, uploadFolder, setGlobalView])
+
+  const showInput = !!uploadFolder || isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  // The start page (input card + Recent checks) replaces the check view.
+  const showStart = showInput && globalView !== 'seen' && !isViewingBatch
   
   // Show content when viewing any check
   const showContent = isViewingCheck
@@ -186,21 +139,7 @@ export default function MainPanel() {
   const isCurrentCheck = selectedCheckId === currentCheckId
   const hasSelectedCheckData = selectedCheck && selectedCheck.id === selectedCheckId
   const referenceLists = hasSelectedCheckData ? selectedCheck.reference_lists || [] : []
-  const activeReviewList = !statusFilter.length && reviewTab && reviewTab.checkId === selectedCheckId
-    ? referenceLists.find(list => list.id === reviewTab.listId) : null
-  const resultsTab = activeReviewList ? `review:${activeReviewList.id}` : checkTab
-  const selectReviewList = useCallback(listId => {
-    clearStatusFilter()
-    setCheckTab('references')
-    setReviewTab(listId ? { checkId: selectedCheckId, listId } : null)
-  }, [clearStatusFilter, selectedCheckId])
-  const setResultsTab = useCallback(key => {
-    if (key.startsWith('review:')) selectReviewList(key.slice('review:'.length))
-    else {
-      setReviewTab(null)
-      setCheckTab(key)
-    }
-  }, [selectReviewList])
+  const canReviewDocument = hasSelectedCheckData && selectedCheckId > 0 && selectedCheck.status === 'completed'
   const useLiveCheckStore = isCurrentCheck && (
     checkStoreStatus === 'checking' || checkStoreStatus === 'in_progress'
   )
@@ -238,35 +177,6 @@ export default function MainPanel() {
     
     return []
   }, [useLiveCheckStore, checkStoreRefs, hasSelectedCheckData, selectedCheck])
-
-  // Open the tab containing the reference when following a citation from the PDF.
-  const pendingReferenceFocus = useRef(null)
-  useEffect(() => {
-    const onFocus = event => {
-      if (event.detail?.afterTabSwitch) return
-      const refId = event.detail?.refId
-      const reference = refId == null ? null
-        : displayRefs.find(ref => String(ref.id ?? ref.index) === String(refId))
-      const listId = getReviewList(reference)
-      const targetTab = listId === 'automated' ? 'references' : `review:${listId}`
-      if (refId != null && (globalView || resultsTab !== targetTab || statusFilter.length)) {
-        pendingReferenceFocus.current = { refId, targetTab, checkId: selectedCheckId }
-      }
-      setGlobalView(null)
-      selectReviewList(listId === 'automated' ? null : listId)
-    }
-    window.addEventListener('refchecker:focus-reference', onFocus)
-    return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [displayRefs, globalView, resultsTab, statusFilter.length, selectedCheckId, selectReviewList])
-  useEffect(() => {
-    const pending = pendingReferenceFocus.current
-    if (pending && pending.checkId === selectedCheckId && resultsTab === pending.targetTab) {
-      pendingReferenceFocus.current = null
-      window.dispatchEvent(new CustomEvent('refchecker:focus-reference', {
-        detail: { refId: pending.refId, afterTabSwitch: true },
-      }))
-    }
-  }, [resultsTab, selectedCheckId, globalView, statusFilter.length])
 
   // Build unified stats
   // For current check, prefer live checkStore stats; for other checks, compute from selectedCheck
@@ -345,192 +255,90 @@ export default function MainPanel() {
   }, [useLiveCheckStore, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress])
 
 
+  const showDetail = showContent && globalView !== 'seen' && !isViewingBatch
+  const showLibrary = globalView === 'seen'
+  // "Last seen in" leaves the library and opens that check.
+  const openLibraryCheck = (checkId) => { selectCheck?.(checkId, { force: true }); setGlobalView(null) }
+  const viewToggle = (
+    <div className="flex items-center gap-2 text-xs">
+      <ViewToggleButton active={globalView == null} onClick={() => setGlobalView(null)}>Current check</ViewToggleButton>
+      <ViewToggleButton active={globalView === 'seen'} onClick={() => setGlobalView('seen')}
+        title="Every reference SourceVerifier has ever verified, across all checks">Seen References (library)</ViewToggleButton>
+    </div>
+  )
+
   return (
     <main 
       ref={mainRef}
+      aria-label="SourceVerifier check workspace"
+      tabIndex={-1}
       className="flex-1 relative"
-      style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
+      style={{ backgroundColor: showStart || showDetail || showLibrary ? 'var(--sv-bg)' : 'var(--color-bg-primary)', overflowY: 'scroll' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
           Tauri's 'Open With → SourceVerifier' file-open events. */}
       <GlobalDropZone />
 
-      <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
-        {/* Global view toggle — switches the whole panel between the
-            check view and the Seen References library. */}
-        <div className="flex items-center gap-2 text-xs">
-          <ViewToggleButton
-            active={globalView == null}
-            onClick={() => setGlobalView(null)}
-          >Current check</ViewToggleButton>
-          <ViewToggleButton
-            active={globalView === 'seen'}
-            onClick={() => setGlobalView('seen')}
-            title="Every reference SourceVerifier has ever verified, across all checks"
-          >Seen References (library)</ViewToggleButton>
-        </div>
-
-        {globalView === 'seen' ? (
-          <SeenReferencesView />
-        ) : isViewingBatch ? (
-          <BatchSummaryView />
-        ) : (
+      {showStart ? (
+        <StartPage
+          onOpenCheck={() => mainRef.current?.focus()}
+          onboarding={<OnboardingBanner onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)} />}
+          input={<InputSection key={uploadFolder?.id ?? 'regular'} uploadFolder={uploadFolder}
+            onCancelFolderUpload={onCancelFolderUpload} onFolderUploadStarted={onFolderUploadStarted} />}
+        />
+      ) : showDetail ? (
+        <CheckDetail
+          key={selectedCheckId}
+          checkId={selectedCheckId}
+          references={displayRefs}
+          stats={displayStats}
+          isComplete={isComplete}
+          inProgress={isInProgress}
+          loading={isLoadingDetail}
+          lists={referenceLists}
+          fileName={(hasSelectedCheckData && selectedCheck.original_filename) || displayPaperTitle || displayPaperSource || 'Check'}
+          sourceType={hasSelectedCheckData ? selectedCheck.source_type : null}
+          paperSource={(hasSelectedCheckData && selectedCheck.original_filename) || displayPaperSource}
+          canReviewDocument={canReviewDocument}
+          notices={<>
+            {!viewControlled && viewToggle}
+            {selectedBatchId && (
+              <button type="button" onClick={backToBatch} className="no-hover-fx sv-title__back" title="Return to the batch summary">
+                ← Back to batch
+              </button>
+            )}
+            <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
+            {hasSelectedCheckData && displayStatus === 'completed' && (
+              <>
+                <RetractionResults key={'ret-' + selectedCheckId} checkId={selectedCheckId} references={selectedCheck.results} />
+                <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order} />
+              </>
+            )}
+          </>}
+          legacy={{
+            corrections: <CorrectionsView references={displayRefs} isCheckComplete={isComplete} />,
+            document: canReviewDocument && <PdfReviewWorkspace key={selectedCheckId} checkId={selectedCheckId} references={displayRefs}
+              sourceType={selectedCheck.source_type} paperSource={selectedCheck.original_filename || displayPaperSource} />,
+            classic: activeList => <ReferenceList references={displayRefs} isLoading={isLoadingDetail} isCheckComplete={isComplete}
+              referenceLists={referenceLists} activeList={activeList} />,
+            details: <div className="space-y-4">
+              <StatusSection reextraction={{ references: displayRefs, disabled: !isComplete }} />
+              <StatsSection stats={displayStats} isComplete={isComplete} references={displayRefs} paperTitle={displayPaperTitle}
+                paperSource={displayPaperSource} videoKey={'statvid-' + selectedCheckId} healthBadge={<HealthBadge references={displayRefs} />} />
+            </div>,
+          }}
+        />
+      ) : showLibrary ? (
         <>
-        {/* Back-to-batch link — shown when the user drilled into a
-            specific paper from a batch summary. v0.7.45. */}
-        {selectedBatchId && isViewingCheck && (
-          <button
-            onClick={backToBatch}
-            className="mb-2 text-xs px-2 py-1 rounded inline-flex items-center gap-1"
-            style={{
-              color: 'var(--color-accent, #3b82f6)',
-              background: 'var(--color-bg-secondary)',
-              border: '1px solid var(--color-border)',
-            }}
-            type="button"
-            title="Return to the batch summary"
-          >
-            ← Back to batch
-          </button>
-        )}
-        {/* First-launch guidance — only renders when something's missing */}
-        {showInput && (
-          <OnboardingBanner
-            onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)}
-          />
-        )}
-
-        {/* Input Section */}
-        {showInput && <InputSection />}
-
-        {/* Status Section */}
-        {showContent && (
-          <StatusSection reextraction={{ references: displayRefs, disabled: !isComplete }} />
-        )}
-
-        {showContent && (
-          <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
-        )}
-
-        {/* Reference counts and citation health */}
-        {showContent && (
-          <StatsSection
-            stats={displayStats}
-            isComplete={isComplete}
-            references={displayRefs}
-            paperTitle={displayPaperTitle}
-            paperSource={displayPaperSource}
-            videoKey={`statvid-${selectedCheckId}`}
-            healthBadge={<HealthBadge references={displayRefs} />}
-          />
-        )}
-
-        {showContent && hasSelectedCheckData && displayStatus === 'completed' && (
-          <>
-            <RetractionResults
-              key={`ret-${selectedCheckId}`}
-              checkId={selectedCheckId}
-              references={selectedCheck.results}
-            />
-            <CitationIntegrity
-              key={`cite-${selectedCheckId}`}
-              checkId={selectedCheckId}
-              report={selectedCheck.citation_order}
-            />
-          </>
-        )}
-
-        {showContent && (
-          <div>
-            <div
-              className="flex flex-wrap items-end gap-1 mb-3 border-b"
-              style={{ borderColor: 'var(--color-border)' }}
-            >
-              <div className="flex flex-1 flex-wrap items-center gap-1" role="tablist" aria-label="Results view">
-              {(() => {
-                // Reflect the active Summary-chip filter in the tab pill
-                // counts, not just in the in-page header. The corrections
-                // count must apply the SAME style filter the Summary chips
-                // and Corrections view apply — otherwise a ref whose only
-                // issue is a style-suppressed venue mismatch (e.g.
-                // "AJNR Am J Neuroradiol") shows as "Corrections 1" while
-                // the page itself reads "No corrections needed", which
-                // confuses the user.
-                // Count from the same style-aware reference projection used by
-                // the Summary and References list. A style-suppressed issue
-                // must not turn an otherwise website-verified reference into
-                // an excluded error here.
-                const styleFilteredRefs = displayRefs.filter(ref => getReviewList(ref) === 'automated').map(ref => {
-                  const filteredErrors = filterIssuesForStyle(ref.errors, ref, activeStyle)
-                  const filteredWarnings = filterIssuesForStyle(ref.warnings, ref, activeStyle)
-                  if (filteredErrors === ref.errors && filteredWarnings === ref.warnings) return ref
-                  return { ...ref, errors: filteredErrors, warnings: filteredWarnings }
-                })
-                const refsForCount = (statusFilter || []).length
-                  ? applyStatusFilter(styleFilteredRefs, statusFilter, isComplete)
-                  : styleFilteredRefs
-                const correctionsCount = (refsForCount || []).filter((r, index) => {
-                  const filteredErrors = filterIssuesForStyle(r.errors, r, activeStyle)
-                  const filteredWarnings = filterIssuesForStyle(r.warnings, r, activeStyle)
-                  const styleFilteredRef = {
-                    ...r,
-                    errors: filteredErrors,
-                    warnings: filteredWarnings,
-                  }
-                  const tags = classifyCorrectionReference(styleFilteredRef, isComplete)
-                  return tags.size > 0 && hasActionableCorrection(
-                    styleFilteredRef,
-                    activeStyle,
-                    index,
-                    activeEffectiveOptions,
-                  )
-                }).length
-                return [
-                  ['references', 'References', refsForCount.length],
-                  ['corrections', 'Corrections', correctionsCount],
-                  ...referenceLists.map(list => [
-                    `review:${list.id}`, list.name, displayRefs.filter(ref => getReviewList(ref) === list.id).length,
-                  ]),
-                ]
-              })().map(([key, label, count]) => (
-                <ResultsTabButton
-                  key={key}
-                  active={resultsTab === key}
-                  onClick={() => setResultsTab(key)}
-                  label={label}
-                  count={count}
-                />
-              ))}
-              </div>
-              {hasSelectedCheckData && selectedCheckId > 0 && (
-                <ReferenceListControls
-                  key={`${selectedCheckId}:${activeReviewList?.id || ''}`}
-                  checkId={selectedCheckId}
-                  activeList={activeReviewList}
-                  onSelectList={selectReviewList}
-                />
-              )}
-            </div>
-            <div style={{ display: (resultsTab === 'references' || resultsTab.startsWith('review:')) ? 'block' : 'none' }}>
-              <ReferenceList
-                references={displayRefs}
-                isLoading={isLoadingDetail}
-                isCheckComplete={isComplete}
-                referenceLists={referenceLists}
-                activeList={activeReviewList}
-              />
-            </div>
-            <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
-              <CorrectionsView
-                references={displayRefs}
-                isCheckComplete={isComplete}
-              />
-            </div>
-          </div>
-        )}
+          {!viewControlled && <div className="max-w-4xl mx-auto px-4 pt-4 lg:px-6">{viewToggle}</div>}
+          <ReferenceLibrary onOpenCheck={openLibraryCheck} onStartCheck={onStartCheck ?? (() => setGlobalView(null))} />
         </>
-        )}
+      ) : (
+      <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
+        {!uploadFolder && !viewControlled && viewToggle}
+        {isViewingBatch ? <BatchSummaryView /> : null}
       </div>
+      )}
 
       {/* Scroll to top button — pinned to the viewport's bottom-right corner,
           but STACKED ABOVE the round debug "</>" toggle (DebugPanel.jsx, which

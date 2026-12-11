@@ -4,6 +4,7 @@ import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { ZoomControls, FindBar } from '../common/ViewerControls'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import NativePdfViewer from './NativePdfViewer'
+import { findTextOccurrence } from './textOccurrence'
 
 /**
  * In-document highlighter. Fetches the extracted body text of a check's source
@@ -18,26 +19,7 @@ import NativePdfViewer from './NativePdfViewer'
  * open — used by the "click a citation passage → see it in the document" flow.
  */
 
-const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const URL_OR_DOI_RE = /(https?:\/\/[^\s)<>"']+|\bdoi:\s*10\.\d{4,9}\/[^\s)<>"']+|\b10\.\d{4,9}\/[^\s)<>"']{3,})/gi
-
-function findRange(text, rawQuote) {
-  const quote = (rawQuote || '').replace(/[……]+\s*$/, '').replace(/\.\.\.\s*$/, '').trim()
-  if (quote.length < 8) return null
-  let idx = text.indexOf(quote)
-  if (idx >= 0) return [idx, idx + quote.length]
-  const words = quote.split(/\s+/).filter(Boolean).slice(0, 16).map(ESC)
-  if (words.length < 3) return null
-  try {
-    const re = new RegExp(words.join('\\s+'), 'i')
-    const m = re.exec(text)
-    if (m) {
-      const len = Math.min(Math.max(m[0].length, quote.length), 700)
-      return [m.index, Math.min(text.length, m.index + len)]
-    }
-  } catch { /* bad regex — ignore */ }
-  return null
-}
 
 // Wrap URLs / DOIs in a plain text slice as themed, app-opened links.
 function linkify(text, keyPrefix) {
@@ -108,6 +90,9 @@ export default function DocumentViewer({
   onJumpToReference,
   sourceType = null,
   paperSource = '',
+  embedded = false,
+  focusRequest = 0,
+  onPassageStatus,
 }) {
   // Prefer extracted-text mode for known non-PDF sources (docx/html/txt/bib/...).
   // This avoids blank native-PDF canvases when a generated fallback PDF has
@@ -174,6 +159,7 @@ export default function DocumentViewer({
     } else {
       return // nothing to focus — leave the viewer open and oriented
     }
+    if (embedded) return
     // Let the tab switch + card-flash commit before tearing down the modal.
     setTimeout(() => closeRef.current?.(), 220)
   }
@@ -200,19 +186,32 @@ export default function DocumentViewer({
     return () => { alive = false }
   }, [checkId, mode])
 
-  const { nodes, located, missing, spanToMark, findCount } = useMemo(() => {
-    const text = state.text || ''
-    if (!text) return { nodes: [text], located: 0, missing: spans.length, spanToMark: {}, findCount: 0 }
+  const text = state.text || ''
+  const { merged, located, missing, ambiguous, unlocated, spanToMark, statuses } = useMemo(() => {
     const ranges = []
+    const unlocated = []
+    const statuses = []
     let foundCount = 0
+    let ambiguousCount = 0
     spans.forEach((sp, si) => {
-      const r = findRange(text, sp?.quote || '')
-      if (r) { ranges.push([r[0], r[1], si]); foundCount += 1 }
+      const context = sp?.citationContext
+      const r = findTextOccurrence(text, context?.sentence ?? sp?.quote, context)
+      if (r.status === 'found') { ranges.push([r.start, r.end, si]); foundCount += 1 }
+      else unlocated.push({ span: sp, status: r.status })
+      if (r.status === 'ambiguous') ambiguousCount += 1
+      statuses.push(r.status)
     })
     const merged = mergeRanges(ranges)
     const spanToMark = {}
     merged.forEach((mk, mi) => mk.spans.forEach((si) => { spanToMark[si] = mi }))
 
+    return { merged, located: foundCount, missing: unlocated.length - ambiguousCount, ambiguous: ambiguousCount, unlocated, spanToMark, statuses }
+  }, [text, spans])
+  useEffect(() => {
+    if (mode === 'text' && !state.loading && state.available) onPassageStatus?.(statuses)
+  }, [mode, state.loading, state.available, statuses]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { nodes, findCount } = useMemo(() => {
     // Find-in-document matches (case-insensitive, non-overlapping).
     const findMatches = []
     const q = (findQuery || '').trim()
@@ -235,6 +234,7 @@ export default function DocumentViewer({
     const findIndexAt = (s, e) => findMatches.findIndex(([fs, fe]) => s >= fs && e <= fe)
 
     const out = []
+    const buttons = new Set()
     for (let k = 0; k < bounds.length - 1; k++) {
       const s = bounds[k], e = bounds[k + 1]
       if (s >= e) continue
@@ -254,18 +254,30 @@ export default function DocumentViewer({
           boxShadow: isCurrentFind ? '0 0 0 1px var(--color-accent, #3b82f6)' : 'none',
         } : {}),
       }
+      const spanIndex = isAi ? merged[mi].spans[0] : null
+      // One highlight can cover passages of several references ("[1, 2]"); the
+      // label names all of them, the status grid reaches each one directly.
+      const markLabel = isAi ? [...new Set(merged[mi].spans.map(si => spans[si]?.label).filter(Boolean))].join('; ') : undefined
+      const clickable = embedded && isAi && !buttons.has(mi)
+      if (clickable) buttons.add(mi)
+      const Marker = clickable ? 'button' : 'mark'
       out.push(
-        <mark
+        <Marker
           key={`seg${k}`}
-          id={isFind ? `docfind-${fi}` : (isAi ? `docmark-${mi}` : undefined)}
+          type={clickable ? 'button' : undefined}
+          onClick={clickable ? () => onJumpToReference?.({ ...spans[spanIndex], _i: spanIndex }) : undefined}
+          id={embedded ? undefined : isFind ? `docfind-${fi}` : isAi ? `docmark-${mi}` : undefined}
+          data-text-mark={isAi ? mi : undefined}
+          data-text-find={isFind ? fi : undefined}
           style={style}
         >
           {slice}
-        </mark>
+          {clickable && markLabel && <span className="sr-only"> ({markLabel})</span>}
+        </Marker>
       )
     }
-    return { nodes: out, located: foundCount, missing: spans.length - foundCount, spanToMark, findCount: findMatches.length }
-  }, [state.text, spans, findQuery, currentMatch])
+    return { nodes: out, findCount: findMatches.length }
+  }, [text, merged, findQuery, currentMatch, embedded, spans, onJumpToReference])
 
   // Scroll to + briefly flash the focused passage once the text is rendered.
   useEffect(() => {
@@ -273,7 +285,7 @@ export default function DocumentViewer({
     const mi = spanToMark[focusSpanIndex]
     if (mi == null) return
     const t = setTimeout(() => {
-      const el = document.getElementById(`docmark-${mi}`)
+      const el = scrollRef.current?.querySelector(`[data-text-mark="${mi}"]`)
       if (!el) return
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       const prev = el.style.boxShadow
@@ -281,14 +293,14 @@ export default function DocumentViewer({
       setTimeout(() => { el.style.boxShadow = prev }, 1400)
     }, 120)
     return () => clearTimeout(t)
-  }, [state.loading, focusSpanIndex, spanToMark])
+  }, [mode, state.loading, focusSpanIndex, spanToMark, focusRequest])
 
   // Keep the active find match in range and scroll to it.
   useEffect(() => { setCurrentMatch(0) }, [findQuery])
   useEffect(() => {
     if (!findQuery || findCount === 0) return
     const t = setTimeout(() => {
-      const el = document.getElementById(`docfind-${currentMatch}`)
+      const el = scrollRef.current?.querySelector(`[data-text-find="${currentMatch}"]`)
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 30)
     return () => clearTimeout(t)
@@ -314,6 +326,7 @@ export default function DocumentViewer({
   // and in text mode only once the extracted text is available.
   const findAvailable = mode === 'pdf' || (!state.loading && state.available)
   useEffect(() => {
+    if (embedded) return
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
         if (!findAvailable) return
@@ -329,9 +342,9 @@ export default function DocumentViewer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [findOpen, findAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [embedded, findOpen, findAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const markEls = () => Array.from(scrollRef.current?.querySelectorAll('mark') || [])
+  const markEls = () => Array.from(scrollRef.current?.querySelectorAll('mark, button[data-text-mark]') || [])
   const gotoMark = (dir) => {
     const els = markEls()
     if (!els.length) return
@@ -352,11 +365,12 @@ export default function DocumentViewer({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Passages in document" onClick={onClose}
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
+    <div role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true}
+      aria-label="Passages in document" onClick={embedded ? undefined : onClose}
+      style={embedded ? { minWidth: 0 } : { position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
                justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,0.5)' }}>
       <div onClick={(e) => e.stopPropagation()}
-        style={{ width: 'min(900px, 100%)', maxHeight: '90vh', display: 'flex', flexDirection: 'column',
+        style={{ width: embedded ? '100%' : 'min(900px, 100%)', maxHeight: embedded ? 'min(75dvh, 60rem)' : '90vh', display: 'flex', flexDirection: 'column',
                  background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
                  border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden',
                  boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
@@ -366,16 +380,17 @@ export default function DocumentViewer({
             below) so the secondary-bg control buttons read with real contrast
             instead of rendering near-white-on-white. */}
         <div style={{ position: 'sticky', top: 0, zIndex: 5, flexShrink: 0,
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      display: 'flex', flexWrap: embedded ? 'wrap' : undefined, alignItems: 'center', justifyContent: 'space-between', gap: 8,
                       padding: '10px 14px', borderBottom: '1px solid var(--color-border)',
                       background: 'var(--color-bg-tertiary)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 14 }}>Passages in document</strong>
             {((mode === 'pdf') || (!state.loading && state.available)) && spans.length > 0 && (
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-                <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
+              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', color: 'var(--color-text-primary)', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
                 {' '}{mode === 'pdf' ? pdfLocated : located} of {spans.length} located
                 {mode === 'text' && missing > 0 ? ` · ${missing} not found` : ''}
+                {mode === 'text' && ambiguous > 0 ? ` · ${ambiguous} ambiguous` : ''}
                 {mode === 'text' && state.truncated ? ' · truncated' : ''}
                 {mode === 'pdf' ? ' · native PDF' : ''}
               </span>
@@ -414,7 +429,7 @@ export default function DocumentViewer({
                 <button type="button" onClick={() => gotoMark(1)} style={btn} title="Next passage">↓</button>
               </>
             )}
-            <button type="button" onClick={onClose} style={btn}>Close</button>
+            {!embedded && <button type="button" onClick={onClose} style={btn}>Close</button>}
           </div>
         </div>
 
@@ -422,30 +437,30 @@ export default function DocumentViewer({
                                       background: 'var(--color-bg-secondary)' }}>
           {mode === 'pdf' && (
             <NativePdfViewer
-              checkId={checkId} spans={spans} focusSpanIndex={focusSpanIndex} zoom={zoom}
+              checkId={checkId} spans={spans} focusSpanIndex={focusSpanIndex} focusRequest={focusRequest} exactPassages={embedded} zoom={zoom}
               onJumpToReference={jumpToReference}
               onUnavailable={() => setMode('text')} onLocated={setPdfLocated}
-              onFindController={setPdfFind}
+              onFindController={setPdfFind} onPassageStatus={onPassageStatus}
             />
           )}
           {mode === 'text' && (<>
-          {state.loading && (<div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>Extracting document text…</div>)}
-          {!state.loading && state.error && (<div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>{state.error}</div>)}
+          {state.loading && (<div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>Extracting document text…</div>)}
+          {!state.loading && state.error && (<div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>{state.error}</div>)}
           {!state.loading && !state.error && !state.available && (
-            <div style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>
+            <div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>
               The original document text isn’t available for this check (a structured source, or the cached
               file was cleared). Re-run the check to view it in context.
             </div>
           )}
           {!state.loading && !state.error && state.available && (
             <>
-              {missing > 0 && (
+              {unlocated.length > 0 && (
                 <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 6,
-                              background: 'var(--color-bg-tertiary)', fontSize: 12, color: 'var(--color-text-muted)' }}>
-                  {missing} passage{missing === 1 ? '' : 's'} couldn’t be located (PDF layout differences):
+                              background: 'var(--color-bg-tertiary)', fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                  Passages without a unique document location:
                   <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    {spans.filter((sp) => !findRange(state.text, sp?.quote || '')).slice(0, 6).map((sp, i) => (
-                      <li key={i} style={{ marginBottom: 2 }}>“{(sp.quote || '').slice(0, 120)}…”</li>
+                    {unlocated.slice(0, 6).map(({ span, status }, i) => (
+                      <li key={i} style={{ marginBottom: 2 }}>“{(span?.quote || '').slice(0, 120)}…” — {status === 'ambiguous' ? 'multiple matches' : 'not found'}</li>
                     ))}
                   </ul>
                 </div>
@@ -455,7 +470,7 @@ export default function DocumentViewer({
                   a paper-coloured card on the muted desk above, a measured
                   column, serif type, and comfortable leading. pre-wrap is
                   kept so the PDF's own line structure is preserved. */}
-              <div style={{ maxWidth: 760 * zoom, margin: '0 auto', padding: '44px 52px',
+              <div style={{ maxWidth: 760 * zoom, margin: '0 auto', padding: embedded ? 'clamp(10px, 4vw, 36px)' : '44px 52px',
                             background: 'var(--color-bg-primary)',
                             border: '1px solid var(--color-border)', borderRadius: 4,
                             boxShadow: '0 1px 3px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.06)',

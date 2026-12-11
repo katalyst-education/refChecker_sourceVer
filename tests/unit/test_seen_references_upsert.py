@@ -62,3 +62,41 @@ def test_seen_refs_upsert_records_and_dedups():
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def test_seen_refs_list_filters_by_status_and_counts_per_search():
+    """The library pills page and count verified / unverified rows on the server."""
+    tmp = tempfile.mktemp(suffix='.db')
+
+    async def run():
+        db = Database(tmp)
+        await db.init_db()
+        for index, status in enumerate(['verified', 'verified', 'error', 'unverified', '']):
+            await db.upsert_verified_reference(
+                {'title': f'Widget study number {index}', 'authors': ['Jane Smith'],
+                 'year': 2020, 'status': status, 'doi': f'10.1/widget{index}'})
+        await db.upsert_verified_reference(
+            {'title': 'Gadget survey', 'authors': ['John Doe'], 'year': 2021,
+             'status': 'verified', 'doi': '10.2/gadget'})
+
+        assert await db.count_verified_references() == 6
+        assert await db.count_verified_references(status='verified') == 3
+        assert await db.count_verified_references(status='unverified') == 3
+        assert await db.count_verified_references(q='widget', status='verified') == 2
+        assert await db.count_verified_references(q='WIDGET') == 5
+
+        verified = await db.list_verified_references(status='verified')
+        assert {row['status'] for row in verified} == {'verified'}
+        unverified = await db.list_verified_references(status='unverified')
+        assert sorted(row['status'] for row in unverified) == ['', 'error', 'unverified']
+        searched = await db.list_verified_references(q='gadget', status='unverified')
+        assert searched == []
+        # Paging applies after the filter.
+        page = await db.list_verified_references(limit=1, offset=1, status='unverified')
+        assert len(page) == 1 and page[0]['status'] != 'verified'
+
+    try:
+        _run(run())
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)

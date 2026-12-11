@@ -298,6 +298,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     const text = [ctx?.before, sentence, ctx?.after].filter(Boolean).join(' ').trim() || sentence
     requestCitation({
       text,
+      citationContext: { sentence, before: ctx?.before, after: ctx?.after },
       label: ctx?.marker || `Excerpt ${i + 1}`,
       status,
       refId: String(reference.id ?? numberToShow),

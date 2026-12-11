@@ -1,0 +1,46 @@
+@use 'sass:meta';
+
+// Explicit cascade-layer order. Tailwind 4 declares `theme, base, components,
+// utilities` itself; this statement repeats those names and slots `carbon` in
+// after `base` and before `components`/`utilities`, so that:
+//   - Carbon beats Tailwind's preflight (base), and
+//   - Tailwind utilities beat Carbon.
+// Layer order is fixed by first appearance, so this file must be imported
+// before src/index.css (see the import order in carbon-spike.jsx).
+@layer theme, base, carbon, components, utilities;
+
+// meta.load-css is used instead of `@use ... with (...)` because @use is only
+// allowed at the top level and cannot be nested in a block. load-css emits the
+// compiled Carbon CSS at the point of the include, i.e. inside the layer.
+@layer carbon {
+  // Compile only the components under test; do not emit Carbon's global reset.
+  @include meta.load-css('@carbon/react/scss/layout');
+  @include meta.load-css('@carbon/react/scss/zone');
+  @include meta.load-css('@carbon/react/scss/components/button');
+  @include meta.load-css('@carbon/react/scss/components/modal');
+  @include meta.load-css('@carbon/react/scss/components/tabs');
+  @include meta.load-css('@carbon/react/scss/components/text-input');
+  @include meta.load-css('@carbon/react/scss/components/toggle');
+}
+
+// Spike-only styles are left unlayered on purpose: unlayered rules beat every
+// layer, so nothing here depends on the order above. They read Carbon's CSS
+// custom properties, which the cds--g10 / cds--g100 class on this element sets.
+.carbon-spike {
+  min-height: 100vh;
+  background-color: var(--cds-background);
+  color: var(--cds-text-primary);
+  // Carbon's global reset normally sets the body font; it is disabled above.
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color-scheme: light;
+
+  &[data-carbon-theme='g100'] {
+    color-scheme: dark;
+  }
+}
+
+.carbon-spike__panel {
+  padding: 1rem;
+  background-color: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle-01);
+}
