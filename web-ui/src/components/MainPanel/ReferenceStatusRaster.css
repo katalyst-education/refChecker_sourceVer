@@ -11,4 +11,5 @@
 }
 .reference-status-raster button[data-dimmed='true'] { background: var(--color-bg-secondary); border-color: var(--color-border); }
 .reference-status-raster button[aria-pressed='true'] { font-weight: 700; box-shadow: inset 0 0 0 1px var(--color-text-primary); }
+.reference-status-raster [data-position-label] { text-decoration: underline dotted; text-underline-offset: 0.15em; }
 .reference-status-raster button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

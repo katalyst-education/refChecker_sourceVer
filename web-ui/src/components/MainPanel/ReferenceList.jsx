@@ -67,7 +67,8 @@ export default function ReferenceList({
   const canMoveReference = selectedCheckId > 0 && isCheckComplete && referenceLists.length > 0
 
   // Memoize all derived data to ensure consistency within a render
-  const { sortedReferences, filteredReferences } = useMemo(() => {
+  const { sortedReferences, filteredReferences, positions } = useMemo(() => {
+    const originalPositions = new Map((references || []).map((ref, position) => [ref, position]))
     const sorted = (references || []).filter(ref => getReviewList(ref) === listId).sort((a, b) => {
       const aIndex = typeof a?.index === 'number' ? a.index : Number.MAX_SAFE_INTEGER
       const bIndex = typeof b?.index === 'number' ? b.index : Number.MAX_SAFE_INTEGER
@@ -103,7 +104,8 @@ export default function ReferenceList({
     const filtered = listId === 'automated'
       ? applyStatusFilter(normalized, statusFilter, isCheckComplete) : normalized
 
-    return { sortedReferences: sorted, filteredReferences: filtered }
+    return { sortedReferences: sorted, filteredReferences: filtered,
+      positions: new Map(normalized.map((ref, i) => [ref, originalPositions.get(sorted[i])])) }
   }, [references, statusFilter, isCheckComplete, activeStyle, listId])
 
   if (isLoading) {
@@ -253,6 +255,7 @@ export default function ReferenceList({
                     reference={ref}
                     index={ref.index ?? displayIndex}
                     displayIndex={displayIndex}
+                    labelPosition={positions.get(ref)}
                     totalRefs={references?.length || 0}
                     isCheckComplete={isCheckComplete}
                 />

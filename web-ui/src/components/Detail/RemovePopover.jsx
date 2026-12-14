@@ -10,7 +10,7 @@ export default function RemovePopover({ row, onRemove, onClose, returnFocus }) {
     setBusy(true)
     try { await onRemove(row) } finally { setBusy(false) }
   }
-  const label = 'Remove ' + (row.label.sourceNumber == null ? row.label.entry.toLowerCase() : 'reference ' + row.label.entry) + '?'
+  const label = 'Remove reference ' + row.label.entry + '?'
   return (
     <Popover label={label} className="sv-pop--remove" onClose={onClose} returnFocus={returnFocus}>
       <p className="sv-pop__title">{label}</p>

@@ -99,9 +99,10 @@ for (const width of [1440, 390]) {
     await card.getByRole('button', { name: 'Close reference card' }).click();
     await expect(archival).toHaveAttribute('aria-pressed', 'false');
 
-    const unnumbered = grid.getByRole('button', { name: /^P2 — Position 2: Independent check/ });
-    await expect(unnumbered).toHaveText('P2');
-    await expect(paper.getByRole('button', { name: /^Position 2 .*Independent check/ })).toBeVisible();
+    const unnumbered = grid.getByRole('button', { name: /^Reference 2 \(list position\): Independent check/ });
+    await expect(unnumbered).toHaveText('[2]');
+    await expect(unnumbered).toHaveAttribute('title', 'List position, not a citation number');
+    await expect(paper.getByRole('button', { name: /^\[2\] .*Independent check/ })).toBeVisible();
     await expect(excerpt).toContainText('An independent check confirms the measured trend.');
     await expect(excerpt.getByRole('button', { name: 'Open position 2' })).toHaveCount(0);
     await unnumbered.click();
@@ -109,9 +110,9 @@ for (const width of [1440, 390]) {
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(paper.getByText('Showing 7 of 9 references')).toBeVisible();
     await paper.getByRole('button', { name: 'Remove reference' }).click();
-    await page.getByRole('dialog', { name: 'Remove position 2?' }).getByRole('button', { name: 'Remove' }).click();
-    await expect(grid.getByRole('img', { name: 'Independent check: removed' })).toHaveText('—');
-    await expect(grid.getByRole('button', { name: /^P2 — Position 2: Supplementary record/ })).toHaveText('P2');
+    await page.getByRole('dialog', { name: 'Remove reference [2]?' }).getByRole('button', { name: 'Remove' }).click();
+    await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
+    await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
     await expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }

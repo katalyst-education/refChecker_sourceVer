@@ -8,13 +8,15 @@ function ReferenceGrid({ squares, selectedId, dimmed, onSelect }) {
       {sortReferenceCells(squares).map(square => (
         <li key={square.key}>
           {square.removed ? (
-            <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={(square.label.sourceNumber == null ? square.snapshot.title || 'Unnumbered reference' : square.label.gridName) + ': removed'}>
-              {square.label.sourceNumber == null ? '—' : square.label.grid}</span>
+            <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={square.label.gridName + ': ' + (square.snapshot.title || 'Untitled') + ' — removed'} title={square.label.fallbackHint}>
+              {square.label.grid}</span>
           ) : (
             <button type="button" className={'no-hover-fx sv-dsquare sv-dsquare--' + square.row.status + (square.row.id === selectedId ? ' is-selected' : '')}
               data-dimmed={dimmed(square.row) || undefined} disabled={dimmed(square.row)} aria-pressed={square.row.id === selectedId}
               aria-label={square.label.gridName + ': ' + (square.row.ref.title || 'Untitled') + ' — ' + STATUS_LABEL[square.row.status]}
-              onClick={() => onSelect(square.row.id)}>{square.label.grid}</button>
+              title={square.label.fallbackHint} onClick={() => onSelect(square.row.id)}>
+              <span data-position-label={square.label.fallbackHint ? '' : undefined}>{square.label.grid}</span>
+            </button>
           )}
         </li>
       ))}
@@ -57,7 +59,7 @@ export default function SidePanel({ heading, squares, selectedId, dimmed, onSele
       <div className="sv-side__inner">
         <h3 className="sv-label">{heading}</h3>
         <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} />
-        {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">P = list position, not a citation number</p>}
+        {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">Dotted underline: list position, not a citation number</p>}
         <Legend counts={counts} filter={filter} onFilter={onFilter} showNotChecked={showNotChecked} />
         {removed.length > 0 && (
           <details className="sv-dremoved">

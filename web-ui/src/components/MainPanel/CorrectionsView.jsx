@@ -648,6 +648,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
       <div className="space-y-2">
         {filtered.map(({ ref, tags, position }) => {
           const i = position
+          const label = referenceLabel(ref, position)
           const key = keyFor(ref, i)
           const decision = decisions[key] || (focused && ref._pre_correction ? { status: 'applied' } : null)
           const isConfirmation = (ref.warnings || []).some(w => w.requires_user_confirmation)
@@ -677,7 +678,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
                   <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    {referenceLabel(ref).entry} {ref.title || '(no title)'}
+                    <span title={label.fallbackHint}>{label.entry}</span> {ref.title || '(no title)'}
                   </strong>
                   <div className="flex gap-1 flex-shrink-0">
                     {tagBadges.map(t => (

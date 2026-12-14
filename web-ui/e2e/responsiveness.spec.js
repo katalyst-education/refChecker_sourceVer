@@ -318,7 +318,7 @@ test.describe('UI responsiveness during active scans', () => {
     await emit(SESSION, refResult(3, 'warning'));
     await emit(SESSION, summaryUpdate(3, smallCount, 1, 1));
     await expect(square('Reference 38: Reference 3', 'Warning')).toBeVisible({ timeout: 2000 });
-    await expect(square('P4 — Position 4: Reference 4', 'Not checked yet')).toBeVisible();
+    await expect(square('Reference 4 (list position): Reference 4', 'Not checked yet')).toBeVisible();
     await expect(square('Reference 40: Reference 5', 'Not checked yet')).toBeVisible();
     await expect(square('Reference 41: Reference 6', 'Not checked yet')).toBeVisible();
 

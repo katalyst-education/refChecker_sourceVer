@@ -22,10 +22,10 @@ const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSel
       <button type="button" className="no-hover-fx sv-entry__text" aria-pressed={selected}
         aria-label={row.label.entry + ' ' + segments.map(segment => segment.text).join('')}
         aria-describedby={'sv-entry-status-' + row.position} onClick={() => onSelect(row.id)}>
-        <span className="sv-entry__number">{row.label.entry}</span>{' '}
+        <span className="sv-entry__number" title={row.label.fallbackHint} data-position-label={row.label.fallbackHint ? '' : undefined}>{row.label.entry}</span>{' '}
         <span className="sv-entry__body">{segments.map((segment, i) => <Segment key={i} {...segment} />)}</span>
       </button>
-      <span id={'sv-entry-status-' + row.position} className="sv-visually-hidden">{STATUS_LABEL[row.status]}</span>
+      <span id={'sv-entry-status-' + row.position} className="sv-visually-hidden">{[STATUS_LABEL[row.status], row.label.fallbackHint].filter(Boolean).join('. ')}</span>
       {selected && tools && (
         <div className="sv-entry__tools">
           <button ref={editRef} type="button" className="no-hover-fx sv-entry__tool" aria-label="Edit original text"

@@ -29,6 +29,7 @@ import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
 import ReferenceLinksList from './ReferenceLinksList'
 import ReferenceSourceDetails from './ReferenceSourceDetails'
+import { referenceLabel } from '../../utils/correctionFields'
 import { collectReferenceLinks } from '../../utils/referenceLinks'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
@@ -265,10 +266,12 @@ function CollapsibleText({ text }) {
 /**
  * Individual reference card matching CLI output format
  */
-const ReferenceCard = memo(function ReferenceCard({ reference, index, displayIndex, totalRefs: _totalRefs, isCheckComplete = false }) {
+const ReferenceCard = memo(function ReferenceCard({ reference, index, displayIndex, labelPosition, totalRefs: _totalRefs, isCheckComplete = false }) {
   // Always use the original index for consistent numbering, even when filtered
   const numberToShow = typeof index === 'number' ? index : (typeof displayIndex === 'number' ? displayIndex : 0)
   const status = getEffectiveReferenceStatus(reference, isCheckComplete)
+
+  const label = referenceLabel(reference, labelPosition ?? numberToShow)
 
   // Subscribe to the shared citation-style store so the card re-renders
   // when the user changes the style picker on the References tab.
@@ -616,7 +619,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           className="flex-shrink-0 w-8 text-right"
           style={{ color: 'var(--color-text-secondary)' }}
         >
-          {(numberToShow ?? 0) + 1}.
+          <span title={label.fallbackHint}>{label.entry}</span>
         </span>
 
         {/* Reference content */}

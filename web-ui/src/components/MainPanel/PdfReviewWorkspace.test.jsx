@@ -41,9 +41,9 @@ describe('PdfReviewWorkspace', () => {
 
   it('keeps a legacy reference selected when a fix changes its title', () => {
     const view = render(<PdfReviewWorkspace checkId={7} references={refs} />)
-    fireEvent.click(screen.getByRole('button', { name: /^P2 — Position 2: Legacy title/ }))
-    expect(screen.getByRole('heading', { name: 'Position 2: Legacy title' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /^Reference 2 \(list position\): Legacy title/ }))
+    expect(screen.getByRole('heading', { name: 'Reference [2]: Legacy title' })).toBeVisible()
     view.rerender(<PdfReviewWorkspace checkId={7} references={[refs[0], { ...refs[1], title: 'Corrected title', errors: [] }]} />)
-    expect(screen.getByRole('heading', { name: 'Position 2: Corrected title' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Reference [2]: Corrected title' })).toBeVisible()
   })
 })

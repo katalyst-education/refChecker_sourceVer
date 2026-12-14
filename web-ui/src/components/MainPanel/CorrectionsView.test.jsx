@@ -385,12 +385,12 @@ describe('CorrectionsView — authoritative correction responses', () => {
 })
 
 describe('CorrectionsView — correction numbering', () => {
-  it('labels row positions separately from the bibliography entry number', async () => {
+  it('uses bracket labels with distinct position provenance', async () => {
     const { referenceLabel } = await import('../../utils/correctionFields')
     // Row indexes are zero-based; the References list shows index + 1.
-    expect(referenceLabel({ index: 2 }).entry).toBe('Position 3')
+    expect(referenceLabel({ index: 2 })).toMatchObject({ entry: '[3]', fallbackHint: 'List position, not a citation number' })
     expect(referenceLabel({ index: 2, extraction_provenance: { entry_number: 14 } }).entry).toBe('[14]')
-    expect(referenceLabel({ index: 0 }).entry).toBe('Position 1')
+    expect(referenceLabel({ index: 0 }).entry).toBe('[1]')
     expect(referenceLabel({}).entry).toBe('Unnumbered reference')
   })
 })

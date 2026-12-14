@@ -36,7 +36,7 @@ export default function PaperBody({ rows, removedCitations, selectedId, selected
         const chip = row.removed ? <span className="sv-chip sv-chip--removed">{marker}</span> : (
           <button type="button"
             className={'no-hover-fx sv-chip sv-chip--' + row.status + (selected || row.id === emphasizedCitationId ? ' is-emphasized' : '')}
-            aria-label={'Open ' + row.label.name.toLowerCase()} onClick={() => onSelect(row.id)}>{marker}</button>
+            aria-label={'Open ' + row.label.gridName.toLowerCase()} onClick={() => onSelect(row.id)}>{marker}</button>
         )
         return (
           <span key={sentence} ref={selected ? selectedContextRef : null}

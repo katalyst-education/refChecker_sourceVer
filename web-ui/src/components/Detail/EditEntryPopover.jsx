@@ -39,7 +39,7 @@ export default function EditEntryPopover({ row, onSave, onClose, returnFocus }) 
   return (
     <Popover label="Edit original text" className="sv-pop--edit" onClose={onClose} returnFocus={returnFocus}>
       <form onSubmit={save}>
-        <p className="sv-pop__title">{'Edit ' + (row.label.sourceNumber == null ? row.label.entry.toLowerCase() : 'reference ' + row.label.entry)}</p>
+        <p className="sv-pop__title">{'Edit reference ' + row.label.entry}</p>
         <p className="sv-pop__text">Correct what the extraction read from your document. The reference is checked again with these values.</p>
         {field('title', 'Title')}
         {field('authors', 'Authors (separated by ;)')}

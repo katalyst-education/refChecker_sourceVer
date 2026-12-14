@@ -69,16 +69,15 @@ export function reconcileCorrectionResponse(previous, updated, restoring = false
 // A row position describes the UI, not a citation printed in the source.
 export function referenceLabel(ref, position = ref?.index) {
   const sourceNumber = [ref?.extraction_provenance?.entry_number, ref?.entry_number]
-    .find(value => value != null && String(value).trim() !== '') ?? null
+    .find(value => /^\d+$/.test(String(value).trim()) && Number.isSafeInteger(Number(value)) && Number(value) > 0) ?? null
   const row = Number.isInteger(position) && position >= 0 ? position + 1 : null
-  const printed = Number(sourceNumber)
-  const effectiveNumber = Number.isSafeInteger(printed) && printed > 0 ? printed : row ?? Infinity
-  if (sourceNumber != null) {
-    return { sourceNumber, effectiveNumber, entry: '[' + sourceNumber + ']', name: 'Reference ' + sourceNumber, grid: String(sourceNumber), gridName: 'Reference ' + sourceNumber }
-  }
-  const name = row == null ? 'Unnumbered reference' : 'Position ' + row
-  const grid = row == null ? '—' : 'P' + row
-  return { sourceNumber, effectiveNumber, entry: name, name, grid, gridName: grid + ' — ' + name }
+  const effectiveNumber = sourceNumber == null ? row ?? Infinity : Number(sourceNumber)
+  const displayNumber = sourceNumber == null ? row : String(sourceNumber).trim()
+  const fallbackHint = sourceNumber == null && row != null ? 'List position, not a citation number' : undefined
+  const entry = displayNumber == null ? 'Unnumbered reference' : '[' + displayNumber + ']'
+  const name = displayNumber == null ? entry : 'Reference ' + entry
+  const gridName = displayNumber == null ? entry : 'Reference ' + displayNumber + (fallbackHint ? ' (list position)' : '')
+  return { sourceNumber, effectiveNumber, entry, name, grid: displayNumber == null ? '—' : entry, gridName, fallbackHint }
 }
 
 // Sort display cells only; ties stay in the original document order.

@@ -30,10 +30,12 @@ describe('check detail model', () => {
       reference('duplicate', { entry_number: '2' }),
     ])
     expect(rows.map(row => [row.id, row.label.sourceNumber, row.label.entry, row.label.grid])).toEqual([
-      ['uid:r2', 2, '[2]', '2'],
-      ['uid:rmissing', null, 'Position 2', 'P2'],
-      ['uid:rduplicate', '2', '[2]', '2'],
+      ['uid:r2', 2, '[2]', '[2]'],
+      ['uid:rmissing', null, '[2]', '[2]'],
+      ['uid:rduplicate', '2', '[2]', '[2]'],
     ])
+    expect(rows[1].label.fallbackHint).toBe('List position, not a citation number')
+    expect(rows[0].label.fallbackHint).toBeUndefined()
   })
 
   it('only highlights markers actually present in a citing passage, never a row position', () => {

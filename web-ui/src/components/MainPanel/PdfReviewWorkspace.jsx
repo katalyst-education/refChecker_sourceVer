@@ -79,7 +79,7 @@ export default function PdfReviewWorkspace({ checkId, references, sourceType, pa
           onJumpToReference={selectFromDocument} onPassageStatus={setPassageStatus} />
         <section className="document-review__reference" aria-label="Selected reference">
           <h2 tabIndex={-1} ref={heading}>{selected
-            ? <>{selected.label.name}: {selected.title || 'Untitled'}</>
+            ? <><span title={selected.label.fallbackHint}>{selected.label.name}</span>: {selected.title || 'Untitled'}</>
             : 'No references to review'}</h2>
           {selected && <>
             {activeStatus && selected.status !== activeStatus && <p>Selected reference is outside this status filter.</p>}

@@ -263,6 +263,7 @@
 .sv-dremoved ul { margin-block-start: 8px; padding-inline-start: 16px; }
 .sv-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin-block-start: 8px !important; }
 .sv-grid__key { font-size: 12px; margin-block: 4px 0; }
+.sv-detail [data-position-label] { text-decoration: underline dotted; text-underline-offset: 0.15em; }
 .sv-dsquare {
   display: flex;
   align-items: center;
