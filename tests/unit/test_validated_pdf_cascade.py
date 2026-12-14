@@ -285,7 +285,11 @@ def test_numbered_parser_repairs_only_invalid_entries_with_llm():
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_reference_parser_method = None
-    checker._split_numbered_reference_entries = lambda _text: ['raw good', 'raw weak']
+    def split_entries(_text, *, allow_partial):
+        assert allow_partial is True
+        return ['raw good', 'raw weak']
+
+    checker._split_numbered_reference_entries = split_entries
     checker._parse_references_regex = lambda _text: [
         {'title': 'Good Paper', 'authors': ['Alice Smith'], 'year': 2023},
         {'title': 'Weak Paper', 'authors': ['Bob Jones and Carol Brown'], 'year': 2024},

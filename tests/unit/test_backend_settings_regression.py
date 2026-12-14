@@ -148,12 +148,67 @@ class TestLightweightCliCheckerState:
 
         assert checker.debug_mode is False
 
-    def test_cli_parser_shim_can_handle_failed_biblatex_parse(self):
+    @pytest.mark.parametrize("prefix", [
+        "",
+        "% biblatex auxiliary file\n",
+        "Notes for 2024 are not references; these lines are general prose only.\n",
+    ])
+    def test_cli_parser_shim_can_handle_failed_biblatex_parse(self, prefix):
         from backend.refchecker_wrapper import _make_cli_checker
 
         checker = _make_cli_checker(None)
 
-        refs = checker._parse_references_regex("[1] A\n[2] B\n[3] C")
+        refs = checker._parse_references_regex(prefix + "[1] A\n[2] B\n[3] C")
+
+        assert refs == []
+        assert checker.fatal_error is True
+
+    def test_cli_parser_shim_falls_back_for_numbered_plain_text(self):
+        from backend.refchecker_wrapper import _make_cli_checker
+
+        checker = _make_cli_checker(None)
+        raw = "[36] Ada Author, Measurement methods for sample 36. Journal of Tests, 2024."
+
+        assert checker._parse_biblatex_references(raw) == []
+        [reference] = checker._parse_references_regex(raw)
+        assert reference["entry_number"] == 36
+        assert reference["extraction_provenance"]["source_text"] == raw
+        assert checker.fatal_error is False
+
+    def test_cli_parser_shim_accepts_compact_author_year_reference(self):
+        from backend.refchecker_wrapper import _make_cli_checker
+
+        checker = _make_cli_checker(None)
+        raw = "[36] Ada Author (2024), Optics."
+
+        [reference] = checker._parse_references_regex(raw)
+        assert reference["authors"] == ["Ada Author"]
+        assert reference["title"] == "Optics"
+        assert reference["entry_number"] == 36
+        assert reference["year"] == 2024
+        assert reference["extraction_provenance"]["source_text"] == raw
+        assert checker.fatal_error is False
+
+    @pytest.mark.parametrize("suffix", ["", "\n[37] A"])
+    def test_cli_parser_shim_accepts_numbered_url_only_reference(self, suffix):
+        from backend.refchecker_wrapper import _make_cli_checker
+
+        checker = _make_cli_checker(None)
+        raw = "[36] https://example.com"
+
+        [reference] = checker._parse_references_regex(raw + suffix)
+        assert reference["url"] == "https://example.com"
+        assert reference["entry_number"] == 36
+        assert reference["extraction_provenance"]["source_text"] == raw
+        assert checker.fatal_error is False
+
+    def test_cli_parser_shim_rejects_numbered_prose_with_year(self):
+        from backend.refchecker_wrapper import _make_cli_checker
+
+        checker = _make_cli_checker(None)
+        refs = checker._parse_references_regex(
+            "[36] Notes for 2024 are not references; these lines are general prose only."
+        )
 
         assert refs == []
         assert checker.fatal_error is True

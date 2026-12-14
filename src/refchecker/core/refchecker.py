@@ -84,6 +84,12 @@ from refchecker.database.local_database_updater import update_local_database
 from refchecker.__version__ import __version__
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 
+_COMPACT_AUTHOR_YEAR = re.compile(
+    r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
+    r"(?P<title>[^\s.][^.\n]*?)\.?$"
+)
+
+
 def get_llm_api_key_interactive(provider: str) -> str:
     """
     Get API key for LLM provider, checking environment variables first,
@@ -2437,6 +2443,11 @@ class ArxivReferenceChecker:
         unquoted = parse_unquoted_book_boundaries(cleaned_ref)
         if unquoted.authors and unquoted.title:
             return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
+
+        compact_match = _COMPACT_AUTHOR_YEAR.match(cleaned_ref)
+        if compact_match:
+            return (self.extract_authors_list(compact_match['authors']),
+                    clean_title_basic(compact_match['title']))
         
         # Handle specific problematic cases from the bibliography
         # Case 1: Legal cases like "[1]1976. Tarasoff v. Regents of University of California - 17 Cal.3d 425"
@@ -4729,6 +4740,19 @@ class ArxivReferenceChecker:
         """
         # Remove the reference number for analysis
         content = re.sub(r'^\[\d+\]\s*', '', text).strip()
+
+        # A standalone URL can be a complete entry even without authors or year.
+        if re.fullmatch(r'https?://\S+', content, re.IGNORECASE):
+            try:
+                host = urlparse(content).hostname or ''
+                return any(char.isalnum() for char in host)
+            except ValueError:
+                return False
+
+        # A compact Author (Year), Title entry has a bibliographic boundary
+        # even if it is too short to match the general indicator heuristics.
+        if _COMPACT_AUTHOR_YEAR.match(content):
+            return True
         
         # If too short, probably not a reference
         if len(content) < 20:
@@ -4748,8 +4772,9 @@ class ArxivReferenceChecker:
                 return False
         
         # Check for positive reference indicators
+        year_pattern = r'\b(19|20)\d{2}\b'
         reference_indicators = [
-            r'\b(19|20)\d{2}\b',  # Years
+            year_pattern,
             r'\bet\s+al\.?\b',    # "et al."
             r'\bvol\.?\s*\d+\b',  # Volume numbers
             r'\bpp\.?\s*\d+',     # Page numbers
@@ -4768,9 +4793,10 @@ class ArxivReferenceChecker:
         if indicator_count >= 2:
             return True
         
-        # If it has at least one indicator and reasonable length, probably a reference
+        # A year alone also occurs in prose; require a field delimiter as well.
         if indicator_count >= 1 and len(content) > 50:
-            return True
+            if not re.search(year_pattern, content) or re.search(r'[.,]\s+\S', content):
+                return True
             
         # If no clear indicators but contains author-like patterns and reasonable length
         author_patterns = [
@@ -5270,11 +5296,13 @@ class ArxivReferenceChecker:
         # A final URL is complete without sentence punctuation. In particular,
         # a period within its host or path is not a bibliography boundary.
         ends_with_url = re.search(r'https?://\S+$', normalized_bib, re.IGNORECASE)
-        if not ends_with_url and re.search(r'\[\d+\][^[]*$', normalized_bib):
+        last_numbered_ref = re.search(r'\[\d+\][^[]*$', normalized_bib)
+        if not ends_with_url and last_numbered_ref:
             # The last reference is incomplete, try to find a better ending
             # Look for the last complete sentence or period, but avoid truncating file extensions
             last_period = normalized_bib.rfind('.')
-            if last_period > 0:
+            # Never truncate an earlier entry to find an end for this one.
+            if last_period > last_numbered_ref.start():
                 # Check if this period is part of a file extension
                 text_after_period = normalized_bib[last_period+1:last_period+5]  # Check next 4 chars
                 if not re.match(r'^[a-zA-Z]{2,4}$', text_after_period):
@@ -5292,25 +5320,12 @@ class ArxivReferenceChecker:
         has_numbered_refs = bool(re.search(r'\[\d+\]', normalized_bib))
         
         if len(numbered_refs) > 1 and has_numbered_refs:
-            # Reconstruct references, as split removes the delimiter
-            temp = []
-            for part in numbered_refs:
-                if re.match(r'^\[\d+\]$', part):
-                    if temp:
-                        joined_ref = ''.join(temp).strip()
-                        references.append(joined_ref)
-                        temp = []
-                    temp.append(part)
-                else:
-                    temp.append(part)
-            if temp:
-                joined_ref = ''.join(temp).strip()
-                references.append(joined_ref)
-            # Remove empty or very short entries, but be less aggressive to preserve order
-            references = [r for r in references if len(r.strip()) > 10 and not re.match(r'^\[\d+\]$', r.strip())]
-            # Ensure the last chunk is included if not already
-            if numbered_refs[-1].strip() and not any(numbered_refs[-1].strip() in r for r in references):
-                references.append(numbered_refs[-1].strip())
+            # The captured delimiters alternate with their text. Any preamble
+            # before the first delimiter is not a numbered bibliography entry.
+            references = [
+                (label + content).strip()
+                for label, content in zip(numbered_refs[1::2], numbered_refs[2::2])
+            ]
             # Additional defense: filter out numbered items that are clearly not references
             validated_references = []
             for ref in references:
@@ -5318,6 +5333,12 @@ class ArxivReferenceChecker:
                     validated_references.append(ref)
                 else:
                     logger.debug(f"Filtered out non-reference item: {ref[:100]}...")
+            if not validated_references:
+                # The generic line fallback would reparse the rejected numbered
+                # items as one unnumbered placeholder.
+                logger.warning("No bibliographic entries found in numbered input")
+                self.fatal_error = True
+                return []
             
             logger.debug(f"Before validation: {len(references)} references")
             logger.debug(f"After validation: {len(validated_references)} references")
