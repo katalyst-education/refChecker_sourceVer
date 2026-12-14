@@ -4785,17 +4785,17 @@ class ArxivReferenceChecker:
         # Default to False for safety
         return False
 
-    def _split_numbered_reference_entries(self, bibliography_text, *, include_invalid=False):
+    def _split_numbered_reference_entries(self, bibliography_text, *, include_invalid=False, allow_partial=False):
         """Split a bracket-numbered bibliography into raw reference entries."""
         if not bibliography_text:
             return []
 
         matches = list(re.finditer(r'(?m)^\s*\[(\d{1,4})\]\s+', bibliography_text))
-        if len(matches) < 3:
+        if not matches:
             return []
 
-        numbers = [int(match.group(1)) for match in matches]
-        if min(numbers) > 2:
+        full_run = len(matches) >= 3 and min(int(match.group(1)) for match in matches) <= 2
+        if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
             return []
 
         entries = []
@@ -4805,7 +4805,10 @@ class ArxivReferenceChecker:
             if include_invalid or self._is_likely_reference(entry):
                 entries.append(entry)
 
-        return entries if len(entries) >= 3 else []
+        # Short or offset lists are accepted only when the text starts with an
+        # entry and every numbered line is bibliography-like.
+        minimum_count = 3 if full_run else len(matches)
+        return entries if len(entries) >= minimum_count else []
 
     def _extract_numbered_references_with_llm_chunks(self, numbered_entries):
         """Retry LLM extraction in small numbered-reference groups."""
@@ -4904,7 +4907,7 @@ class ArxivReferenceChecker:
                 self.last_reference_parser_method = 'bib'
                 return references
 
-        numbered_entries = self._split_numbered_reference_entries(bibliography_text)
+        numbered_entries = self._split_numbered_reference_entries(bibliography_text, allow_partial=True)
         expected_numbered_count = len(numbered_entries)
 
         deterministic_references = []

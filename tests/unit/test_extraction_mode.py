@@ -2,6 +2,8 @@ from unittest.mock import Mock, patch
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
+import pytest
+
 from backend.pdf_convert import docx_to_text
 
 from backend.refchecker_wrapper import _make_cli_checker
@@ -69,6 +71,29 @@ def test_numbered_docx_plain_text_survives_biblatex_rejection_in_source_order(tm
     assert checker.last_reference_parser_method == 'regex'
     checker.llm_extractor.extract_references.assert_not_called()
     assert not checker.fatal_error
+
+
+@pytest.mark.parametrize('labels', [(1,), (1, 2), (36, 37, 38)])
+def test_cascade_supports_short_or_offset_numbered_bibliographies(labels):
+    bibliography = '\n'.join(
+        f'[{label}] Ada Author, Measurement methods for sample {label}. Journal of Tests, 2024.'
+        for label in labels
+    )
+    checker = _checker()
+
+    references = checker.parse_references(bibliography)
+
+    assert [ref['entry_number'] for ref in references] == list(labels)
+    assert checker.last_reference_parser_method == 'regex'
+    assert not checker.fatal_error
+
+
+def test_short_numbered_snippet_after_body_prose_does_not_trigger_regex():
+    checker = _checker()
+    text = 'Results from the second experiment.\n[36] Ada Author, Measurement methods. Journal of Tests, 2024.'
+
+    assert checker.parse_references(text) == []
+    assert checker.last_reference_parser_method is None
 
 
 def test_generic_regex_keeps_duplicate_source_numbers_in_source_order():
