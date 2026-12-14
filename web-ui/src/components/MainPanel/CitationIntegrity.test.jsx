@@ -48,6 +48,19 @@ describe('Citation numbering results', () => {
     expect(screen.getByText('The paper body is unavailable.')).toBeVisible()
   })
 
+  it('reports mixed schemes as an abstention, not a document verdict or a clean numbering result', () => {
+    render(<CitationIntegrity checkId={12} report={{
+      has_text: true, abstained: true, scheme: 'mixed', abstain_reason: 'mixed citation schemes',
+      badge: { label: 'n/a' }, counts: { references: 6, total_markers: 0 }, issues: [],
+    }} />)
+
+    const report = within(screen.getByRole('region', { name: 'Citation numbering' }))
+    expect(report.getByText('n/a')).toBeVisible()
+    expect(report.getByText('The check detected multiple citation styles and did not assess the numbering.')).toBeVisible()
+    expect(report.queryByText(/No numbering issues/)).toBeNull()
+    expect(getCitationIntegrity).not.toHaveBeenCalled()
+  })
+
   it('loads older saved checks automatically', async () => {
     getCitationIntegrity.mockResolvedValue({ data: clean })
     render(<CitationIntegrity checkId={12} report={null} />)

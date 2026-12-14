@@ -9,7 +9,7 @@ const SEVERITY_COLOR = {
 
 const ABSTAIN_MESSAGES = {
   'author-year style has no numeric sequence': 'The paper uses author–year citations.',
-  'mixed citation schemes': 'The paper uses mixed citation styles.',
+  'mixed citation schemes': 'The check detected multiple citation styles and did not assess the numbering.',
   'no recognizable scheme': 'The check could not identify a consistent citation scheme.',
   'too few resolved markers': 'Too few inline citation markers to check the numbering reliably.',
   'reference list likely incomplete': 'The reference list appears incomplete relative to the inline citations.',
