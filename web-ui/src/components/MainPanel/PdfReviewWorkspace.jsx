@@ -15,7 +15,7 @@ function buildReviewRows(references, format) {
   references.forEach((ref, position) => {
     if (!ref) return
     const id = referenceRowIdentity(ref, position)
-    const label = referenceLabel(ref, ref.index ?? position)
+    const label = referenceLabel(ref, position)
     const status = getEffectiveReferenceStatus({ ...ref,
       errors: filterIssuesForStyle(ref.errors, ref, format),
       warnings: filterIssuesForStyle(ref.warnings, ref, format),

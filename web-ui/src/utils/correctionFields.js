@@ -70,11 +70,18 @@ export function reconcileCorrectionResponse(previous, updated, restoring = false
 export function referenceLabel(ref, position = ref?.index) {
   const sourceNumber = [ref?.extraction_provenance?.entry_number, ref?.entry_number]
     .find(value => value != null && String(value).trim() !== '') ?? null
-  if (sourceNumber != null) {
-    return { sourceNumber, entry: '[' + sourceNumber + ']', name: 'Reference ' + sourceNumber, grid: String(sourceNumber), gridName: 'Reference ' + sourceNumber }
-  }
   const row = Number.isInteger(position) && position >= 0 ? position + 1 : null
+  const printed = Number(sourceNumber)
+  const effectiveNumber = Number.isSafeInteger(printed) && printed > 0 ? printed : row ?? Infinity
+  if (sourceNumber != null) {
+    return { sourceNumber, effectiveNumber, entry: '[' + sourceNumber + ']', name: 'Reference ' + sourceNumber, grid: String(sourceNumber), gridName: 'Reference ' + sourceNumber }
+  }
   const name = row == null ? 'Unnumbered reference' : 'Position ' + row
   const grid = row == null ? '—' : 'P' + row
-  return { sourceNumber, entry: name, name, grid, gridName: grid + ' — ' + name }
+  return { sourceNumber, effectiveNumber, entry: name, name, grid, gridName: grid + ' — ' + name }
+}
+
+// Sort display cells only; ties stay in the original document order.
+export function sortReferenceCells(cells) {
+  return [...cells].sort((a, b) => a.label.effectiveNumber - b.label.effectiveNumber)
 }

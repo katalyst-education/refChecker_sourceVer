@@ -1,10 +1,11 @@
+import { sortReferenceCells } from '../../utils/correctionFields'
 import { STATUS_LABEL, STATUS_ORDER } from './detailModel'
 
-/** Squares in document order; removed references keep their place (§5, §12). */
+/** Squares by effective number; equal numbers keep document order (§5, §12). */
 function ReferenceGrid({ squares, selectedId, dimmed, onSelect }) {
   return (
     <ul className="sv-grid" aria-label="References by status">
-      {squares.map(square => (
+      {sortReferenceCells(squares).map(square => (
         <li key={square.key}>
           {square.removed ? (
             <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={(square.label.sourceNumber == null ? square.snapshot.title || 'Unnumbered reference' : square.label.gridName) + ': removed'}>

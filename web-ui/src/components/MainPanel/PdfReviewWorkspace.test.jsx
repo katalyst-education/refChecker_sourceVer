@@ -13,6 +13,21 @@ const refs = [
 ]
 
 describe('PdfReviewWorkspace', () => {
+  it('orders by printed number or original position and keeps duplicate identities and passage targets', () => {
+    const references = [
+      { ref_uid: 'ten', entry_number: '10', title: 'Ten', citation_context: 'Passage ten.' },
+      { ref_uid: 'pos', index: 99, title: 'Fallback', citation_context: 'Fallback passage.' },
+      { ref_uid: 'two', entry_number: 14, extraction_provenance: { entry_number: 2 }, title: 'Printed two', citation_context: 'Passage two.' },
+      { ref_uid: 'one', entry_number: 1, title: 'One', citation_context: 'Passage one.' },
+    ]
+    render(<PdfReviewWorkspace checkId={7} references={references} />)
+    const buttons = [...screen.getByRole('group', { name: 'Reference status raster' }).querySelectorAll('button')]
+    expect(buttons.map(button => button.getAttribute('aria-label').split(': ')[1].split(' — ')[0]))
+      .toEqual(['One', 'Fallback', 'Printed two', 'Ten'])
+    fireEvent.click(buttons[2])
+    expect(viewer.props.spans[viewer.props.focusSpanIndex]).toMatchObject({ refId: 'uid:two', quote: 'Passage two.' })
+  })
+
   it('explains passages that cannot be highlighted', () => {
     render(<PdfReviewWorkspace checkId={7} references={refs} />)
     act(() => viewer.props.onPassageStatus(['missing', 'ambiguous', 'found']))
@@ -26,9 +41,9 @@ describe('PdfReviewWorkspace', () => {
 
   it('keeps a legacy reference selected when a fix changes its title', () => {
     const view = render(<PdfReviewWorkspace checkId={7} references={refs} />)
-    fireEvent.click(screen.getByRole('button', { name: /^P3 — Position 3: Legacy title/ }))
-    expect(screen.getByRole('heading', { name: 'Position 3: Legacy title' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /^P2 — Position 2: Legacy title/ }))
+    expect(screen.getByRole('heading', { name: 'Position 2: Legacy title' })).toBeVisible()
     view.rerender(<PdfReviewWorkspace checkId={7} references={[refs[0], { ...refs[1], title: 'Corrected title', errors: [] }]} />)
-    expect(screen.getByRole('heading', { name: 'Position 3: Corrected title' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Position 2: Corrected title' })).toBeVisible()
   })
 })

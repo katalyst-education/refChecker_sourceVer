@@ -1,4 +1,5 @@
 import { getStatusColors } from '../../utils/statusColors'
+import { sortReferenceCells } from '../../utils/correctionFields'
 import './ReferenceStatusRaster.css'
 
 const statusLabels = {
@@ -23,7 +24,7 @@ export default function ReferenceStatusRaster({ rows, selectedId, activeStatus, 
       </div>
       {rows.some(row => row.label.sourceNumber == null) && <p>P = list position, not a citation number</p>}
       <div role="group" aria-label="Reference status raster" className="reference-status-raster__cells">
-        {rows.map(({ id, label: identity, title, status }) => {
+        {sortReferenceCells(rows).map(({ id, label: identity, title, status }) => {
           const [symbol, label] = statusMeta(status)
           const { fill, stroke } = getStatusColors(status)
           return <button key={id} type="button" aria-pressed={selectedId === id}
