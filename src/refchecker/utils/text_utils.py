@@ -4965,14 +4965,35 @@ def _name_cut_after_initial(byline, content, name):
     return bool(follow) and follow[1][0].isupper() and follow.start(1) < len(byline)
 
 
-def _numbered_author_collapse_issues(content, title, names):
-    """Detect bylines that lost names although each extracted entry looks plain.
+def _numbered_entry_content(reference):
+    """Printed text of a numbered entry after its '[n]' label, else None."""
+    provenance = reference.get('extraction_provenance') or {}
+    source = provenance.get('source_text') or reference.get('raw_text') or ''
+    label = re.match(r'^\s*\[\d+\]\s*', source)
+    return source[label.end():] if label else None
 
-    Only used for numbered entries, where the printed source is known.  A
-    reported row is repaired by the targeted LLM pass or omitted, so these
-    checks favour missing a collapse over rejecting a legitimate byline.
+
+def numbered_author_collapse_issues(reference):
+    """Soft hints that a numbered row's byline lost names.
+
+    Unlike validate_parsed_references these are not parse failures: they only
+    request the targeted LLM repair, and the regex row is kept when no more
+    complete byline is found.  Checks favour missing a collapse over flagging
+    a legitimate byline.
     """
+    content = _numbered_entry_content(reference)
+    authors = reference.get('authors') or []
+    if content is None or not isinstance(authors, (list, tuple)):
+        return []
+
+    from refchecker.utils.contributors import contributor_name
+    from refchecker.utils.unquoted_books import is_corporate_byline
+
+    if any(is_corporate_byline(author) for author in authors):
+        return []
+    names = [contributor_name(author) for author in authors]
     names = [name for name in names if name and name.casefold() not in _NON_AUTHOR_ENTRIES]
+    title = (reference.get('title') or '').strip()
     byline = _printed_byline(content, title)
     if not names or not byline:
         return []
@@ -4989,12 +5010,9 @@ def _numbered_author_collapse_issues(content, title, names):
 
 def _numbered_field_boundary_issues(reference):
     """Detect obvious misplaced fields using the printed numbered entry."""
-    provenance = reference.get('extraction_provenance') or {}
-    source = provenance.get('source_text') or reference.get('raw_text') or ''
-    label = re.match(r'^\s*\[\d+\]\s*', source)
-    if not label:
+    content = _numbered_entry_content(reference)
+    if content is None:
         return []
-    content = source[label.end():]
     title = (reference.get('title') or '').strip()
     authors = reference.get('authors') or []
     if not isinstance(authors, (list, tuple)):
@@ -5025,9 +5043,6 @@ def _numbered_field_boundary_issues(reference):
         if not is_corporate_byline(raw_author) and internal_boundary:
             issues.append('citation text runs into the author field')
             break
-    if not any(is_corporate_byline(author) for author in authors):
-        names = [contributor_name(author) for author in authors]
-        issues.extend(_numbered_author_collapse_issues(content, title, names))
     return issues
 
 

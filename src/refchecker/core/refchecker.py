@@ -57,7 +57,8 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
                        format_corrected_reference, is_name_match, enhanced_name_match,
                        calculate_title_similarity, normalize_arxiv_url, deduplicate_urls,
                        display_reference_value,
-                       compare_authors, validate_parsed_references)
+                       compare_authors, numbered_author_collapse_issues,
+                       validate_parsed_references)
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
@@ -4946,8 +4947,27 @@ class ArxivReferenceChecker:
             matches.append(index)
         return matches
 
-    def _fill_numbered_llm_rows(self, rows, originals, entries, positions, *, text, **kwargs):
-        """Fill only slots that an LLM row can be assigned to from source evidence."""
+    @staticmethod
+    def _is_more_complete_byline(candidate, current):
+        """True if an LLM byline keeps every extracted name word and adds more.
+
+        Guards soft author-collapse repairs: the regex row is only replaced by
+        a byline that plausibly completes it, never by a shorter or different one.
+        """
+        def words(authors):
+            return [word.casefold() for author in authors for word in re.findall(r'\w+', str(author))]
+
+        new, old = words(candidate.get('authors') or []), words(current.get('authors') or [])
+        return set(word for word in old if len(word) > 1) <= set(new) and (
+            len(candidate.get('authors') or []) > len(current.get('authors') or []) or len(new) > len(old))
+
+    def _fill_numbered_llm_rows(self, rows, originals, entries, positions, pending, *, text, **kwargs):
+        """Fill pending slots that an LLM row can be assigned to from source evidence.
+
+        A pending slot is either empty (the regex row failed hard validation)
+        or holds a regex row with soft author-collapse hints; the latter is
+        replaced only by a more complete byline.
+        """
         try:
             extracted = self.llm_extractor.extract_references(text, **kwargs) or []
         except Exception as exc:
@@ -4970,7 +4990,7 @@ class ArxivReferenceChecker:
             index = next((index for index in matches if index not in consumed), None)
             if index is None:
                 continue
-            if rows[index] is not None:
+            if index not in pending:
                 consumed.add(index)
                 continue
             entry = entries[index]
@@ -4990,18 +5010,24 @@ class ArxivReferenceChecker:
                         candidate[field] = original[field]
                         record_extraction_change(candidate, field, None, original[field], 'bibliography_identifier')
             reconcile_reference_source(candidate)
-            if validate_parsed_references([candidate], require_all=True)['is_valid']:
-                consumed.add(index)
-                rows[index] = candidate
+            # Only the hard checks apply to the repair; soft collapse hints
+            # must not reject a byline that is more complete than the regex one.
+            if not validate_parsed_references([candidate], require_all=True)['is_valid']:
+                continue
+            if rows[index] is not None and not self._is_more_complete_byline(candidate, rows[index]):
+                continue
+            consumed.add(index)
+            pending.discard(index)
+            rows[index] = candidate
 
-    def _repair_numbered_rows_with_llm(self, rows, originals, entries, bibliography_text, progress_callback):
+    def _repair_numbered_rows_with_llm(self, rows, originals, entries, pending, bibliography_text, progress_callback):
         attempted = set()
 
         def fill(positions, text, **kwargs):
-            if text.strip() in attempted or all(rows[index] is not None for index in positions):
+            if text.strip() in attempted or not pending.intersection(positions):
                 return
             attempted.add(text.strip())
-            self._fill_numbered_llm_rows(rows, originals, entries, positions, text=text, **kwargs)
+            self._fill_numbered_llm_rows(rows, originals, entries, positions, pending, text=text, **kwargs)
 
         def fill_chunks(positions):
             offset = 0
@@ -5009,7 +5035,9 @@ class ArxivReferenceChecker:
                 fill(positions[offset:offset + len(chunk)], '\n'.join(chunk))
                 offset += len(chunk)
 
-        fill_chunks([index for index, ref in enumerate(rows) if ref is None])
+        fill_chunks(sorted(pending))
+        # Whole-bibliography retries are reserved for rows that would otherwise
+        # be lost; soft hints keep their regex row after the targeted attempt.
         if None in rows:
             fill(range(len(entries)), bibliography_text, progress_callback=progress_callback)
         if None in rows:
@@ -5017,7 +5045,8 @@ class ArxivReferenceChecker:
 
     def _parse_numbered_cascade(self, bibliography_text, entries, progress_callback):
         deterministic = self._parse_references_regex('\n'.join(entries))
-        if validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']:
+        if (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
+                and not any(numbered_author_collapse_issues(ref) for ref in deterministic)):
             self.last_reference_parser_method = 'regex'
             self.fatal_error = False
             self.fatal_error_message = None
@@ -5026,8 +5055,15 @@ class ArxivReferenceChecker:
         originals = self._regex_rows_by_source(deterministic, entries)
         rows = [ref if ref and validate_parsed_references([ref], require_all=True)['is_valid'] else None
                 for ref in originals]
+        pending = {index for index, ref in enumerate(rows)
+                   if ref is None or numbered_author_collapse_issues(ref)}
         if self.llm_extractor:
-            self._repair_numbered_rows_with_llm(rows, originals, entries, bibliography_text, progress_callback)
+            self._repair_numbered_rows_with_llm(rows, originals, entries, pending, bibliography_text, progress_callback)
+
+        kept = [index for index in pending if rows[index] is not None]
+        if kept:
+            logger.warning('Kept %d numbered regex references with suspected author collapse; '
+                           'no more complete byline was found', len(kept))
 
         resolved = [ref for ref in rows if ref is not None]
         if len(resolved) < len(entries):

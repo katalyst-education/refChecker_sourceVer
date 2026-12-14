@@ -7,7 +7,7 @@ import pytest
 from backend.refchecker_wrapper import _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
 from refchecker.core.refchecker import ArxivReferenceChecker
-from refchecker.utils.text_utils import validate_parsed_references
+from refchecker.utils.text_utils import numbered_author_collapse_issues, validate_parsed_references
 
 
 ENTRIES = (
@@ -227,8 +227,16 @@ MANY_NAMES = ', '.join(f'{chr(65 + i % 26)}. Sample{i}son' for i in range(27))
 
 def _collapse_issues(entry, authors, title, year):
     row = {'raw_text': entry, 'authors': authors, 'title': title, 'year': year}
-    [issues] = validate_parsed_references([row], require_all=True)['per_reference_issues']
-    return set(issues) & COLLAPSE_ISSUES
+    issues = set(numbered_author_collapse_issues(row))
+    assert issues <= COLLAPSE_ISSUES
+    return issues
+
+
+def test_collapse_hints_are_soft_and_not_hard_validation_failures():
+    row = {'raw_text': '[3] Micah D. Dorn. 2020. Notes on synthetic ice. Tumble Press.',
+           'authors': ['Micah D'], 'title': 'Notes on synthetic ice', 'year': 2020}
+    assert numbered_author_collapse_issues(row) == ['author name truncated after an initial']
+    assert validate_parsed_references([row], require_all=True)['is_valid']
 
 
 @pytest.mark.parametrize('entry, authors, title, year, expected', [
@@ -260,6 +268,13 @@ def _collapse_issues(entry, authors, title, year):
      ['Micah D'], 'Notes on synthetic ice', 2020, 'author name truncated after an initial'),
     ('[11] Micah D. Dorn and Ada Zabble. Notes on synthetic ice. Tumble Press, 2020.',
      ['Micah D', 'Ada Zabble'], 'Notes on synthetic ice', 2020, 'author name truncated after an initial'),
+    # Two-letter given-name abbreviations must not end the byline early.
+    ('[12] Wm. Zabble and Bo Vemble. Sampling lunar ice. Tumble Press, 2007.',
+     ['Vemble'], 'Sampling lunar ice', 2007, 'author list shorter than printed byline'),
+    ('[13] Zabble DE, Vemble RF, Quill A. Sampling lunar ice. J Tests. 2007;1:1-9.',
+     ['Zabble DE'], 'Sampling lunar ice', 2007, 'author list shorter than printed byline'),
+    ('[14] Ł. Krzyżewska and Ö. Ölberg. Sampling lunar ice. Journal of Tests, 2007.',
+     ['Krzyżewska'], 'Sampling lunar ice', 2007, 'bare surname without printed given name'),
 ])
 def test_author_collapse_is_flagged_for_numbered_rows(entry, authors, title, year, expected):
     assert expected in _collapse_issues(entry, authors, title, year)
@@ -301,6 +316,8 @@ def test_author_collapse_is_flagged_for_numbered_rows(entry, authors, title, yea
      ['Zabble K', 'Vemble K'], 'Ice: sampling lunar pebbles', 2019),
     ('[21] Quill A. Lunarity. J Tests. 2024;1:1-9.', ['Quill A'], 'Lunarity', 2024),
     ('[22] Dorn MD, Zabble A. Notes. J Tests. 2020;1:1-9.', ['Dorn MD', 'Zabble A'], 'Notes', 2020),
+    ('[22] Zabble D, Quill A. Ice, snow and pebbles. J Tests. 2020;1:1-9.',
+     ['Zabble D', 'Quill A'], 'Ice, snow and pebbles', 2020),
     # Surname-first with spelled-out given names (MLA, Chicago, APA).
     ('[23] Zabble, Ada. Sorting Lunar Pebbles. Tumble Press, 2007.', ['Zabble, Ada'], 'Sorting Lunar Pebbles', 2007),
     ('[24] Zabble, Ada, and Bo Vemble. Sorting Lunar Pebbles. Tumble Press, 2007.',
@@ -314,6 +331,11 @@ def test_author_collapse_is_flagged_for_numbered_rows(entry, authors, title, yea
     ('[28] A. Quill, editor. Sorting lunar pebbles. Tumble Press, 2007.', ['A. Quill'], 'Sorting lunar pebbles', 2007),
     ('[29] A. Quill and B. Vemble, editors. Sorting lunar pebbles. Tumble Press, 2007.',
      ['A. Quill', 'B. Vemble'], 'Sorting lunar pebbles', 2007),
+    ('[29] A. Quill, Hrsg. Sorting lunar pebbles. Tumble Press, 2007.', ['A. Quill'], 'Sorting lunar pebbles', 2007),
+    ('[29] A. Quill (Hrsg.). Sorting lunar pebbles. Tumble Press, 2007.', ['A. Quill'], 'Sorting lunar pebbles', 2007),
+    # A title printed first leaves no byline before it.
+    ('[30] Sampling lunar ice. A. Quill and B. Vemble. Tumble Press, 2007.',
+     ['A. Quill'], 'Sampling lunar ice', 2007),
     # An extracted title that is not printed verbatim gives no reliable byline end.
     ('[30] A. Quill and B. Vemble, Sampling lunar ice, in Proc. Tests, 2007.',
      ['A. Quill', 'B. Vemble'], 'Sampling the lunar ice', 2007),
@@ -398,14 +420,53 @@ def test_collapsed_author_lists_are_repaired_by_targeted_llm(path):
     ]
 
 
-def test_collapsed_author_lists_are_omitted_with_warning_without_llm(caplog):
+def _regex_rows_kept(references):
+    return _collapse_rows(references) == [
+        (number, COLLAPSED_AUTHORS.get(index, authors), title, year)
+        for index, (number, authors, title, year) in enumerate(COLLAPSE_EXPECTED)
+    ]
+
+
+@pytest.mark.parametrize('failure', ['offline', 'empty', 'unmatched', 'exception'])
+def test_unrepaired_collapse_hints_keep_the_regex_rows_with_warning(failure, caplog):
     checker = _collapsed_regex_checker()
+    if failure != 'offline':
+        checker.llm_extractor = Mock()
+        checker.llm_extractor.extract_references.return_value = {
+            'empty': [], 'exception': [],
+            'unmatched': ['D. Zabble#Unrelated synthetic title#Tumble Press#2007#'],
+        }[failure]
+        if failure == 'exception':
+            checker.llm_extractor.extract_references.side_effect = RuntimeError('synthetic provider failure')
 
     references = checker.parse_references('\n'.join(COLLAPSE_ENTRIES))
 
-    assert _collapse_rows(references) == [
-        COLLAPSE_EXPECTED[i] for i in range(len(COLLAPSE_ENTRIES)) if i not in COLLAPSED_AUTHORS
-    ]
+    assert _regex_rows_kept(references)
+    assert all(ref['extraction_provenance']['parser'] == 'regex' for ref in references)
     assert checker.last_reference_parser_method == 'regex'
     assert not checker.fatal_error
-    assert '4 of 8 numbered references' in caplog.text
+    assert 'numbered references omitted' not in caplog.text and ' of 8 numbered' not in caplog.text
+    assert 'Kept 4 numbered regex references with suspected author collapse' in caplog.text
+
+
+def test_llm_row_replaces_a_collapse_hint_only_with_a_more_complete_byline():
+    checker = _collapsed_regex_checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [
+        # Same names as the regex row: no improvement, keep the printed parse.
+        'Micah D#Notes on synthetic ice#Tumble Press#2020#',
+        # Fewer names and missing the extracted one.
+        'Kara Turner#Cited sources in synthetic papers#Journal of Tests#2021#',
+        # Still incomplete (3 of 5) but strictly more complete than ['Tarrow']:
+        # the soft criteria must not reject an LLM repair.
+        'C. Zorn*D. Pell*E. Tarrow#Synthetic retrieval of lunar facts#arXiv#2024#',
+        'A. Krzyżewska#Unicode names in synthetic work#Journal of Tests#2019#',
+    ]
+
+    references = checker.parse_references('\n'.join(COLLAPSE_ENTRIES))
+
+    assert [ref['authors'] for ref in references[:4]] == [
+        ['C. Zorn', 'D. Pell', 'E. Tarrow'], ['Turner', 'Serge Bolin'], ['Micah D'], ['A. Krzyżewska'],
+    ]
+    assert [ref['extraction_provenance']['parser'] for ref in references[:4]] == ['llm', 'regex', 'regex', 'llm']
+    assert len(references) == len(COLLAPSE_ENTRIES)
