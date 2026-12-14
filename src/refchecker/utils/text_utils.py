@@ -4863,6 +4863,130 @@ def _parsed_author_issues(authors):
     return issues
 
 
+_NAME_ABBREVIATIONS = frozenset({'st', 'ste', 'mt', 'jr', 'sr', 'dr', 'prof', 'ch', 'th', 'wm', 'chr', 'jos'})
+_NAME_PARTICLES = frozenset({
+    'van', 'von', 'de', 'der', 'den', 'del', 'della', 'di', 'da', 'du', 'dos', 'das',
+    'la', 'le', 'ter', 'ten', 'zu', 'bin', 'ibn', 'al', 'el',
+})
+_BYLINE_ROLES = frozenset({'ed', 'eds', 'editor', 'editors', 'hrsg', 'hg', 'trans'})
+_NON_AUTHOR_ENTRIES = frozenset({'et al', 'et al.', 'others', 'url reference', 'unknown author'})
+
+
+def _is_initials(token):
+    """True for printed initials such as 'D.', 'J.-S.' or 'A.C.C.'."""
+    letters = [part for part in re.split(r'[\s.\-]+', token) if part]
+    return bool(letters) and all(len(part) == 1 and part.isupper() for part in letters)
+
+
+def _printed_byline(content, title):
+    """Return the printed author segment of a numbered entry, or None if unclear.
+
+    Only trusted when the extracted title is printed verbatim after the
+    byline; without that anchor, titles and venues would be counted as names.
+    The segment ends at the first of: the title, a sentence end after a word,
+    an opening quote or a year.
+    """
+    title_words = re.findall(r'\w+', title.casefold())
+    words = list(re.finditer(r'\w+', content))
+    lowered = [word[0].casefold() for word in words]
+    size = len(title_words)
+    start = next((i for i in range(1, len(words) - size + 1) if lowered[i:i + size] == title_words), None)
+    if not title_words or start is None:
+        return None
+    ends = [words[start].start()]
+    ends.extend(match.end(1) for match in re.finditer(r'([^\W\d_]{2,})\.(?=\s)', content)
+                if match[1].casefold() not in _NAME_ABBREVIATIONS)
+    ends.extend(match.start() for match in (
+        re.search(r'["“‘]', content), re.search(r'\(?\b(?:19|20)\d{2}[a-z]?\b', content)) if match)
+    return content[:min(ends)]
+
+
+def _printed_name_count(byline):
+    """Count names in a byline separated by ',', ';', 'and' or '&'.
+
+    A lone surname followed by a comma ('Zabble, D.' or 'Zabble, Ada') takes
+    the next piece as its given name; initials always belong to the previous
+    name.  Single-surname lists are therefore undercounted, never overcounted.
+    """
+    text = re.sub(r'\([^)]*\)', ' ', byline)
+    text = re.sub(r'\bet\s+al\b\.?|\band\s+others\b', ' ', text, flags=re.IGNORECASE)
+    count = 0
+    awaiting_given_name = False
+    for piece in re.split(r'[,;&]|\s(?:and|AND)\s', text):
+        piece = piece.strip(' .:')
+        if not re.search(r'[^\W\d_]', piece) or piece.casefold() in _NAME_SUFFIXES | _BYLINE_ROLES:
+            continue
+        if count and (awaiting_given_name or _is_initials(piece)):
+            awaiting_given_name = False
+            continue
+        count += 1
+        awaiting_given_name = ' ' not in piece
+    return count
+
+
+def _byline_undercount(byline, names):
+    """(a) far fewer extracted names than printed.
+
+    Deliberately not triggered by one missing name in a longer list (4 of 5):
+    only a clear gap justifies dropping the row when no LLM repair succeeds.
+    """
+    printed = _printed_name_count(byline)
+    missing = printed - len(names)
+    return missing >= 1 and (3 * len(names) <= 2 * printed or missing >= 3)
+
+
+def _bare_surname_with_printed_given_name(scope, surname):
+    """(b) a lone extracted surname printed with initials or a given name."""
+    for match in re.finditer(rf'(?<!\w){re.escape(surname)}(?!\w)', scope):
+        before = scope[:match.start()].split()
+        while before and before[-1] in _NAME_PARTICLES:
+            before.pop()
+        previous = before[-1] if before else ''
+        if _is_initials(previous) or (previous[:1].isupper() and previous[-1:].isalpha()):
+            return True
+        # Surname-first ('Zabble, D.') or Vancouver ('Zabble D') initials.
+        after = re.match(r'(\s*,\s*|\s+)([^\s,;.]+)(\.?)', scope[match.end():])
+        if after and _is_initials(after[2]) and (after[3] or ',' not in after[1]):
+            return True
+    return False
+
+
+def _name_cut_after_initial(byline, content, name):
+    """(c) 'Micah D. Dorn' read as 'Micah D'.
+
+    The completing surname must be printed inside the byline; otherwise
+    Vancouver names ('Quill A. Lunarity.') would match their title.
+    """
+    cut = re.fullmatch(r"(?:[^\W\d_][\w'’\-]+\s+)+([^\W\d_])\.?", name)
+    if not cut or not cut[1].isupper():
+        return False
+    stem = re.escape(name.rstrip('.'))
+    follow = re.search(rf"(?<!\w){stem}\.?\s+([^\W\d_][\w'’\-]+)(?=[.,;:]|\s*[&(]|\s+and\b)", content)
+    return bool(follow) and follow[1][0].isupper() and follow.start(1) < len(byline)
+
+
+def _numbered_author_collapse_issues(content, title, names):
+    """Detect bylines that lost names although each extracted entry looks plain.
+
+    Only used for numbered entries, where the printed source is known.  A
+    reported row is repaired by the targeted LLM pass or omitted, so these
+    checks favour missing a collapse over rejecting a legitimate byline.
+    """
+    names = [name for name in names if name and name.casefold() not in _NON_AUTHOR_ENTRIES]
+    byline = _printed_byline(content, title)
+    if not names or not byline:
+        return []
+    issues = []
+    if _byline_undercount(byline, names):
+        issues.append('author list shorter than printed byline')
+    if len(names) == 1 and re.fullmatch(r"[^\W\d_][\w'’\-]+", names[0]) and \
+            _bare_surname_with_printed_given_name(byline, names[0]):
+        issues.append('bare surname without printed given name')
+    if any(_name_cut_after_initial(byline, content, name) for name in names):
+        issues.append('author name truncated after an initial')
+    return issues
+
+
 def _numbered_field_boundary_issues(reference):
     """Detect obvious misplaced fields using the printed numbered entry."""
     provenance = reference.get('extraction_provenance') or {}
@@ -4894,14 +5018,16 @@ def _numbered_field_boundary_issues(reference):
             break
         # A surname followed by a sentence-like phrase can be title spillover.
         # Do not mistake initials or name abbreviations (e.g. St. John) for it.
-        name_abbreviations = {'st', 'ste', 'mt', 'jr', 'sr', 'dr', 'prof'}
         internal_boundary = any(
-            match[1].casefold() not in name_abbreviations
+            match[1].casefold() not in _NAME_ABBREVIATIONS
             for match in re.finditer(r'\b([^\W\d_]{2,})\.\s+[^\W\d_]\w*\s+\w', author)
         )
         if not is_corporate_byline(raw_author) and internal_boundary:
             issues.append('citation text runs into the author field')
             break
+    if not any(is_corporate_byline(author) for author in authors):
+        names = [contributor_name(author) for author in authors]
+        issues.extend(_numbered_author_collapse_issues(content, title, names))
     return issues
 
 

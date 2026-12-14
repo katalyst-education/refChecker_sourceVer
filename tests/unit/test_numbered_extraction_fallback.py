@@ -7,6 +7,7 @@ import pytest
 from backend.refchecker_wrapper import _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
 from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.utils.text_utils import validate_parsed_references
 
 
 ENTRIES = (
@@ -212,3 +213,199 @@ def test_targeted_repair_keeps_the_cited_identifier_and_printed_label():
     assert reference['url'] == 'https://doi.org/10.5555/pebbles'
     assert reference['doi'] == '10.5555/pebbles'
     assert reference['extraction_provenance']['source_text'] == source
+
+
+# --- Author-list collapse: unremarkable rows whose byline lost names --------
+
+COLLAPSE_ISSUES = {
+    'author list shorter than printed byline',
+    'bare surname without printed given name',
+    'author name truncated after an initial',
+}
+MANY_NAMES = ', '.join(f'{chr(65 + i % 26)}. Sample{i}son' for i in range(27))
+
+
+def _collapse_issues(entry, authors, title, year):
+    row = {'raw_text': entry, 'authors': authors, 'title': title, 'year': year}
+    [issues] = validate_parsed_references([row], require_all=True)['per_reference_issues']
+    return set(issues) & COLLAPSE_ISSUES
+
+
+@pytest.mark.parametrize('entry, authors, title, year, expected', [
+    # (a) far fewer extracted names than printed in the byline
+    ('[1] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+     ['D. Pell', 'E. Tarrow'], 'Synthetic retrieval of lunar facts', 2024, 'author list shorter than printed byline'),
+    ('[1] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+     ['A. Quill', 'B. Vemble', 'C. Zorn'], 'Synthetic retrieval of lunar facts', 2024,
+     'author list shorter than printed byline'),
+    ('[2] Kara Turner, Serge Bolin, Lia Moss, and Tom Fenn. 2021. Cited sources in synthetic papers. Journal of Tests.',
+     ['Turner', 'Serge Bolin'], 'Cited sources in synthetic papers', 2021, 'author list shorter than printed byline'),
+    ('[3] Zabble, D., Vemble, R. & Quill, A. (2007). Sampling lunar ice. Tumble Press.',
+     ['Zabble, D.'], 'Sampling lunar ice', 2007, 'author list shorter than printed byline'),
+    ('[4] Q. Lin; R. Mott; S. Feng. Graph sample models. In Proc. of Tests, 2022.',
+     ['Q. Lin'], 'Graph sample models', 2022, 'author list shorter than printed byline'),
+    (f'[5] {MANY_NAMES}, and Z. Lastson. Many authors on synthetic ice. arXiv, 2024.',
+     ['Lastson'], 'Many authors on synthetic ice', 2024, 'author list shorter than printed byline'),
+    # (b) the only author is a bare surname although the byline prints more
+    ('[6] A. Krzyżewska. Unicode names in synthetic work. Journal of Tests, 2019.',
+     ['Krzyżewska'], 'Unicode names in synthetic work', 2019, 'bare surname without printed given name'),
+    ('[7] Ada van Zabble. Sorting lunar pebbles. Tumble Press, 2007.',
+     ['Zabble'], 'Sorting lunar pebbles', 2007, 'bare surname without printed given name'),
+    ('[8] Zabble, D. Sorting lunar pebbles. Tumble Press, 2007.',
+     ['Zabble'], 'Sorting lunar pebbles', 2007, 'bare surname without printed given name'),
+    ('[9] Zabble D. Sorting lunar pebbles. J Tests. 2007;3:1-9.',
+     ['Zabble'], 'Sorting lunar pebbles', 2007, 'bare surname without printed given name'),
+    # (c) a name cut off after a middle initial
+    ('[10] Micah D. Dorn. 2020. Notes on synthetic ice. Tumble Press.',
+     ['Micah D'], 'Notes on synthetic ice', 2020, 'author name truncated after an initial'),
+    ('[11] Micah D. Dorn and Ada Zabble. Notes on synthetic ice. Tumble Press, 2020.',
+     ['Micah D', 'Ada Zabble'], 'Notes on synthetic ice', 2020, 'author name truncated after an initial'),
+])
+def test_author_collapse_is_flagged_for_numbered_rows(entry, authors, title, year, expected):
+    assert expected in _collapse_issues(entry, authors, title, year)
+
+
+@pytest.mark.parametrize('entry, authors, title, year', [
+    ('[1] D. Zabble. Sorting lunar pebbles. Tumble Press, 2007.', ['D. Zabble'], 'Sorting lunar pebbles', 2007),
+    ('[2] Zabble, D. Sorting lunar pebbles. Tumble Press, 2007.', ['Zabble, D.'], 'Sorting lunar pebbles', 2007),
+    ('[3] Zabble, D., Vemble, R. & Quill, A. (2007). Sampling lunar ice. Tumble Press.',
+     ['Zabble, D.', 'Vemble, R.', 'Quill, A.'], 'Sampling lunar ice', 2007),
+    ('[4] Zabble D, Vemble R, Quill A. Sampling lunar ice. J Tests. 2007;3:1-9.',
+     ['Zabble D', 'Vemble R', 'Quill A'], 'Sampling lunar ice', 2007),
+    ('[5] Quill A. Synthetic retrieval of lunar facts. J Tests. 2024;1:1-9.',
+     ['Quill A'], 'Synthetic retrieval of lunar facts', 2024),
+    ('[6] Ada van Zabble and Bo de Vemble. Sampling lunar ice. Tumble Press, 2007.',
+     ['Ada van Zabble', 'Bo de Vemble'], 'Sampling lunar ice', 2007),
+    ('[7] van Zabble. Sampling lunar ice. Tumble Press, 2007.', ['van Zabble'], 'Sampling lunar ice', 2007),
+    ('[8] D. Zabble et al. Cataloging synthetic fossils. Journal of Tests, 2024.',
+     ['D. Zabble'], 'Cataloging synthetic fossils', 2024),
+    ('[8] D. Zabble et al. Cataloging synthetic fossils. Journal of Tests, 2024.',
+     ['D. Zabble', 'et al.'], 'Cataloging synthetic fossils', 2024),
+    ('[9] Research and Development Council. Synthetic measurements specification. 2022.',
+     ['Research and Development Council'], 'Synthetic measurements specification', 2022),
+    ('[10] Åsa Ølberg and Željko Ćirić. Unicode bylines in tests. Journal of Tests, 2019.',
+     ['Åsa Ølberg', 'Željko Ćirić'], 'Unicode bylines in tests', 2019),
+    ('[11] Li (2021), Ice.', ['Li'], 'Ice', 2021),
+    ('[12] Plato. Synthetic dialogues on ice. Tumble Press, 2007.', ['Plato'], 'Synthetic dialogues on ice', 2007),
+    ('[13] Ada Zabble, Mapping Martian strata, Tumble Press, 2007', ['Ada Zabble'], 'Mapping Martian strata', 2007),
+    ('[14] Ada Zabble, Mapping Martian strata, Tumble Press, 2007', ['Ada Zabble'], 'Mapping strata of Mars', 2007),
+    ('[15] St. John Smith. "2007". In: Journal of Tests. 2007.', ['St. John Smith'], '2007', 2007),
+    ('[16] J.-S. Quill and A.C.C. Vemble. Hyphenated initials in tests. Journal of Tests, 2022.',
+     ['J.-S. Quill', 'A.C.C. Vemble'], 'Hyphenated initials in tests', 2022),
+    ('[17] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+     ['A. Quill', 'B. Vemble', 'C. Zorn', 'D. Pell', 'E. Tarrow'], 'Synthetic retrieval of lunar facts', 2024),
+    ('[18] Micah D. Dorn. 2020. Notes on synthetic ice. Tumble Press.', ['Micah D. Dorn'], 'Notes on synthetic ice', 2020),
+    ('[19] https://example.org/tool', ['URL Reference'], 'https://example.org/tool', None),
+    # Vancouver with a single initial and a 'Word:' or one-word title.
+    ('[20] Zabble K, Vemble K. Ice: sampling lunar pebbles. J Tests. 2019;1:1-9.',
+     ['Zabble K', 'Vemble K'], 'Ice: sampling lunar pebbles', 2019),
+    ('[21] Quill A. Lunarity. J Tests. 2024;1:1-9.', ['Quill A'], 'Lunarity', 2024),
+    ('[22] Dorn MD, Zabble A. Notes. J Tests. 2020;1:1-9.', ['Dorn MD', 'Zabble A'], 'Notes', 2020),
+    # Surname-first with spelled-out given names (MLA, Chicago, APA).
+    ('[23] Zabble, Ada. Sorting Lunar Pebbles. Tumble Press, 2007.', ['Zabble, Ada'], 'Sorting Lunar Pebbles', 2007),
+    ('[24] Zabble, Ada, and Bo Vemble. Sorting Lunar Pebbles. Tumble Press, 2007.',
+     ['Zabble, Ada', 'Bo Vemble'], 'Sorting Lunar Pebbles', 2007),
+    ('[25] Zabble, Ada B. (2007). Sorting lunar pebbles. Tumble Press.', ['Zabble, Ada B.'], 'Sorting lunar pebbles', 2007),
+    ('[26] Zabble, Ada, Vemble, Bo, and Quill, Cy. Sorting Lunar Pebbles. Tumble Press, 2007.',
+     ['Zabble, Ada', 'Vemble, Bo', 'Quill, Cy'], 'Sorting Lunar Pebbles', 2007),
+    ('[27] Zabble, Ch., Vemble, Th.: Sampling lunar ice. In: Proc. Tests, 1907.',
+     ['Zabble, Ch.', 'Vemble, Th.'], 'Sampling lunar ice', 1907),
+    # Editor roles are not names.
+    ('[28] A. Quill, editor. Sorting lunar pebbles. Tumble Press, 2007.', ['A. Quill'], 'Sorting lunar pebbles', 2007),
+    ('[29] A. Quill and B. Vemble, editors. Sorting lunar pebbles. Tumble Press, 2007.',
+     ['A. Quill', 'B. Vemble'], 'Sorting lunar pebbles', 2007),
+    # An extracted title that is not printed verbatim gives no reliable byline end.
+    ('[30] A. Quill and B. Vemble, Sampling lunar ice, in Proc. Tests, 2007.',
+     ['A. Quill', 'B. Vemble'], 'Sampling the lunar ice', 2007),
+    ('[31] Quill, A., Vemble, B.: Sampling lunar ice. In: Proc. Tests, pp. 1-9 (2007)',
+     ['Quill, A.', 'Vemble, B.'], 'Sampling of lunar ice', 2007),
+    # Deliberate threshold: one missing name out of five is not 'far fewer'.
+    ('[32] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+     ['A. Quill', 'B. Vemble', 'C. Zorn', 'D. Pell'], 'Synthetic retrieval of lunar facts', 2024),
+    # Unnumbered rows keep the previous behaviour (no printed label to trust).
+    ('A. Quill, B. Vemble, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+     ['Tarrow'], 'Synthetic retrieval of lunar facts', 2024),
+])
+def test_legitimate_bylines_are_not_flagged_as_collapsed(entry, authors, title, year):
+    assert _collapse_issues(entry, authors, title, year) == set()
+
+
+COLLAPSE_ENTRIES = (
+    '[1] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. Synthetic retrieval of lunar facts. arXiv, 2024.',
+    '[2] Kara Turner, Serge Bolin, Lia Moss, and Tom Fenn. 2021. Cited sources in synthetic papers. Journal of Tests.',
+    '[3] Micah D. Dorn. 2020. Notes on synthetic ice. Tumble Press.',
+    '[4] A. Krzyżewska. Unicode names in synthetic work. Journal of Tests, 2019.',
+    '[5] Ada van Zabble and Bo de Vemble. Sampling lunar ice. Tumble Press, 2007.',
+    '[6] Research and Development Council. Synthetic measurements specification. 2022.',
+    '[7] Zabble, D. Sorting lunar pebbles. Tumble Press, 2007.',
+    '[8] Åsa Ølberg and Željko Ćirić. Unicode bylines in tests. Journal of Tests, 2019.',
+)
+COLLAPSE_EXPECTED = (
+    (1, ['A. Quill', 'B. Vemble', 'C. Zorn', 'D. Pell', 'E. Tarrow'], 'Synthetic retrieval of lunar facts', 2024),
+    (2, ['Kara Turner', 'Serge Bolin', 'Lia Moss', 'Tom Fenn'], 'Cited sources in synthetic papers', 2021),
+    (3, ['Micah D. Dorn'], 'Notes on synthetic ice', 2020),
+    (4, ['A. Krzyżewska'], 'Unicode names in synthetic work', 2019),
+    (5, ['Ada van Zabble', 'Bo de Vemble'], 'Sampling lunar ice', 2007),
+    (6, ['Research and Development Council'], 'Synthetic measurements specification', 2022),
+    (7, ['Zabble, D.'], 'Sorting lunar pebbles', 2007),
+    (8, ['Åsa Ølberg', 'Željko Ćirić'], 'Unicode bylines in tests', 2019),
+)
+# What the deterministic parser returned in the live failure class.
+COLLAPSED_AUTHORS = {0: ['Tarrow'], 1: ['Turner', 'Serge Bolin'], 2: ['Micah D'], 3: ['Krzyżewska']}
+
+
+def _collapsed_regex_checker():
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    rows = []
+    for index, entry in enumerate(COLLAPSE_ENTRIES):
+        number, authors, title, year = COLLAPSE_EXPECTED[index]
+        rows.append({
+            'raw_text': entry, 'entry_number': number, 'title': title, 'year': year, 'url': '',
+            'authors': COLLAPSED_AUTHORS.get(index, authors),
+            'extraction_provenance': {'parser': 'regex', 'source_text': entry},
+        })
+    checker._parse_references_regex = Mock(return_value=rows)
+    return checker
+
+
+def _collapse_rows(references):
+    return [(ref['entry_number'], ref['authors'], ref['title'], ref['year']) for ref in references]
+
+
+@pytest.mark.parametrize('path', ['cli', 'bulk'])
+def test_collapsed_author_lists_are_repaired_by_targeted_llm(path):
+    checker = _collapsed_regex_checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [
+        f'{"*".join(COLLAPSE_EXPECTED[i][1])}#{COLLAPSE_EXPECTED[i][2]}#Synthetic Publisher#{COLLAPSE_EXPECTED[i][3]}#'
+        for i in COLLAPSED_AUTHORS
+    ]
+    bibliography = '\n'.join(COLLAPSE_ENTRIES)
+
+    if path == 'bulk':
+        batcher = Mock()
+        references = parse_references_bulk(checker, bibliography, batcher)
+        batcher.extract_references.assert_not_called()
+    else:
+        references = checker.parse_references(bibliography)
+
+    assert _collapse_rows(references) == list(COLLAPSE_EXPECTED)
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == list(COLLAPSE_ENTRIES)
+    checker.llm_extractor.extract_references.assert_called_once_with(
+        '\n'.join(COLLAPSE_ENTRIES[i] for i in COLLAPSED_AUTHORS))
+    assert [ref['extraction_provenance']['parser'] for ref in references] == [
+        'llm' if index in COLLAPSED_AUTHORS else 'regex' for index in range(len(COLLAPSE_ENTRIES))
+    ]
+
+
+def test_collapsed_author_lists_are_omitted_with_warning_without_llm(caplog):
+    checker = _collapsed_regex_checker()
+
+    references = checker.parse_references('\n'.join(COLLAPSE_ENTRIES))
+
+    assert _collapse_rows(references) == [
+        COLLAPSE_EXPECTED[i] for i in range(len(COLLAPSE_ENTRIES)) if i not in COLLAPSED_AUTHORS
+    ]
+    assert checker.last_reference_parser_method == 'regex'
+    assert not checker.fatal_error
+    assert '4 of 8 numbered references' in caplog.text
