@@ -93,6 +93,10 @@ _COMPACT_AUTHOR_YEAR = re.compile(
 )
 
 
+# Words that may follow the last printed author before the title.
+_BYLINE_TAIL_WORDS = frozenset({'et', 'al', 'ed', 'eds', 'editor', 'editors', 'hrsg'})
+
+
 @dataclass
 class _NumberedSlots:
     """Per-entry state of one numbered LLM-first parse, in printed order."""
@@ -4882,6 +4886,9 @@ class ArxivReferenceChecker:
         entry is located, an unsuccessful repair raises ValueError so callers
         can retain its stored metadata and continue with other selected rows.
         An optional fresh deterministic parse lets batch callers reuse work.
+        As in the full parse, a configured LLM is tried first in cascade mode;
+        a sound regex row is the fallback and keeps a more complete printed
+        byline when both agree on the title.
         """
         try:
             number = int(reference_number)
@@ -4893,28 +4900,38 @@ class ArxivReferenceChecker:
             return None
         raw_entry = matching[0]
 
+        sound = None
         if self.extraction_mode == 'cascade':
             parsed = parsed_references
             if parsed is None:
                 parsed = self._parse_references_regex('\n'.join(entries))
             candidates = [ref for ref in parsed if ref.get('entry_number') == number]
             if len(candidates) == 1 and validate_parsed_references(candidates, require_all=True)['is_valid']:
-                self.last_reference_parser_method = 'regex'
-                self.fatal_error = False
-                self.fatal_error_message = None
-                return attach_bibliography_sources([dict(candidates[0])], raw_entry, 'regex')[0]
+                sound = attach_bibliography_sources([dict(candidates[0])], raw_entry, 'regex')[0]
         if self.llm_extractor:
-            extracted = self.llm_extractor.extract_references(raw_entry)
-            candidates = self._process_llm_extracted_references(extracted or [])
+            try:
+                extracted = list(self.llm_extractor.extract_references(raw_entry) or [])
+            except Exception as exc:
+                if sound is None:
+                    raise
+                logger.warning('Selected LLM reference extraction failed: %s', exc)
+                extracted = []
+            candidates = self._process_llm_extracted_references(extracted)
             if len(candidates) == 1:
                 result = dict(candidates[0], raw_text=raw_entry, entry_number=number)
                 record_extraction_source(result, 'llm', source_text=raw_entry, entry_number=number)
+                self._complete_llm_byline_from_print(result, sound)
                 reconcile_reference_source(result)
                 if validate_parsed_references([result], require_all=True)['is_valid']:
                     self.last_reference_parser_method = 'llm'
                     self.fatal_error = False
                     self.fatal_error_message = None
                     return result
+        if sound is not None:
+            self.last_reference_parser_method = 'regex'
+            self.fatal_error = False
+            self.fatal_error_message = None
+            return sound
         raise ValueError(f'Could not extract reference {number} reliably from its source entry.')
 
     @staticmethod
@@ -4935,27 +4952,42 @@ class ArxivReferenceChecker:
     def _numbered_source_words(value):
         return ' '.join(re.findall(r'\w+', normalize_wrapped_hyphens(value).casefold()))
 
+    @staticmethod
+    def _printed_byline_precedes_title(names, prefix_words, year_token):
+        """True if the printed byline names every author and ends at the title.
+
+        Name order and form may differ from print (the extraction prompt asks
+        for 'First Last'; LNCS or Vancouver print 'Last, F.'), so authors are
+        matched by surname. After the last author's surname only initials,
+        that author's own name words, 'et al', an editor role or the year may
+        follow, so a byline that stops early does not match.
+        """
+        surnames = [name.split()[-1] for name in names]
+        if not all(surname in prefix_words for surname in surnames):
+            return False
+        end = len(prefix_words) - prefix_words[::-1].index(surnames[-1])
+        allowed = set(names[-1].split()) | _BYLINE_TAIL_WORDS
+        return all(len(word) <= 2 or word in allowed or (year_token and year_token.fullmatch(word))
+                   for word in prefix_words[end:])
+
     def _numbered_llm_source_matches(self, reference, sources):
-        """Find occurrences corroborated by the printed title and byline."""
+        """Find occurrences corroborated by the printed title, byline and year."""
         title = self._numbered_source_words(reference.get('title') or '')
         if not title:
             return []
-        byline = [self._numbered_source_words(name) for name in reference.get('authors', [])]
-        byline = [name for name in byline if name and name not in {'et al', 'url reference', 'unknown author'}]
+        names = [self._numbered_source_words(name) for name in reference.get('authors', [])]
+        names = [name for name in names if name and name not in {'et al', 'url reference', 'unknown author'}]
         year = str(reference.get('year') or '')
+        year_token = re.compile(rf'{re.escape(year)}[a-z]?') if year else None
         matches = []
         for index, source in sources.items():
             prefix, found, suffix = f' {source} '.partition(f' {title} ')
-            if not found or (year and year not in (prefix + ' ' + suffix).split()):
+            if not found:
                 continue
-            if byline:
-                # Require the printed byline directly before the title, not
-                # just arbitrary words somewhere in the record (e.g. venue).
-                last = re.escape(byline[-1])
-                if not re.search(rf'(?:^| ){last}(?: et al)?(?: {year}[a-z]?)?$', prefix):
-                    continue
-                if not all(f' {author} ' in f' {prefix} ' for author in byline):
-                    continue
+            if year_token and not any(year_token.fullmatch(word) for word in (prefix + ' ' + suffix).split()):
+                continue
+            if names and not self._printed_byline_precedes_title(names, prefix.split(), year_token):
+                continue
             matches.append(index)
         return matches
 
@@ -4974,21 +5006,13 @@ class ArxivReferenceChecker:
             len(candidate.get('authors') or []) > len(current.get('authors') or []) or len(new) > len(old))
 
     def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
-        """Assign LLM rows to the pending printed entries they are corroborated by.
-
-        Only 'positions' (the entries sent in 'text') can be assigned. Flagged
-        slots had a defective deterministic row (hard failure or soft
-        author-collapse hint); their field changes are recorded as repairs.
-        Sound regex rows are a fallback, not a baseline, so replacing them by
-        the primary LLM row is not recorded as a repair.
-        """
+        """Request LLM rows for 'text' and assign them to pending 'positions'."""
         try:
             extracted = list(self.llm_extractor.extract_references(text, **kwargs) or [])
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
-        entries = slots.entries
-        source_texts = {index: ' '.join(entries[index].partition(']')[2].split()) for index in positions}
+        source_texts = {index: ' '.join(slots.entries[index].partition(']')[2].split()) for index in positions}
         source_words = {index: self._numbered_source_words(text) for index, text in source_texts.items()}
         consumed = set()
         for raw_ref in extracted:
@@ -5005,69 +5029,88 @@ class ArxivReferenceChecker:
             index = next((index for index in matches if index not in consumed), None)
             if index is None:
                 continue
-            if index not in slots.pending:
+            if index not in slots.pending or self._assign_numbered_llm_row(slots, index, candidates[0]):
                 consumed.add(index)
-                continue
-            entry = entries[index]
-            original = slots.originals[index]
-            number = int(re.match(r'^\[(\d+)\]', entry)[1])
-            candidate = dict(candidates[0], raw_text=entry, entry_number=number)
-            provenance = record_extraction_source(candidate, 'llm', source_text=entry, entry_number=number)
-            if original is not None:
-                if 'ref_uid' in original:
-                    candidate['ref_uid'] = original['ref_uid']
-                if index in slots.flagged:
-                    for field, value in provenance['parsed_fields'].items():
-                        record_extraction_change(candidate, field, original.get(field), value, 'targeted_llm_reparse')
-                # Printed links are parsed independently of the author/title
-                # boundary; do not lose them in a sparse LLM row.
-                for field in ('url', 'doi'):
-                    if original.get(field) and not candidate.get(field):
-                        candidate[field] = original[field]
-                        record_extraction_change(candidate, field, None, original[field], 'bibliography_identifier')
-            reconcile_reference_source(candidate)
-            # The hard checks apply to LLM rows as well; soft collapse hints
-            # are deterministic-parser heuristics and do not reject them.
-            if not validate_parsed_references([candidate], require_all=True)['is_valid']:
-                continue
-            consumed.add(index)
-            slots.pending.discard(index)
-            slots.rows[index] = self._prefer_sound_regex_byline(slots, index, candidate)
 
-    def _prefer_sound_regex_byline(self, slots, index, candidate):
-        """Keep a sound regex row whose byline completes the LLM byline.
+    @staticmethod
+    def _printed_entry_number(entry):
+        return int(re.match(r'^\[(\d+)\]', entry)[1])
 
-        Only when both parsers agree on the title: the LLM row then lost
-        names (a truncated list, or a corporate author split at 'and') that
-        the printed byline has. A disagreeing title means the regex boundary
-        is suspect, so the LLM row stays primary.
+    def _complete_llm_byline_from_print(self, candidate, sound):
+        """Take the authors of a sound regex row that completes the LLM byline.
+
+        Only when both parsers agree on the title: the LLM row then lost names
+        (a truncated list, or a corporate author split at 'and') that the
+        printed byline has. A disagreeing title means the regex boundary is
+        suspect, so the LLM byline stays.
         """
-        sound = None if index in slots.flagged else slots.fallback[index]
         if (sound is not None
                 and self._numbered_source_words(sound.get('title') or '')
                 == self._numbered_source_words(candidate.get('title') or '')
                 and self._is_more_complete_byline(sound, candidate)):
-            logger.debug('Keeping printed regex byline for numbered entry %s', candidate.get('entry_number'))
-            return sound
-        return candidate
+            authors = list(sound.get('authors') or [])
+            record_extraction_change(candidate, 'authors', candidate.get('authors'), authors, 'printed_byline')
+            candidate['authors'] = authors
+
+    def _assign_numbered_llm_row(self, slots, index, reference):
+        """Assign one corroborated LLM row to a printed entry if it is valid.
+
+        Flagged slots had a defective deterministic row (hard failure or soft
+        author-collapse hint); their field changes are recorded as repairs.
+        Sound regex rows are a fallback, not a baseline, so differences to
+        them are only logged.
+        """
+        entry = slots.entries[index]
+        original = slots.originals[index]
+        number = self._printed_entry_number(entry)
+        candidate = dict(reference, raw_text=entry, entry_number=number)
+        provenance = record_extraction_source(candidate, 'llm', source_text=entry, entry_number=number)
+        if original is not None:
+            if 'ref_uid' in original:
+                candidate['ref_uid'] = original['ref_uid']
+            if index in slots.flagged:
+                for field, value in provenance['parsed_fields'].items():
+                    record_extraction_change(candidate, field, original.get(field), value, 'targeted_llm_reparse')
+            else:
+                differing = [field for field in ('authors', 'title', 'year') if original.get(field) != candidate.get(field)]
+                if differing:
+                    logger.debug('Numbered entry [%s]: LLM differs from sound regex row in %s',
+                                 number, ', '.join(differing))
+            # Printed links are parsed independently of the author/title
+            # boundary; do not lose them in a sparse LLM row.
+            for field in ('url', 'doi'):
+                if original.get(field) and not candidate.get(field):
+                    candidate[field] = original[field]
+                    record_extraction_change(candidate, field, None, original[field], 'bibliography_identifier')
+        self._complete_llm_byline_from_print(candidate, slots.fallback[index])
+        reconcile_reference_source(candidate)
+        # The hard checks apply to LLM rows as well; soft collapse hints are
+        # deterministic-parser heuristics and do not reject them.
+        if not validate_parsed_references([candidate], require_all=True)['is_valid']:
+            return False
+        slots.pending.discard(index)
+        slots.rows[index] = candidate
+        return True
 
     def _extract_numbered_rows_with_llm(self, slots, bibliography_text, progress_callback):
         """Primary LLM pass: one whole-bibliography call, then chunked calls.
 
-        The chunked calls cover only printed entries that are still
-        unassigned, so they double as the targeted repair of defective regex
-        rows. A chunk identical to the whole request is not sent again.
+        The provider already splits long input, so chunked calls only follow
+        a partial result: they cover the printed entries that are still
+        unassigned and double as the targeted repair of defective regex rows.
+        Without any assigned row (outage, quota, systematic mismatch) further
+        calls would repeat the failure.
         """
         self._fill_numbered_llm_rows(slots, range(len(slots.entries)),
                                      text=bibliography_text, progress_callback=progress_callback)
+        if len(slots.pending) == len(slots.entries):
+            return
         unresolved = sorted(slots.pending)
         offset = 0
         for chunk in self._numbered_reference_chunks([slots.entries[index] for index in unresolved]):
             positions = unresolved[offset:offset + len(chunk)]
             offset += len(chunk)
-            text = '\n'.join(chunk)
-            if text.strip() != bibliography_text.strip():
-                self._fill_numbered_llm_rows(slots, positions, text=text)
+            self._fill_numbered_llm_rows(slots, positions, text='\n'.join(chunk))
 
     def _finish_numbered_rows(self, rows, entries, hinted_count):
         """Drop unresolved slots and set the parser status for a numbered parse."""
@@ -5116,6 +5159,15 @@ class ArxivReferenceChecker:
             return self._parse_numbered_regex(deterministic, entries)
 
         originals = self._regex_rows_by_source(deterministic, entries)
+        if len(deterministic) == len(entries):
+            # A row whose source text cannot be traced back (e.g. normalised
+            # beyond recognition) still belongs to its position when the
+            # printed label agrees, as the offline result would keep it.
+            used = {id(ref) for ref in originals if ref is not None}
+            for index, ref in enumerate(deterministic):
+                if (originals[index] is None and id(ref) not in used
+                        and ref.get('entry_number') == self._printed_entry_number(entries[index])):
+                    originals[index] = ref
         fallback = [self._sound_numbered_row(ref) for ref in originals]
         slots = _NumberedSlots(
             entries=entries, originals=originals, fallback=fallback,

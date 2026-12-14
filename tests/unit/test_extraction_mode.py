@@ -43,10 +43,8 @@ def test_shared_parser_cascade_falls_back_to_valid_deterministic_output_without_
     references = checker.parse_references(bibliography)
 
     assert references == expected
-    # Numbered text is LLM-first; one chunk of the three entries follows.
-    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
-        bibliography, '\n'.join(NUMBERED_ENTRIES),
-    ]
+    # Numbered text is LLM-first; an empty answer is not retried in chunks.
+    checker.llm_extractor.extract_references.assert_called_once_with(bibliography, progress_callback=None)
     assert checker.last_reference_parser_method == 'regex'
 
 
@@ -75,9 +73,9 @@ def test_numbered_docx_plain_text_survives_biblatex_rejection_in_source_order(tm
     assert [ref['extraction_provenance']['source_text'] for ref in references] == entries
     assert {ref['type'] for ref in references} == {'arxiv', 'non-arxiv', 'other'}
     assert checker.last_reference_parser_method == 'regex'
-    # A failing provider (one whole call, five chunks) leaves the offline result.
+    # A failing provider (one whole call, no chunk retries) leaves the offline result.
     assert references == offline
-    assert checker.llm_extractor.extract_references.call_count == 6
+    assert checker.llm_extractor.extract_references.call_count == 1
     assert not checker.fatal_error
 
 

@@ -88,12 +88,11 @@ def test_full_llm_output_is_primary_in_printed_order():
 
     _assert_rows(references, range(len(ENTRIES)))
     assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [bibliography]
-    # LLM rows are primary. The corporate author is the one exception: LLM
-    # postprocessing splits it at 'and', both parsers agree on the title,
-    # and the printed regex byline is the more complete one.
-    assert [ref['extraction_provenance']['parser'] for ref in references] == [
-        'regex' if index == 6 else 'llm' for index in range(len(ENTRIES))
-    ]
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * len(ENTRIES)
+    # LLM postprocessing splits the corporate author at 'and'; both parsers
+    # agree on the title, so the more complete printed byline is kept.
+    assert {'field': 'authors', 'before': ['Development Council'], 'after': ['Research and Development Council'],
+            'reason': 'printed_byline'} in references[6]['extraction_provenance']['repairs']
     assert checker.last_reference_parser_method == 'llm'
     assert not checker.fatal_error
 
