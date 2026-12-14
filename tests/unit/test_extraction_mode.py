@@ -31,17 +31,22 @@ def _checker(mode='cascade'):
     )
 
 
-def test_shared_parser_cascade_uses_valid_deterministic_output_before_llm():
+def test_shared_parser_cascade_falls_back_to_valid_deterministic_output_without_llm_rows():
     checker = _checker('cascade')
     checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = []
     expected = [dict(GOOD_REFERENCE) for _ in NUMBERED_ENTRIES]
     checker._split_numbered_reference_entries = Mock(return_value=NUMBERED_ENTRIES)
     checker._parse_references_regex = Mock(return_value=expected)
+    bibliography = '[1] Ada Author. A paper title. 2024.'
 
-    references = checker.parse_references('[1] Ada Author. A paper title. 2024.')
+    references = checker.parse_references(bibliography)
 
     assert references == expected
-    checker.llm_extractor.extract_references.assert_not_called()
+    # Numbered text is LLM-first; one chunk of the three entries follows.
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
+        bibliography, '\n'.join(NUMBERED_ENTRIES),
+    ]
     assert checker.last_reference_parser_method == 'regex'
 
 
@@ -60,16 +65,19 @@ def test_numbered_docx_plain_text_survives_biblatex_rejection_in_source_order(tm
     bibliography = docx_to_text(str(docx))
     checker = _checker()
     checker.llm_extractor = Mock()
-    checker.llm_extractor.extract_references.side_effect = AssertionError('unexpected LLM fallback')
+    checker.llm_extractor.extract_references.side_effect = RuntimeError('synthetic provider outage')
 
     assert checker._parse_biblatex_references(bibliography) == []
     references = checker.parse_references(bibliography)
+    offline = _checker().parse_references(bibliography)
 
     assert [ref['entry_number'] for ref in references] == list(range(1, 37))
     assert [ref['extraction_provenance']['source_text'] for ref in references] == entries
     assert {ref['type'] for ref in references} == {'arxiv', 'non-arxiv', 'other'}
     assert checker.last_reference_parser_method == 'regex'
-    checker.llm_extractor.extract_references.assert_not_called()
+    # A failing provider (one whole call, five chunks) leaves the offline result.
+    assert references == offline
+    assert checker.llm_extractor.extract_references.call_count == 6
     assert not checker.fatal_error
 
 

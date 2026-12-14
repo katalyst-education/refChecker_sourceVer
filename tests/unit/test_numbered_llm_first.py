@@ -1,0 +1,305 @@
+"""With a configured LLM, numbered plain text is extracted LLM-first.
+
+LLM rows are assigned to printed entries by source evidence; only printed
+entries without an assignable LLM row fall back to the deterministic row and
+its hard/soft checks. Without an LLM the deterministic path is unchanged.
+All names and titles are synthetic.
+"""
+
+from unittest.mock import Mock
+
+import pytest
+
+from backend.refchecker_wrapper import _make_cli_checker
+from refchecker.core.bulk_pipeline import parse_references_bulk
+from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.utils.text_utils import numbered_author_collapse_issues, validate_parsed_references
+
+
+NINE = ['Micah D. Dorn', 'Ada Quill', 'Bo Vemble', 'Cy Zorn', 'Di Pell',
+        'Eve Tarrow', 'Fay Lune', 'Gus Moss', 'Hal Fenn']
+ENTRIES = (
+    '[23] A. Author, Methods for observations, 2024. https://example.org/stable',
+    # Live failure class: the regex ends the byline after 'Micah D' and moves
+    # the remaining authors into the title without any collapse hint.
+    f'[25] {", ".join(NINE)}, Synthetic lunar retrieval benchmarks (2023).',
+    '[26] Kara Turner and Serge Bolin. 2021. Cited sources in synthetic papers. Journal of Tests.',
+    # The regex row fails hard validation (author 'D').
+    '[27] D. Zabble; Sorting lunar pebbles, 2007, Tumble Press.',
+)
+EXPECTED = (
+    (23, ['A. Author'], 'Methods for observations', 2024),
+    (25, NINE, 'Synthetic lunar retrieval benchmarks', 2023),
+    (26, ['Kara Turner', 'Serge Bolin'], 'Cited sources in synthetic papers', 2021),
+    (27, ['D. Zabble'], 'Sorting lunar pebbles', 2007),
+)
+BIBLIOGRAPHY = '\n'.join(ENTRIES)
+
+
+def _llm_row(index, *, title=None):
+    _, authors, expected_title, year = EXPECTED[index]
+    url = 'https://example.org/stable' if index == 0 else ''
+    return f'{"*".join(authors)}#{title or expected_title}#Synthetic Venue#{year}#{url}'
+
+
+def _fields(references):
+    return [(ref['entry_number'], ref['authors'], ref['title'], ref['year']) for ref in references]
+
+
+def _checker(path='cli'):
+    if path == 'web':
+        return _make_cli_checker(None)
+    return ArxivReferenceChecker(llm_config={'disabled': True})
+
+
+def _parse(checker, bibliography, path):
+    if path == 'bulk':
+        batcher = Mock()
+        references = parse_references_bulk(checker, bibliography, batcher)
+        batcher.extract_references.assert_not_called()
+        return references
+    return checker.parse_references(bibliography)
+
+
+def _calls(checker):
+    return [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list]
+
+
+def test_fixture_reproduces_the_undetected_regex_collapse():
+    rows = _checker()._parse_references_regex(BIBLIOGRAPHY)
+    collapsed = next(ref for ref in rows if ref['entry_number'] == 25)
+
+    assert collapsed['authors'] == ['Micah D']
+    assert collapsed['title'].startswith('Dorn, Ada Quill')
+    assert numbered_author_collapse_issues(collapsed) == []
+    assert validate_parsed_references([collapsed], require_all=True)['is_valid']
+
+
+@pytest.mark.parametrize('path', ['cli', 'web', 'bulk'])
+def test_llm_rows_replace_every_regex_field_when_all_entries_are_delivered(path):
+    checker = _checker(path)
+    checker.llm_extractor = Mock()
+    # Shuffled output with a differently cased title: fields come from the
+    # LLM, order and labels from the printed entries.
+    checker.llm_extractor.extract_references.return_value = [
+        _llm_row(3), _llm_row(1), _llm_row(0, title='Methods for Observations'), _llm_row(2),
+    ]
+
+    references = _parse(checker, BIBLIOGRAPHY, path)
+
+    assert _fields(references) == [
+        (23, ['A. Author'], 'Methods for Observations', 2024), *EXPECTED[1:],
+    ]
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 4
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == list(ENTRIES)
+    assert [ref['raw_text'] for ref in references] == list(ENTRIES)
+    assert _calls(checker) == [BIBLIOGRAPHY]
+    assert checker.last_reference_parser_method == 'llm'
+    assert not checker.fatal_error
+    # A primary LLM row is not a repair of a sound regex row ...
+    assert 'repairs' not in references[1]['extraction_provenance']
+    # ... but a slot whose regex row failed validation documents the fix.
+    assert any(repair['field'] == 'authors' and repair['before'] == ['D']
+               and repair['reason'] == 'targeted_llm_reparse'
+               for repair in references[3]['extraction_provenance']['repairs'])
+
+
+def test_partial_and_unassignable_llm_rows_fall_back_to_regex_with_targeted_repair():
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    unassignable = 'Kara Turner*Serge Bolin#An unprinted synthetic title#Journal of Tests#2021#'
+
+    def provider(text, **_):
+        if text == BIBLIOGRAPHY:
+            return [_llm_row(1), unassignable]
+        # Targeted request over the still unassigned printed entries.
+        return [_llm_row(3)]
+
+    checker.llm_extractor.extract_references.side_effect = provider
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert _fields(references) == list(EXPECTED)
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['regex', 'llm', 'regex', 'llm']
+    assert _calls(checker) == [BIBLIOGRAPHY, '\n'.join((ENTRIES[0], ENTRIES[2], ENTRIES[3]))]
+    assert references[0]['url'] == 'https://example.org/stable'
+    assert checker.last_reference_parser_method == 'llm'
+
+
+def test_unrepaired_hard_failure_is_omitted_as_before(caplog):
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
+        [_llm_row(1)] if text == BIBLIOGRAPHY else []
+    )
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert _fields(references) == list(EXPECTED[:3])
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['regex', 'llm', 'regex']
+    assert '3 of 4 numbered references' in caplog.text
+
+
+@pytest.mark.parametrize('failure', ['empty', 'exception', 'unmatched'])
+def test_failed_llm_returns_the_unchanged_regex_result(failure):
+    offline = ArxivReferenceChecker(llm_config={'disabled': True}).parse_references(BIBLIOGRAPHY)
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    if failure == 'exception':
+        checker.llm_extractor.extract_references.side_effect = RuntimeError('synthetic provider failure')
+    else:
+        checker.llm_extractor.extract_references.return_value = (
+            [] if failure == 'empty' else ['Q. Nobody#Unprinted synthetic work#Nowhere#1999#']
+        )
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert references == offline
+    assert [ref['entry_number'] for ref in references] == [23, 25, 26]
+    assert references[1]['authors'] == ['Micah D']  # the known regex limit stays offline
+    assert all(ref['extraction_provenance']['parser'] == 'regex' for ref in references)
+    assert checker.last_reference_parser_method == 'regex'
+    assert not checker.fatal_error
+    # The only chunk would repeat the identical whole-bibliography request.
+    assert _calls(checker) == [BIBLIOGRAPHY]
+
+
+def test_whole_call_failure_is_retried_in_chunks_for_long_lists():
+    entries = [f'[{n}] Ada Zabble and Bo Vemble. 2007. Synthetic sample number {n}. Tumble Press.'
+               for n in range(1, 11)]
+    bibliography = '\n'.join(entries)
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
+        [] if text == bibliography else
+        [f'Ada Zabble*Bo Vemble#Synthetic sample number {line.split("]")[0][1:]}#Tumble Press#2007#'
+         for line in text.splitlines()]
+    )
+
+    references = checker.parse_references(bibliography)
+
+    assert [(ref['entry_number'], ref['extraction_provenance']['parser']) for ref in references] == [
+        (n, 'llm') for n in range(1, 11)
+    ]
+    assert _calls(checker) == [bibliography, '\n'.join(entries[:8]), '\n'.join(entries[8:])]
+
+
+def test_soft_hint_slot_without_llm_row_keeps_regex_row_with_warning(caplog):
+    checker = _checker()
+    entry = ('[1] A. Quill, B. Vemble, C. Zorn, D. Pell, and E. Tarrow. '
+             'Synthetic retrieval of lunar facts. arXiv, 2024.')
+    bibliography = '\n'.join((entry, ENTRIES[2]))
+    collapsed = {
+        'raw_text': entry, 'entry_number': 1, 'title': 'Synthetic retrieval of lunar facts', 'year': 2024,
+        'url': '', 'authors': ['Tarrow'], 'extraction_provenance': {'parser': 'regex', 'source_text': entry},
+    }
+    sound = checker._parse_references_regex(ENTRIES[2])
+    checker._parse_references_regex = Mock(return_value=[collapsed, *sound])
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
+        [_llm_row(2)] if text == bibliography else []
+    )
+
+    references = checker.parse_references(bibliography)
+
+    assert [(ref['entry_number'], ref['authors'], ref['extraction_provenance']['parser'])
+            for ref in references] == [
+        (1, ['Tarrow'], 'regex'), (26, ['Kara Turner', 'Serge Bolin'], 'llm'),
+    ]
+    assert _calls(checker) == [bibliography, entry]
+    assert 'Kept 1 numbered regex references with suspected author collapse' in caplog.text
+
+
+def test_offline_numbered_path_is_unchanged():
+    checker = _checker()
+    deterministic = checker._parse_references_regex(BIBLIOGRAPHY)
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert references == [ref for ref in deterministic
+                          if validate_parsed_references([ref], require_all=True)['is_valid']]
+    assert checker.last_reference_parser_method == 'regex'
+
+
+def test_printed_order_labels_duplicates_and_uids_survive_llm_first():
+    first = '[8] Ada Zabble. 2007. Sorting lunar pebbles. Tumble Press.'
+    other = '[2] A. Author, Methods for observations, 2024. https://example.org/stable'
+    namesake = '[8] Bo Vemble. 2007. Sorting lunar pebbles. Tumble Press.'
+    bibliography = '\n'.join((first, other, first, namesake))
+    checker = _checker()
+    deterministic = checker._parse_references_regex(bibliography)
+    assert len(deterministic) == 4
+    for index, reference in enumerate(deterministic):
+        reference['ref_uid'] = f'uid-{index}'
+    checker._parse_references_regex = Mock(return_value=deterministic)
+    checker.llm_extractor = Mock()
+    zabble = 'Ada Zabble#Sorting lunar pebbles#Tumble Press#2007#'
+    vemble = 'Bo Vemble#Sorting lunar pebbles#Tumble Press#2007#'
+    # The whole call deduplicates the repeated entry and reorders the rest.
+    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
+        [vemble, _llm_row(0), zabble] if text == bibliography else [zabble]
+    )
+
+    references = checker.parse_references(bibliography)
+
+    assert [(ref['entry_number'], ref['authors'], ref['raw_text']) for ref in references] == [
+        (8, ['Ada Zabble'], first), (2, ['A. Author'], other),
+        (8, ['Ada Zabble'], first), (8, ['Bo Vemble'], namesake),
+    ]
+    assert [ref['ref_uid'] for ref in references] == ['uid-0', 'uid-1', 'uid-2', 'uid-3']
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 4
+    assert _calls(checker) == [bibliography, first]
+
+
+def test_llm_only_mode_keeps_its_own_path():
+    checker = ArxivReferenceChecker(llm_config={'disabled': True}, extraction_mode='llm-only')
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [_llm_row(index) for index in range(4)]
+    checker._parse_references_regex = Mock(side_effect=AssertionError('llm-only must not use regex'))
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert [(ref['authors'], ref['title']) for ref in references] == [(row[1], row[2]) for row in EXPECTED]
+    assert _calls(checker) == [BIBLIOGRAPHY]
+
+
+def test_sound_regex_row_is_kept_when_it_completes_an_llm_byline_with_the_same_title():
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    # Corroborated by the printed byline end, but the first author is lost.
+    checker.llm_extractor.extract_references.return_value = [
+        _llm_row(0), _llm_row(1), 'Serge Bolin#Cited sources in synthetic papers#Journal of Tests#2021#', _llm_row(3),
+    ]
+
+    references = checker.parse_references(BIBLIOGRAPHY)
+
+    assert _fields(references) == list(EXPECTED)
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm', 'llm', 'regex', 'llm']
+    assert _calls(checker) == [BIBLIOGRAPHY]
+
+
+def test_llm_row_stays_primary_when_the_regex_title_disagrees():
+    entry = ('[25] M. D. Dorn, A. Quill, B. Vemble, C. Zorn, D. Pell, E. Tarrow, F. Lune, G. Moss, and H. Fenn, '
+             '"Synthetic lunar retrieval benchmarks," in Proc. Tests, 2023.')
+    others = ('[1] D. Zabble. Sorting lunar pebbles. Tumble Press, 2007.',
+              '[2] A. Author, Methods for observations, 2024.')
+    bibliography = '\n'.join((*others, entry))
+    names = ['M. D. Dorn', 'A. Quill', 'B. Vemble', 'C. Zorn', 'D. Pell', 'E. Tarrow', 'F. Lune', 'G. Moss', 'H. Fenn']
+    checker = _checker()
+    regex_row = next(ref for ref in checker._parse_references_regex(bibliography) if ref['entry_number'] == 25)
+    # The regex byline swallows the title and is a superset of the LLM byline.
+    assert regex_row['title'] == 'Tests' and len(regex_row['authors']) == 9
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [
+        'D. Zabble#Sorting lunar pebbles#Tumble Press#2007#',
+        'A. Author#Methods for observations#Synthetic Venue#2024#',
+        f'{"*".join(names)}#Synthetic lunar retrieval benchmarks#Proc. Tests#2023#',
+    ]
+
+    references = checker.parse_references(bibliography)
+
+    assert _fields(references) == [
+        (1, ['D. Zabble'], 'Sorting lunar pebbles', 2007), (2, ['A. Author'], 'Methods for observations', 2024),
+        (25, names, 'Synthetic lunar retrieval benchmarks', 2023),
+    ]
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 3

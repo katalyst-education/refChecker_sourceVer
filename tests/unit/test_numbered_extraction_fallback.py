@@ -50,7 +50,7 @@ def _assert_rows(references, indices):
 
 
 @pytest.mark.parametrize('path', ['cli', 'web', 'bulk'])
-def test_suspicious_regex_fields_trigger_only_targeted_llm(path):
+def test_llm_first_assigns_delivered_rows_and_keeps_regex_rows_for_the_rest(path):
     checker = (_make_cli_checker(None) if path == 'web'
                else ArxivReferenceChecker(llm_config={'disabled': True}))
     checker.llm_extractor = Mock()
@@ -65,7 +65,10 @@ def test_suspicious_regex_fields_trigger_only_targeted_llm(path):
         references = checker.parse_references(bibliography)
 
     _assert_rows(references, range(len(ENTRIES)))
-    checker.llm_extractor.extract_references.assert_called_once_with('\n'.join(ENTRIES[i] for i in SUSPECT))
+    # LLM-first: the whole bibliography, then one chunk of the unassigned entries.
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
+        bibliography, '\n'.join(ENTRIES[i] for i in TRUSTWORTHY),
+    ]
     assert [ref['extraction_provenance']['parser'] for ref in references] == [
         'llm' if index in SUSPECT else 'regex' for index in range(len(ENTRIES))
     ]
@@ -73,7 +76,7 @@ def test_suspicious_regex_fields_trigger_only_targeted_llm(path):
                for repair in references[0]['extraction_provenance']['repairs'])
 
 
-def test_full_llm_fallback_keeps_the_usable_regex_rows_and_printed_order():
+def test_full_llm_output_is_primary_in_printed_order():
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     checker.llm_extractor = Mock()
     bibliography = '\n'.join(ENTRIES)
@@ -84,10 +87,14 @@ def test_full_llm_fallback_keeps_the_usable_regex_rows_and_printed_order():
     references = checker.parse_references(bibliography)
 
     _assert_rows(references, range(len(ENTRIES)))
-    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
-        '\n'.join(ENTRIES[i] for i in SUSPECT), bibliography,
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [bibliography]
+    # LLM rows are primary. The corporate author is the one exception: LLM
+    # postprocessing splits it at 'and', both parsers agree on the title,
+    # and the printed regex byline is the more complete one.
+    assert [ref['extraction_provenance']['parser'] for ref in references] == [
+        'regex' if index == 6 else 'llm' for index in range(len(ENTRIES))
     ]
-    assert all(references[index]['extraction_provenance']['parser'] == 'regex' for index in TRUSTWORTHY)
+    assert checker.last_reference_parser_method == 'llm'
     assert not checker.fatal_error
 
 
@@ -108,7 +115,8 @@ def test_failed_fallback_does_not_return_known_bad_regex_fields(failure, caplog)
     references = checker.parse_references('\n'.join(ENTRIES))
 
     _assert_rows(references, TRUSTWORTHY)
-    assert checker.last_reference_parser_method == 'regex'
+    # An assignable LLM row for a sound entry is now used (LLM-first).
+    assert checker.last_reference_parser_method == ('llm' if failure == 'undercount' else 'regex')
     assert not checker.fatal_error
     assert '4 of 8 numbered references' in caplog.text
 
@@ -128,7 +136,9 @@ def test_identical_printed_entries_survive_targeted_llm_processing():
 
     _assert_rows(references, indices)
     assert [ref['ref_uid'] for ref in references] == ['uid-0', 'uid-1', 'uid-2']
-    checker.llm_extractor.extract_references.assert_called_once_with(f'{ENTRIES[0]}\n{ENTRIES[0]}')
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
+        bibliography, ENTRIES[1],
+    ]
 
 
 @pytest.mark.parametrize('duplicate_output', [False, True])
@@ -139,9 +149,7 @@ def test_llm_output_with_shared_title_is_aligned_by_printed_byline(duplicate_out
     checker.llm_extractor = Mock()
     first = _llm_row(0)
     second = first if duplicate_output else 'R. Vemble#Sorting lunar pebbles#Tumble Press#2007#'
-    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
-        [second, first] if text != bibliography else []
-    )
+    checker.llm_extractor.extract_references.return_value = [second, first]
 
     references = checker.parse_references(bibliography)
 
@@ -151,7 +159,7 @@ def test_llm_output_with_shared_title_is_aligned_by_printed_byline(duplicate_out
     ]
 
 
-def test_full_llm_is_attempted_when_every_targeted_chunk_failed():
+def test_whole_bibliography_call_is_the_primary_llm_request():
     entries = [f'[{index}] D. Zabble; Sorting sample {index}, 2007, Tumble Press.'
                for index in range(1, 11)]
     bibliography = '\n'.join(entries)
@@ -167,7 +175,7 @@ def test_full_llm_is_attempted_when_every_targeted_chunk_failed():
     assert [(ref['entry_number'], ref['title']) for ref in references] == [
         (index, f'Sorting sample {index}') for index in range(1, 11)
     ]
-    assert checker.llm_extractor.extract_references.call_args.args == (bibliography,)
+    checker.llm_extractor.extract_references.assert_called_once_with(bibliography, progress_callback=None)
 
 
 def test_last_unpunctuated_year_survives_partial_offline_extraction():
@@ -413,8 +421,9 @@ def test_collapsed_author_lists_are_repaired_by_targeted_llm(path):
 
     assert _collapse_rows(references) == list(COLLAPSE_EXPECTED)
     assert [ref['extraction_provenance']['source_text'] for ref in references] == list(COLLAPSE_ENTRIES)
-    checker.llm_extractor.extract_references.assert_called_once_with(
-        '\n'.join(COLLAPSE_ENTRIES[i] for i in COLLAPSED_AUTHORS))
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
+        bibliography, '\n'.join(COLLAPSE_ENTRIES[i] for i in range(len(COLLAPSE_ENTRIES)) if i not in COLLAPSED_AUTHORS),
+    ]
     assert [ref['extraction_provenance']['parser'] for ref in references] == [
         'llm' if index in COLLAPSED_AUTHORS else 'regex' for index in range(len(COLLAPSE_ENTRIES))
     ]
@@ -449,16 +458,16 @@ def test_unrepaired_collapse_hints_keep_the_regex_rows_with_warning(failure, cap
     assert 'Kept 4 numbered regex references with suspected author collapse' in caplog.text
 
 
-def test_llm_row_replaces_a_collapse_hint_only_with_a_more_complete_byline():
+def test_matched_llm_bylines_are_primary_and_unmatched_ones_keep_the_regex_row():
     checker = _collapsed_regex_checker()
     checker.llm_extractor = Mock()
     checker.llm_extractor.extract_references.return_value = [
-        # Same names as the regex row: no improvement, keep the printed parse.
+        # Not the printed byline before the title: unassignable, keep regex.
         'Micah D#Notes on synthetic ice#Tumble Press#2020#',
-        # Fewer names and missing the extracted one.
+        # Not the printed byline before the title: unassignable, keep regex.
         'Kara Turner#Cited sources in synthetic papers#Journal of Tests#2021#',
-        # Still incomplete (3 of 5) but strictly more complete than ['Tarrow']:
-        # the soft criteria must not reject an LLM repair.
+        # Still incomplete (3 of 5) but corroborated by the printed byline:
+        # the soft criteria must not reject an LLM row.
         'C. Zorn*D. Pell*E. Tarrow#Synthetic retrieval of lunar facts#arXiv#2024#',
         'A. Krzyżewska#Unicode names in synthetic work#Journal of Tests#2019#',
     ]

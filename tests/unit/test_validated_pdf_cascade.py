@@ -278,7 +278,7 @@ def test_grounded_merge_does_not_mix_different_references():
     assert merge_grounded_reference_candidates(grobid, text_parser) == grobid
 
 
-def test_numbered_parser_repairs_only_invalid_entries_with_llm():
+def test_numbered_parser_uses_assignable_llm_rows_first():
     checker = _checker()
     good = '[1] Alice Smith. Good Paper. Journal of Synthetic Methods, 2023.'
     weak = '[2] Bob Jones and Carol Brown. Weak Paper. Journal, 2024.'
@@ -293,8 +293,13 @@ def test_numbered_parser_repairs_only_invalid_entries_with_llm():
 
     references = checker.parse_references(f'{good}\n{weak}')
 
-    checker.llm_extractor.extract_references.assert_called_once_with(weak)
+    # Whole bibliography first, then the entry without an assignable LLM row.
+    assert [call.args[0] for call in checker.llm_extractor.extract_references.call_args_list] == [
+        f'{good}\n{weak}', good,
+    ]
     assert references[0]['authors'] == ['Alice Smith']
+    assert 'extraction_provenance' not in references[0]  # the (stubbed) regex row
+    assert references[1]['extraction_provenance']['parser'] == 'llm'
     assert references[1]['authors'] == ['Bob Jones', 'Carol Brown']
     assert references[1]['raw_text'] == weak
 

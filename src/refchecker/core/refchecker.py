@@ -46,6 +46,7 @@ import random
 import csv
 import subprocess
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from refchecker.core.report_builder import ReportBuilder
 from refchecker.core.inline_citation_checker import audit_citation_numbering, citation_numbering_summary
 from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
@@ -90,6 +91,17 @@ _COMPACT_AUTHOR_YEAR = re.compile(
     r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
     r"(?P<title>[^\s.][^.\n]*?)\.?$"
 )
+
+
+@dataclass
+class _NumberedSlots:
+    """Per-entry state of one numbered LLM-first parse, in printed order."""
+    entries: list  # raw printed entries
+    originals: list  # deterministic row per entry (None if unmatched)
+    fallback: list  # originals that pass the hard checks
+    flagged: set  # entries whose regex row failed hard or soft checks
+    rows: list  # assigned result row per entry
+    pending: set  # entries without an assigned row
 
 
 def get_llm_api_key_interactive(provider: str) -> str:
@@ -4949,10 +4961,10 @@ class ArxivReferenceChecker:
 
     @staticmethod
     def _is_more_complete_byline(candidate, current):
-        """True if an LLM byline keeps every extracted name word and adds more.
+        """True if 'candidate' keeps every name word of 'current' and adds more.
 
-        Guards soft author-collapse repairs: the regex row is only replaced by
-        a byline that plausibly completes it, never by a shorter or different one.
+        Used to keep a sound printed (regex) byline over an LLM byline that
+        lost names, never over a shorter or different one.
         """
         def words(authors):
             return [word.casefold() for author in authors for word in re.findall(r'\w+', str(author))]
@@ -4961,18 +4973,21 @@ class ArxivReferenceChecker:
         return set(word for word in old if len(word) > 1) <= set(new) and (
             len(candidate.get('authors') or []) > len(current.get('authors') or []) or len(new) > len(old))
 
-    def _fill_numbered_llm_rows(self, rows, originals, entries, positions, pending, *, text, **kwargs):
-        """Fill pending slots that an LLM row can be assigned to from source evidence.
+    def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
+        """Assign LLM rows to the pending printed entries they are corroborated by.
 
-        A pending slot is either empty (the regex row failed hard validation)
-        or holds a regex row with soft author-collapse hints; the latter is
-        replaced only by a more complete byline.
+        Only 'positions' (the entries sent in 'text') can be assigned. Flagged
+        slots had a defective deterministic row (hard failure or soft
+        author-collapse hint); their field changes are recorded as repairs.
+        Sound regex rows are a fallback, not a baseline, so replacing them by
+        the primary LLM row is not recorded as a repair.
         """
         try:
-            extracted = self.llm_extractor.extract_references(text, **kwargs) or []
+            extracted = list(self.llm_extractor.extract_references(text, **kwargs) or [])
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
+        entries = slots.entries
         source_texts = {index: ' '.join(entries[index].partition(']')[2].split()) for index in positions}
         source_words = {index: self._numbered_source_words(text) for index, text in source_texts.items()}
         consumed = set()
@@ -4990,81 +5005,75 @@ class ArxivReferenceChecker:
             index = next((index for index in matches if index not in consumed), None)
             if index is None:
                 continue
-            if index not in pending:
+            if index not in slots.pending:
                 consumed.add(index)
                 continue
             entry = entries[index]
-            original = originals[index]
+            original = slots.originals[index]
             number = int(re.match(r'^\[(\d+)\]', entry)[1])
             candidate = dict(candidates[0], raw_text=entry, entry_number=number)
             provenance = record_extraction_source(candidate, 'llm', source_text=entry, entry_number=number)
             if original is not None:
                 if 'ref_uid' in original:
                     candidate['ref_uid'] = original['ref_uid']
-                for field, value in provenance['parsed_fields'].items():
-                    record_extraction_change(candidate, field, original.get(field), value, 'targeted_llm_reparse')
-                # Printed links are parsed independently of the faulty
-                # author/title boundary; do not lose them in a sparse LLM row.
+                if index in slots.flagged:
+                    for field, value in provenance['parsed_fields'].items():
+                        record_extraction_change(candidate, field, original.get(field), value, 'targeted_llm_reparse')
+                # Printed links are parsed independently of the author/title
+                # boundary; do not lose them in a sparse LLM row.
                 for field in ('url', 'doi'):
                     if original.get(field) and not candidate.get(field):
                         candidate[field] = original[field]
                         record_extraction_change(candidate, field, None, original[field], 'bibliography_identifier')
             reconcile_reference_source(candidate)
-            # Only the hard checks apply to the repair; soft collapse hints
-            # must not reject a byline that is more complete than the regex one.
+            # The hard checks apply to LLM rows as well; soft collapse hints
+            # are deterministic-parser heuristics and do not reject them.
             if not validate_parsed_references([candidate], require_all=True)['is_valid']:
                 continue
-            if rows[index] is not None and not self._is_more_complete_byline(candidate, rows[index]):
-                continue
             consumed.add(index)
-            pending.discard(index)
-            rows[index] = candidate
+            slots.pending.discard(index)
+            slots.rows[index] = self._prefer_sound_regex_byline(slots, index, candidate)
 
-    def _repair_numbered_rows_with_llm(self, rows, originals, entries, pending, bibliography_text, progress_callback):
-        attempted = set()
+    def _prefer_sound_regex_byline(self, slots, index, candidate):
+        """Keep a sound regex row whose byline completes the LLM byline.
 
-        def fill(positions, text, **kwargs):
-            if text.strip() in attempted or not pending.intersection(positions):
-                return
-            attempted.add(text.strip())
-            self._fill_numbered_llm_rows(rows, originals, entries, positions, pending, text=text, **kwargs)
+        Only when both parsers agree on the title: the LLM row then lost
+        names (a truncated list, or a corporate author split at 'and') that
+        the printed byline has. A disagreeing title means the regex boundary
+        is suspect, so the LLM row stays primary.
+        """
+        sound = None if index in slots.flagged else slots.fallback[index]
+        if (sound is not None
+                and self._numbered_source_words(sound.get('title') or '')
+                == self._numbered_source_words(candidate.get('title') or '')
+                and self._is_more_complete_byline(sound, candidate)):
+            logger.debug('Keeping printed regex byline for numbered entry %s', candidate.get('entry_number'))
+            return sound
+        return candidate
 
-        def fill_chunks(positions):
-            offset = 0
-            for chunk in self._numbered_reference_chunks([entries[index] for index in positions]):
-                fill(positions[offset:offset + len(chunk)], '\n'.join(chunk))
-                offset += len(chunk)
+    def _extract_numbered_rows_with_llm(self, slots, bibliography_text, progress_callback):
+        """Primary LLM pass: one whole-bibliography call, then chunked calls.
 
-        fill_chunks(sorted(pending))
-        # Whole-bibliography retries are reserved for rows that would otherwise
-        # be lost; soft hints keep their regex row after the targeted attempt.
-        if None in rows:
-            fill(range(len(entries)), bibliography_text, progress_callback=progress_callback)
-        if None in rows:
-            fill_chunks(range(len(entries)))
+        The chunked calls cover only printed entries that are still
+        unassigned, so they double as the targeted repair of defective regex
+        rows. A chunk identical to the whole request is not sent again.
+        """
+        self._fill_numbered_llm_rows(slots, range(len(slots.entries)),
+                                     text=bibliography_text, progress_callback=progress_callback)
+        unresolved = sorted(slots.pending)
+        offset = 0
+        for chunk in self._numbered_reference_chunks([slots.entries[index] for index in unresolved]):
+            positions = unresolved[offset:offset + len(chunk)]
+            offset += len(chunk)
+            text = '\n'.join(chunk)
+            if text.strip() != bibliography_text.strip():
+                self._fill_numbered_llm_rows(slots, positions, text=text)
 
-    def _parse_numbered_cascade(self, bibliography_text, entries, progress_callback):
-        deterministic = self._parse_references_regex('\n'.join(entries))
-        if (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
-                and not any(numbered_author_collapse_issues(ref) for ref in deterministic)):
-            self.last_reference_parser_method = 'regex'
-            self.fatal_error = False
-            self.fatal_error_message = None
-            return deterministic
-
-        originals = self._regex_rows_by_source(deterministic, entries)
-        rows = [ref if ref and validate_parsed_references([ref], require_all=True)['is_valid'] else None
-                for ref in originals]
-        pending = {index for index, ref in enumerate(rows)
-                   if ref is None or numbered_author_collapse_issues(ref)}
-        if self.llm_extractor:
-            self._repair_numbered_rows_with_llm(rows, originals, entries, pending, bibliography_text, progress_callback)
-
-        kept = [index for index in pending if rows[index] is not None]
-        if kept:
+    def _finish_numbered_rows(self, rows, entries, hinted_count):
+        """Drop unresolved slots and set the parser status for a numbered parse."""
+        if hinted_count:
             logger.warning('Kept %d numbered regex references with suspected author collapse; '
-                           'no more complete byline was found', len(kept))
-
+                           'no more complete byline was found', hinted_count)
         resolved = [ref for ref in rows if ref is not None]
         if len(resolved) < len(entries):
             logger.warning('Reliably extracted %d of %d numbered references; omitting unresolved entries',
@@ -5075,6 +5084,54 @@ class ArxivReferenceChecker:
             used_llm = any((ref.get('extraction_provenance') or {}).get('parser') == 'llm' for ref in resolved)
             self.last_reference_parser_method = 'llm' if used_llm else 'regex'
         return resolved
+
+    @staticmethod
+    def _sound_numbered_row(reference):
+        return reference if reference and validate_parsed_references([reference], require_all=True)['is_valid'] else None
+
+    def _parse_numbered_regex(self, deterministic, entries):
+        """Offline numbered parse: keep regex rows that pass the hard checks."""
+        if (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
+                and not any(numbered_author_collapse_issues(ref) for ref in deterministic)):
+            self.last_reference_parser_method = 'regex'
+            self.fatal_error = False
+            self.fatal_error_message = None
+            return deterministic
+        rows = [self._sound_numbered_row(ref) for ref in self._regex_rows_by_source(deterministic, entries)]
+        hinted = sum(1 for ref in rows if ref is not None and numbered_author_collapse_issues(ref))
+        return self._finish_numbered_rows(rows, entries, hinted)
+
+    def _parse_numbered_cascade(self, bibliography_text, entries, progress_callback):
+        """Parse a numbered plain-text bibliography in cascade mode.
+
+        With an LLM, every printed entry is extracted LLM-first and the LLM
+        rows are assigned to printed entries by source evidence (title, byline,
+        year), which keeps printed order, labels, real duplicates and ref_uid.
+        Entries without an assignable LLM row fall back to the deterministic
+        row under the same hard and soft checks as offline. If the LLM yields
+        no assignable row at all, the offline result is returned unchanged.
+        """
+        deterministic = self._parse_references_regex('\n'.join(entries))
+        if not self.llm_extractor:
+            return self._parse_numbered_regex(deterministic, entries)
+
+        originals = self._regex_rows_by_source(deterministic, entries)
+        fallback = [self._sound_numbered_row(ref) for ref in originals]
+        slots = _NumberedSlots(
+            entries=entries, originals=originals, fallback=fallback,
+            flagged={index for index, ref in enumerate(fallback)
+                     if ref is None or numbered_author_collapse_issues(ref)},
+            rows=[None] * len(entries), pending=set(range(len(entries))),
+        )
+        self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback)
+        if len(slots.pending) == len(entries):
+            logger.warning('LLM returned no assignable numbered references; using deterministic extraction')
+            return self._parse_numbered_regex(deterministic, entries)
+
+        for index in slots.pending:
+            slots.rows[index] = fallback[index]
+        hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
+        return self._finish_numbered_rows(slots.rows, entries, hinted)
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
