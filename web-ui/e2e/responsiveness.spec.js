@@ -96,23 +96,27 @@ function setupApiMock(page, serverState) {
 
 // ---------- helpers ----------
 
+/** The source fixture starts at [36]; its fourth entry has no printed number. */
+function fixtureReference(index) {
+  return {
+    index, // 1-based stream position, independent of the bibliography label
+    entry_number: index === 4 ? null : index + 35,
+    title: `Reference ${index}`,
+    authors: [`Author ${index}`],
+    year: 2020 + ((index - 1) % 5),
+  };
+}
+
 /** Build skeleton references for extraction. */
 function skeletonRefs(count) {
-  return Array.from({ length: count }, (_, i) => ({
-    title: `Reference ${i + 1}`,
-    authors: [`Author ${i + 1}`],
-    year: 2020 + (i % 5),
-  }));
+  return Array.from({ length: count }, (_, i) => fixtureReference(i + 1));
 }
 
 /** Build a reference_result message. */
 function refResult(index, status = 'verified') {
   return {
     type: 'reference_result',
-    index, // 1-based
-    title: `Reference ${index}`,
-    authors: [`Author ${index}`],
-    year: 2020 + (index % 5),
+    ...fixtureReference(index),
     status,
     errors: status === 'error' ? [{ error_type: 'title', error_details: 'Mismatch' }] : [],
     warnings: status === 'warning' ? [{ error_type: 'year', error_details: 'Year off' }] : [],
@@ -205,7 +209,7 @@ test.describe('UI responsiveness during active scans', () => {
     // and checking it responds within a reasonable time (< 2s).
     const interactionStart = Date.now();
 
-    const last = overview(page).getByRole('button', { name: new RegExp('^Reference ' + TOTAL_REFS + ': .* — Error$') });
+    const last = overview(page).getByRole('button', { name: 'Reference 85: Reference 50 — Error', exact: true });
     await last.click({ timeout: 3000 });
     await expect(last).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('article', { name: 'Reference ' + TOTAL_REFS })).toBeVisible();
@@ -305,16 +309,18 @@ test.describe('UI responsiveness during active scans', () => {
     await emit(SESSION, summaryUpdate(1, smallCount));
     await page.waitForTimeout(100);
 
-    const square = (i, status) => overview(page).getByRole('button', { name: new RegExp('^Reference ' + i + ': .* — ' + status + '$') });
-    await expect(square(1, 'Verified')).toBeVisible({ timeout: 2000 });
+    const square = (name, status) => overview(page).getByRole('button', { name: name + ' — ' + status, exact: true });
+    await expect(square('Reference 36: Reference 1', 'Verified')).toBeVisible({ timeout: 2000 });
     await emit(SESSION, refResult(2, 'error'));
     await emit(SESSION, summaryUpdate(2, smallCount, 1));
-    await expect(square(2, 'Error')).toBeVisible({ timeout: 2000 });
-    await expect(square(1, 'Verified')).toBeVisible();
+    await expect(square('Reference 37: Reference 2', 'Error')).toBeVisible({ timeout: 2000 });
+    await expect(square('Reference 36: Reference 1', 'Verified')).toBeVisible();
     await emit(SESSION, refResult(3, 'warning'));
     await emit(SESSION, summaryUpdate(3, smallCount, 1, 1));
-    await expect(square(3, 'Warning')).toBeVisible({ timeout: 2000 });
-    for (let i = 4; i <= 6; i++) await expect(square(i, 'Not checked yet')).toBeVisible();
+    await expect(square('Reference 38: Reference 3', 'Warning')).toBeVisible({ timeout: 2000 });
+    await expect(square('P4 — Position 4: Reference 4', 'Not checked yet')).toBeVisible();
+    await expect(square('Reference 40: Reference 5', 'Not checked yet')).toBeVisible();
+    await expect(square('Reference 41: Reference 6', 'Not checked yet')).toBeVisible();
 
     // Complete remaining refs
     for (let i = 4; i <= smallCount; i++) {
@@ -367,7 +373,7 @@ test.describe('UI responsiveness during active scans', () => {
     serverState.details[800] = {
       ...serverState.history[0],
       results: [
-        { index: 1, title: 'Old Ref A', status: 'verified', errors: [], warnings: [], authoritative_urls: [] },
+        { index: 1, entry_number: 81, title: 'Old Ref A', status: 'verified', errors: [], warnings: [], authoritative_urls: [] },
         { index: 2, title: 'Old Ref B', status: 'verified', errors: [], warnings: [], authoritative_urls: [] },
       ],
     };
@@ -406,7 +412,8 @@ test.describe('UI responsiveness during active scans', () => {
 
     // Should show the old paper's references
     await expect(overview(page).getByText('All 2 references')).toBeVisible({ timeout: 3000 });
-    await expect(overview(page).getByRole('button', { name: /Reference 1: Old Ref A/ })).toBeVisible();
+    const oldRef = overview(page).getByRole('button', { name: 'Reference 81: Old Ref A — Verified', exact: true });
+    await expect(oldRef).toBeVisible();
 
     // Switch back to the active check
     await showRecentChecks(page);
@@ -418,7 +425,7 @@ test.describe('UI responsiveness during active scans', () => {
     const status = page.getByRole('main');
     await expect(status.getByRole('heading', { name: /Responsiveness Test Paper|responsive\.txt/ })).toBeVisible({ timeout: 3000 });
     await expect(status.getByRole('progressbar', { name: 'Check progress' })).toHaveAttribute('aria-valuenow', '20');
-    await expect(overview(page).getByRole('button', { name: /Reference 1: Old Ref A/ })).toHaveCount(0);
+    await expect(overview(page).getByRole('button', { name: /Old Ref A/ })).toHaveCount(0);
   });
 
   // ---------- Test 5: Main-thread jank measurement during progress updates ----------

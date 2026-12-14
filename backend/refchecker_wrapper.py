@@ -2228,6 +2228,8 @@ class ProgressRefChecker:
                 "references": [
                     {
                         "index": idx,
+                        # The printed bibliography label is not the stream index.
+                        "entry_number": ref.get("entry_number"),
                         "title": ref.get("title") or ref.get("cited_url") or ref.get("url") or "Unknown Title",
                         "authors": ref.get("authors", []),
                         "year": ref.get("year"),

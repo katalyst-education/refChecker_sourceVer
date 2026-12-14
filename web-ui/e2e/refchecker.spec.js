@@ -441,7 +441,7 @@ test.describe('SourceVerifier Web UI', () => {
     await expect(overview.getByRole('button', { name: 'Verified 2', exact: true })).toBeVisible();
     await expect(overview.getByRole('button', { name: 'Error 1', exact: true })).toBeVisible();
     await expect(overview.getByRole('button', { name: 'Warning 1', exact: true })).toBeVisible();
-    await overview.getByRole('button', { name: /Reference 4: Suggestion Ref/ }).click();
+    await overview.getByRole('button', { name: 'P4 — Position 4: Suggestion Ref — Verified', exact: true }).click();
     const suggestionCard = main.getByRole('article', { name: 'Suggestion Ref' });
     await expect(suggestionCard.getByText(/Reference could include arXiv URL/)).toBeVisible();
     await expect(suggestionCard.getByText('Verified', { exact: true })).toBeVisible();
@@ -555,7 +555,8 @@ test('reference chat opens with abstract and claim and grounds the request', asy
   await page.goto('/');
   await openRecentCheck(page, check.paper_title);
 
-  await page.getByRole('button', { name: /Reference 1: Reference With An Abstract/ }).click();
+  await page.getByRole('complementary', { name: 'References overview' })
+    .getByRole('button', { name: 'P1 — Position 1: Reference With An Abstract — Verified', exact: true }).click();
   const about = page.getByRole('button', { name: /^About this paper/ });
   await about.click();
   const sheet = page.getByRole('dialog', { name: 'Reference With An Abstract' });
