@@ -234,9 +234,8 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
     for match in re.finditer(r'^\[(\d+)\]', text, re.MULTILINE):
         entry_starts.append((int(match.group(1)), match.start(), match.end()))
     
-    # Sort by entry number to ensure correct order
-    entry_starts.sort()
-    
+    # The next source offset is only meaningful in document order. Labels can
+    # repeat or be out of order, even when the entries otherwise look valid.
     matches = []
     for i, (entry_num, start, end) in enumerate(entry_starts):
         # Find the content between this entry and the next (or end of text)

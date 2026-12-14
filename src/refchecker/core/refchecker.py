@@ -5264,9 +5264,10 @@ class ArxivReferenceChecker:
         normalized_bib = re.sub(r'(\[\d+\])(\d)', r'\1 \2', normalized_bib)
         
         
-        # Handle the case where the last reference might be incomplete
-        # Check if the text ends with a reference number followed by content
-        if re.search(r'\[\d+\][^[]*$', normalized_bib):
+        # A final URL is complete without sentence punctuation. In particular,
+        # a period within its host or path is not a bibliography boundary.
+        ends_with_url = re.search(r'https?://\S+$', normalized_bib, re.IGNORECASE)
+        if not ends_with_url and re.search(r'\[\d+\][^[]*$', normalized_bib):
             # The last reference is incomplete, try to find a better ending
             # Look for the last complete sentence or period, but avoid truncating file extensions
             last_period = normalized_bib.rfind('.')

@@ -75,7 +75,7 @@ def test_generic_regex_keeps_duplicate_source_numbers_in_source_order():
     bibliography = '\n'.join([
         '[8] Ada Author, Methods for observations, Journal of Tests, 2024.',
         '[2] Bea Author, Methods for comparison, Journal of Tests, 2023. https://arxiv.org/abs/2301.01234',
-        '[8] Cy Author, Methods for inference, Journal of Tests, 2022. https://example.org/study.',
+        '[8] Cy Author, Methods for inference, Journal of Tests, 2022. https://example.org/study',
     ])
     references = _checker()._parse_references_regex(bibliography)
 
@@ -98,6 +98,20 @@ def test_accepted_biblatex_still_uses_specialized_parser(monkeypatch):
     parser.assert_called_once()
     assert [ref['title'] for ref in references] == [
         'Methods for observations', 'Methods for comparison', 'Methods for inference',
+    ]
+
+
+def test_biblatex_slices_entries_in_source_order_even_with_repeated_numbers():
+    bibliography = '\n'.join([
+        '% biblatex auxiliary file',
+        '[8] Ada Author. "Methods for observations". In: Journal of Tests. 2024.',
+        '[2] Bea Author. "Methods for comparison". In: Journal of Tests. 2023.',
+        '[8] Cy Author. "Methods for inference". In: Journal of Tests. 2022.',
+    ])
+    references = _checker()._parse_references_regex(bibliography)
+
+    assert [(ref['entry_number'], ref['title']) for ref in references] == [
+        (8, 'Methods for observations'), (2, 'Methods for comparison'), (8, 'Methods for inference'),
     ]
 
 
