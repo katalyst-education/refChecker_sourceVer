@@ -315,6 +315,8 @@ export const addReferenceToCheck = (checkId, payload) =>
   api.post(`/history/${checkId}/references`, payload)
 export const removeReferenceFromCheck = (checkId, refId) =>
   api.delete(`/history/${checkId}/references/${encodeURIComponent(refId)}`)
+export const restoreReferenceToCheck = (checkId, refId) =>
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/restore`)
 export const moveReferenceReviewList = (checkId, refId, destination) =>
   api.patch(`/history/${checkId}/references/${encodeURIComponent(refId)}/review-list`, { destination })
 export const createReferenceList = (checkId, name) =>

@@ -7750,9 +7750,7 @@ class _AddReferenceRequest(BaseModel):
     doi: Optional[str] = None
     arxiv_id: Optional[str] = None
     cited_url: Optional[str] = None
-    # Insertion position. None = append (default, "Add reference"
-    # button). The "Undo Remove" flow passes the original position so
-    # the restored ref lands back where it was, not at the bottom.
+    # Optional position for legacy manual inserts; Undo uses the restore route.
     insert_at_index: Optional[int] = None
 
 
@@ -8056,15 +8054,13 @@ async def add_reference_to_check(
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
     before_index = {r.get("id"): r.get("index") for r in refs if r.get("id") is not None}
-    # Insert at the requested position when the caller specified one
-    # (Undo Remove sends the original index). Append otherwise so the
-    # default "Add reference" button keeps adding at the bottom.
+    expected_uids = [r.get("ref_uid") for r in refs]
+    # Keep positional manual insertion for existing Add API clients.
+    position = None
     if payload.insert_at_index is not None and 0 <= payload.insert_at_index <= len(refs):
-        refs.insert(payload.insert_at_index, new_ref)
-        # Re-number every ref's `index` field so the visible numbering
-        # stays contiguous after the insertion. Without this the
-        # restored ref would have the next-available number but sit
-        # earlier in the list, which confuses citation-number lookups.
+        position = payload.insert_at_index
+        refs.insert(position, new_ref)
+        # Preserve the legacy renumbering contract for manual insertion.
         for i, r in enumerate(refs):
             r["index"] = i + 1
         new_ref["index"] = payload.insert_at_index + 1
@@ -8072,9 +8068,11 @@ async def add_reference_to_check(
         refs.append(new_ref)
     refs = ensure_reference_uids(refs)
     new_ref = next(r for r in refs if r.get("id") == new_ref["id"])
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
+    ok = await db.replace_check_references(
+        check_id, refs, user_id=user_id, expected_uids=expected_uids, insert_at_index=position,
+    )
     if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist reference")
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
     # Additive renumber map: which existing references changed printed index.
     renumbering = []
     for r in refs:
@@ -8103,20 +8101,27 @@ async def remove_reference_from_check(
     ref_id: str,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Remove a reference from a check (and recompute the rolled-up
-    counters so the history sidebar stays in sync)."""
+    """Remove one active reference, retaining its original row for Undo."""
     user_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=user_id)
-    if refs is None:
-        raise HTTPException(status_code=404, detail="Check not found")
-    idx = _find_ref_index(refs, ref_id)
-    if idx is None:
-        raise HTTPException(status_code=404, detail="Reference not found in check")
-    refs.pop(idx)
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist removal")
-    return {"removed": True, "total_refs": len(refs)}
+    try:
+        snapshot, available = await db.remove_check_reference(check_id, user_id, lambda refs: _find_ref_index(refs, ref_id))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"removed": True, "total_refs": available, "removed_reference": snapshot}
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/restore")
+async def restore_reference_to_check(check_id: int, ref_id: str, current_user: UserInfo = Depends(require_user)):
+    """Undo by saved UID only; the client cannot supply reference metadata."""
+    if not ref_id.startswith("uid:"):
+        raise HTTPException(status_code=404, detail="Removed reference not found in check")
+    try:
+        reference, position, available = await db.restore_check_reference(check_id, get_user_id_filter(current_user), ref_id[4:])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"reference": reference, "position": position, "total_refs": available}
 
 
 class _ReferenceListNameRequest(BaseModel):
@@ -9057,9 +9062,8 @@ async def decide_reference_warning(
     else:
         target["status"] = "verified"
 
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist warning decision")
+    if not await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs]):
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
     return {"decision": "dismissed", "reference": target}
 
 
@@ -9094,6 +9098,7 @@ async def _verify_single_reference_impl(
     original_reference = refs[idx]
     if expected_reference is not None and original_reference != expected_reference:
         raise HTTPException(status_code=409, detail="The reference changed before verification started.")
+    expected_uids = [r.get("ref_uid") for r in refs]
     target = citation_verification_input(original_reference)
     # This provenance belongs to the saved citation, not to the verifier.
     target.pop("correction_applied", None)
@@ -9503,9 +9508,9 @@ async def _verify_single_reference_impl(
             logger.debug("enrichment extraction failed: %s", e)
 
     refs[idx] = updated
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
+    ok = await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=expected_uids)
     if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
 
     # Push the freshly-verified ref into the global identity cache so the
     # next check that touches it gets an instant hit.

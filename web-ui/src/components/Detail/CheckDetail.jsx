@@ -68,13 +68,13 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [sheetOpen, setSheetOpen] = useState(false)
   const [entryPopover, setEntryPopover] = useState(null)
   const [toast, setToast] = useState(null)
-  const [removedRows, setRemovedRows] = useState({})
   const [shareOpen, setShareOpen] = useState(false)
   const [altView, setAltView] = useState(null)
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
   const entryRefs = useRef({})
   const selectedContextRef = useRef(null)
+  const previousVisibleId = useRef(null)
   const sheetTrigger = useRef(null)
   const moreButtonRef = useRef(null)
   const backButtonRef = useRef(null)
@@ -104,15 +104,26 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   const visibleSelectedId = selectedRow?.id
   useLayoutEffect(() => {
+    const repeatedSelection = previousVisibleId.current === visibleSelectedId
+    previousVisibleId.current = visibleSelectedId
     if (!visibleSelectedId || altView || tab === 'chat') return
     const excerpt = selectedContextRef.current
     const entry = entryRefs.current[visibleSelectedId]
+    const pane = entry?.closest('main')
+    const paneRect = pane?.getBoundingClientRect()
+    const excerptRect = excerpt?.getBoundingClientRect()
+    const entryRect = entry?.getBoundingClientRect()
+    const top = Math.max(0, paneRect?.top ?? 0)
+    const bottom = Math.min(window.innerHeight, paneRect?.bottom ?? window.innerHeight)
+    // On repeat, don't pull a visible bibliography entry back to an offscreen excerpt.
+    const keepEntry = repeatedSelection && excerptRect && excerptRect.bottom <= top &&
+      entryRect && entryRect.bottom > top && entryRect.top < bottom
     // The excerpt is at the top of the paper. Keep it as the anchor only when
     // the bibliography entry is nearby; deep entries should not jump to the
     // condensed excerpt (and leave the selected entry and its card off-screen).
-    const viewportHeight = entry?.closest('main')?.clientHeight || window.innerHeight
-    const nearby = excerpt && (!entry || Math.abs(entry.getBoundingClientRect().top - excerpt.getBoundingClientRect().top) < viewportHeight)
-    const target = nearby ? excerpt : entry
+    const viewportHeight = pane?.clientHeight || window.innerHeight
+    const nearby = excerptRect && (!entryRect || Math.abs(entryRect.top - excerptRect.top) < viewportHeight)
+    const target = nearby && !keepEntry ? excerpt : entry
     target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [visibleSelectedId, altView, tab, focusRequest])
 
@@ -134,24 +145,26 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
   }, [rows, select])
 
+  const removedCitations = useMemo(() => refs.removedRefs.map(snapshot => {
+    const position = snapshot._originalPosition
+    return { id: 'uid:' + snapshot.ref_uid, position, ref: snapshot, label: referenceLabel(snapshot, position) }
+  }), [refs.removedRefs])
   const squares = useMemo(() => {
     const list = rows.map(row => ({ key: row.id, label: row.label, row }))
     const removed = [...refs.removedRefs].sort((a, b) => (a._originalPosition ?? 0) - (b._originalPosition ?? 0))
     for (const snapshot of removed) {
       const at = Math.min(Math.max(0, snapshot._originalPosition ?? list.length), list.length)
-      list.splice(at, 0, { key: snapshot._stashKey, removed: true, snapshot, label: removedRows[snapshot._stashKey]?.label ?? referenceLabel(snapshot, at) })
+      list.splice(at, 0, { key: snapshot._stashKey, removed: true, snapshot, label: referenceLabel(snapshot, at) })
     }
     return list
-  }, [rows, refs.removedRefs, removedRows])
-  // The bibliography is editable; the excerpt still represents the source document.
-  const removedCitations = refs.removedRefs.map(snapshot => removedRows[snapshot._stashKey]).filter(Boolean)
+  }, [rows, refs.removedRefs])
   const removedCount = refs.removedRefs.length
 
   // The check's summary can report more references than its returned results.
-  // Count actual map cells, not summary totals or only the undimmed cells.
+  // Removed rows account for their own cells, not for unreturned results.
   const reportedTotal = stats.total_refs
   const available = rows.length
-  const heading = reportedTotal > available
+  const heading = reportedTotal > available + removedCount
     ? available + ' of ' + reportedTotal + ' references available'
     : (removedCount ? '' : 'All ') + available + (available === 1 ? ' reference' : ' references')
   const filterSummary = activeList || filter
@@ -164,19 +177,13 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const result = await remove(row)
     if (!result) return
     const { snapshot, libraryRemoved } = result
-    setRemovedRows(prev => ({ ...prev, [snapshot._stashKey]: row }))
     setToast({ snapshot, label: row.label, libraryRemoved })
     setEntryPopover(null)
     setSelectedId(null)
   }
   const restoreRemoved = async snapshot => {
     if (await refs.handleRestoreRef(snapshot)) {
-      setToast(current => current?.snapshot === snapshot ? null : current)
-      setRemovedRows(current => {
-        const next = { ...current }
-        delete next[snapshot._stashKey]
-        return next
-      })
+      setToast(current => current?.snapshot._stashKey === snapshot._stashKey ? null : current)
     }
   }
 

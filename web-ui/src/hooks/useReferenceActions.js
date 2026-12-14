@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   addReferenceToCheck,
   moveReferenceReviewList,
   removeReferenceFromCheck,
+  restoreReferenceToCheck,
   suggestAlternativeReference,
   startReferenceSearch,
   startReferenceVerification,
@@ -15,6 +16,9 @@ import { patchCompletedReference, referenceSearchKey, useReferenceSearchStore } 
 import { referenceMatchesIdentity, referenceRowIdentity, toApiReferenceId } from '../utils/referenceIdentity'
 
 const EMPTY_NEW = { title: '', authors: '', year: '', doi: '', arxiv_id: '' }
+const toRemovalSnapshot = ({ reference, position }) => ({
+  ...reference, _stashKey: reference.ref_uid, _originalPosition: position,
+})
 
 // Add/remove an ident from a Set state without mutating the previous value
 // (zustand-style immutable update so React re-renders pick it up).
@@ -87,12 +91,15 @@ export default function useReferenceActions() {
   const [newRef, setNewRef] = useState(EMPTY_NEW)
   const [suggestFor, setSuggestFor] = useState(null)
   const latestSuggestRef = useRef(null)
-  // Session-local "trash" so the user can Undo a removal. Scoped to the
-  // currently-selected check — switching checks discards the trash.
-  const [removedRefs, setRemovedRefs] = useState([])
+  const savedRemovals = useHistoryStore(s => s.selectedCheck?.id === selectedCheckId
+    ? s.selectedCheck?.removed_references : undefined)
+  const [hiddenRemovals, setHiddenRemovals] = useState([])
+  const removedRefs = useMemo(() => (savedRemovals || []).slice().reverse().map(toRemovalSnapshot)
+      .filter(snapshot => !hiddenRemovals.includes(snapshot._stashKey)),
+    [savedRemovals, hiddenRemovals])
 
   useEffect(() => {
-    setRemovedRefs([])
+    setHiddenRemovals([])
     setSuggestFor(null)
     latestSuggestRef.current = null
   }, [selectedCheckId])
@@ -162,27 +169,12 @@ export default function useReferenceActions() {
     const ident = referenceRowIdentity(ref, i)
     const apiRefId = toApiReferenceId(ref, i)
     enterBusy(setRemoveBusy, ident)
-    // Snapshot the ref so Undo can re-create it. We stash the metadata
-    // the add endpoint needs, plus a synthetic key so the UI can render
-    // a stable list of removed items.
-    // Capture the original 0-based position so Undo can put the ref
-    // back exactly where it was, not at the bottom of the list.
     const liveCheck = useCheckStore.getState()
     const storeRefs = liveCheck.currentCheckId === selectedCheckId ? liveCheck.references || [] : []
     const savedCheck = useHistoryStore.getState().selectedCheck
     const savedRefs = savedCheck?.id === selectedCheckId ? savedCheck.results || [] : []
     let originalPosition = findReferencePosition(savedRefs.length ? savedRefs : storeRefs, ref, i)
     if (originalPosition === -1) originalPosition = typeof i === 'number' ? i : 0
-    const snapshot = {
-      _stashKey: `${ident}-${Date.now()}`,
-      _originalPosition: originalPosition,
-      title: ref.title || '',
-      authors: Array.isArray(ref.authors) ? ref.authors.join(', ') : (ref.authors || ''),
-      year: ref.year ?? '',
-      doi: ref.doi || '',
-      arxiv_id: ref.arxiv_id || '',
-      venue: ref.venue || '',
-    }
     // Optimistically drop from the live checkStore feed. When the user
     // is viewing the active check, displayRefs comes from checkStore,
     // not from selectedCheck.results — without this, the row stays
@@ -195,11 +187,14 @@ export default function useReferenceActions() {
     // immediately when displayRefs reads selectedCheck.results (not checkStore).
     useHistoryStore.getState().optimisticRemoveReference?.(ident)
     try {
-      await removeReferenceFromCheck(selectedCheckId, apiRefId)
+      const { data } = await removeReferenceFromCheck(selectedCheckId, apiRefId)
       useHistoryStore.getState().removeHistoryReference(selectedCheckId, ident)
-      if (useHistoryStore.getState().selectedCheckId === selectedCheckId) setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
+      const removal = data?.removed_reference
+      if (removal && useHistoryStore.getState().selectedCheckId === selectedCheckId) {
+        setHiddenRemovals(prev => prev.filter(key => key !== removal.reference.ref_uid))
+      }
       await reloadCheck()
-      return snapshot
+      return removal ? toRemovalSnapshot(removal) : null
     } catch (e) {
       // Server rejected the delete — put the ref back so the optimistic
       // remove doesn't strand the UI in a worse state than it started.
@@ -215,67 +210,19 @@ export default function useReferenceActions() {
   }
 
   const handleRestoreRef = async (snapshot) => {
-    if (!selectedCheckId || !snapshot) return
+    if (!selectedCheckId || !snapshot?.ref_uid) return false
     setGlobalBusy('__restore__')
-    // Optimistic put-back: drop a placeholder row into the live
-    // checkStore *immediately* so the user sees the restore instantly
-    // instead of staring at a spinning button for the 5-10s the
-    // network roundtrip + re-verify takes.
-    const optimisticId = `restoring-${snapshot._stashKey}`
-    const authorsArr = (snapshot.authors || '').trim()
-        ? snapshot.authors.split(',').map(s => s.trim()).filter(Boolean)
-        : []
-    const placeholder = {
-      id: optimisticId,
-      title: snapshot.title || '',
-      authors: authorsArr,
-      year: snapshot.year || null,
-      doi: snapshot.doi || null,
-      arxiv_id: snapshot.arxiv_id || null,
-      venue: snapshot.venue || null,
-      status: 'pending',
-      errors: [],
-      warnings: [],
-      suggestions: [{ message: 'Restoring…', error_type: 'manual' }],
-    }
     try {
-      if (useCheckStore.getState().currentCheckId === selectedCheckId) {
-        useCheckStore.getState().restoreReference(placeholder, snapshot._originalPosition)
+      const { data } = await restoreReferenceToCheck(selectedCheckId, 'uid:' + snapshot.ref_uid)
+      const liveCheck = useCheckStore.getState()
+      if (liveCheck.currentCheckId === selectedCheckId &&
+          !liveCheck.references.some(ref => ref.ref_uid === data.reference.ref_uid)) {
+        liveCheck.restoreReference(data.reference, data.position)
       }
-    } catch { /* store may not have action yet */ }
-    // Pop from the trash strip right away — user sees the placeholder
-    // in the list and the trash entry gone in the same render.
-    setRemovedRefs(prev => prev.filter(r => r._stashKey !== snapshot._stashKey))
-    try {
-      const res = await addReferenceToCheck(selectedCheckId, {
-        title: (snapshot.title || '').trim() || null,
-        authors: authorsArr.length ? authorsArr : null,
-        year: snapshot.year ? parseInt(snapshot.year, 10) : null,
-        doi: (snapshot.doi || '').trim() || null,
-        arxiv_id: (snapshot.arxiv_id || '').trim() || null,
-        venue: (snapshot.venue || '').trim() || null,
-        // Send the original position so the backend inserts there,
-        // not at the bottom. Falls back to append when None.
-        insert_at_index: typeof snapshot._originalPosition === 'number' ? snapshot._originalPosition : null,
-      })
-      const addedId = res?.data?.id ?? res?.data?.reference?.id ?? null
-      // Re-verify runs in the background — don't await. The reload
-      // below will pick up its result on the next progress tick.
-      if (addedId != null) {
-        startReferenceVerification(selectedCheckId, String(addedId)).then(response => {
-          registerReferenceSearch(response.data)
-        }).catch(() => {})
-      }
-      // reload picks up the real persisted row (with the server-assigned
-      // manual-XXX id) and replaces our placeholder.
+      useHistoryStore.getState().restoreHistoryReference(selectedCheckId, data.reference, data.position)
       await reloadCheck()
       return true
     } catch (e) {
-      // Roll back the optimistic restore and put the ref back in the trash.
-      try {
-        if (useCheckStore.getState().currentCheckId === selectedCheckId) useCheckStore.getState().removeReference(optimisticId)
-      } catch { /* */ }
-      if (useHistoryStore.getState().selectedCheckId === selectedCheckId) setRemovedRefs(prev => [snapshot, ...prev])
       alert(e?.response?.data?.detail || e?.message || 'Restore failed')
       return false
     } finally {
@@ -283,7 +230,7 @@ export default function useReferenceActions() {
     }
   }
 
-  const clearRemovedRefs = () => setRemovedRefs([])
+  const clearRemovedRefs = () => setHiddenRemovals(removedRefs.map(ref => ref._stashKey).concat(hiddenRemovals))
 
   const handleSuggestAlt = async (ref, i) => {
     if (!selectedCheckId) return

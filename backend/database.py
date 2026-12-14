@@ -496,6 +496,7 @@ class Database:
                     retraction_lookup_json TEXT,
                     provider_health_json TEXT,
                     reference_lists_json TEXT,
+                    removed_references_json TEXT,
                     llm_provider TEXT,
                     llm_model TEXT,
                     extraction_method TEXT,
@@ -786,6 +787,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN custom_label TEXT")
         if "reference_lists_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN reference_lists_json TEXT")
+        if "removed_references_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN removed_references_json TEXT")
         if "provider_health_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
         if "citation_order_json" not in columns:
@@ -1197,7 +1200,7 @@ class Database:
                 "llm_provider, llm_model, "
                 "status, source_type, batch_id, batch_label, "
                 "bibliography_source_kind, original_filename, results_json, reference_lists_json, provider_health_json, "
-                "status"
+                "removed_references_json IS NOT NULL AS has_removed_references"
             )
             if user_id is not None:
                 query = f"""
@@ -1226,6 +1229,7 @@ class Database:
                     item["reference_lists"] = _read_reference_lists(item.pop("reference_lists_json", None))
                     item["provider_health"] = _read_provider_health(item.pop("provider_health_json", None))
                     raw_results = item.pop('results_json', None)
+                    has_removed = item.pop('has_removed_references')
                     # v0.7.65: recompute display stats from results_json
                     # so processed_refs / unverified_count reflect the
                     # actual reference array (the persisted aggregate
@@ -1237,7 +1241,7 @@ class Database:
                             )
                         except Exception:
                             parsed_results = []
-                        if isinstance(parsed_results, list) and parsed_results:
+                        if isinstance(parsed_results, list) and (parsed_results or has_removed):
                             # Keep the references on the history item.  The
                             # frontend deliberately derives all visible
                             # summary buckets from reference objects when
@@ -1293,6 +1297,7 @@ class Database:
                     result.pop("folder_id", None)
                     result.pop("pending_folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
+                    result["removed_references"] = json.loads(result.pop("removed_references_json") or "[]")
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     citation_order_json = result.pop("citation_order_json", None)
                     result["citation_order"] = json.loads(citation_order_json) if citation_order_json else None
@@ -1302,7 +1307,7 @@ class Database:
                         result['results'] = _sanitize_loaded_reference_results(
                             json.loads(result['results_json'])
                         )
-                        if isinstance(result['results'], list) and result['results']:
+                        if isinstance(result['results'], list) and (result['results'] or result['removed_references']):
                             # Pass the stored total so the recompute reconciles it
                             # up to the real processed count (never < processed_refs),
                             # keeping the selected-check Summary <= 100%.
@@ -2802,53 +2807,105 @@ class Database:
             except Exception:
                 return []
 
-    async def replace_check_references(self, check_id: int, results: List[Dict[str, Any]], user_id: Optional[int] = None) -> bool:
-        """Persist a mutated reference list back into a check_history row,
-        recomputing the rolled-up counters in lockstep so the history
-        sidebar / Seen Refs tab don't drift from the actual results."""
-        results = ensure_reference_uids(results)
-        buckets = _compute_reference_buckets_from_results(
-            results,
-            is_complete=True,
-            stored_total_refs=len(results),
+    @staticmethod
+    async def _read_bibliography_for_edit(conn, check_id, user_id):
+        """Lock before reading so Remove and Restore cannot overwrite each other."""
+        await conn.execute("PRAGMA busy_timeout=5000")
+        await conn.execute("BEGIN IMMEDIATE")
+        conn.row_factory = aiosqlite.Row
+        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json "
+                 "FROM check_history WHERE id = ?")
+        params = [check_id]
+        if user_id is not None:
+            query += " AND user_id = ?"
+            params.append(user_id)
+        return await (await conn.execute(query, params)).fetchone()
+
+    @staticmethod
+    def _bibliography_slot(position, removed):
+        """Translate an active-list position to a slot including removed rows."""
+        for item in sorted(removed, key=lambda item: item["position"]):
+            if item["position"] <= position:
+                position += 1
+        return position
+
+    async def replace_check_references(self, check_id, results, user_id=None, *, expected_uids=None, insert_at_index=None):
+        """Replace active rows without losing the check's reported-but-missing count."""
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                return False
+            old_results = json.loads(row["results_json"] or "[]")
+            # An edit prepared before a Remove/Restore must not overwrite the new active list.
+            if expected_uids is not None and expected_uids != [ref.get("ref_uid") for ref in ensure_reference_uids(old_results)]:
+                return False
+            removed = json.loads(row["removed_references_json"] or "[]")
+            missing = max(0, (row["total_refs"] or 0) - len(old_results) - len(removed))
+            if insert_at_index is not None and removed:
+                slot = self._bibliography_slot(insert_at_index, removed)
+                for item in removed:
+                    if item["position"] >= slot:
+                        item["position"] += 1
+                await self._write_removed_references(conn, check_id, removed)
+            await self._write_updated_reference_rows(
+                conn, check_id, results, reported_total=len(results) + len(removed) + missing,
+            )
+            await conn.commit()
+            return True
+
+    @staticmethod
+    async def _write_removed_references(conn, check_id, removed):
+        await conn.execute(
+            "UPDATE check_history SET removed_references_json = ? WHERE id = ?",
+            (json.dumps(removed, default=str) if removed else None, check_id),
         )
 
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("PRAGMA busy_timeout=5000")
-            params = [
-                json.dumps(results, default=str),
-                buckets["total_refs"],
-                buckets["errors_count"],
-                buckets["warnings_count"],
-                buckets["suggestions_count"],
-                buckets["unverified_count"],
-                buckets["refs_with_errors"],
-                buckets["refs_with_warnings_only"],
-                buckets["refs_with_suggestions_only"],
-                buckets["refs_verified"],
-                check_id,
-            ]
-            if user_id is None:
-                cursor = await db.execute(
-                    """UPDATE check_history SET results_json = ?, total_refs = ?, errors_count = ?,
-                       warnings_count = ?, suggestions_count = ?, unverified_count = ?,
-                       refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
-                       refs_verified = ?
-                       WHERE id = ?""",
-                    params,
-                )
-            else:
-                params.append(user_id)
-                cursor = await db.execute(
-                    """UPDATE check_history SET results_json = ?, total_refs = ?, errors_count = ?,
-                       warnings_count = ?, suggestions_count = ?, unverified_count = ?,
-                       refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
-                       refs_verified = ?
-                       WHERE id = ? AND user_id = ?""",
-                    params,
-                )
-            await db.commit()
-            return cursor.rowcount > 0
+    async def remove_check_reference(self, check_id, user_id, find_index):
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                raise LookupError("Check not found")
+            results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
+            index = find_index(results)
+            if index is None:
+                raise LookupError("Reference not found in check")
+            removed = json.loads(row["removed_references_json"] or "[]")
+            position = self._bibliography_slot(index, removed)
+            snapshot = {"position": position, "reference": results.pop(index)}
+            removed.append(snapshot)
+            await self._write_removed_references(conn, check_id, removed)
+            await self._write_updated_reference_rows(
+                conn, check_id, results, reported_total=max(row["total_refs"] or 0, len(results) + len(removed)),
+            )
+            await conn.commit()
+            return snapshot, len(results)
+
+    async def restore_check_reference(self, check_id, user_id, ref_uid):
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                raise LookupError("Check not found")
+            removed = json.loads(row["removed_references_json"] or "[]")
+            snapshot = next((item for item in removed if item["reference"]["ref_uid"] == ref_uid), None)
+            if snapshot is None:
+                raise LookupError("Removed reference not found in check")
+            results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
+            if any(ref.get("ref_uid") == ref_uid for ref in results):
+                raise ValueError("Reference is already present in this check")
+            removed.remove(snapshot)
+            position = snapshot["position"] - sum(item["position"] < snapshot["position"] for item in removed)
+            position = min(position, len(results))
+            reference = snapshot["reference"]
+            list_id = reference.get("review_list")
+            if list_id and list_id != "unverified" and all(
+                item["id"] != list_id for item in _read_reference_lists(row["reference_lists_json"])
+            ):
+                reference["review_list"] = "unverified"
+            results.insert(position, reference)
+            await self._write_removed_references(conn, check_id, removed)
+            await self._write_updated_reference_rows(conn, check_id, results)
+            await conn.commit()
+            return reference, position, len(results)
 
     async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None):
         """Replace one unchanged row while preserving concurrent edits to others."""
@@ -2881,15 +2938,18 @@ class Database:
             return 'saved'
 
     @staticmethod
-    async def _write_updated_reference_rows(conn, check_id, results):
+    async def _write_updated_reference_rows(conn, check_id, results, *, reported_total=None):
         results = ensure_reference_uids(results)
-        buckets = _compute_reference_buckets_from_results(results, is_complete=True, stored_total_refs=len(results))
-        columns = ('total_refs', 'errors_count', 'warnings_count', 'suggestions_count',
+        buckets = _compute_reference_buckets_from_results(results, is_complete=True)
+        columns = ('errors_count', 'warnings_count', 'suggestions_count',
                    'unverified_count', 'refs_with_errors', 'refs_with_warnings_only',
                    'refs_with_suggestions_only', 'refs_verified')
+        total_expr = 'MAX(COALESCE(total_refs, 0), ?)' if reported_total is None else '?'
         await conn.execute(
-            'UPDATE check_history SET results_json = ?, ' + ', '.join(f'{name} = ?' for name in columns) + ' WHERE id = ?',
-            [json.dumps(results, default=str), *(buckets[name] for name in columns), check_id],
+            f'UPDATE check_history SET results_json = ?, total_refs = {total_expr}, '
+            + ', '.join(f'{name} = ?' for name in columns) + ' WHERE id = ?',
+            [json.dumps(results, default=str), len(results) if reported_total is None else reported_total,
+             *(buckets[name] for name in columns), check_id],
         )
 
     async def update_reference_lists(self, check_id, user_id, *, list_id=None, name=None):
@@ -2974,15 +3034,7 @@ class Database:
             decision = 'reference_changed' if not unchanged else 'saved' if updated is not None else 'recorded'
             if decision == 'saved':
                 results[matches[0]] = updated
-                results = ensure_reference_uids(results)
-                buckets = _compute_reference_buckets_from_results(results, is_complete=True, stored_total_refs=len(results))
-                columns = ('total_refs', 'errors_count', 'warnings_count', 'suggestions_count',
-                           'unverified_count', 'refs_with_errors', 'refs_with_warnings_only',
-                           'refs_with_suggestions_only', 'refs_verified')
-                await conn.execute(
-                    "UPDATE check_history SET results_json = ?, " + ', '.join(f'{name} = ?' for name in columns) + " WHERE id = ?",
-                    [json.dumps(results, default=str), *(buckets[name] for name in columns), check_id],
-                )
+                await self._write_updated_reference_rows(conn, check_id, results)
             await conn.execute(
                 "INSERT INTO reference_investigation_evidence (id, check_id, reference_uid, decision, evidence_json) VALUES (?, ?, ?, ?, ?)",
                 (evidence['id'], check_id, str(uid or expected.get('id') or expected.get('index') or ''),

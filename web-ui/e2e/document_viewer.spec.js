@@ -26,9 +26,12 @@ function syntheticPdf(texts) {
   return Buffer.from(pdf + 'trailer\n<< /Size ' + size + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
 }
 
-async function mockCheck(page, check, pdf) {
+async function mockCheck(page, check, pdf, mutate) {
   await page.route('**/api/**', route => {
-    switch (new URL(route.request().url()).pathname) {
+    const path = decodeURIComponent(new URL(route.request().url()).pathname);
+    const mutation = mutate?.(route, path);
+    if (mutation) return mutation;
+    switch (path) {
       case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
       case '/api/history': return route.fulfill({ json: [{ ...check, results: undefined }] });
       case '/api/history/' + check.id: return route.fulfill({ json: check });
@@ -115,7 +118,7 @@ test('deep map selection reveals its bibliography entry, including repeated sele
   await expect(target).toBeInViewport();
 });
 
-test('deep PDF selection survives reload and delayed rendering, with A to B to B focus', async ({ page }) => {
+test('new PDF focus events land after delayed rendering, with A to B to B focus', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const texts = ['First synthetic passage', 'Uncited synthetic page', 'Deep synthetic passage', 'Final synthetic page'];
   const results = [0, 2].map((pos, i) => ({ ref_uid: 'pdf-' + i, entry_number: i + 1,
@@ -154,15 +157,68 @@ test('deep PDF selection survives reload and delayed rendering, with A to B to B
   }
 });
 
+test('reselecting a visible bibliography entry does not scroll to a nearby offscreen excerpt', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const results = Array.from({ length: 40 }, (_, i) => ({ ref_uid: 'near-' + i, entry_number: i + 1,
+    title: 'Nearby synthetic reference ' + (i + 1), status: 'warning', warnings: [{ warning_type: 'year' }],
+    citation_context: 'Synthetic excerpt for citation [' + (i + 1) + '].' }));
+  const check = { id: 486, paper_title: 'Nearby excerpt check', paper_source: 'near.pdf', source_type: 'file',
+    timestamp: new Date().toISOString(), status: 'completed', total_refs: results.length, results };
+  await mockCheck(page, check);
+  await page.goto('/');
+  await openCheck(page, check.paper_title);
+  const paper = page.getByRole('region', { name: 'Document' });
+  const cell = page.getByRole('list', { name: 'References by status' }).getByRole('button', { name: /^Reference 7:/ });
+  const excerpt = paper.getByRole('button', { name: 'Open reference 7', exact: true });
+  const entry = paper.getByRole('button', { name: /^\[7\].*Nearby synthetic reference 7/ });
+  await cell.click();
+  await expect(excerpt).toBeInViewport();
+  const main = page.locator('main');
+  await main.evaluate(el => {
+    const excerpt = el.querySelector('.sv-paper__body [aria-label="Open reference 7"]').parentElement;
+    el.scrollTop += excerpt.getBoundingClientRect().bottom - el.getBoundingClientRect().top + 8;
+  });
+  await expect(excerpt).not.toBeInViewport();
+  await expect(entry).toBeInViewport();
+  expect(await entry.evaluate(el => {
+    const excerpt = document.querySelector('.sv-paper__body [aria-label="Open reference 7"]').parentElement;
+    return Math.abs(el.getBoundingClientRect().top - excerpt.getBoundingClientRect().top) < el.closest('main').clientHeight;
+  })).toBe(true);
+  const scrollTop = await main.evaluate(el => el.scrollTop);
+  await cell.click();
+  await expect(entry).toBeInViewport();
+  await expect(excerpt).not.toBeInViewport();
+  expect(await main.evaluate(el => el.scrollTop)).toBe(scrollTop);
+});
+
 test('reference map distinguishes returned results, list filters and reported total', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const results = Array.from({ length: 196 }, (_, i) => ({ ref_uid: 'map-' + i, entry_number: i + 1,
+  const results = Array.from({ length: 196 }, (_, i) => ({ ref_uid: 'map-' + i, entry_number: i === 6 ? 36 : 100 + i,
     title: 'Synthetic map reference ' + (i + 1), status: i < 12 ? 'warning' : 'verified',
     warnings: i < 12 ? [{ warning_type: 'year' }] : [], ...(i < 6 && { review_list: 'sample' }) }));
+  results[6].extraction_provenance = { entry_number: 36 };
+  results[6].citation_contexts = [{ sentence: 'The extracted example [36] remains cited.', marker: '[36]' }];
   const check = { id: 485, paper_title: 'Synthetic map counts', paper_source: 'map.pdf', source_type: 'file',
     timestamp: new Date().toISOString(), status: 'completed', total_refs: 262, processed_refs: 196, results,
     reference_lists: [{ id: 'sample', name: 'Sample list' }] };
-  await mockCheck(page, check);
+  const path = '/api/history/485/references/uid:map-6';
+  await mockCheck(page, check, undefined, (route, url) => {
+    if (url === path) {
+      expect(route.request().method()).toBe('DELETE');
+      const removed = { position: 6, reference: results[6] };
+      check.results = results.filter(ref => ref.ref_uid !== 'map-6');
+      check.processed_refs = 195;
+      check.removed_references = [removed];
+      return route.fulfill({ json: { removed: true, total_refs: 195, removed_reference: removed } });
+    }
+    if (url === '/api/references/seen/remove') return route.fulfill({ json: { removed: false } });
+    if (url === path + '/restore') {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().postData()).toBeNull();
+      Object.assign(check, { results, processed_refs: 196, removed_references: [] });
+      return route.fulfill({ json: { reference: results[6], position: 6, total_refs: 196 } });
+    }
+  });
   await page.goto('/');
   await openCheck(page, check.paper_title);
   const map = page.getByRole('complementary', { name: 'References overview' });
@@ -178,4 +234,24 @@ test('reference map distinguishes returned results, list filters and reported to
   await expect(map.getByText('6 of 196 available references are in this list')).toBeVisible();
   await expect(grid.getByRole('button')).toHaveCount(196);
   await expect(grid.locator('button:enabled')).toHaveCount(6);
+  await page.getByRole('tab', { name: /^References/ }).click();
+  const original = grid.getByRole('button', { name: 'Reference 36: Synthetic map reference 7 — Warning', exact: true });
+  await original.click();
+  const paper = page.getByRole('region', { name: 'Document' });
+  await paper.getByRole('button', { name: 'Remove reference' }).click();
+  const detailReload = page.waitForResponse(response => new URL(response.url()).pathname === '/api/history/485');
+  await page.getByRole('dialog', { name: 'Remove reference [36]?' }).getByRole('button', { name: 'Remove' }).click();
+  await detailReload;
+  const heading = map.getByRole('heading', { name: '195 of 262 references available · 1 removed' });
+  await expect(heading).toBeVisible();
+  await page.locator('.sv-title').getByRole('button', { name: 'Recent checks' }).click();
+  await openCheck(page, check.paper_title);
+  await expect(heading).toBeVisible();
+  await expect(grid.getByRole('button')).toHaveCount(195);
+  await expect(grid.getByRole('img', { name: 'Reference 36: Synthetic map reference 7 — removed' })).toHaveText('[36]');
+  await map.getByText('Removed references (1)', { exact: true }).click();
+  await map.getByRole('button', { name: 'Restore reference [36]' }).click();
+  await expect(map.getByRole('heading', { name: '196 of 262 references available' })).toBeVisible();
+  await original.click();
+  await expect(paper.getByText('The extracted example', { exact: false })).toBeVisible();
 });

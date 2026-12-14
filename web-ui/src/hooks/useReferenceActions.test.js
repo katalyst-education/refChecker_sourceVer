@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../utils/api', () => ({
   addReferenceToCheck: vi.fn(),
   removeReferenceFromCheck: vi.fn(),
+  restoreReferenceToCheck: vi.fn(),
   moveReferenceReviewList: vi.fn(),
   startReferenceSearch: vi.fn(),
   startReferenceVerification: vi.fn(),
@@ -16,6 +17,7 @@ import {
   moveReferenceReviewList,
   addReferenceToCheck,
   removeReferenceFromCheck,
+  restoreReferenceToCheck,
   startReferenceSearch,
   startReferenceVerification,
   suggestAlternativeReference,
@@ -97,17 +99,24 @@ describe('useReferenceActions re-verification', () => {
     expect(useHistoryStore.getState().history[0].results).toEqual([])
   })
 
-  it('keeps an Undo placeholder out of an unrelated active paper', async () => {
+  it('restores by saved UID only without verifying again or touching another live check', async () => {
     const liveRows = [{ ...reference, title: 'Unrelated citation' }]
     useCheckStore.setState({ currentCheckId: 99, references: liveRows })
+    const restored = { ...reference, entry_number: 36, citation_context: 'The extracted example [36].' }
+    useHistoryStore.setState({ selectedCheck: { id: 17, results: [], removed_references: [{ position: 6, reference: restored }] } })
     let finish
-    addReferenceToCheck.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    restoreReferenceToCheck.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const { result } = renderHook(() => useReferenceActions())
+    expect(result.current.removedRefs[0]).toMatchObject({ ref_uid: reference.ref_uid, entry_number: 36, _originalPosition: 6 })
     let restoring
-    act(() => { restoring = result.current.handleRestoreRef({ _stashKey: 'old', title: 'Removed citation', _originalPosition: 0 }) })
+    act(() => { restoring = result.current.handleRestoreRef(result.current.removedRefs[0]) })
     expect(useCheckStore.getState().references).toEqual(liveRows)
-    await act(async () => { finish({ data: {} }); await restoring })
+    await act(async () => { finish({ data: { reference: restored, position: 0 } }); expect(await restoring).toBe(true) })
     expect(useCheckStore.getState().references).toEqual(liveRows)
+    expect(useHistoryStore.getState().selectedCheck.results).toEqual([restored])
+    expect(restoreReferenceToCheck).toHaveBeenCalledWith(17, 'uid:' + reference.ref_uid)
+    expect(addReferenceToCheck).not.toHaveBeenCalled()
+    expect(startReferenceVerification).not.toHaveBeenCalled()
   })
 
   it('queues re-verification without waiting for the verifier response', async () => {

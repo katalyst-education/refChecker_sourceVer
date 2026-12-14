@@ -41,7 +41,7 @@ def add_ref_client(monkeypatch):
         # Return a copy so the route mutating it doesn't corrupt our fixture.
         return [dict(r) for r in existing]
 
-    async def _replace_check_references(check_id, results, user_id=None):
+    async def _replace_check_references(check_id, results, user_id=None, **_):
         captured["replaced"] = results
         return True
 

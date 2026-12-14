@@ -52,7 +52,7 @@ def warning_client(monkeypatch):
     async def get_refs(check_id, user_id=None):
         return [dict(ref, warnings=[dict(w) for w in ref["warnings"]]) for ref in existing]
 
-    async def replace_refs(check_id, refs, user_id=None):
+    async def replace_refs(check_id, refs, user_id=None, **_):
         captured["refs"] = refs
         return True
 

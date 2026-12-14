@@ -27,8 +27,9 @@ for (const width of [1440, 390]) {
     const height = width === 390 ? 844 : 1000;
     await page.setViewportSize({ width, height });
     let results = refs;
+    let removed = [];
     const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
-      timestamp: new Date().toISOString(), status: 'completed', total_refs: results.length, results });
+      timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results, removed_references: removed });
     await page.route('**/api/**', route => {
       switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
         case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
@@ -36,8 +37,9 @@ for (const width of [1440, 390]) {
         case '/api/history/481': return route.fulfill({ json: check() });
         case '/api/history/481/references/uid:synthetic-1':
           expect(route.request().method()).toBe('DELETE');
+          removed = [{ position: 1, reference: refs[1] }];
           results = results.filter(ref => ref.ref_uid !== 'synthetic-1');
-          return route.fulfill({ json: { removed: true } });
+          return route.fulfill({ json: { removed: true, removed_reference: removed[0] } });
         case '/api/references/seen/remove': return route.fulfill({ json: { removed: false } });
         case '/api/history/481/reextract-errors': return route.fulfill({ json: { operations: [] } });
         case '/api/llm-configs': return route.fulfill({ json: [] });
@@ -111,6 +113,7 @@ for (const width of [1440, 390]) {
     await expect(paper.getByText('Showing 7 of 9 references')).toBeVisible();
     await paper.getByRole('button', { name: 'Remove reference' }).click();
     await page.getByRole('dialog', { name: 'Remove reference [2]?' }).getByRole('button', { name: 'Remove' }).click();
+    await expect(side.getByRole('heading', { name: '8 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
     await expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

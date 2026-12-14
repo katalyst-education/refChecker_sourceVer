@@ -359,7 +359,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
         Removed ({removedRefs.length})
       </span>
         <span style={{ color: 'var(--color-text-muted)' }}>
-        — click Undo to put a reference back and re-verify it.
+        — click Undo to put the original reference back.
       </span>
         <div className="flex flex-wrap gap-1.5 ml-auto">
           {removedRefs.slice(0, 6).map(snap => {
@@ -396,7 +396,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
                 background: 'transparent',
                 color: 'var(--color-text-muted)',
               }}
-              title="Discard the undo list"
+              title="Hide the undo list for this view"
           >
             Clear
           </button>
