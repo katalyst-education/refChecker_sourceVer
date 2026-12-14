@@ -189,10 +189,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   const tools = checkId > 0 ? {
     onEdit: (row, anchor) => setEntryPopover({ kind: 'edit', id: row.id, anchor }),
-    onRemove: (row, anchor) => setEntryPopover({ kind: 'remove', id: row.id, anchor }),
+    onRemove: refs.canRemoveOrRestore ? (row, anchor) => setEntryPopover({ kind: 'remove', id: row.id, anchor }) : undefined,
   } : null
   const entryPopoverNode = selectedRow && entryPopover?.id === selectedRow.id && (entryPopover.kind === 'remove'
-    ? <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
+    ? refs.canRemoveOrRestore && <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
     : <EditEntryPopover row={selectedRow} onSave={(row, overrides) => refs.handleEditMetadata(row.raw, row.position, overrides)}
       onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />)
 
@@ -236,7 +236,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
         onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
         removed={squares.filter(square => square.removed)}
-        restoreBusy={refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
+        restoreBusy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
       sheet={sheetOpen && selectedRow && (
         <InfoSheet key={selectedRow.id} row={selectedRow} checkId={checkId} onClose={() => {
           setSheetOpen(false)
@@ -293,7 +293,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       ) : tab === 'chat'
         ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
         : documentView}
-      {toast && <UndoToast label={toast.label} title={toast.snapshot.title} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {toast && <UndoToast label={toast.label} title={toast.snapshot.title} libraryRemoved={toast.libraryRemoved} busy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
     </div>

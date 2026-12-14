@@ -34,6 +34,7 @@ export default function ReferenceList({
   const statusFilter = useCheckStore(s => s.statusFilter)
   const {
     selectedCheckId,
+    canRemoveOrRestore,
     busyKey,
     globalBusy,
     showAdd,
@@ -235,7 +236,7 @@ export default function ReferenceList({
         <RemovedRefsStrip
             removedRefs={removedRefs}
             busyKey={busyKey}
-            onRestore={handleRestoreRef}
+            onRestore={canRemoveOrRestore ? handleRestoreRef : undefined}
             onClear={clearRemovedRefs}
         />
 
@@ -267,7 +268,7 @@ export default function ReferenceList({
                           displayIndex={displayIndex}
                           selectedCheckId={selectedCheckId}
                           onSuggest={handleSuggestAlt}
-                          onRemove={handleRemoveRef}
+                          onRemove={canRemoveOrRestore ? handleRemoveRef : undefined}
                           onReverify={handleReverify}
                           onReverifyAllDatabases={handleReverifyAllDatabases}
                           onMoveReviewList={canMoveReference ? handleMoveReviewList : undefined}
@@ -333,19 +334,12 @@ function SuggestionStylePicker() {
 
 /**
  * Inline "Removed (N) — Undo" strip rendered above the references list.
- * Stash is scoped per-check (see useReferenceActions) so switching to
- * another history item starts fresh. Each entry has an Undo button that
- * calls addReferenceToCheck + verify, restoring the ref and moving the
- * health badge back.
+ * Undo restores the original saved reference without starting verification.
  */
 function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
   if (!removedRefs || removedRefs.length === 0) return null
-  // Block Undo only while another global action (Add / Restore) is in
-  // flight. Per-row actions (Re-verify / Remove) live in
-  // their own sets and don't conflict with the global busy slot, so
-  // Undo can run in parallel with them. Clear stays enabled — it's
-  // purely local.
-  const restoring = !!busyKey
+  // Clear is purely local; only Undo needs an editable check.
+  const restoring = !!busyKey || !onRestore
   return (
       <div
           className="px-4 py-2 border-t text-xs flex items-center gap-2 flex-wrap"
@@ -368,7 +362,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
             return (
                 <button
                     key={snap._stashKey}
-                    onClick={() => onRestore(snap)}
+                    onClick={() => onRestore?.(snap)}
                     disabled={restoring}
                     className="px-2 py-0.5 rounded-md"
                     style={{

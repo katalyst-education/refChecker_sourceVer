@@ -15,7 +15,7 @@ export default function LegacyReferenceDetails({ row, refs, lists, canMove, isCo
         displayIndex={row.position} totalRefs={total} isCheckComplete={isComplete} />
       {refs.selectedCheckId && (
         <ReferenceRowActions reference={row.raw} displayIndex={row.position} selectedCheckId={refs.selectedCheckId}
-          onSuggest={refs.handleSuggestAlt} onRemove={refs.handleRemoveRef} onReverify={refs.handleReverify}
+          onSuggest={refs.handleSuggestAlt} onRemove={refs.canRemoveOrRestore ? refs.handleRemoveRef : undefined} onReverify={refs.handleReverify}
           onReverifyAllDatabases={refs.handleReverifyAllDatabases} onMoveReviewList={canMove ? refs.handleMoveReviewList : undefined}
           referenceLists={lists} searchOperation={refs.getReferenceSearchOperation(row.raw, row.position)}
           onCancelReferenceSearch={refs.handleCancelReferenceSearch} onEditMetadata={refs.handleEditMetadata}

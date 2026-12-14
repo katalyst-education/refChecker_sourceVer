@@ -3218,10 +3218,14 @@ async def run_check(
             bibliography_source_kind=bibliography_source_kind,
             complete_folder_upload=folder_upload,
         )
-        if folder_upload:
-            if not results_saved:
-                # Cancellation or orphan reconciliation may have won the terminal write.
+        if not results_saved:
+            # Cancellation or orphan reconciliation may have won the terminal write.
+            if folder_upload:
                 raise asyncio.CancelledError
+            terminal = await db.get_check_by_id(check_id)
+            run_status = terminal["status"] if terminal else "cancelled"
+            return
+        if folder_upload:
             run_status = "completed"
             if completion_event is not None:
                 await manager.send_message(session_id, "completed", completion_event)
@@ -8037,7 +8041,6 @@ async def add_reference_to_check(
 
     new_ref = {
         "id": f"manual-{int(time.time() * 1000)}",
-        "index": (max((r.get("index") or 0) for r in refs) + 1) if refs else 1,
         "title": title,
         "authors": authors,
         "year": year,
@@ -8054,25 +8057,14 @@ async def add_reference_to_check(
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
     before_index = {r.get("id"): r.get("index") for r in refs if r.get("id") is not None}
-    expected_uids = [r.get("ref_uid") for r in refs]
-    # Keep positional manual insertion for existing Add API clients.
-    position = None
-    if payload.insert_at_index is not None and 0 <= payload.insert_at_index <= len(refs):
-        position = payload.insert_at_index
-        refs.insert(position, new_ref)
-        # Preserve the legacy renumbering contract for manual insertion.
-        for i, r in enumerate(refs):
-            r["index"] = i + 1
-        new_ref["index"] = payload.insert_at_index + 1
-    else:
-        refs.append(new_ref)
-    refs = ensure_reference_uids(refs)
-    new_ref = next(r for r in refs if r.get("id") == new_ref["id"])
-    ok = await db.replace_check_references(
-        check_id, refs, user_id=user_id, expected_uids=expected_uids, insert_at_index=position,
+    inserted = await db.insert_check_reference(
+        check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
+        insert_at_index=payload.insert_at_index,
     )
-    if not ok:
+    if inserted is None:
         raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    refs, position = inserted
+    new_ref = refs[position]
     # Additive renumber map: which existing references changed printed index.
     renumbering = []
     for r in refs:
@@ -8107,6 +8099,8 @@ async def remove_reference_from_check(
         snapshot, available = await db.remove_check_reference(check_id, user_id, lambda refs: _find_ref_index(refs, ref_id))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"removed": True, "total_refs": available, "removed_reference": snapshot}
 
 

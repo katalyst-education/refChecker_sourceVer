@@ -43,7 +43,7 @@ const rowFor = (text) => within(screen.getByText(text).parentElement)
 beforeEach(() => {
   vi.clearAllMocks()
   useHistoryStore.setState({
-    selectedCheckId: 17, selectedCheck: { id: 17, results: [last, first, second] }, history: [], detailCache: {},
+    selectedCheckId: 17, selectedCheck: { id: 17, status: 'completed', results: [last, first, second] }, history: [], detailCache: {},
   })
   useCheckStore.setState({ currentCheckId: null, statusFilter: [] })
   useReferenceSearchStore.setState({ operations: {} })
@@ -75,4 +75,18 @@ it('files citations in document order and returns a searched citation to its ori
   expect(citations()).toEqual(['3. Third citation'])
   rerender(<SavedReferenceList />)
   expect(citations()).toEqual(['1. First citation', '2. Second citation'])
+})
+
+it('disables Remove and Undo in the legacy list until the check is terminal', () => {
+  useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'in_progress',
+    removed_references: [{ position: 3, reference: { ref_uid: 'removed', title: 'Removed example' } }],
+  } }))
+  render(<SavedReferenceList />)
+  const remove = rowFor('1. First citation').getByRole('button', { name: 'Remove', exact: true })
+  const undo = screen.getByRole('button', { name: /Removed example/ })
+  expect(remove).toBeDisabled()
+  expect(undo).toBeDisabled()
+  act(() => useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'cancelled' } })))
+  expect(remove).toBeEnabled()
+  expect(undo).toBeEnabled()
 })

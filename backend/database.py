@@ -1536,11 +1536,12 @@ class Database:
                 updates.append("failure_class = ?")
                 params.append(failure_class)
 
-            where = "id = ?"
+            # Never overwrite edits on a row already made terminal (e.g. by cancellation).
+            where = "id = ? AND status = 'in_progress'"
             if complete_folder_upload:
                 if status != "completed":
                     raise ValueError("Folder assignment requires successful completion")
-                where += " AND status = 'in_progress' AND pending_folder_id IS NOT NULL"
+                where += " AND pending_folder_id IS NOT NULL"
                 # If the folder no longer exists for this owner, keep the check in Recent.
                 updates.extend([
                     "folder_id = (SELECT f.id FROM check_folders f WHERE f.id = check_history.pending_folder_id "
@@ -1553,7 +1554,7 @@ class Database:
                 params,
             )
             await db.commit()
-            if complete_folder_upload and not cursor.rowcount:
+            if not cursor.rowcount:
                 return False
 
         # Backstop: when a check finishes, walk every result and upsert
@@ -1630,7 +1631,7 @@ class Database:
         results = ensure_reference_uids(results or [])
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
-            await db.execute("""
+            cursor = await db.execute("""
                 UPDATE check_history
                 SET total_refs = ?, errors_count = ?, warnings_count = ?,
                     suggestions_count = ?, unverified_count = ?,
@@ -1638,7 +1639,7 @@ class Database:
                     refs_with_warnings_only = ?,
                     refs_with_suggestions_only = ?,
                     refs_verified = ?, results_json = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'in_progress'
             """, (
                 total_refs,
                 errors_count,
@@ -1653,7 +1654,7 @@ class Database:
                 check_id
             ))
             await db.commit()
-            return True
+            return cursor.rowcount > 0
 
     async def update_check_status(self,
                                   check_id: int,
@@ -2813,7 +2814,7 @@ class Database:
         await conn.execute("PRAGMA busy_timeout=5000")
         await conn.execute("BEGIN IMMEDIATE")
         conn.row_factory = aiosqlite.Row
-        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json "
+        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json, status "
                  "FROM check_history WHERE id = ?")
         params = [check_id]
         if user_id is not None:
@@ -2829,7 +2830,7 @@ class Database:
                 position += 1
         return position
 
-    async def replace_check_references(self, check_id, results, user_id=None, *, expected_uids=None, insert_at_index=None):
+    async def replace_check_references(self, check_id, results, user_id=None, *, expected_uids=None):
         """Replace active rows without losing the check's reported-but-missing count."""
         async with aiosqlite.connect(self.db_path) as conn:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
@@ -2841,17 +2842,56 @@ class Database:
                 return False
             removed = json.loads(row["removed_references_json"] or "[]")
             missing = max(0, (row["total_refs"] or 0) - len(old_results) - len(removed))
-            if insert_at_index is not None and removed:
-                slot = self._bibliography_slot(insert_at_index, removed)
-                for item in removed:
-                    if item["position"] >= slot:
-                        item["position"] += 1
-                await self._write_removed_references(conn, check_id, removed)
             await self._write_updated_reference_rows(
                 conn, check_id, results, reported_total=len(results) + len(removed) + missing,
             )
             await conn.commit()
             return True
+
+    async def insert_check_reference(self, check_id, reference, *, user_id, expected_uids, insert_at_index=None):
+        """Allocate manual indices against both active and undoable rows under the write lock."""
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                return None
+            results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
+            if expected_uids != [ref.get("ref_uid") for ref in results]:
+                return None
+            removed = json.loads(row["removed_references_json"] or "[]")
+            reported_total = max(row["total_refs"] or 0, len(results) + len(removed)) + 1
+            reserved = {self._stored_reference_index(item["reference"]) for item in removed}
+            if insert_at_index is not None and 0 <= insert_at_index <= len(results):
+                position = insert_at_index
+                slot = self._bibliography_slot(position, removed)
+                results.insert(position, dict(reference))
+                # Legacy positional Add still renumbers active rows, skipping
+                # indices reserved for a removed row.
+                index = 1
+                for ref in results:
+                    while index in reserved:
+                        index += 1
+                    ref["index"] = index
+                    index += 1
+                for item in removed:
+                    if item["position"] >= slot:
+                        item["position"] += 1
+                if removed:
+                    await self._write_removed_references(conn, check_id, removed)
+            else:
+                position = len(results)
+                highest = max(reserved | {self._stored_reference_index(ref) for ref in results} | {0})
+                results.append({**reference, "index": highest + 1})
+            results = ensure_reference_uids(results)
+            await self._write_updated_reference_rows(conn, check_id, results, reported_total=reported_total)
+            await conn.commit()
+            return results, position
+
+    @staticmethod
+    def _stored_reference_index(reference):
+        try:
+            return int(reference.get("index") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return 0
 
     @staticmethod
     async def _write_removed_references(conn, check_id, removed):
@@ -2860,11 +2900,17 @@ class Database:
             (json.dumps(removed, default=str) if removed else None, check_id),
         )
 
+    @staticmethod
+    def _require_terminal_bibliography(row):
+        if row is None:
+            raise LookupError("Check not found")
+        if row["status"] not in {"completed", "cancelled", "error"}:
+            raise ValueError("Wait for the check to finish before removing or restoring references.")
+
     async def remove_check_reference(self, check_id, user_id, find_index):
         async with aiosqlite.connect(self.db_path) as conn:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
-            if row is None:
-                raise LookupError("Check not found")
+            self._require_terminal_bibliography(row)
             results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
             index = find_index(results)
             if index is None:
@@ -2883,8 +2929,7 @@ class Database:
     async def restore_check_reference(self, check_id, user_id, ref_uid):
         async with aiosqlite.connect(self.db_path) as conn:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
-            if row is None:
-                raise LookupError("Check not found")
+            self._require_terminal_bibliography(row)
             removed = json.loads(row["removed_references_json"] or "[]")
             snapshot = next((item for item in removed if item["reference"]["ref_uid"] == ref_uid), None)
             if snapshot is None:

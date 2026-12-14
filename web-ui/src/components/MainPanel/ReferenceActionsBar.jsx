@@ -841,8 +841,8 @@ export function ReferenceRowActions({
           </button>
           <button
               type="button"
-              onClick={() => onRemove(reference, displayIndex)}
-              disabled={disableFor(removeBusy)}
+              onClick={() => onRemove?.(reference, displayIndex)}
+              disabled={disableFor(removeBusy) || !onRemove}
               className="px-2.5 py-1 rounded-md font-medium"
               style={{
                 ...styleFor(removeBusy),

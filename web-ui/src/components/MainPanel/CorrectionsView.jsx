@@ -166,6 +166,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   // navigated away and back; Undo didn't exist at all here.
   const {
     selectedCheckId,
+    canRemoveOrRestore,
     busyKey,
     globalBusy,
     showAdd,
@@ -608,7 +609,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 <button
                   key={snap._stashKey}
                   onClick={() => handleRestoreRef(snap)}
-                  disabled={!!globalBusy}
+                  disabled={!canRemoveOrRestore || !!globalBusy}
                   className="px-2 py-0.5 rounded-md"
                   style={{
                     border: '1px solid var(--color-border)',
@@ -777,7 +778,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                           type="button"
                           title="Search for real papers that may match this citation"
                         >{suggesting ? '…' : 'Suggest alternative'}</button>
-                        <button onClick={() => handleRemoveRef(ref, i)} disabled={disabled}
+                        <button onClick={() => handleRemoveRef(ref, i)} disabled={disabled || !canRemoveOrRestore}
                           className="px-2 py-0.5 rounded text-xs"
                           style={{
                             backgroundColor: 'var(--color-bg-primary)',

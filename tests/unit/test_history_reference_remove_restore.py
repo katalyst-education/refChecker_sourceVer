@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 
+import aiosqlite
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,7 +20,7 @@ def saved_check(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "get_user_id_filter", lambda user: user.id)
     monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=7, provider="test"))
 
-    def create(size, reported):
+    def create(size, reported, *, status="completed"):
         check_id = asyncio.run(database.create_pending_check(
             paper_title="Synthetic bibliography", paper_source="fixture.pdf", source_type="file", user_id=7,
         ))
@@ -32,7 +33,7 @@ def saved_check(tmp_path, monkeypatch):
         asyncio.run(database.replace_check_references(check_id, refs, user_id=7))
         # A legacy, pre-mutation row with the original reported total.
         with sqlite3.connect(database.db_path) as conn:
-            conn.execute("UPDATE check_history SET total_refs = ?, status = 'completed' WHERE id = ?", (reported, check_id))
+            conn.execute("UPDATE check_history SET total_refs = ?, status = ? WHERE id = ?", (reported, status, check_id))
         return check_id
 
     return TestClient(main.app), create
@@ -116,3 +117,99 @@ def test_stale_list_edit_cannot_reinsert_a_removed_reference(saved_check):
     assert len(client.get(path).json()["results"]) == 6
     assert client.post(f"{path}/references/uid:ref-6/restore").status_code == 200
     assert client.get(path).json()["results"] == stale
+
+
+def _finish_scan(check_id, results):
+    return asyncio.run(main.db.update_check_results(
+        check_id, None, len(results), 0, 0, 0, 0, 0, 0, 0, results,
+    ))
+
+
+def test_active_removal_cannot_conflict_with_the_final_scan_write(saved_check):
+    client, create = saved_check
+    check_id = create(2, 2, status="in_progress")
+    path = f"/api/history/{check_id}"
+    original = asyncio.run(main.db.get_check_references(check_id, user_id=7))
+    removal = client.delete(f"{path}/references/uid:ref-1")
+    assert _finish_scan(check_id, original)
+    detail = client.get(path).json()
+    assert (removal.status_code, detail["results"], detail["removed_references"]) == (409, original, [])
+    assert client.delete(f"{path}/references/uid:ref-1").status_code == 200
+    assert client.post(f"{path}/references/uid:ref-1/restore").status_code == 200
+
+
+@pytest.mark.parametrize("status", ["in_progress", "checking", "pending", "queued", "processing", "started"])
+def test_active_statuses_block_both_remove_and_restore(saved_check, status):
+    client, create = saved_check
+    check_id = create(2, 2)
+    path = f"/api/history/{check_id}/references"
+    assert client.delete(f"{path}/uid:ref-1").status_code == 200
+    with sqlite3.connect(main.db.db_path) as conn:
+        conn.execute("UPDATE check_history SET status = ? WHERE id = ?", (status, check_id))
+    assert client.delete(f"{path}/uid:ref-0").status_code == 409
+    assert client.post(f"{path}/uid:ref-1/restore").status_code == 409
+
+
+def test_removal_checks_the_status_after_acquiring_the_sqlite_write_lock(saved_check, monkeypatch):
+    _, create = saved_check
+    check_id = create(2, 2)
+
+    async def race():
+        loop = asyncio.get_running_loop()
+        lock_requested = asyncio.Event()
+        read_for_edit = main.db._read_bibliography_for_edit
+
+        async def traced_read(connection, *args):
+            def trace(statement):
+                if statement == "BEGIN IMMEDIATE":
+                    loop.call_soon_threadsafe(lock_requested.set)
+
+            await connection.set_trace_callback(trace)
+            return await read_for_edit(connection, *args)
+
+        monkeypatch.setattr(main.db, "_read_bibliography_for_edit", traced_read)
+        async with aiosqlite.connect(main.db.db_path) as writer:
+            await writer.execute("BEGIN IMMEDIATE")
+            await writer.execute("UPDATE check_history SET status = 'in_progress' WHERE id = ?", (check_id,))
+            waiter = asyncio.create_task(main.db.remove_check_reference(check_id, 7, lambda _refs: 1))
+            await asyncio.wait_for(lock_requested.wait(), timeout=2)
+            await writer.commit()
+        with pytest.raises(ValueError, match="Wait for the check to finish"):
+            await waiter
+        assert len(await main.db.get_check_references(check_id, user_id=7)) == 2
+
+    asyncio.run(race())
+
+
+@pytest.mark.parametrize("status", ["completed", "cancelled", "error"])
+def test_terminal_checks_allow_undo_and_ignore_late_scan_writes(saved_check, status):
+    client, create = saved_check
+    check_id = create(2, 2, status=status)
+    path = f"/api/history/{check_id}"
+    original = client.get(path).json()["results"]
+    assert client.delete(f"{path}/references/uid:ref-1").status_code == 200
+    assert not asyncio.run(main.db.update_check_progress(check_id, 2, 0, 0, 0, 0, results=original))
+    assert not _finish_scan(check_id, original)
+    assert client.get(path).json()["results"] == original[:1]
+    assert client.post(f"{path}/references/uid:ref-1/restore").status_code == 200
+    assert client.get(path).json()["results"] == original
+
+
+@pytest.mark.parametrize("insert_at", [None, 0, 1])
+def test_manual_add_never_reuses_an_index_reserved_for_undo(saved_check, insert_at):
+    client, create = saved_check
+    check_id = create(2, 2)
+    path = f"/api/history/{check_id}"
+    original = client.get(path).json()["results"][1]
+    assert client.delete(f"{path}/references/uid:ref-1").status_code == 200
+    payload = {"title": "Manual work"}
+    if insert_at is not None:
+        payload["insert_at_index"] = insert_at
+    added = client.post(f"{path}/references", json=payload).json()
+    assert added["inserted_index"] != original["index"]
+    assert client.post(f"{path}/references/uid:ref-1/restore").json()["reference"] == original
+    rows = client.get(path).json()["results"]
+    assert sorted(row["index"] for row in rows) == [1, 2, 3]
+    assert next(row for row in rows if row["ref_uid"] == original["ref_uid"]) == original
+    if insert_at is None:
+        assert [row["index"] for row in rows] == [1, 2, 3]

@@ -16,6 +16,9 @@ import { patchCompletedReference, referenceSearchKey, useReferenceSearchStore } 
 import { referenceMatchesIdentity, referenceRowIdentity, toApiReferenceId } from '../utils/referenceIdentity'
 
 const EMPTY_NEW = { title: '', authors: '', year: '', doi: '', arxiv_id: '' }
+const TERMINAL_CHECK_STATUSES = new Set(['completed', 'cancelled', 'error'])
+const canEditSavedBibliography = ({ selectedCheckId, selectedCheck }, checkId) =>
+  checkId > 0 && selectedCheckId === checkId && selectedCheck?.id === checkId && TERMINAL_CHECK_STATUSES.has(selectedCheck.status)
 const toRemovalSnapshot = ({ reference, position }) => ({
   ...reference, _stashKey: reference.ref_uid, _originalPosition: position,
 })
@@ -70,6 +73,7 @@ const findReferencePosition = (list, target, fallbackPosition = -1) => {
 
 export default function useReferenceActions() {
   const selectedCheckId = useHistoryStore(s => s.selectedCheckId)
+  const canRemoveOrRestore = useHistoryStore(s => canEditSavedBibliography(s, s.selectedCheckId))
   const referenceSearches = useReferenceSearchStore(state => state.operations)
   const registerReferenceSearch = useReferenceSearchStore(state => state.register)
   // Per-action in-flight tracking, so Re-verify, Suggest alternative, and Remove on the same row
@@ -165,7 +169,7 @@ export default function useReferenceActions() {
 
   // Resolves to the undo snapshot when the reference was removed, else null.
   const handleRemoveRef = async (ref, i) => {
-    if (!selectedCheckId) return null
+    if (!canEditSavedBibliography(useHistoryStore.getState(), selectedCheckId)) return null
     const ident = referenceRowIdentity(ref, i)
     const apiRefId = toApiReferenceId(ref, i)
     enterBusy(setRemoveBusy, ident)
@@ -210,7 +214,7 @@ export default function useReferenceActions() {
   }
 
   const handleRestoreRef = async (snapshot) => {
-    if (!selectedCheckId || !snapshot?.ref_uid) return false
+    if (!snapshot?.ref_uid || !canEditSavedBibliography(useHistoryStore.getState(), selectedCheckId)) return false
     setGlobalBusy('__restore__')
     try {
       const { data } = await restoreReferenceToCheck(selectedCheckId, 'uid:' + snapshot.ref_uid)
@@ -387,6 +391,7 @@ export default function useReferenceActions() {
 
   return {
     selectedCheckId,
+    canRemoveOrRestore,
     busyKey,
     globalBusy,
     showAdd,

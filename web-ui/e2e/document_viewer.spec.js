@@ -191,6 +191,27 @@ test('reselecting a visible bibliography entry does not scroll to a nearby offsc
   expect(await main.evaluate(el => el.scrollTop)).toBe(scrollTop);
 });
 
+test('a running check cannot remove or restore bibliography entries', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const ref = { ref_uid: 'active', index: 1, entry_number: 1, title: 'Active source', status: 'verified' };
+  const check = { id: 487, paper_title: 'Running bibliography', paper_source: 'running.pdf', source_type: 'file',
+    timestamp: new Date().toISOString(), status: 'in_progress', total_refs: 3, processed_refs: 1, results: [ref],
+    removed_references: [{ position: 1, reference: { ref_uid: 'removed', entry_number: 2, title: 'Earlier removal' } }] };
+  await mockCheck(page, check);
+  await page.goto('/');
+  await openCheck(page, check.paper_title);
+  const map = page.getByRole('complementary', { name: 'References overview' });
+  await map.getByRole('button', { name: /^Reference 1: Active source/ }).click();
+  await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: 'Remove reference' })).toHaveCount(0);
+  await map.getByText('Removed references (1)', { exact: true }).click();
+  await expect(map.getByRole('button', { name: 'Restore reference [2]' })).toBeDisabled();
+  await page.getByRole('button', { name: 'More views' }).click();
+  await page.getByText('Classic reference list', { exact: true }).click();
+  const classic = page.getByRole('region', { name: 'Classic reference list' });
+  await expect(classic.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+  await expect(classic.getByRole('button', { name: /Earlier removal/ })).toBeDisabled();
+});
+
 test('reference map distinguishes returned results, list filters and reported total', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const results = Array.from({ length: 196 }, (_, i) => ({ ref_uid: 'map-' + i, entry_number: i === 6 ? 36 : 100 + i,
