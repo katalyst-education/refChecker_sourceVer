@@ -21,7 +21,7 @@ export default function InfoSheet({ row, checkId, onClose, details }) {
       onKeyDown={event => { if (event.key === 'Escape') onClose() }}>
       <header className="sv-sheet__head">
         <div className="sv-sheet__row">
-          <p className="sv-label">{'About reference ' + row.number}</p>
+          <p className="sv-label">{'About ' + row.label.name.toLowerCase()}</p>
           <button ref={closeRef} type="button" className="no-hover-fx sv-card__icon-btn" aria-label="Close additional information" onClick={onClose}>
             <CloseIcon size={14} />
           </button>

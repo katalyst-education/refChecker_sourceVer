@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStyleStore } from '../../stores/useStyleStore'
-import { correctionDisplayNumber } from '../../utils/correctionFields'
+import { referenceLabel } from '../../utils/correctionFields'
 import { filterIssuesForStyle } from '../../utils/formatters'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
@@ -15,8 +15,7 @@ function buildReviewRows(references, format) {
   references.forEach((ref, position) => {
     if (!ref) return
     const id = referenceRowIdentity(ref, position)
-    const displayNumber = correctionDisplayNumber(ref)
-    const number = displayNumber === '?' ? position + 1 : displayNumber
+    const label = referenceLabel(ref, ref.index ?? position)
     const status = getEffectiveReferenceStatus({ ...ref,
       errors: filterIssuesForStyle(ref.errors, ref, format),
       warnings: filterIssuesForStyle(ref.warnings, ref, format),
@@ -32,10 +31,10 @@ function buildReviewRows(references, format) {
       if (!quote) continue
       const index = spans.length
       spans.push({ quote, citationContext: context, refId: id, status,
-        label: 'Review reference ' + number + ', passage ' + (passages.length + 1), kind: 'citation' })
+        label: 'Review ' + label.name.toLowerCase() + ', passage ' + (passages.length + 1), kind: 'citation' })
       passages.push(index)
     }
-    rows.push({ id, position, number, title: ref.title, status, passages })
+    rows.push({ id, position, label, title: ref.title, status, passages })
   })
   return { rows, spans }
 }
@@ -80,7 +79,7 @@ export default function PdfReviewWorkspace({ checkId, references, sourceType, pa
           onJumpToReference={selectFromDocument} onPassageStatus={setPassageStatus} />
         <section className="document-review__reference" aria-label="Selected reference">
           <h2 tabIndex={-1} ref={heading}>{selected
-            ? <>Reference {selected.number}: {selected.title || 'Untitled'}</>
+            ? <>{selected.label.name}: {selected.title || 'Untitled'}</>
             : 'No references to review'}</h2>
           {selected && <>
             {activeStatus && selected.status !== activeStatus && <p>Selected reference is outside this status filter.</p>}

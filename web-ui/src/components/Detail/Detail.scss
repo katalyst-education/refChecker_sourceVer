@@ -172,6 +172,7 @@
   line-height: 21px;
 }
 .sv-paper__body { text-align: justify; text-align-last: left; hyphens: auto; }
+.sv-paper__context-selected { text-decoration: underline; text-underline-offset: 0.2em; }
 .sv-paper__heading { margin-block: 26px 8px !important; font-family: var(--sv-font-serif); font-size: 14px; font-weight: 700; line-height: 22px; }
 .sv-paper__heading:first-child { margin-block-start: 0 !important; }
 .sv-paper__empty { padding-block: 8px; font-family: var(--sv-font); font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
@@ -261,6 +262,7 @@
 .sv-dremoved summary { cursor: pointer; }
 .sv-dremoved ul { margin-block-start: 8px; padding-inline-start: 16px; }
 .sv-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin-block-start: 8px !important; }
+.sv-grid__key { font-size: 12px; margin-block: 4px 0; }
 .sv-dsquare {
   display: flex;
   align-items: center;

@@ -37,15 +37,16 @@ export function StillChecking({ from, to }) {
   return (
     <li className="sv-stillchecking">
       <div role="status"><span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
-        {from === to ? 'Reference ' + from + ' is still being checked' : 'References ' + from + ' to ' + to + ' are still being checked'}</div>
+        {from == null || to == null ? 'The remaining references are still being checked'
+          : from === to ? 'Reference ' + from + ' is still being checked' : 'References ' + from + ' to ' + to + ' are still being checked'}</div>
     </li>
   )
 }
 
 /** "· · ·" row for omitted entries; expands the full list on click (§4). */
 export function GapRow({ rows, onExpand }) {
-  const first = rows[0].number
-  const last = rows[rows.length - 1].number
+  const first = rows[0].label.entry
+  const last = rows.at(-1).label.entry
   return (
     <li className="sv-gap">
       <button type="button" className="no-hover-fx sv-gap__btn" onClick={onExpand}

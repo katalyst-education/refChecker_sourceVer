@@ -3,7 +3,7 @@
 // counts the title bar, legend and share dialog show.
 import { exportReferenceAsStyle, filterIssuesForStyle } from '../../utils/formatters'
 import { citedReferenceShell, hasActionableCorrection } from '../../utils/correctionUtils'
-import { correctionDisplayNumber } from '../../utils/correctionFields'
+import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import { getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
 import { findingComparisonValues } from '../../utils/findingValues'
@@ -46,10 +46,9 @@ export function buildDetailRows(references, { format = 'ieee', decisions = {}, i
     if (!raw) return null
     const ref = styleFiltered(raw, format)
     const id = referenceRowIdentity(raw, position)
-    const displayNumber = correctionDisplayNumber(raw)
     return {
       id, position, ref, raw,
-      number: displayNumber === '?' ? position + 1 : displayNumber,
+      label: referenceLabel(raw, position),
       status: rowStatus(ref, { isComplete, decision: decisions[id] }),
       listId: getReviewList(raw),
       uses: citationUses(raw),
@@ -296,7 +295,13 @@ export function citingPassages(ref) {
 }
 
 
-const refsList = rows => rows.slice(0, 6).map(row => '[' + row.number + ']').join(', ') + (rows.length > 6 ? ' and ' + (rows.length - 6) + ' more' : '')
+/** Only mark text that actually occurs in the extracted context. */
+export function contextMarker(row, context) {
+  const marker = context.marker || (row.label.sourceNumber != null ? row.label.entry : '')
+  return marker && (context.sentence || context.text).includes(marker) ? marker : ''
+}
+
+const refsList = rows => rows.slice(0, 6).map(row => row.label.entry).join(', ') + (rows.length > 6 ? ' and ' + (rows.length - 6) + ' more' : '')
 
 /** Bullet points of "Summary of this check", written from the results. */
 export function checkSummaryLines(rows, counts) {

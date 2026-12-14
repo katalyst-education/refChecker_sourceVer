@@ -10,9 +10,10 @@ export default function RemovePopover({ row, onRemove, onClose, returnFocus }) {
     setBusy(true)
     try { await onRemove(row) } finally { setBusy(false) }
   }
+  const label = 'Remove ' + (row.label.sourceNumber == null ? row.label.entry.toLowerCase() : 'reference ' + row.label.entry) + '?'
   return (
-    <Popover label={'Remove reference [' + row.number + ']?'} className="sv-pop--remove" onClose={onClose} returnFocus={returnFocus}>
-      <p className="sv-pop__title">{'Remove reference [' + row.number + ']?'}</p>
+    <Popover label={label} className="sv-pop--remove" onClose={onClose} returnFocus={returnFocus}>
+      <p className="sv-pop__title">{label}</p>
       <p className="sv-pop__text">This removes the reference from this check and, if found, from your reference library. The text of your document is not changed.</p>
       <div className="sv-pop__actions">
         <DetailButton kind="tertiary" width={76} onClick={() => { onClose(); returnFocus?.current?.focus() }} disabled={busy}>Cancel</DetailButton>

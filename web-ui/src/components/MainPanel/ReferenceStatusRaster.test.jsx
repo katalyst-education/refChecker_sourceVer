@@ -1,13 +1,14 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import ReferenceStatusRaster from './ReferenceStatusRaster'
+import { referenceLabel } from '../../utils/correctionFields'
 
 it('filters by status without disabling the dimmed numbered references', () => {
   const onSelect = vi.fn()
   const onFilter = vi.fn()
   render(<ReferenceStatusRaster rows={[
-    { id: 'uid-alpha', number: 7, title: 'First citation', status: 'warning' },
-    { id: 'uid-beta', number: 7, title: 'Second citation', status: 'verified' },
+    { id: 'uid-alpha', label: referenceLabel({ entry_number: 7 }), title: 'First citation', status: 'warning' },
+    { id: 'uid-beta', label: referenceLabel({ entry_number: 7 }), title: 'Second citation', status: 'verified' },
   ]} selectedId="uid-alpha" activeStatus="warning" onSelect={onSelect} onFilter={onFilter} />)
   const raster = within(screen.getByRole('group', { name: 'Reference status raster' }))
   const first = raster.getByRole('button', { name: 'Reference 7: First citation — Warning' })

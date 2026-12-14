@@ -7,12 +7,12 @@ function ReferenceGrid({ squares, selectedId, dimmed, onSelect }) {
       {squares.map(square => (
         <li key={square.key}>
           {square.removed ? (
-            <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={'Reference ' + square.number + ': removed'}>{square.number}</span>
+            <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={square.label.gridName + ': removed'}>{square.label.grid}</span>
           ) : (
             <button type="button" className={'no-hover-fx sv-dsquare sv-dsquare--' + square.row.status + (square.row.id === selectedId ? ' is-selected' : '')}
               data-dimmed={dimmed(square.row) || undefined} disabled={dimmed(square.row)} aria-pressed={square.row.id === selectedId}
-              aria-label={'Reference ' + square.number + ': ' + (square.row.ref.title || 'Untitled') + ' — ' + STATUS_LABEL[square.row.status]}
-              onClick={() => onSelect(square.row.id)}>{square.number}</button>
+              aria-label={square.label.gridName + ': ' + (square.row.ref.title || 'Untitled') + ' — ' + STATUS_LABEL[square.row.status]}
+              onClick={() => onSelect(square.row.id)}>{square.label.grid}</button>
           )}
         </li>
       ))}
@@ -55,15 +55,16 @@ export default function SidePanel({ heading, squares, selectedId, dimmed, onSele
       <div className="sv-side__inner">
         <h3 className="sv-label">{heading}</h3>
         <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} />
+        {squares.some(square => square.label.sourceNumber == null) && <p className="sv-grid__key">P = list position, not a citation number</p>}
         <Legend counts={counts} filter={filter} onFilter={onFilter} showNotChecked={showNotChecked} />
         {removed.length > 0 && (
           <details className="sv-dremoved">
             <summary>{'Removed references (' + removed.length + ')'}</summary>
             <ul>
-              {removed.map(({ snapshot, number }) => (
+              {removed.map(({ snapshot, label }) => (
                 <li key={snapshot._stashKey}>
                   <button type="button" className="no-hover-fx sv-dlink sv-dlink--12" disabled={restoreBusy}
-                    onClick={() => onRestore(snapshot)}>{'Restore reference [' + number + ']'}</button>
+                    onClick={() => onRestore(snapshot)}>{'Restore ' + (label.sourceNumber == null ? label.entry.toLowerCase() : 'reference ' + label.entry)}</button>
                 </li>
               ))}
             </ul>

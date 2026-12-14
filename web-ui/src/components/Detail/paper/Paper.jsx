@@ -7,17 +7,18 @@ import PaperEntry from './PaperEntry'
  * The paper sheet (§4, §6, §14, §16): body excerpt, "References" heading and
  * the bibliography entries of the current view.
  */
-export default function Paper({ rows, allRows, removedCitations, view, selectedId, onSelect, format, entryRefs, tools, popover,
+export default function Paper({ rows, allRows, removedCitations, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
   inProgress, emphasizedCitationId, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = filtered
     ? rows.map(row => ({ type: 'entry', row }))
     : paperItems(rows, { selectedId, expandAll })
   const firstUnchecked = inProgress ? rows.find(row => row.status === 'not-checked') : null
-  const lastNumber = rows[rows.length - 1]?.number
+  const lastNumber = rows.at(-1)?.label.sourceNumber
   return (
     <section className="sv-paper" aria-label="Document">
-      <PaperBody rows={allRows} removedCitations={removedCitations} selectedId={selectedId} emphasizedCitationId={emphasizedCitationId} onSelect={onSelect} />
+      <PaperBody rows={allRows} removedCitations={removedCitations} selectedId={selectedId} selectedContextRef={selectedContextRef}
+        view={view} emphasizedCitationId={emphasizedCitationId} onSelect={onSelect} />
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
@@ -27,7 +28,7 @@ export default function Paper({ rows, allRows, removedCitations, view, selectedI
           if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />
           const { row } = item
           return [
-            row === firstUnchecked && <StillChecking key="still" from={row.number} to={lastNumber} />,
+            row === firstUnchecked && <StillChecking key="still" from={row.label.sourceNumber} to={lastNumber} />,
             <PaperEntry key={row.id} ref={node => { entryRefs.current[row.id] = node }} row={row} format={format}
               selected={row.id === selectedId} onSelect={onSelect} tools={inProgress ? null : tools}
               popover={row.id === selectedId ? popover : null} />,

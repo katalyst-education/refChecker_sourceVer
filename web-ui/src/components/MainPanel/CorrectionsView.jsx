@@ -24,7 +24,7 @@ import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
 import useCorrectionActions from '../../hooks/useCorrectionActions'
-import { correctionDisplayNumber } from '../../utils/correctionFields'
+import { referenceLabel } from '../../utils/correctionFields'
 
 /**
  * Mirrors the chip ids exposed by the Summary panel above the tab.
@@ -677,7 +677,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
                   <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    [{correctionDisplayNumber(ref)}] {ref.title || '(no title)'}
+                    {referenceLabel(ref).entry} {ref.title || '(no title)'}
                   </strong>
                   <div className="flex gap-1 flex-shrink-0">
                     {tagBadges.map(t => (

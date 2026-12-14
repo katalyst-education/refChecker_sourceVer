@@ -21,15 +21,16 @@ export default function ReferenceStatusRaster({ rows, selectedId, activeStatus, 
           </button>
         })}
       </div>
+      {rows.some(row => row.label.sourceNumber == null) && <p>P = list position, not a citation number</p>}
       <div role="group" aria-label="Reference status raster" className="reference-status-raster__cells">
-        {rows.map(({ id, number, title, status }) => {
+        {rows.map(({ id, label: identity, title, status }) => {
           const [symbol, label] = statusMeta(status)
           const { fill, stroke } = getStatusColors(status)
           return <button key={id} type="button" aria-pressed={selectedId === id}
-            aria-label={'Reference ' + number + ': ' + (title || 'Untitled') + ' — ' + label}
+            aria-label={identity.gridName + ': ' + (title || 'Untitled') + ' — ' + label}
             data-dimmed={activeStatus != null && activeStatus !== status}
             style={{ '--raster-fill': fill, '--raster-stroke': stroke }} onClick={() => onSelect(id)}>
-            <span aria-hidden="true">{number} <span>{symbol}</span></span>
+            <span aria-hidden="true">{identity.grid} <span>{symbol}</span></span>
           </button>
         })}
       </div>

@@ -28,7 +28,7 @@ const DetailCard = forwardRef(function DetailCard({ row, format, actions, lists,
       text: [ctx?.before, sentence, ctx?.after].filter(Boolean).join(' ').trim() || sentence,
       citationContext: { sentence, before: ctx?.before, after: ctx?.after },
       label: ctx?.marker || 'Excerpt ' + (i + 1), status,
-      refId: String(reference.id ?? row.position), refTitle: reference.title || '',
+      refId: row.id, refTitle: reference.title || '',
     })
   }
   const hasSuggestion = ['warning', 'error', 'corrected'].includes(status) || (status === 'verified' && actions.canApply)

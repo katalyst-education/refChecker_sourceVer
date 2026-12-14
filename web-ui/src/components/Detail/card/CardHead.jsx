@@ -6,7 +6,7 @@ export default function CardHead({ row, saved, onSaveToList, saveRef, onClose })
   const uses = row.uses > 0 ? ' · Used ' + row.uses + '× in this paper' : ''
   return (
     <div className="sv-card__head">
-      <p className="sv-card__eyebrow">{'Reference ' + row.number + uses}</p>
+      <p className="sv-card__eyebrow">{row.label.name + uses}</p>
       <StatusTag status={row.status} />
       {onSaveToList && (
         <button ref={saveRef} type="button" className={'no-hover-fx sv-card__icon-btn' + (saved ? ' is-saved' : '')} aria-label="Save to list"

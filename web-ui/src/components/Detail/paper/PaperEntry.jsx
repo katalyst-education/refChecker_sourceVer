@@ -20,9 +20,9 @@ const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSel
   return (
     <li ref={ref} className={'sv-entry sv-entry--' + row.status + (selected ? ' is-selected' : '')} data-ref-id={row.id}>
       <button type="button" className="no-hover-fx sv-entry__text" aria-pressed={selected}
-        aria-label={'[' + row.number + '] ' + segments.map(segment => segment.text).join('')}
+        aria-label={row.label.entry + ' ' + segments.map(segment => segment.text).join('')}
         aria-describedby={'sv-entry-status-' + row.position} onClick={() => onSelect(row.id)}>
-        <span className="sv-entry__number">[{row.number}]</span>
+        <span className="sv-entry__number">{row.label.entry}</span>{' '}
         <span className="sv-entry__body">{segments.map((segment, i) => <Segment key={i} {...segment} />)}</span>
       </button>
       <span id={'sv-entry-status-' + row.position} className="sv-visually-hidden">{STATUS_LABEL[row.status]}</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDetailRows, countStatuses, deepSearchState, entrySegments, matchesView, paperItems } from './detailModel'
+import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -17,10 +17,34 @@ describe('check detail model', () => {
       reference(9, { ...warning, status: 'unverified' }),
       reference(12),
     ])
-    expect(rows.map(({ number }) => number)).toEqual([1, 2, 4, 7, 9, 12])
+    expect(rows.map(row => row.label.sourceNumber)).toEqual([1, 2, 4, 7, 9, 12])
     expect(countStatuses(rows)).toEqual({ verified: 1, corrected: 1, warning: 1, error: 1, unverified: 1, 'not-checked': 1 })
-    expect(rows.filter(row => matchesView(row, { listId: 'review', status: 'warning' })).map(row => row.number)).toEqual([2])
+    expect(rows.filter(row => matchesView(row, { listId: 'review', status: 'warning' })).map(row => row.label.sourceNumber)).toEqual([2])
     expect(rows.filter(row => matchesView(row, { listId: 'review', status: 'error' }))).toEqual([])
+  })
+
+  it('distinguishes source labels from positions without reassigning duplicate labels or UIDs', () => {
+    const rows = buildDetailRows([
+      reference(2, { entry_number: 4, extraction_provenance: { entry_number: 2 } }),
+      reference('missing', { index: 1, entry_number: null }),
+      reference('duplicate', { entry_number: '2' }),
+    ])
+    expect(rows.map(row => [row.id, row.label.sourceNumber, row.label.entry, row.label.grid])).toEqual([
+      ['uid:r2', 2, '[2]', '2'],
+      ['uid:rmissing', null, 'Position 2', 'P2'],
+      ['uid:rduplicate', '2', '[2]', '2'],
+    ])
+  })
+
+  it('only highlights markers actually present in a citing passage, never a row position', () => {
+    const [unnumbered, numbered] = buildDetailRows([
+      reference(1, { entry_number: null }), reference(2),
+    ])
+    const sentence = 'Example et al. and related work [1], [2] establish the method.'
+    expect(contextMarker(unnumbered, { sentence })).toBe('')
+    expect(contextMarker(unnumbered, { sentence, marker: 'Example et al.' })).toBe('Example et al.')
+    expect(contextMarker(numbered, { sentence })).toBe('[2]')
+    expect(contextMarker(numbered, { sentence, marker: '[99]' })).toBe('')
   })
 
   it('expands a selected reference even inside a previously collapsed verified run', () => {
@@ -28,8 +52,8 @@ describe('check detail model', () => {
     expect(paperItems(rows).filter(item => item.type === 'gap').map(item => item.rows.length)).toEqual([13])
     const selected = rows[7]
     const withSelection = paperItems(rows, { selectedId: selected.id })
-    expect(withSelection.filter(item => item.type === 'entry').map(item => item.row.number)).toEqual([1, 7, 8, 9, 15])
-    expect(paperItems(rows, { expandAll: true }).map(item => item.row.number)).toEqual(rows.map(row => row.number))
+    expect(withSelection.filter(item => item.type === 'entry').map(item => item.row.label.sourceNumber)).toEqual([1, 7, 8, 9, 15])
+    expect(paperItems(rows, { expandAll: true }).map(item => item.row.label.sourceNumber)).toEqual(rows.map(row => row.label.sourceNumber))
   })
 
   it('keeps the original and updated fields as distinct diff segments', () => {

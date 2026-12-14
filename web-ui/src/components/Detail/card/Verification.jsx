@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { collectReferenceLinks, formatReferenceLinkType } from '../../../utils/referenceLinks'
 import { LaunchIcon } from '../DetailIcons'
 import Toggle from './Toggle'
-import { citingPassages, matchSource } from '../detailModel'
+import { citingPassages, contextMarker, matchSource } from '../detailModel'
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many)
 
@@ -28,7 +28,6 @@ export default function Verification({ row, onViewInDocument }) {
   const passages = citingPassages(ref)
   const links = collectReferenceLinks(ref)
   const source = matchSource(ref)
-  const marker = '[' + row.number + ']'
   return (
     <div className="sv-card__verification">
       <h4 className="sv-card__section-label">Verification</h4>
@@ -44,7 +43,7 @@ export default function Verification({ row, onViewInDocument }) {
         <ol id={contextId} className="sv-passages">
           {passages.map((ctx, i) => (
             <li key={i} className="sv-passage">
-              <Quote text={(ctx.sentence || ctx.text).trim()} marker={ctx.marker || marker} />
+              <Quote text={(ctx.sentence || ctx.text).trim()} marker={contextMarker(row, ctx)} />
               <div className="sv-passage__foot">
                 <span>{location(ctx, i)}</span>
                 <button type="button" className="no-hover-fx sv-dlink" onClick={() => onViewInDocument(ctx, i)}>View in document</button>

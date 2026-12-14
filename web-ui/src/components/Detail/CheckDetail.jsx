@@ -21,6 +21,7 @@ import SidePanel from './SidePanel'
 import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
+import { referenceLabel } from '../../utils/correctionFields'
 import { buildDetailRows, countStatuses, matchesView } from './detailModel'
 import Paper from './paper/Paper'
 import { ListBar } from './paper/PaperBars'
@@ -72,6 +73,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
   const entryRefs = useRef({})
+  const selectedContextRef = useRef(null)
   const sheetTrigger = useRef(null)
   const moreButtonRef = useRef(null)
   const backButtonRef = useRef(null)
@@ -93,34 +95,42 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
 
   const select = useCallback(id => {
-    setSelectedId(current => (current === id ? null : id))
+    if (id === selectedId) return
+    setSelectedId(id)
     setSheetOpen(false)
     setEntryPopover(null)
-  }, [])
+  }, [selectedId])
+
+  const visibleSelectedId = selectedRow?.id
+  useEffect(() => {
+    if (!visibleSelectedId || altView || tab === 'chat') return
+    const target = selectedContextRef.current || entryRefs.current[visibleSelectedId]
+    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [visibleSelectedId, altView, tab])
 
   // A citation highlight in the original document links back to its reference.
   useEffect(() => {
     const onFocus = event => {
       const refId = event.detail?.refId
       if (refId == null) return
-      const row = rows.find(item => String(item.ref.id ?? item.position) === String(refId) || item.id === String(refId))
+      const row = rows.find(item => item.id === String(refId))
+        || rows.find(item => String(item.ref.id ?? item.position) === String(refId))
       if (!row) return
       setAltView(null)
       setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
       setFilter(current => (current && current !== row.status ? null : current))
-      setSelectedId(row.id)
-      requestAnimationFrame(() => entryRefs.current[row.id]?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }))
+      select(row.id)
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [rows])
+  }, [rows, select])
 
   const squares = useMemo(() => {
-    const list = rows.map(row => ({ key: row.id, number: row.number, row }))
+    const list = rows.map(row => ({ key: row.id, label: row.label, row }))
     const removed = [...refs.removedRefs].sort((a, b) => (a._originalPosition ?? 0) - (b._originalPosition ?? 0))
     for (const snapshot of removed) {
       const at = Math.min(Math.max(0, snapshot._originalPosition ?? list.length), list.length)
-      list.splice(at, 0, { key: snapshot._stashKey, removed: true, number: removedRows[snapshot._stashKey]?.number ?? at + 1 })
+      list.splice(at, 0, { key: snapshot._stashKey, removed: true, snapshot, label: removedRows[snapshot._stashKey]?.label ?? referenceLabel(snapshot, at) })
     }
     return list
   }, [rows, refs.removedRefs, removedRows])
@@ -137,7 +147,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (!result) return
     const { snapshot, libraryRemoved } = result
     setRemovedRows(prev => ({ ...prev, [snapshot._stashKey]: row }))
-    setToast({ snapshot, number: row.number, libraryRemoved })
+    setToast({ snapshot, label: row.label, libraryRemoved })
     setEntryPopover(null)
     setSelectedId(null)
   }
@@ -192,7 +202,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} removedCitations={removedCitations} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
-        entryRefs={entryRefs} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={<>{entryPopoverNode}{narrow && card}</>} />}
       card={narrow ? null : card}
@@ -200,7 +210,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       sidePanel={<SidePanel heading={heading} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
         dimmed={row => !matchesView(row, view)} onSelect={id => { setAltView(null); select(id) }}
         onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
-        removed={refs.removedRefs.map(snapshot => ({ snapshot, number: removedRows[snapshot._stashKey]?.number ?? snapshot._originalPosition + 1 }))}
+        removed={squares.filter(square => square.removed)}
         restoreBusy={refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
       sheet={sheetOpen && selectedRow && (
         <InfoSheet key={selectedRow.id} row={selectedRow} checkId={checkId} onClose={() => {
@@ -258,7 +268,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       ) : tab === 'chat'
         ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
         : documentView}
-      {toast && <UndoToast number={toast.number} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {toast && <UndoToast label={toast.label} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
     </div>

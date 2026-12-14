@@ -385,13 +385,13 @@ describe('CorrectionsView — authoritative correction responses', () => {
 })
 
 describe('CorrectionsView — correction numbering', () => {
-  it('shows the bibliography entry number, falling back to the row index plus one', async () => {
-    const { correctionDisplayNumber } = await import('../../utils/correctionFields')
+  it('labels row positions separately from the bibliography entry number', async () => {
+    const { referenceLabel } = await import('../../utils/correctionFields')
     // Row indexes are zero-based; the References list shows index + 1.
-    expect(correctionDisplayNumber({ index: 2 })).toBe(3)
-    expect(correctionDisplayNumber({ index: 2, extraction_provenance: { entry_number: 14 } })).toBe(14)
-    expect(correctionDisplayNumber({ index: 0 })).toBe(1)
-    expect(correctionDisplayNumber({})).toBe('?')
+    expect(referenceLabel({ index: 2 }).entry).toBe('Position 3')
+    expect(referenceLabel({ index: 2, extraction_provenance: { entry_number: 14 } }).entry).toBe('[14]')
+    expect(referenceLabel({ index: 0 }).entry).toBe('Position 1')
+    expect(referenceLabel({}).entry).toBe('Unnumbered reference')
   })
 })
 
