@@ -5236,25 +5236,22 @@ class ArxivReferenceChecker:
             # BibTeX parsing is robust, so we don't set used_unreliable_extraction
             return self._parse_bibtex_references(bibliography_text)
         
-        # Check if this is biblatex format
-        from refchecker.utils.biblatex_parser import detect_biblatex_format  
+        from refchecker.utils.biblatex_parser import detect_biblatex_format, has_biblatex_marker
         if detect_biblatex_format(bibliography_text):
             logger.debug("Detected biblatex format, using biblatex-specific parsing")
-            # biblatex parsing is also robust, so we don't set used_unreliable_extraction
             biblatex_refs = self._parse_biblatex_references(bibliography_text)
-            
-            # If biblatex parsing returned empty results (due to quality validation),
-            # cannot proceed without LLM
-            if not biblatex_refs:
+            if biblatex_refs:
+                return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
+            if has_biblatex_marker(bibliography_text):
                 logger.error("Biblatex parser returned no valid references (failed quality validation). "
                              "Use --llm-provider to enable LLM-based extraction.")
                 if not self.debug_mode:
-                    print(f"\n  ❌  Biblatex parser found no valid references (failed quality validation).")
-                    print(f"      Use --llm-provider openai (or anthropic/google) to enable LLM-based extraction.")
+                    print("\n  ❌  Biblatex parser found no valid references (failed quality validation).")
+                    print("      Use --llm-provider openai (or anthropic/google) to enable LLM-based extraction.")
                 self.fatal_error = True
                 return []
-            else:
-                return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
+            # Bracket numbering alone is also common in plain text and DOCX.
+            logger.debug("Biblatex heuristic rejected numbered text; trying generic regex parsing")
         
         # --- IMPROVED SPLITTING: handle concatenated references like [3]... [4]... ---
         # First, normalize the bibliography text to handle multi-line references
@@ -5393,9 +5390,7 @@ class ArxivReferenceChecker:
                 doi = doi.split('*')[0]
             return doi
 
-        arxiv_refs = []
-        non_arxiv_refs = []
-        other_refs = []
+        structured_refs = []
         arxiv_patterns = [
             r'arxiv\.org/[^\s,\)]+',
             r'arxiv\.org/pdf/\d+\.\d+(?:v\d+)?',
@@ -5516,7 +5511,7 @@ class ArxivReferenceChecker:
                     'type': 'arxiv'
                 }
                 logger.debug(f"Extracted arXiv reference {i+1}: {structured_ref['title']}")
-                arxiv_refs.append(structured_ref)
+                structured_refs.append(structured_ref)
             else:
                 doi = None
                 url = None
@@ -5614,7 +5609,7 @@ class ArxivReferenceChecker:
                         'type': 'non-arxiv'
                     }
                     logger.debug(f"Extracted non-arXiv reference: {structured_ref}")
-                    non_arxiv_refs.append(structured_ref)
+                    structured_refs.append(structured_ref)
                 else:
                     extracted_data = self.extract_authors_title_from_academic_format(ref)
                     if extracted_data:
@@ -5667,12 +5662,8 @@ class ArxivReferenceChecker:
                         'type': 'other'
                     }
                     logger.debug(f"Extracted other reference {i+1}: {structured_ref['title']}")
-                    other_refs.append(structured_ref)
-        logger.debug(f"Extracted {len(arxiv_refs)} structured references with arxiv links")
-        logger.debug(f"Extracted {len(non_arxiv_refs)} structured references without arxiv links")
-        logger.debug(f"Extracted {len(other_refs)} structured references without URLs or DOIs")
-        all_refs = arxiv_refs + non_arxiv_refs + other_refs
-        return attach_bibliography_sources(all_refs, bibliography_text, 'regex')
+                    structured_refs.append(structured_ref)
+        return attach_bibliography_sources(structured_refs, bibliography_text, 'regex')
     
     def _parse_bibtex_references(self, bibliography_text):
         """

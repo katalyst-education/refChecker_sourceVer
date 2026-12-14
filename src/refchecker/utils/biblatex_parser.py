@@ -135,6 +135,10 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
     return False
 
 
+def has_biblatex_marker(text: str) -> bool:
+    return 'biblatex auxiliary file' in text
+
+
 def detect_biblatex_format(text: str) -> bool:
     """
     Detect if text contains biblatex .bbl format references
@@ -149,10 +153,8 @@ def detect_biblatex_format(text: str) -> bool:
     # This is different from BibTeX (@article{}) and standard numbered lists
     
     # Must have the biblatex auxiliary file marker or numbered reference pattern
-    has_biblatex_marker = 'biblatex auxiliary file' in text
     has_numbered_refs = bool(re.search(r'^\[\d+\]\s+[A-Z]', text, re.MULTILINE))
-    
-    return has_biblatex_marker or has_numbered_refs
+    return has_biblatex_marker(text) or has_numbered_refs
 
 
 def _validate_parsing_quality(references: List[Dict[str, Any]]) -> bool:

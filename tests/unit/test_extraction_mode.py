@@ -1,4 +1,8 @@
 from unittest.mock import Mock, patch
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
+
+from backend.pdf_convert import docx_to_text
 
 from backend.refchecker_wrapper import _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
@@ -37,6 +41,64 @@ def test_shared_parser_cascade_uses_valid_deterministic_output_before_llm():
     assert references == expected
     checker.llm_extractor.extract_references.assert_not_called()
     assert checker.last_reference_parser_method == 'regex'
+
+
+def test_numbered_docx_plain_text_survives_biblatex_rejection_in_source_order(tmp_path):
+    links = ['', ' https://arxiv.org/abs/2401.01234', ' https://example.org/study.']
+    entries = [
+        f'[{n}] Ada Author, Measurement methods for sample {n}. Journal of Tests, 2024.{links[(n - 1) % 3]}'
+        for n in range(1, 37)
+    ]
+    docx = tmp_path / 'synthetic.docx'
+    paragraphs = ''.join(f'<w:p><w:r><w:t>{escape(entry)}</w:t></w:r></w:p>' for entry in entries)
+    with ZipFile(docx, 'w') as archive:
+        archive.writestr('word/document.xml',
+                         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                         f'<w:body>{paragraphs}</w:body></w:document>')
+    bibliography = docx_to_text(str(docx))
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = AssertionError('unexpected LLM fallback')
+
+    assert checker._parse_biblatex_references(bibliography) == []
+    references = checker.parse_references(bibliography)
+
+    assert [ref['entry_number'] for ref in references] == list(range(1, 37))
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == entries
+    assert {ref['type'] for ref in references} == {'arxiv', 'non-arxiv', 'other'}
+    assert checker.last_reference_parser_method == 'regex'
+    checker.llm_extractor.extract_references.assert_not_called()
+    assert not checker.fatal_error
+
+
+def test_generic_regex_keeps_duplicate_source_numbers_in_source_order():
+    bibliography = '\n'.join([
+        '[8] Ada Author, Methods for observations, Journal of Tests, 2024.',
+        '[2] Bea Author, Methods for comparison, Journal of Tests, 2023. https://arxiv.org/abs/2301.01234',
+        '[8] Cy Author, Methods for inference, Journal of Tests, 2022. https://example.org/study.',
+    ])
+    references = _checker()._parse_references_regex(bibliography)
+
+    assert [ref['entry_number'] for ref in references] == [8, 2, 8]
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == bibliography.splitlines()
+
+
+def test_accepted_biblatex_still_uses_specialized_parser(monkeypatch):
+    bibliography = '\n'.join([
+        '[1] Ada Author. "Methods for observations". In: Journal of Tests. 2024.',
+        '[2] Bea Author. "Methods for comparison". In: Journal of Tests. 2023.',
+        '[3] Cy Author. "Methods for inference". In: Journal of Tests. 2022.',
+    ])
+    checker = _checker()
+    parser = Mock(wraps=checker._parse_biblatex_references)
+    monkeypatch.setattr(checker, '_parse_biblatex_references', parser)
+
+    references = checker.parse_references(bibliography)
+
+    parser.assert_called_once()
+    assert [ref['title'] for ref in references] == [
+        'Methods for observations', 'Methods for comparison', 'Methods for inference',
+    ]
 
 
 def test_shared_parser_llm_only_bypasses_deterministic_output():
