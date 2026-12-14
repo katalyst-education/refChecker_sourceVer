@@ -147,9 +147,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const removedCitations = refs.removedRefs.map(snapshot => removedRows[snapshot._stashKey]).filter(Boolean)
   const removedCount = refs.removedRefs.length
 
-  const heading = activeList
-    ? viewRows.length + ' of ' + rows.length + ' references in this list'
-    : removedCount ? rows.length + ' references · ' + removedCount + ' removed' : 'All ' + rows.length + ' references'
+  // The check's summary can report more references than its returned results.
+  // Count actual map cells, not summary totals or only the undimmed cells.
+  const reportedTotal = stats.total_refs
+  const available = rows.length
+  const heading = reportedTotal > available
+    ? available + ' of ' + reportedTotal + ' references available'
+    : (removedCount ? '' : 'All ') + available + (available === 1 ? ' reference' : ' references')
+  const filterSummary = activeList || filter
+    ? viewRows.length + ' of ' + available + ' available references ' + (activeList
+      ? filter ? 'match the list and status filters' : 'are in this list'
+      : 'match the status filter')
+    : null
 
   const removeRow = async row => {
     const result = await remove(row)
@@ -216,7 +225,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         popover={<>{entryPopoverNode}{narrow && card}</>} />}
       card={narrow ? null : card}
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
-      sidePanel={<SidePanel heading={heading} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
+      sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
         dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
         onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
         removed={squares.filter(square => square.removed)}

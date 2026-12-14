@@ -22,7 +22,7 @@ export default function Paper({ rows, allRows, removedCitations, view, selectedI
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
-      {rows.length === 0 && <p className="sv-paper__empty">{view.listId ? 'No references in this list yet.' : 'No references match this filter.'}</p>}
+      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? 'No references in this list yet.' : 'No reference results are available.'}</p>}
       <ol className="sv-paper__entries">
         {items.map(item => {
           if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />

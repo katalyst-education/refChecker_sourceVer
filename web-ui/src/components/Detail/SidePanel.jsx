@@ -53,11 +53,12 @@ function Legend({ counts, filter, onFilter, showNotChecked }) {
 }
 
 /** Right panel of the document view: heading, reference grid, legend (§5). */
-export default function SidePanel({ heading, squares, selectedId, dimmed, onSelect, counts, filter, onFilter, showNotChecked, removed, restoreBusy, onRestore }) {
+export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, counts, filter, onFilter, showNotChecked, removed, restoreBusy, onRestore }) {
   return (
     <aside className="sv-side" aria-label="References overview">
       <div className="sv-side__inner">
         <h3 className="sv-label">{heading}</h3>
+        {filterSummary && <p className="sv-grid__key" role="status">{filterSummary}</p>}
         <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} />
         {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">Dotted underline: list position, not a citation number</p>}
         <Legend counts={counts} filter={filter} onFilter={onFilter} showNotChecked={showNotChecked} />

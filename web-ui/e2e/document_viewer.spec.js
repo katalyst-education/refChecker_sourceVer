@@ -30,7 +30,7 @@ async function mockCheck(page, check, pdf) {
   await page.route('**/api/**', route => {
     switch (new URL(route.request().url()).pathname) {
       case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
-      case '/api/history': return route.fulfill({ json: [check] });
+      case '/api/history': return route.fulfill({ json: [{ ...check, results: undefined }] });
       case '/api/history/' + check.id: return route.fulfill({ json: check });
       case '/api/paper-pdf/' + check.id: return pdf(route);
       case '/api/history/' + check.id + '/reextract-errors': return route.fulfill({ json: { operations: [] } });
@@ -152,4 +152,30 @@ test('deep PDF selection survives reload and delayed rendering, with A to B to B
     await expect(markB).toBeInViewport();
     if (attempt === 0) await page.reload();
   }
+});
+
+test('reference map distinguishes returned results, list filters and reported total', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const results = Array.from({ length: 196 }, (_, i) => ({ ref_uid: 'map-' + i, entry_number: i + 1,
+    title: 'Synthetic map reference ' + (i + 1), status: i < 12 ? 'warning' : 'verified',
+    warnings: i < 12 ? [{ warning_type: 'year' }] : [], ...(i < 6 && { review_list: 'sample' }) }));
+  const check = { id: 485, paper_title: 'Synthetic map counts', paper_source: 'map.pdf', source_type: 'file',
+    timestamp: new Date().toISOString(), status: 'completed', total_refs: 262, processed_refs: 196, results,
+    reference_lists: [{ id: 'sample', name: 'Sample list' }] };
+  await mockCheck(page, check);
+  await page.goto('/');
+  await openCheck(page, check.paper_title);
+  const map = page.getByRole('complementary', { name: 'References overview' });
+  const grid = map.getByRole('list', { name: 'References by status', exact: true });
+  await expect(map.getByRole('heading', { name: '196 of 262 references available' })).toBeVisible();
+  await expect(grid.getByRole('button')).toHaveCount(196);
+  await map.getByRole('button', { name: /^Warning/ }).click();
+  await expect(map.getByText('12 of 196 available references match the status filter')).toBeVisible();
+  await expect(grid.getByRole('button')).toHaveCount(196);
+  await expect(grid.locator('button:enabled')).toHaveCount(12);
+  await map.getByRole('button', { name: 'Show all' }).click();
+  await page.getByRole('tab', { name: /^Sample list/ }).click();
+  await expect(map.getByText('6 of 196 available references are in this list')).toBeVisible();
+  await expect(grid.getByRole('button')).toHaveCount(196);
+  await expect(grid.locator('button:enabled')).toHaveCount(6);
 });

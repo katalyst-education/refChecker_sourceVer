@@ -872,7 +872,10 @@ export const useHistoryStore = create((set, get) => ({
 
     const upsertReference = (item) => {
       if (!item) return item
-      const size = Math.max(item.results?.length || 0, item.total_refs || 0, refIndex + 1)
+      // Only a live scan uses the announced total to reserve pending slots.
+      // A saved check may have fewer actual results than its reported total.
+      const liveTotal = ACTIVE_CHECK_STATUSES.includes(item.status) ? item.total_refs || 0 : 0
+      const size = Math.max(item.results?.length || 0, liveTotal, refIndex + 1)
       const newResults = Array.from({ length: size }, (_, index) => item.results?.[index] || { index, status: 'pending' })
       const existingIndex = newResults[refIndex]?.index
       newResults[refIndex] = {

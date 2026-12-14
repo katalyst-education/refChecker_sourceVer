@@ -261,7 +261,7 @@ test.describe('SourceVerifier Web UI', () => {
 
     // Switch to Paper Two and confirm its data
     await openRecentCheck(page, 'Paper Two');
-    await expect(page.getByRole('complementary', { name: 'References overview' }).getByText('All 1 references')).toBeVisible();
+    await expect(page.getByRole('complementary', { name: 'References overview' }).getByText('All 1 reference')).toBeVisible();
     await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper Two Ref A/ })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Document' }).getByRole('button', { name: /Paper One Ref B/ })).not.toBeVisible({ timeout: 1000 });
 
