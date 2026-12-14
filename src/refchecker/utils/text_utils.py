@@ -4863,6 +4863,48 @@ def _parsed_author_issues(authors):
     return issues
 
 
+def _numbered_field_boundary_issues(reference):
+    """Detect obvious misplaced fields using the printed numbered entry."""
+    provenance = reference.get('extraction_provenance') or {}
+    source = provenance.get('source_text') or reference.get('raw_text') or ''
+    label = re.match(r'^\s*\[\d+\]\s*', source)
+    if not label:
+        return []
+    content = source[label.end():]
+    title = (reference.get('title') or '').strip()
+    authors = reference.get('authors') or []
+    if not isinstance(authors, (list, tuple)):
+        return []
+
+    issues = []
+    if re.fullmatch(r'(?:19|20)\d{2}', title) and title == str(reference.get('year')):
+        # A quoted numeric title is explicit; a bare copy of the year is not.
+        if not re.search(rf'["“]\s*{title}\s*[,.;]?\s*["”]', content):
+            issues.append('publication year used as title')
+
+    from refchecker.utils.contributors import contributor_name
+    from refchecker.utils.unquoted_books import is_corporate_byline
+
+    for raw_author in authors:
+        author = contributor_name(raw_author)
+        if re.fullmatch(r'[A-Za-z]\.?', author) and re.search(
+            rf'(?<!\w){re.escape(author[0])}\.\s+[^\W\d_]', content
+        ):
+            issues.append('standalone author initial from a printed name')
+            break
+        # A surname followed by a sentence-like phrase can be title spillover.
+        # Do not mistake initials or name abbreviations (e.g. St. John) for it.
+        name_abbreviations = {'st', 'ste', 'mt', 'jr', 'sr', 'dr', 'prof'}
+        internal_boundary = any(
+            match[1].casefold() not in name_abbreviations
+            for match in re.finditer(r'\b([^\W\d_]{2,})\.\s+[^\W\d_]\w*\s+\w', author)
+        )
+        if not is_corporate_byline(raw_author) and internal_boundary:
+            issues.append('citation text runs into the author field')
+            break
+    return issues
+
+
 def validate_parsed_references(references, *, require_all=False, expected_count=None):
     """
     Validate that parsed references meet minimum quality standards.
@@ -4904,6 +4946,7 @@ def validate_parsed_references(references, *, require_all=False, expected_count=
             ref_issues.append('missing authors')
         else:
             ref_issues.extend(_parsed_author_issues(ref.get('authors')))
+        ref_issues.extend(_numbered_field_boundary_issues(ref))
             
         # Check for malformed content that suggests parsing failure
         title = ref.get('title', '')

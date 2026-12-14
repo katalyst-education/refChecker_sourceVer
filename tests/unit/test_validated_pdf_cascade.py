@@ -279,40 +279,24 @@ def test_grounded_merge_does_not_mix_different_references():
 
 
 def test_numbered_parser_repairs_only_invalid_entries_with_llm():
-    checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
-    checker.extraction_mode = 'cascade'
-    checker.llm_extractor = object()
-    checker.fatal_error = False
-    checker.fatal_error_message = None
-    checker.last_reference_parser_method = None
-    def split_entries(_text, *, allow_partial):
-        assert allow_partial is True
-        return ['raw good', 'raw weak']
-
-    checker._split_numbered_reference_entries = split_entries
-    checker._parse_references_regex = lambda _text: [
-        {'title': 'Good Paper', 'authors': ['Alice Smith'], 'year': 2023},
-        {'title': 'Weak Paper', 'authors': ['Bob Jones and Carol Brown'], 'year': 2024},
+    checker = _checker()
+    good = '[1] Alice Smith. Good Paper. Journal of Synthetic Methods, 2023.'
+    weak = '[2] Bob Jones and Carol Brown. Weak Paper. Journal, 2024.'
+    checker.llm_extractor = MagicMock()
+    checker.llm_extractor.extract_references.return_value = [
+        'Bob Jones*Carol Brown#Weak Paper#Journal#2024#',
     ]
-    captured = {}
+    checker._parse_references_regex = lambda _text: [
+        {'title': 'Good Paper', 'authors': ['Alice Smith'], 'year': 2023, 'raw_text': good},
+        {'title': 'Weak Paper', 'authors': ['Bob Jones and Carol Brown'], 'year': 2024, 'raw_text': weak},
+    ]
 
-    def repair(entries):
-        captured['entries'] = entries
-        return [{
-            'title': 'Weak Paper',
-            'authors': ['Bob Jones', 'Carol Brown'],
-            'year': 2024,
-        }]
+    references = checker.parse_references(f'{good}\n{weak}')
 
-    checker._extract_numbered_references_with_llm_chunks = repair
-    checker._process_llm_extracted_references = lambda refs: refs
-
-    references = checker.parse_references('bibliography')
-
-    assert captured['entries'] == ['raw weak']
+    checker.llm_extractor.extract_references.assert_called_once_with(weak)
     assert references[0]['authors'] == ['Alice Smith']
     assert references[1]['authors'] == ['Bob Jones', 'Carol Brown']
-    assert references[1]['raw_text'] == 'raw weak'
+    assert references[1]['raw_text'] == weak
 
 
 def test_initial_and_reextract_routes_use_shared_pdf_cascade():
