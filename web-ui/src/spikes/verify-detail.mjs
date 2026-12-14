@@ -9,7 +9,9 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const calls = { remove: 0, restore: 0, library: 0, search: 0, chat: 0, list: 0, summary: 0 }
   const removed = new Map()
   const matchOperation = { operation_id: 'search-match', check_id: 40, reference_key: 'uid:r12', operation_type: 'search-all' }
-  const check = () => ({ ...detailCheck(results), reference_lists: lists })
+  const check = () => ({
+    ...detailCheck(results), processed_refs: results.length, reference_lists: lists, removed_references: [...removed.values()],
+  })
   const handler = async (route) => {
     const request = route.request()
     const path = decodeURIComponent(new URL(request.url()).pathname)
@@ -21,19 +23,26 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
     if (/^\/api\/history\/40\/references\/uid:r[45]$/.test(path) && method === 'DELETE') {
       calls.remove += 1
       const uid = path.split('uid:')[1]
-      const ref = results.find(item => item.ref_uid === uid)
-      removed.set(ref.title, ref)
-      results = results.filter(item => item !== ref)
-      return route.fulfill({ json: { removed: true } })
+      const index = results.findIndex(item => item.ref_uid === uid)
+      if (index === -1) return route.fulfill({ status: 404 })
+      const reference = results[index]
+      // This fixture's original bibliography has consecutive printed numbers.
+      const snapshot = { reference, position: reference.entry_number - 1 }
+      removed.set(uid, snapshot)
+      results = results.filter((_, position) => position !== index)
+      return route.fulfill({ json: { removed: true, total_refs: results.length, removed_reference: snapshot } })
     }
-    if (path === '/api/history/40/references' && method === 'POST') {
+    if (/^\/api\/history\/40\/references\/uid:r[45]\/restore$/.test(path) && method === 'POST') {
       calls.restore += 1
-      const { title } = request.postDataJSON()
-      const ref = removed.get(title)
-      if (!ref) return route.fulfill({ status: 404 })
-      results = [...results, ref].sort((a, b) => a.entry_number - b.entry_number)
-      removed.delete(title)
-      return route.fulfill({ json: { id: ref.id } })
+      expect(request.postData()).toBeNull()
+      const uid = path.split('uid:')[1].split('/')[0]
+      const snapshot = removed.get(uid)
+      if (!snapshot) return route.fulfill({ status: 404 })
+      removed.delete(uid)
+      const { reference } = snapshot
+      const position = snapshot.position - [...removed.values()].filter(item => item.position < snapshot.position).length
+      results = [...results.slice(0, position), reference, ...results.slice(position)]
+      return route.fulfill({ json: { reference, position, total_refs: results.length } })
     }
     if (path.startsWith('/api/history/40/references/') && path.endsWith('/verify-async')) {
       return route.fulfill({ json: { operation_id: 'verify-' + Date.now(), check_id: 40, reference_key: 'uid:r4', operation_type: 'verify', status: 'queued' } })
@@ -99,7 +108,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const paper = main.getByRole('region', { name: 'Document' })
   await paper.getByRole('button', { name: /^\[4\] / }).click()
   const card = main.getByRole('article', { name: /^Retrieved & Included Papers/ })
-  await expect(card.getByText('Reference 4 · Used 2× in this paper')).toBeVisible()
+  await expect(card.getByText('Reference [4] · Used 2× in this paper', { exact: true })).toBeVisible()
   await expect(card.getByText('Author list needs confirmation.')).toBeVisible()
   await expect(card.getByRole('button', { name: 'Keep original' })).toBeVisible()
   await expect(card.getByRole('button', { name: 'Deep search' })).toBeVisible()
@@ -183,7 +192,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const toast = page.getByRole('status').filter({ hasText: 'Reference [4] removed from this check and from your library.' })
   await expect(toast).toBeVisible()
   await expect(side.getByText('35 references · 1 removed')).toBeVisible()
-  await expect(side.getByRole('img', { name: 'Reference 4: removed' })).toBeVisible()
+  await expect(side.getByRole('img', { name: `Reference 4: ${removed.get('r4').reference.title} — removed`, exact: true })).toBeVisible()
   await expect(paper.getByText('The retrieved and included papers are published as a dataset', { exact: false })).toBeVisible()
   await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
   await expect(main.getByText(/35 references: .* · 1 removed/)).toBeVisible()
@@ -210,7 +219,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   // ---- list tab + new list -----------------------------------------------
   await tabs.getByRole('tab', { name: /^Further checks/ }).click()
   await expect(paper.getByText(/· 3 of 36 references/)).toBeVisible()
-  await expect(side.getByText('3 of 36 references in this list')).toBeVisible()
+  await expect(side.getByRole('status')).toHaveText('3 of 36 available references are in this list')
   await expect(paper.locator('.sv-entry')).toHaveCount(3)
   await side.getByRole('button', { name: /^Reference 4:/ }).click()
   await expect(card.getByRole('button', { name: 'Save to list' })).toHaveCSS('background-color', 'rgb(237, 240, 248)')

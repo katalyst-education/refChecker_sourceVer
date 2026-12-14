@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.auth import UserInfo, require_user
 from backend.database import Database
 
 
@@ -18,7 +17,9 @@ def saved_check(tmp_path, monkeypatch):
     asyncio.run(database.init_db())
     monkeypatch.setattr(main, "db", database)
     monkeypatch.setattr(main, "get_user_id_filter", lambda user: user.id)
-    monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=7, provider="test"))
+    # Other API tests reload auth and main. Override the callable bound to this app,
+    # not a copy imported at collection time.
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: main.UserInfo(id=7, provider="test"))
 
     def create(size, reported, *, status="completed"):
         check_id = asyncio.run(database.create_pending_check(
@@ -45,7 +46,9 @@ def test_remove_keeps_reported_total_and_recomputes_processed_and_stats(saved_ch
     check_id = create(size, reported)
     path = f"/api/history/{check_id}"
     position = min(6, size - 1)
-    assert client.delete(f"{path}/references/uid:ref-{position}").json()["total_refs"] == size - 1
+    removal = client.delete(f"{path}/references/uid:ref-{position}")
+    assert removal.status_code == 200, removal.text
+    assert removal.json()["total_refs"] == size - 1
     detail = client.get(path).json()
     assert detail["total_refs"] == reported
     assert detail["processed_refs"] == len(detail["results"]) == size - 1
@@ -66,7 +69,7 @@ def test_undo_restores_the_original_reference_at_its_original_position(saved_che
     restore = f"{path}/references/uid:ref-6/restore"
     assert client.post(f"{path}/references/uid:ref-5/restore").status_code == 404
     with monkeypatch.context() as unauthorized:
-        unauthorized.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=8, provider="test"))
+        unauthorized.setitem(main.app.dependency_overrides, main.require_user, lambda: main.UserInfo(id=8, provider="test"))
         assert client.post(restore).status_code == 404
     response = client.post(restore, json={"entry_number": 7, "title": "Forged restore", "status": "pending"})
     assert response.status_code == 200

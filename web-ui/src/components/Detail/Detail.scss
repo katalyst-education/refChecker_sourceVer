@@ -287,7 +287,7 @@
 .sv-dsquare--error { background: var(--sv-error); color: var(--sv-text-on-color); }
 .sv-dsquare--unverified { background: var(--sv-unverified); color: #161616; }
 .sv-dsquare--not-checked { background: var(--sv-not-checked); border: 1px solid var(--sv-border-subtle-01); color: var(--sv-text-helper); }
-.sv-dsquare--removed { background: var(--sv-not-checked); border: 1px solid var(--sv-border-subtle-01); color: var(--sv-border-subtle-01); text-decoration: line-through; cursor: default; }
+.sv-dsquare--removed { background: var(--sv-not-checked); border: 1px solid var(--sv-border-subtle-01); color: var(--sv-text-helper); text-decoration: line-through; cursor: default; }
 .sv-dsquare.is-selected { border: 2px solid #161616; }
 .sv-dsquare[data-dimmed] { opacity: 0.22; cursor: default; }
 
