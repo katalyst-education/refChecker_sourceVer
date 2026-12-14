@@ -268,7 +268,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       ) : tab === 'chat'
         ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
         : documentView}
-      {toast && <UndoToast label={toast.label} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {toast && <UndoToast label={toast.label} title={toast.snapshot.title} libraryRemoved={toast.libraryRemoved} busy={refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
     </div>

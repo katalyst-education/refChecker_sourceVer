@@ -3,9 +3,10 @@ import { citingPassages, contextMarker, matchesView } from '../detailModel'
 const MAX_PASSAGES = 4
 const ATTENTION = new Set(['warning', 'error', 'unverified'])
 
-function excerptPassages(rows, removedCitations, selectedId) {
-  const picked = [...rows.filter(row => row.id === selectedId || ATTENTION.has(row.status)),
-    ...removedCitations.map(row => ({ ...row, removed: true }))].sort((a, b) => a.position - b.position)
+function excerptPassages(rows, removedCitations, selectedId, view) {
+  const candidates = rows.filter(row => matchesView(row, view) && (row.id === selectedId || ATTENTION.has(row.status)))
+  const removed = view.status || view.listId ? [] : removedCitations.map(row => ({ ...row, removed: true }))
+  const picked = [...candidates, ...removed].sort((a, b) => a.position - b.position)
   const bySentence = new Map()
   for (const row of picked) {
     const context = citingPassages(row.ref)[0]
@@ -24,13 +25,13 @@ function excerptPassages(rows, removedCitations, selectedId) {
 
 /** Body excerpt: evidence for flagged entries and the active reference. */
 export default function PaperBody({ rows, removedCitations, selectedId, selectedContextRef, view, emphasizedCitationId, onSelect }) {
-  const passages = excerptPassages(rows, removedCitations, selectedId)
+  const passages = excerptPassages(rows, removedCitations, selectedId, view)
   if (!passages.length) return null
   return (
     <p className="sv-paper__body">
       {passages.map(({ row, sentence, marker }) => {
         const selected = row.id === selectedId
-        const interactive = marker && !row.removed && matchesView(row, view)
+        const interactive = marker && !row.removed
         const at = marker ? sentence.indexOf(marker) : -1
         const chip = row.removed ? <span className="sv-chip sv-chip--removed">{marker}</span> : (
           <button type="button"
