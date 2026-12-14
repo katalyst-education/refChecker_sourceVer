@@ -1,4 +1,4 @@
-.document-review { display: grid; gap: 1rem; }
+.document-review { display: grid; gap: 1rem; min-width: 0; container-type: inline-size; }
 .document-review__split { display: grid; gap: 1rem; min-width: 0; }
 .document-review__reference {
   min-width: 0;
@@ -15,7 +15,7 @@
 .document-review__reference ol { display: grid; gap: 0.5rem; padding-inline-start: 1rem; }
 .document-review__reference li button { text-decoration: underline; text-underline-offset: 0.2em; }
 .document-review__reference li button[aria-pressed='true'] { font-weight: 700; }
-@media (min-width: 64rem) {
+@container (min-width: 64rem) {
   .document-review__split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
   .document-review__reference { max-height: min(75dvh, 60rem); overflow: auto; }
 }

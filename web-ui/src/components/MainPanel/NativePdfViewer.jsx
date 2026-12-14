@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { getPaperPdf } from '../../utils/api'
@@ -124,7 +124,7 @@ function computeHighlights(rawPage, spans, ranges = null) {
 // Clamp the auto-computed fit-width base scale to a sensible band so a
 // very narrow modal doesn't render an unreadably tiny page and a very wide
 // one doesn't blow the page up past native-ish resolution.
-const FIT_MIN = 0.5, FIT_MAX = 3
+const FIT_MAX = 3
 // Until the real scroll-container width is measured, render small rather than
 // at a fixed (often-too-wide) default — a single A4/Letter page is ~595–612pt
 // wide, and the modal is min(900px,…), so ~0.85 fits without over-zooming on
@@ -247,41 +247,23 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     })
   }, [onFindController, setFindQuery, clearFind, findNext, findPrev, matchCount, findCurrent])
 
-  // Measure the available width (the scroll container that wraps us) and derive
-  // a fit-width base scale from the PDF's intrinsic page width. Re-measures on
-  // resize so the page tracks the modal/window size. The page never exceeds the
-  // container width at zoom=1 because the base scale targets the inner width.
-  useEffect(() => {
+  // Measure the scroll viewport's content box (clientWidth includes padding),
+  // and fit the widest page, including landscape pages later in the PDF.
+  useLayoutEffect(() => {
+    const host = containerRef.current?.parentElement
+    const widest = rawPages.reduce((width, page) => Math.max(width, page.width), 0)
+    if (!host || !widest) return undefined
     const compute = () => {
-      const host = containerRef.current?.parentElement
-      const pdf = docRef.current
-      if (!host || !pdf) return
-      ;(async () => {
-        try {
-          const page = await pdf.getPage(1)
-          const base = page.getViewport({ scale: 1 })
-          // Subtract a little so the page + its drop shadow sit inside the
-          // padded scroll area rather than forcing a horizontal scrollbar.
-          const avail = Math.max(0, host.clientWidth - 8)
-          if (!avail || !base.width) return
-          const next = Math.min(FIT_MAX, Math.max(FIT_MIN, avail / base.width))
-          setFitScale((prev) => (Math.abs(prev - next) > 0.01 ? next : prev))
-        } catch { /* not ready yet — ignore */ }
-      })()
+      const { paddingLeft, paddingRight } = getComputedStyle(host)
+      const available = host.clientWidth - (parseFloat(paddingLeft) || 0) - (parseFloat(paddingRight) || 0)
+      if (available > 0) setFitScale(Math.min(FIT_MAX, available / widest))
     }
     compute()
-    const host = containerRef.current?.parentElement
-    let ro
-    if (typeof ResizeObserver !== 'undefined' && host) {
-      ro = new ResizeObserver(compute)
-      ro.observe(host)
-    }
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(compute) : null
+    observer?.observe(host)
     window.addEventListener('resize', compute)
-    return () => {
-      try { ro?.disconnect() } catch { /* ignore */ }
-      window.removeEventListener('resize', compute)
-    }
-  }, [status])
+    return () => { observer?.disconnect(); window.removeEventListener('resize', compute) }
+  }, [rawPages, status])
 
   // Clicking a highlight that carries a reference id should scroll the matching
   // reference card into view. Prefer the caller's handler when supplied;
@@ -543,7 +525,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   }
 
   return (
-    <div ref={containerRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
+    <div ref={containerRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'safe center', gap: 16 }}>
       {pages.map((p) => (
         <div key={p.pageNumber} style={{ position: 'relative', width: p.width * SCALE, height: p.height * SCALE,
           boxShadow: '0 1px 3px rgba(0,0,0,0.2), 0 8px 24px rgba(0,0,0,0.12)', background: '#fff', borderRadius: 2 }}>
@@ -613,7 +595,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                 left: Math.max(4, Math.min(hover.x * SCALE, p.width * SCALE - 304)),
                 top: hover.y * SCALE > 76 ? hover.y * SCALE - 8 : hover.y * SCALE + hover.h * SCALE + 8,
                 transform: hover.y * SCALE > 76 ? 'translateY(-100%)' : 'none',
-                maxWidth: 300, padding: '8px 11px', borderRadius: 8,
+                maxWidth: Math.min(300, p.width * SCALE - 8), overflowWrap: 'anywhere', padding: '8px 11px', borderRadius: 8,
                 background: 'var(--color-bg-secondary, #1f2430)',
                 color: 'var(--color-text-primary, #f3f4f6)',
                 border: `1px solid ${hover.stroke}`,

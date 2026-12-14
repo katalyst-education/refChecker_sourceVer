@@ -59,7 +59,7 @@ export function FindBar({ value, onChange, matchCount, currentMatch, onPrev, onN
   return (
     <div className="flex items-center gap-1 px-1.5 py-1 rounded-md"
       onClick={(e) => e.stopPropagation()}
-      style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+      style={{ minWidth: 0, maxWidth: '100%', background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--color-text-muted)" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
       <input
         ref={inputRef}
@@ -71,7 +71,7 @@ export function FindBar({ value, onChange, matchCount, currentMatch, onPrev, onN
         }}
         placeholder="Find in document"
         className="text-xs outline-none"
-        style={{ width: 150, background: 'transparent', color: 'var(--color-text-primary)' }}
+        style={{ width: 150, minWidth: 28, background: 'transparent', color: 'var(--color-text-primary)' }}
       />
       <span className="text-xs tabular-nums px-1" style={{ color: 'var(--color-text-muted)', minWidth: 48, textAlign: 'right' }}>
         {value ? (matchCount > 0 ? `${currentMatch + 1}/${matchCount}` : '0/0') : ''}

@@ -370,7 +370,7 @@ export default function DocumentViewer({
       style={embedded ? { minWidth: 0 } : { position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
                justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,0.5)' }}>
       <div onClick={(e) => e.stopPropagation()}
-        style={{ width: embedded ? '100%' : 'min(900px, 100%)', maxHeight: embedded ? 'min(75dvh, 60rem)' : '90vh', display: 'flex', flexDirection: 'column',
+        style={{ width: embedded ? '100%' : 'min(90rem, 100%)', minWidth: 0, maxHeight: embedded ? 'min(75dvh, 60rem)' : '90vh', display: 'flex', flexDirection: 'column',
                  background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
                  border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden',
                  boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
@@ -380,7 +380,7 @@ export default function DocumentViewer({
             below) so the secondary-bg control buttons read with real contrast
             instead of rendering near-white-on-white. */}
         <div style={{ position: 'sticky', top: 0, zIndex: 5, flexShrink: 0,
-                      display: 'flex', flexWrap: embedded ? 'wrap' : undefined, alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
                       padding: '10px 14px', borderBottom: '1px solid var(--color-border)',
                       background: 'var(--color-bg-tertiary)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -396,7 +396,7 @@ export default function DocumentViewer({
               </span>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', minWidth: 0, maxWidth: '100%', alignItems: 'center', gap: 8 }}>
             {/* R42: ONE Find affordance for both views. In native-PDF mode it
                 drives the NativePdfViewer find controller (text-layer search);
                 in the text fallback it drives the extracted-text find. */}
@@ -433,7 +433,7 @@ export default function DocumentViewer({
           </div>
         </div>
 
-        <div ref={scrollRef} style={{ overflow: 'auto', padding: '20px 18px',
+        <div ref={scrollRef} style={{ overflow: 'auto', padding: 'clamp(8px, 2vw, 20px) clamp(8px, 2vw, 18px)',
                                       background: 'var(--color-bg-secondary)' }}>
           {mode === 'pdf' && (
             <NativePdfViewer
