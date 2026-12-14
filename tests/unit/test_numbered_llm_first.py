@@ -160,8 +160,9 @@ def test_failed_llm_returns_the_unchanged_regex_result(failure):
     assert all(ref['extraction_provenance']['parser'] == 'regex' for ref in references)
     assert checker.last_reference_parser_method == 'regex'
     assert not checker.fatal_error
-    # The only chunk would repeat the identical whole-bibliography request.
-    assert _calls(checker) == [BIBLIOGRAPHY]
+    # After the whole request only the entry without a usable regex row is
+    # retried (targeted repair, as in the regex-first cascade).
+    assert _calls(checker) == [BIBLIOGRAPHY, ENTRIES[3]]
 
 
 LONG_ENTRIES = [f'[{n}] Ada Zabble and Bo Vemble. 2007. Synthetic sample number {n}. Tumble Press.'
@@ -416,3 +417,78 @@ def test_llm_row_stays_primary_when_the_regex_title_disagrees():
         (25, names, 'Synthetic lunar retrieval benchmarks', 2023),
     ]
     assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 3
+
+
+def test_byline_that_drops_a_short_last_surname_is_not_assigned():
+    entry = '[24] D. Zabble, B. Vemble, C. Qo. Sorting lunar pebbles quickly. J. Tests, vol. 3, pp. 1-9, 2007.'
+    bibliography = '\n'.join((ENTRIES[0], entry))
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = lambda text, **_: (
+        [_llm_row(0), 'D. Zabble*B. Vemble#Sorting lunar pebbles quickly#J. Tests#2007#'] if text == bibliography
+        else ['D. Zabble*B. Vemble*C. Qo#Sorting lunar pebbles quickly#J. Tests#2007#']
+    )
+
+    references = checker.parse_references(bibliography)
+
+    assert references[1]['authors'] == ['D. Zabble', 'B. Vemble', 'C. Qo']
+    assert _calls(checker) == [bibliography, entry]
+
+
+def test_llm_title_inside_another_printed_title_is_not_assigned_there():
+    the_graph = '[1] Ada Zabble. The Graph of pebbles. Journal Xi, vol. 1, 2007.'
+    a_graph = '[2] Ada Zabble. A Graph of pebbles. Journal Ypsilon, vol. 2, 2007.'
+    other = '[3] Bo Vemble. Zabble on Pebbles. Journal Zeta, vol. 3, 2008.'
+    bibliography = '\n'.join((the_graph, a_graph, other))
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [
+        # The LLM dropped the leading article of entry 1.
+        'Ada Zabble#Graph of pebbles#Journal Xi#2007#',
+        'Ada Zabble#A Graph of pebbles#Journal Ypsilon#2007#',
+        # A surname that is only printed inside a title is no byline.
+        'Zabble#Pebbles#Journal Zeta#2008#',
+    ]
+
+    references = checker.parse_references(bibliography)
+
+    assert [(ref['entry_number'], ref['extraction_provenance']['parser']) for ref in references] == [
+        (1, 'regex'), (2, 'llm'), (3, 'regex'),
+    ]
+    assert (references[1]['title'], references[1]['venue']) == ('A Graph of pebbles', 'Journal Ypsilon')
+    # Entries 1 and 3 had no assignable row and were retried once as a chunk.
+    assert _calls(checker) == [bibliography, f'{the_graph}\n{other}']
+
+
+@pytest.mark.parametrize('llm_row', [
+    'Q. Nobody#Unprinted synthetic work#Nowhere#1999#',  # invented
+    'Kara Turner#Cited sources in synthetic papers#Journal of Tests#2021#',  # byline stops early
+])
+def test_selected_entry_keeps_sound_regex_row_against_uncorroborated_llm_row(llm_row):
+    bibliography = '\n'.join(('[1] A. Author, Methods for observations, 2024. https://example.org/stable',
+                              '[2] Kara Turner and Serge Bolin. 2021. Cited sources in synthetic papers. '
+                              'Journal of Tests.',
+                              '[3] Ada Zabble. 2007. Sorting lunar pebbles. Tumble Press.'))
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [llm_row]
+
+    selected = checker.parse_reference_entry(bibliography, 2)
+
+    assert selected['authors'] == ['Kara Turner', 'Serge Bolin']
+    assert selected['extraction_provenance']['parser'] == 'regex'
+
+
+def test_selected_entry_llm_row_keeps_the_printed_link():
+    bibliography = '\n'.join(('[1] A. Author, Methods for observations, 2024. https://example.org/stable',
+                              '[2] Kara Turner and Serge Bolin. 2021. Cited sources in synthetic papers. '
+                              'Journal of Tests.',
+                              '[3] Ada Zabble. 2007. Sorting lunar pebbles. Tumble Press.'))
+    checker = _checker()
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = ['A. Author#Methods for observations#Tests#2024#']
+
+    selected = checker.parse_reference_entry(bibliography, 1)
+
+    assert (selected['authors'], selected['url'], selected['extraction_provenance']['parser']) == (
+        ['A. Author'], 'https://example.org/stable', 'llm')

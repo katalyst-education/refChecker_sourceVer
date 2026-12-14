@@ -4886,9 +4886,10 @@ class ArxivReferenceChecker:
         entry is located, an unsuccessful repair raises ValueError so callers
         can retain its stored metadata and continue with other selected rows.
         An optional fresh deterministic parse lets batch callers reuse work.
-        As in the full parse, a configured LLM is tried first in cascade mode;
-        a sound regex row is the fallback and keeps a more complete printed
-        byline when both agree on the title.
+        As in the full parse, a configured LLM is tried first in cascade mode.
+        If a sound regex row exists, the LLM row must be corroborated by the
+        printed entry like in the full parse, otherwise the regex row is kept.
+        Without a sound regex row the LLM row is accepted as before.
         """
         try:
             number = int(reference_number)
@@ -4917,10 +4918,16 @@ class ArxivReferenceChecker:
                 logger.warning('Selected LLM reference extraction failed: %s', exc)
                 extracted = []
             candidates = self._process_llm_extracted_references(extracted)
-            if len(candidates) == 1:
+            if len(candidates) == 1 and (sound is None or self._numbered_llm_source_matches(
+                    candidates[0], self._numbered_sources([raw_entry], [0]))):
                 result = dict(candidates[0], raw_text=raw_entry, entry_number=number)
                 record_extraction_source(result, 'llm', source_text=raw_entry, entry_number=number)
-                self._complete_llm_byline_from_print(result, sound)
+                if sound is not None:
+                    for field in ('url', 'doi'):
+                        if sound.get(field) and not result.get(field):
+                            result[field] = sound[field]
+                            record_extraction_change(result, field, None, sound[field], 'bibliography_identifier')
+                    self._complete_llm_byline_from_print(result, sound)
                 reconcile_reference_source(result)
                 if validate_parsed_references([result], require_all=True)['is_valid']:
                     self.last_reference_parser_method = 'llm'
@@ -4954,24 +4961,46 @@ class ArxivReferenceChecker:
 
     @staticmethod
     def _printed_byline_precedes_title(names, prefix_words, year_token):
-        """True if the printed byline names every author and ends at the title.
+        """True if the printed byline has every LLM surname and ends at the title.
 
         Name order and form may differ from print (the extraction prompt asks
         for 'First Last'; LNCS or Vancouver print 'Last, F.'), so authors are
-        matched by surname. After the last author's surname only initials,
-        that author's own name words, 'et al', an editor role or the year may
-        follow, so a byline that stops early does not match.
+        matched by surname. After the last author's surname only that author's
+        own name words or initials, 'et al', an editor role or the year may
+        follow, so a byline that stops early does not match. Names missing
+        before the last author are not detected here (see
+        _complete_llm_byline_from_print).
         """
         surnames = [name.split()[-1] for name in names]
         if not all(surname in prefix_words for surname in surnames):
             return False
         end = len(prefix_words) - prefix_words[::-1].index(surnames[-1])
-        allowed = set(names[-1].split()) | _BYLINE_TAIL_WORDS
-        return all(len(word) <= 2 or word in allowed or (year_token and year_token.fullmatch(word))
+        own_words = set(names[-1].split())
+        initials = {word[0] for word in own_words}
+        return all(word in own_words or word in _BYLINE_TAIL_WORDS or set(word) <= initials
+                   or (year_token and year_token.fullmatch(word))
                    for word in prefix_words[end:])
 
+    @staticmethod
+    def _title_starts_a_field(source, title):
+        """True if the title occurs in the printed entry right after a field delimiter.
+
+        A title found inside a longer printed title ('A Graph of ...' for the
+        LLM title 'Graph of ...') or inside a byline does not start a field.
+        """
+        source = normalize_wrapped_hyphens(source)
+        pattern = r'[\W_]*'.join(re.escape(word) for word in title.split())
+        for match in re.finditer(rf'(?<!\w){pattern}(?!\w)', source, re.IGNORECASE):
+            before = source[:match.start()].rstrip()
+            if not before or not before[-1].isalnum():
+                return True
+        return False
+
     def _numbered_llm_source_matches(self, reference, sources):
-        """Find occurrences corroborated by the printed title, byline and year."""
+        """Find occurrences corroborated by the printed title, byline and year.
+
+        'sources' maps a position to its printed text and that text's words.
+        """
         title = self._numbered_source_words(reference.get('title') or '')
         if not title:
             return []
@@ -4980,16 +5009,22 @@ class ArxivReferenceChecker:
         year = str(reference.get('year') or '')
         year_token = re.compile(rf'{re.escape(year)}[a-z]?') if year else None
         matches = []
-        for index, source in sources.items():
-            prefix, found, suffix = f' {source} '.partition(f' {title} ')
+        for index, (text, words) in sources.items():
+            prefix, found, suffix = f' {words} '.partition(f' {title} ')
             if not found:
                 continue
             if year_token and not any(year_token.fullmatch(word) for word in (prefix + ' ' + suffix).split()):
                 continue
             if names and not self._printed_byline_precedes_title(names, prefix.split(), year_token):
                 continue
+            if not self._title_starts_a_field(text, title):
+                continue
             matches.append(index)
         return matches
+
+    def _numbered_sources(self, entries, positions):
+        texts = {index: ' '.join(entries[index].partition(']')[2].split()) for index in positions}
+        return {index: (text, self._numbered_source_words(text)) for index, text in texts.items()}
 
     @staticmethod
     def _is_more_complete_byline(candidate, current):
@@ -5012,8 +5047,7 @@ class ArxivReferenceChecker:
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
-        source_texts = {index: ' '.join(slots.entries[index].partition(']')[2].split()) for index in positions}
-        source_words = {index: self._numbered_source_words(text) for index, text in source_texts.items()}
+        sources = self._numbered_sources(slots.entries, positions)
         consumed = set()
         for raw_ref in extracted:
             # Process each occurrence separately: the usual LLM postprocessing
@@ -5021,8 +5055,8 @@ class ArxivReferenceChecker:
             candidates = self._process_llm_extracted_references([raw_ref])
             if len(candidates) != 1:
                 continue
-            matches = self._numbered_llm_source_matches(candidates[0], source_words)
-            if len({source_texts[index] for index in matches}) != 1:
+            matches = self._numbered_llm_source_matches(candidates[0], sources)
+            if len({sources[index][0] for index in matches}) != 1:
                 # Distinct source entries with equal evidence cannot safely be
                 # separated even if the provider returned the expected count.
                 continue
@@ -5092,20 +5126,23 @@ class ArxivReferenceChecker:
         slots.rows[index] = candidate
         return True
 
-    def _extract_numbered_rows_with_llm(self, slots, bibliography_text, progress_callback):
+    def _extract_numbered_rows_with_llm(self, slots, bibliography_text, progress_callback, repair_positions):
         """Primary LLM pass: one whole-bibliography call, then chunked calls.
 
-        The provider already splits long input, so chunked calls only follow
-        a partial result: they cover the printed entries that are still
-        unassigned and double as the targeted repair of defective regex rows.
-        Without any assigned row (outage, quota, systematic mismatch) further
-        calls would repeat the failure.
+        The provider already splits long input, so after a partial result the
+        chunked calls cover the printed entries that are still unassigned and
+        double as the targeted repair of defective regex rows. Without any
+        assigned row (outage, quota, systematic mismatch) a retry of every
+        entry would likely repeat the failure; only 'repair_positions'
+        (entries without a usable regex row) are then retried, as the
+        regex-first cascade did.
         """
         self._fill_numbered_llm_rows(slots, range(len(slots.entries)),
                                      text=bibliography_text, progress_callback=progress_callback)
         if len(slots.pending) == len(slots.entries):
-            return
-        unresolved = sorted(slots.pending)
+            unresolved = list(repair_positions)
+        else:
+            unresolved = sorted(slots.pending)
         offset = 0
         for chunk in self._numbered_reference_chunks([slots.entries[index] for index in unresolved]):
             positions = unresolved[offset:offset + len(chunk)]
@@ -5132,10 +5169,14 @@ class ArxivReferenceChecker:
     def _sound_numbered_row(reference):
         return reference if reference and validate_parsed_references([reference], require_all=True)['is_valid'] else None
 
+    @staticmethod
+    def _numbered_regex_complete(deterministic, entries):
+        return (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
+                and not any(numbered_author_collapse_issues(ref) for ref in deterministic))
+
     def _parse_numbered_regex(self, deterministic, entries):
         """Offline numbered parse: keep regex rows that pass the hard checks."""
-        if (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
-                and not any(numbered_author_collapse_issues(ref) for ref in deterministic)):
+        if self._numbered_regex_complete(deterministic, entries):
             self.last_reference_parser_method = 'regex'
             self.fatal_error = False
             self.fatal_error_message = None
@@ -5162,11 +5203,13 @@ class ArxivReferenceChecker:
         if len(deterministic) == len(entries):
             # A row whose source text cannot be traced back (e.g. normalised
             # beyond recognition) still belongs to its position when the
-            # printed label agrees, as the offline result would keep it.
+            # printed label agrees and its title is printed in that entry.
             used = {id(ref) for ref in originals if ref is not None}
             for index, ref in enumerate(deterministic):
-                if (originals[index] is None and id(ref) not in used
-                        and ref.get('entry_number') == self._printed_entry_number(entries[index])):
+                title = self._numbered_source_words(ref.get('title') or '')
+                if (originals[index] is None and id(ref) not in used and title
+                        and ref.get('entry_number') == self._printed_entry_number(entries[index])
+                        and f' {title} ' in f' {self._numbered_source_words(entries[index])} '):
                     originals[index] = ref
         fallback = [self._sound_numbered_row(ref) for ref in originals]
         slots = _NumberedSlots(
@@ -5175,7 +5218,9 @@ class ArxivReferenceChecker:
                      if ref is None or numbered_author_collapse_issues(ref)},
             rows=[None] * len(entries), pending=set(range(len(entries))),
         )
-        self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback)
+        repair_positions = [] if self._numbered_regex_complete(deterministic, entries) else [
+            index for index, ref in enumerate(fallback) if ref is None]
+        self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback, repair_positions)
         if len(slots.pending) == len(entries):
             logger.warning('LLM returned no assignable numbered references; using deterministic extraction')
             return self._parse_numbered_regex(deterministic, entries)
