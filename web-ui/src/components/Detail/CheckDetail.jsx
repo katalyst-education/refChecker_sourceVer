@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
@@ -64,6 +64,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [tab, setTab] = useState('references')
   const [filter, setFilter] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+  const [focusRequest, requestFocus] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [entryPopover, setEntryPopover] = useState(null)
   const [toast, setToast] = useState(null)
@@ -102,11 +103,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   }, [selectedId])
 
   const visibleSelectedId = selectedRow?.id
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visibleSelectedId || altView || tab === 'chat') return
-    const target = selectedContextRef.current || entryRefs.current[visibleSelectedId]
+    const excerpt = selectedContextRef.current
+    const entry = entryRefs.current[visibleSelectedId]
+    // The excerpt is at the top of the paper. Keep it as the anchor only when
+    // the bibliography entry is nearby; deep entries should not jump to the
+    // condensed excerpt (and leave the selected entry and its card off-screen).
+    const viewportHeight = entry?.closest('main')?.clientHeight || window.innerHeight
+    const nearby = excerpt && (!entry || Math.abs(entry.getBoundingClientRect().top - excerpt.getBoundingClientRect().top) < viewportHeight)
+    const target = nearby ? excerpt : entry
     target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [visibleSelectedId, altView, tab])
+  }, [visibleSelectedId, altView, tab, focusRequest])
 
   // A citation highlight in the original document links back to its reference.
   useEffect(() => {
@@ -120,6 +128,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
       setFilter(current => (current && current !== row.status ? null : current))
       select(row.id)
+      requestFocus(sequence => sequence + 1)
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
@@ -208,7 +217,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       card={narrow ? null : card}
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
       sidePanel={<SidePanel heading={heading} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
-        dimmed={row => !matchesView(row, view)} onSelect={id => { setAltView(null); select(id) }}
+        dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
         onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
         removed={squares.filter(square => square.removed)}
         restoreBusy={refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
