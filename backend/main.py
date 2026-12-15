@@ -73,7 +73,12 @@ from .database import (
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
-from .pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title, display_pasted_text_title
+from .pasted_text_title import (
+    PASTED_TEXT_TITLE,
+    apply_display_titles,
+    derive_pasted_text_title,
+    display_pasted_text_title,
+)
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from .folder_routes import folder_router
@@ -2292,7 +2297,7 @@ async def list_team_checks(
     Gated through ``_get_team_for_member_or_404`` so a non-member gets the same
     opaque 404 a non-existent team returns."""
     await _get_team_for_member_or_404(team_id, current_user)
-    return {"checks": await db.get_team_checks(team_id)}
+    return {"checks": apply_display_titles(await db.get_team_checks(team_id))}
 
 
 @app.post("/api/checks/{check_id}/share")
@@ -3538,11 +3543,9 @@ async def export_check_html(check_id: int, download: bool = True,
         check = await _get_accessible_check_or_404(check_id, current_user)
         from backend.export import serialize_check_to_html
         html_str = serialize_check_to_html(check)
-        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{safe}.html"'
+            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, "html")}"'
         return HTMLResponse(content=html_str, headers=headers)
     except HTTPException:
         raise
@@ -3912,9 +3915,18 @@ async def get_reference_fulltext(
         return {"source": "tldr", "grounding": None}
 
 
+def _export_title(check: Dict[str, Any], check_id: int) -> str:
+    # Same read-time label as the history (B12b): legacy "Pasted Text" rows get the derived title.
+    return display_pasted_text_title(check) or check.get("custom_label") or f"sourceverifier-{check_id}"
+
+
+def _safe_download_stem(name: Optional[str], fallback: str) -> str:
+    # ASCII-only, max 80 chars, never a leading/trailing "." or "-" (same rule as folder_routes).
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "")[:80].strip(".-") or fallback
+
+
 def _export_filename(title: str, check_id: int, ext: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"sourceverifier-{check_id}"
-    return f"{safe}.{ext}"
+    return f"{_safe_download_stem(title, f'sourceverifier-{check_id}')}.{ext}"
 
 
 def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -3964,10 +3976,9 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                 summary=canonical_summary, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
-        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -4008,7 +4019,7 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
         if download:
-            safe = re.sub(r"[^A-Za-z0-9._-]+", "-", label)[:80].strip("-") or "batch-report"
+            safe = _safe_download_stem(label, "batch-report")
             headers["Content-Disposition"] = f'attachment; filename="{safe}.{ext}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
@@ -4640,7 +4651,7 @@ async def get_corrections_annotated_pdf(
     if not out_path or not os.path.exists(out_path):
         # Nothing could be located on the page -> honest 404, not a 500.
         raise HTTPException(status_code=404, detail="No corrections could be located in the PDF")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"sourceverifier-{check_id}"))[:80].strip("-")
+    safe = _safe_download_stem(_export_title(check, check_id), f"sourceverifier-{check_id}")
     return FileResponse(out_path, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{safe}-corrections.pdf"'})
 
@@ -4842,7 +4853,9 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
                 text = await _extract_paper_text_for_check(check_id, check)
             if (text or "").strip():
                 from backend.pdf_convert import text_to_pdf
-                title = check.get('title') or check.get('paper_title') or None
+                # Legacy "Pasted Text" rows get the derived label (B12b). PDFs
+                # already cached as {check_id}.gen.pdf keep their old heading.
+                title = check.get('title') or display_pasted_text_title(check) or None
                 await asyncio.to_thread(text_to_pdf, text, gen_path, title)
                 return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
     except Exception as _e:  # noqa: BLE001

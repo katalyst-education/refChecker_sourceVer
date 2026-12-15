@@ -9,6 +9,8 @@ import json
 
 import aiosqlite
 
+from .pasted_text_title import apply_display_titles
+
 MAX_MOVE_IDS = 100
 MAX_SQLITE_ID = 2**63 - 1
 _COLS = "id, name, term, note, created_at"
@@ -74,12 +76,15 @@ async def rename_folder(db: aiosqlite.Connection, user_id, folder_id, name):
 
 async def list_folder_checks(db: aiosqlite.Connection, user_id, folder_id):
     await get_owned_folder(db, user_id, folder_id)
-    return await _rows(
+    rows = apply_display_titles(await _rows(
         db,
-        "SELECT id, status, paper_title, total_refs, timestamp FROM check_history "
-        "WHERE folder_id = ? AND user_id IS ? ORDER BY timestamp DESC, id DESC",
+        "SELECT id, status, paper_title, total_refs, timestamp, source_type, paper_source "
+        "FROM check_history WHERE folder_id = ? AND user_id IS ? ORDER BY timestamp DESC, id DESC",
         (folder_id, user_id),
-    )
+    ))
+    for row in rows:  # only needed for the display title; keep the response shape
+        del row["source_type"], row["paper_source"]
+    return rows
 
 
 async def move_checks(db: aiosqlite.Connection, user_id, folder_id, check_ids):
@@ -119,7 +124,8 @@ async def load_report(db: aiosqlite.Connection, user_id, folder_id):
     """Return the folder name and completed member content from one read snapshot."""
     rows = await _rows(
         db,
-        "SELECT f.name, h.id, h.paper_title, h.custom_label, h.timestamp, h.results_json "
+        "SELECT f.name, h.id, h.paper_title, h.custom_label, h.timestamp, h.results_json, "
+        "h.source_type, h.paper_source "
         "FROM check_folders f LEFT JOIN check_history h ON h.folder_id = f.id "
         "AND h.user_id IS f.user_id AND h.status = 'completed' "
         "WHERE f.id = ? AND f.user_id IS ? ORDER BY h.timestamp DESC, h.id DESC",

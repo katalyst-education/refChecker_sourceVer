@@ -15,8 +15,9 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 PASTED_TEXT_TITLE = "Pasted Text"
 TITLE_MAX_LEN = 60
@@ -36,6 +37,28 @@ _HEADING_RE = re.compile(
 _SKIP_PREFIXES = ("\\begin", "\\end", "%", "@")
 _BIBITEM_RE = re.compile(r"^\\bibitem\s*(\[[^\]]*\])?\s*\{[^}]*\}\s*")
 _ENUM_RE = re.compile(r"^(\[\d{1,4}\]|\d{1,4}[.)])\s+")
+# LaTeX clean-up for titles (B12b). Deliberately conservative: only clear-cut
+# LaTeX is rewritten, anything ambiguous (quote escapes such as C:\"abc" or
+# \"hi\", plain braces like {x | x>0}, unknown commands) is left as typed.
+_ACCENT_LETTER = r"(\\[ij](?![A-Za-z]) ?|[A-Za-z])"  # \i / \j: dotless i/j
+# Braced forms are unambiguous: {\"u}, {\"\i}, \"{u}, \"{\i}.
+_LATEX_BRACED_ACCENT_RE = re.compile(
+    r"(?<!\\)\{\s*\\([\"'`^~])\s*" + _ACCENT_LETTER + r"\s*\}"
+    r"|(?<!\\)\\([\"'`^~])\{\s*" + _ACCENT_LETTER + r"\s*\}"
+)
+# Bare form \"u: unescaped backslash, letter directly after the mark; skipped
+# when the same mark closes again in that word (quote escape, not an accent).
+_LATEX_BARE_ACCENT_RE = re.compile(r"(?<!\\)\\([\"'`^~])" + _ACCENT_LETTER)
+_LATEX_COMBINING = {'"': "\u0308", "'": "\u0301", "`": "\u0300", "^": "\u0302", "~": "\u0303"}
+_LATEX_FORMAT_CMD_RE = re.compile(
+    r"(?<!\\)\\(?:textit|textbf|textsc|texttt|textrm|textsf|textsl|textup|textnormal|emph|underline)"
+    r"\s*\{([^{}]*)\}"
+)
+_LATEX_FORMAT_DECL_RE = re.compile(
+    r"(?<!\\)\{\s*\\(?:em|it|bf|sc|tt|rm|sf|sl|itshape|bfseries|scshape)(?![A-Za-z])\s*([^{}]*)\}"
+)
+_LATEX_ESCAPE_RE = re.compile(r"(?<!\\)\\([&%$#_])")
+_WORD_REST_RE = re.compile(r"\S*")
 
 
 def _shorten(text: str, max_len: int) -> str:
@@ -46,6 +69,35 @@ def _shorten(text: str, max_len: int) -> str:
     if space > max_len // 2:
         cut = cut[:space]
     return cut.rstrip(" ,;:.-") + "\u2026"
+
+
+def _accent(mark: str, letter: str) -> str:
+    base = letter.strip().lstrip("\\")  # \i -> i, \j -> j
+    return unicodedata.normalize("NFC", base + _LATEX_COMBINING[mark])
+
+
+def _unwrap_formatting(text: str) -> str:
+    for _ in range(5):  # unwrap nested \textbf{\emph{X}} from the inside out
+        unwrapped = _LATEX_FORMAT_DECL_RE.sub(r"\1", _LATEX_FORMAT_CMD_RE.sub(r"\1", text))
+        if unwrapped == text:
+            break
+        text = unwrapped
+    return text
+
+
+def _normalize_latex(text: str) -> str:
+    """Resolve clear-cut LaTeX accents, formatting commands and escapes."""
+    # Formatting first (\emph{\'E}tude), then accents, then formatting again (\emph{Caf\'{e}}).
+    text = _unwrap_formatting(text)
+    text = _LATEX_BRACED_ACCENT_RE.sub(
+        lambda m: _accent(m.group(1) or m.group(3), m.group(2) or m.group(4)), text)
+
+    def bare(m: "re.Match[str]") -> str:
+        rest = _WORD_REST_RE.match(m.string, m.end()).group()
+        return m.group(0) if m.group(1) in rest else _accent(m.group(1), m.group(2))
+
+    text = _unwrap_formatting(_LATEX_BARE_ACCENT_RE.sub(bare, text))
+    return _LATEX_ESCAPE_RE.sub(r"\1", text)
 
 
 def _bibtex_title(text: str) -> Optional[str]:
@@ -69,7 +121,8 @@ def _bibtex_title(text: str) -> Optional[str]:
         value = rest[1:end if end > 0 else len(rest)]
     else:
         value = re.split(r"[,}\n]", rest, maxsplit=1)[0]
-    value = value.replace("{", "").replace("}", "")
+    # BibTeX titles: resolve LaTeX first, then drop the case-protection braces.
+    value = _normalize_latex(value).replace("{", "").replace("}", "")
     return _WS_RE.sub(" ", value).strip() or None
 
 
@@ -88,10 +141,13 @@ def _first_meaningful_line(text: str) -> Optional[str]:
 def derive_pasted_text_title(text: Optional[str], max_len: int = TITLE_MAX_LEN) -> str:
     """Short, human-readable title for a pasted body; fallback "Pasted Text"."""
     head = (text or "")[:_SCAN_CHARS]
-    candidate = _bibtex_title(head) or _first_meaningful_line(head)
+    candidate = _bibtex_title(head)
+    if not candidate:
+        line = _first_meaningful_line(head)
+        candidate = _WS_RE.sub(" ", _normalize_latex(line)).strip() if line else None
     if not candidate:
         return PASTED_TEXT_TITLE
-    return _shorten(_WS_RE.sub(" ", candidate).strip(), max_len)
+    return _shorten(candidate, max_len)
 
 
 def _paste_dir() -> Path:
@@ -129,3 +185,10 @@ def display_pasted_text_title(check: Mapping[str, Any]) -> Optional[str]:
         return title
     body = _read_legacy_paste(str(check.get("paper_source") or ""))
     return derive_pasted_text_title(body) if body else title
+
+
+def apply_display_titles(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set the display title on every row of a check list (team list, folders)."""
+    for row in rows:
+        row["paper_title"] = display_pasted_text_title(row)
+    return rows

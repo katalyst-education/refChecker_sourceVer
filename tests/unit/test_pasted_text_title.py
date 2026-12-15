@@ -13,6 +13,7 @@ reaches the usage log. All fixtures are synthetic.
 import asyncio
 import importlib
 import json
+import re
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -333,3 +334,304 @@ def test_bibtex_without_title_does_not_use_field_line():
     from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
     assert derive_pasted_text_title("@misc{k,\n  author = {Doe, J.},\n  year = {2020}\n}\n") == PASTED_TEXT_TITLE
+
+
+# --------------------------------------------------------------------------
+# B12b: same read-time label on team list, folders and exports
+# --------------------------------------------------------------------------
+
+LEGACY_LINE = "Legacy, L. (2019). Old pasted entry."
+
+
+def _legacy_completed(db, owner, texts_dir, body=LEGACY_LINE + "\n", name="pasted_b12b.txt"):
+    import sqlite3
+
+    f = texts_dir / name
+    f.write_text(body, encoding="utf-8")
+    check_id = _run(db.create_pending_check(
+        paper_title="Pasted Text", paper_source=str(f), source_type="text", user_id=owner.id))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE check_history SET status = 'completed', results_json = '[]' WHERE id = ?",
+                     (check_id,))
+    return check_id
+
+
+def _stored_title(db, check_id):
+    import sqlite3
+
+    with sqlite3.connect(db.db_path) as conn:
+        return conn.execute("SELECT paper_title FROM check_history WHERE id = ?", (check_id,)).fetchone()[0]
+
+
+def test_team_checks_label_legacy_rows(api_env, texts_dir):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-team"))
+    legacy_id = _legacy_completed(db, owner, texts_dir)
+    file_id = _run(db.create_pending_check(
+        paper_title="paper.docx", paper_source="/uploads/1/x_paper.docx",
+        source_type="file", user_id=owner.id))
+    team = _run(db.create_team("Synthetic Lab", owner.id))
+    for cid in (legacy_id, file_id):
+        _run(db.set_check_team(cid, team["id"]))
+
+    by_id = {row["id"]: row for row in _run(api_main.list_team_checks(team["id"], owner))["checks"]}
+
+    assert by_id[legacy_id]["paper_title"] == LEGACY_LINE
+    assert by_id[file_id]["paper_title"] == "paper.docx"
+    assert _stored_title(db, legacy_id) == "Pasted Text"  # read-time only
+
+
+def test_folder_checks_label_legacy_rows_without_new_fields(api_env, texts_dir):
+    import aiosqlite
+    from backend import check_folders
+
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-folder"))
+    legacy_id = _legacy_completed(db, owner, texts_dir)
+
+    async def go():
+        async with aiosqlite.connect(db.db_path) as conn:
+            folder = await check_folders.create_folder(conn, owner.id, "Course")
+            await check_folders.move_checks(conn, owner.id, folder["id"], [legacy_id])
+            await conn.commit()
+            return await check_folders.list_folder_checks(conn, owner.id, folder["id"])
+
+    rows = _run(go())
+    assert [r["paper_title"] for r in rows] == [LEGACY_LINE]
+    assert set(rows[0]) == {"id", "status", "paper_title", "total_refs", "timestamp"}  # API shape unchanged
+    assert _stored_title(db, legacy_id) == "Pasted Text"
+
+
+def test_folder_report_export_labels_legacy_rows(api_env, texts_dir):
+    import aiosqlite
+    from backend import check_folders, export
+
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-folder-export"))
+    legacy_id = _legacy_completed(db, owner, texts_dir)
+
+    async def go():
+        async with aiosqlite.connect(db.db_path) as conn:
+            folder = await check_folders.create_folder(conn, owner.id, "Course")
+            await check_folders.move_checks(conn, owner.id, folder["id"], [legacy_id])
+            await conn.commit()
+            return await check_folders.load_report(conn, owner.id, folder["id"])
+
+    label, checks = _run(go())
+    content, _, _ = export.render_batch_export(checks, "md", label=label)
+    assert LEGACY_LINE in content
+    assert "Pasted Text" not in content
+
+
+@pytest.mark.parametrize("fmt", ["md", "html"])
+def test_single_export_content_and_filename_label_legacy_rows(api_env, texts_dir, fmt):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-export-" + fmt))
+    legacy_id = _legacy_completed(db, owner, texts_dir)
+
+    resp = _run(api_main.export_check_file(legacy_id, fmt=fmt, corrections=False, download=True,
+                                           summary=None, current_user=owner, review_lists=None))
+    body = resp.body.decode("utf-8")
+    assert LEGACY_LINE in body and "Pasted Text" not in body
+    assert resp.headers["content-disposition"] == (
+        f'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.{fmt}"')
+    assert _stored_title(db, legacy_id) == "Pasted Text"
+
+
+def test_html_export_endpoint_filename_labels_legacy_rows(api_env, texts_dir):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-export-html"))
+    legacy_id = _legacy_completed(db, owner, texts_dir)
+
+    resp = _run(api_main.export_check_html(legacy_id, download=True, current_user=owner))
+    assert LEGACY_LINE in resp.body.decode("utf-8")
+    assert resp.headers["content-disposition"] == (
+        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.html"')
+
+
+def test_batch_export_labels_legacy_rows(texts_dir):
+    from backend import export
+
+    f = texts_dir / "pasted_batch.txt"
+    f.write_text(LEGACY_LINE + "\n", encoding="utf-8")
+    row = {"id": 1, "paper_title": "Pasted Text", "source_type": "text", "paper_source": str(f),
+           "results": []}
+    content, _, _ = export.render_batch_export([row], "md", label="Batch")
+    assert LEGACY_LINE in content
+
+
+def test_export_filename_from_hostile_paste_is_safe(api_env, texts_dir):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b12b-hostile"))
+    hostile = '../../etc/passwd"; x=\\evil ' + "A" * 200
+    legacy_id = _legacy_completed(db, owner, texts_dir, body=hostile + "\n", name="pasted_hostile.txt")
+
+    resp = _run(api_main.export_check_file(legacy_id, fmt="md", corrections=False, download=True,
+                                           summary=None, current_user=owner, review_lists=None))
+    disposition = resp.headers["content-disposition"]
+    name = disposition.split('filename="', 1)[1][:-1]
+    assert re.fullmatch(r"[A-Za-z0-9._-]+\.md", name)
+    assert "etc-passwd" in name  # derived from the paste, not the placeholder
+    assert not name.startswith(".")  # no hidden/relative-looking name
+    assert len(name) <= 80 + len(".md")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('@article{k,\n  title = {M{\\"u}ller and Caf\\\'e: Fish \\& Chips},\n}\n', "Müller and Café: Fish & Chips"),
+    ('@article{k, title = {\\"{O}l \\\'{e}t\\`a},}', "Öl étà"),
+    ("Sch\\\"onberg, A. {\\\"U}ber Tw\\~{a}o 50\\% Off", "Schönberg, A. Über Twão 50% Off"),
+    # Known formatting commands are unwrapped; other braces in free text stay as they are.
+    ("Smith, J. \\textit{Deep Nets} 2020", "Smith, J. Deep Nets 2020"),
+    ("\\bibitem{k} Doe, \\emph{A Title}", "Doe, A Title"),
+    ("Doe, J. \\textbf{\\emph{Bold}} and \\textsc{Caps} \\texttt{code}", "Doe, J. Bold and Caps code"),
+    ("Doe, J. {\\em Old Style} 1999", "Doe, J. Old Style 1999"),
+    ('Doe, \\emph{\\\'E}tude and \\textit{\\"u}ber', "Doe, Étude and über"),  # accent as whole argument
+    ('M{\\"u}ller and Caf\\\'{e}', "Müller and Café"),
+    ("Set {x | x>0} notes", "Set {x | x>0} notes"),
+    ("Doe, J. \\foo{Bar} 2020", "Doe, J. \\foo{Bar} 2020"),  # unknown command: untouched
+    ('@article{k, title = {\\textit{Deep} Nets},}', "Deep Nets"),
+    ('@article{k, title = {Caf\\\'{e} \\emph{Bar}},}', "Café Bar"),
+    # Dotless i: \"{\i}, {\"\i}, \"\i -> ï
+    ('Na\\"{\\i}ve and {\\"\\i}', "Naïve and ï"),
+    ('Na\\"\\i ve, A.', "Naïve, A."),
+])
+def test_simple_latex_escapes_are_normalized(text, expected):
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(text) == expected
+
+
+# --------------------------------------------------------------------------
+# B12b review: accents only for unambiguous LaTeX, not for quote escapes
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    'C:\\"abc"',
+    'path C:\\"Users\\" x',
+    'He said \\"hi\\" twice',
+    "Python 'It\\'s' quoted",
+    'Doe \\\\"u escaped backslash',
+    'Doe \\" u spaced mark',
+])
+def test_quote_escapes_are_not_taken_for_accents(text):
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(text) == text
+
+
+# --------------------------------------------------------------------------
+# B12b review: download names never start with "." (batch + corrections PDF)
+# --------------------------------------------------------------------------
+
+def test_batch_export_filename_strips_leading_dots(api_env, monkeypatch):
+    api_main, _, _ = api_env
+
+    async def fake_batch(batch_id, user):
+        return {"batch_label": "..hidden batch."}, [{"id": 1}]
+
+    async def fake_check(check_id, user_id=None):
+        return {"id": check_id, "paper_title": "T", "results": []}
+
+    monkeypatch.setattr(api_main, "_get_accessible_batch_or_404", fake_batch)
+    monkeypatch.setattr(api_main.db, "get_check_by_id", fake_check)
+    resp = _run(api_main.export_batch_file("b" * 16, fmt="md", current_user=SimpleNamespace(id=1),
+                                           review_lists=None))
+    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-batch.md"'
+
+
+def test_corrections_pdf_filename_strips_leading_dots(api_env, monkeypatch, tmp_path):
+    api_main, _, _ = api_env
+    out = tmp_path / "annotated.pdf"
+    out.write_bytes(b"%PDF-1.4\n%%EOF")
+    check = {"id": 7, "paper_title": ".hidden title.", "results": []}
+
+    async def fake_owned(check_id, user):
+        return check
+
+    async def fake_cache_dir():
+        return str(tmp_path)
+
+    async def fake_resolve(check_, cache_dir):
+        return str(out)
+
+    async def fake_text(check_id, check_):
+        return ""
+
+    monkeypatch.setattr(api_main, "_get_accessible_check_or_404", fake_owned)
+    monkeypatch.setattr(api_main, "_get_owned_check_or_404", fake_owned)
+    monkeypatch.setattr(api_main, "_get_configured_cache_dir", fake_cache_dir)
+    monkeypatch.setattr(api_main, "_resolve_pdf_path_for_check", fake_resolve)
+    monkeypatch.setattr(api_main, "_extract_paper_text_for_check", fake_text)
+    monkeypatch.setattr(api_main, "_correction_targets_for_check", lambda c: [{"t": 1}])
+    monkeypatch.setattr(api_main, "_annotate_pdf_corrections", lambda *a: str(out))
+    resp = _run(api_main.get_corrections_annotated_pdf(7, current_user=SimpleNamespace(id=1)))
+    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-title-corrections.pdf"'
+
+
+# --------------------------------------------------------------------------
+# B12b review: generated source PDF of a legacy paste uses the display title
+# --------------------------------------------------------------------------
+
+def test_generated_source_pdf_uses_display_title_for_legacy_paste(api_env, texts_dir, monkeypatch, tmp_path):
+    from backend import pdf_convert
+
+    api_main, _, _ = api_env
+    f = texts_dir / "pasted_gen.txt"
+    f.write_text(LEGACY_LINE + "\n", encoding="utf-8")
+    check = {"id": 9, "paper_title": "Pasted Text", "source_type": "text", "paper_source": str(f)}
+    seen = {}
+
+    async def fake_owned(check_id, user):
+        return dict(check)
+
+    async def fake_cache_dir():
+        return str(tmp_path / "cache")
+
+    async def fake_text(check_id, check_):
+        return LEGACY_LINE
+
+    def fake_text_to_pdf(text, output_path, title=None):
+        seen["title"] = title
+        import os
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        with open(output_path, "wb") as fh:
+            fh.write(b"%PDF-1.4\n%%EOF")
+
+    monkeypatch.setattr(api_main, "_get_owned_check_or_404", fake_owned)
+    monkeypatch.setattr(api_main, "_get_configured_cache_dir", fake_cache_dir)
+    monkeypatch.setattr(api_main, "_extract_paper_text_for_check", fake_text)
+    monkeypatch.setattr(pdf_convert, "text_to_pdf", fake_text_to_pdf)
+    resp = _run(api_main.get_paper_pdf(9, current_user=SimpleNamespace(id=1)))
+    assert resp.media_type == "application/pdf"
+    assert seen["title"] == LEGACY_LINE
+
+
+def test_corrections_pdf_filename_uses_display_title_for_legacy_paste(api_env, texts_dir, monkeypatch, tmp_path):
+    api_main, _, _ = api_env
+    f = texts_dir / "pasted_corr.txt"
+    f.write_text(LEGACY_LINE + "\n", encoding="utf-8")
+    out = tmp_path / "annotated.pdf"
+    out.write_bytes(b"%PDF-1.4\n%%EOF")
+    check = {"id": 8, "paper_title": "Pasted Text", "source_type": "text", "paper_source": str(f), "results": []}
+
+    async def fake_owned(check_id, user):
+        return check
+
+    async def fake_cache_dir():
+        return str(tmp_path)
+
+    async def fake_resolve(check_, cache_dir):
+        return str(out)
+
+    async def fake_text(check_id, check_):
+        return ""
+
+    monkeypatch.setattr(api_main, "_get_owned_check_or_404", fake_owned)
+    monkeypatch.setattr(api_main, "_get_configured_cache_dir", fake_cache_dir)
+    monkeypatch.setattr(api_main, "_resolve_pdf_path_for_check", fake_resolve)
+    monkeypatch.setattr(api_main, "_extract_paper_text_for_check", fake_text)
+    monkeypatch.setattr(api_main, "_correction_targets_for_check", lambda c: [{"t": 1}])
+    monkeypatch.setattr(api_main, "_annotate_pdf_corrections", lambda *a: str(out))
+    resp = _run(api_main.get_corrections_annotated_pdf(8, current_user=SimpleNamespace(id=1)))
+    assert resp.headers["content-disposition"] == (
+        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-corrections.pdf"')

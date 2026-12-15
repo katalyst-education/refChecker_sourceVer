@@ -32,6 +32,8 @@ from refchecker.utils.correction_patch import (
 )
 from refchecker.utils.venue_utils import resolve_publication_type
 
+from backend.pasted_text_title import display_pasted_text_title
+
 # Status / band colours are the SourceVerifier app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
 # report is recognisably the same product, not a generic look-alike. The full
@@ -753,7 +755,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
 
 def _model(check: Dict[str, Any], *, corrections: bool,
            summary: Any = None) -> Dict[str, Any]:
-    title = check.get("paper_title") or check.get("custom_label") or "SourceVerifier results"
+    title = display_pasted_text_title(check) or check.get("custom_label") or "SourceVerifier results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     ts = check.get("timestamp") or ""
     canonical = _coerce_canonical_summary(summary)

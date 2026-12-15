@@ -22,7 +22,8 @@ SCHEMA = """
 CREATE TABLE check_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NULL,
   name TEXT NOT NULL, term TEXT NULL, note TEXT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE check_history (id INTEGER PRIMARY KEY, user_id INTEGER NULL, folder_id INTEGER NULL,
-  status TEXT, paper_title TEXT, total_refs INTEGER, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+  status TEXT, paper_title TEXT, total_refs INTEGER, timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  source_type TEXT, paper_source TEXT);
 """
 CHECKS = [(1, 1, "completed"), (2, 1, "completed"), (3, 2, "completed"),
           (4, 1, "in_progress"), (5, None, "completed")]  # (id, user_id, status)
