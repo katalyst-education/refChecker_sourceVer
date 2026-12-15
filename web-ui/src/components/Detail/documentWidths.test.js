@@ -17,18 +17,23 @@ describe('document pane widths', () => {
   })
 
   it('reclamps without mutating preferences and restores them when space returns', () => {
-    const preferences = { card: 560, legend: 420 }
+    const preferences = { card: 800, legend: 640 }
     expect(documentWidths(969, preferences)).toEqual({
       legend: { min: 220, max: 312, now: 312 }, card: { min: 260, max: 260, now: 260 },
     })
     expect(documentWidths(1647, preferences)).toEqual({
-      legend: { min: 220, max: 420, now: 420 }, card: { min: 260, max: 560, now: 560 },
+      legend: { min: 220, max: 640, now: 640 }, card: { min: 260, max: 587, now: 587 },
     })
-    expect(preferences).toEqual({ card: 560, legend: 420 })
+    const budget = 1860
+    const { card, legend } = documentWidths(budget, preferences)
+    expect(card).toEqual({ min: 260, max: 800, now: 800 })
+    expect(legend).toEqual({ min: 220, max: 640, now: 640 })
+    expect(budget - card.now - legend.now).toBe(420)
+    expect(preferences).toEqual({ card: 800, legend: 640 })
   })
 
   it('retains the clearance for an untouched default card when widening the legend', () => {
-    expect(documentWidths(969, { legend: 420 })).toEqual({
+    expect(documentWidths(969, { legend: 640 })).toEqual({
       legend: { min: 220, max: 272, now: 272 }, card: { min: 260, max: 300, now: 300 },
     })
   })
@@ -44,11 +49,20 @@ describe('document width preferences', () => {
     expect(readDocumentWidths(storage)).toEqual({ legend: 320 })
   })
 
+  it('accepts both new maxima in storage', () => {
+    const storage = { getItem: vi.fn(), setItem: vi.fn() }
+    saveDocumentWidths({ card: 800, legend: 640 }, storage)
+    expect(storage.setItem).toHaveBeenCalledWith(WIDTHS_KEY, '{"card":800,"legend":640}')
+    storage.getItem.mockReturnValue(storage.setItem.mock.calls[0][1])
+    expect(readDocumentWidths(storage)).toEqual({ card: 800, legend: 640 })
+  })
+
   it('ignores malformed and out-of-range values independently', () => {
-    for (const raw of ['{broken', 'null', '[]', '{"card":561,"legend":"260"}', '{"card":1e999,"legend":219}']) {
+    for (const raw of ['{broken', 'null', '[]', '{"card":801,"legend":"260"}', '{"card":1e999,"legend":219}']) {
       expect(readDocumentWidths({ getItem: () => raw })).toEqual({})
     }
-    expect(readDocumentWidths({ getItem: () => '{"card":420.5,"legend":421,"junk":12}' })).toEqual({ card: 420.5 })
+    expect(readDocumentWidths({ getItem: () => '{"card":561.5,"legend":641,"junk":12}' })).toEqual({ card: 561.5 })
+    expect(readDocumentWidths({ getItem: () => '{"card":259,"legend":421}' })).toEqual({ legend: 421 })
   })
 
   it('handles unavailable storage', () => {

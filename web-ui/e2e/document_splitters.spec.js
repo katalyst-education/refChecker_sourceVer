@@ -64,7 +64,7 @@ async function expectNoOverflow(main) {
 }
 
 test('document splitters resize independently and persist only the intended widths', async ({ page }) => {
-  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.setViewportSize({ width: 2220, height: 1000 });
   await mockCheck(page);
   const main = page.getByRole('main', { name: 'SourceVerifier check workspace' });
   const paper = main.getByRole('region', { name: 'Document' });
@@ -82,7 +82,7 @@ test('document splitters resize independently and persist only the intended widt
     }
   };
 
-  await expectRanges([260, 560, 372], [220, 420, 272]);
+  await expectRanges([260, 800, 372], [220, 640, 272]);
   const initialPaper = await width(paper);
   await selectReference();
   await expectWidth(paper, initialPaper);
@@ -104,16 +104,16 @@ test('document splitters resize independently and persist only the intended widt
   await expect(paper).toHaveCSS('user-select', 'auto');
   expect(await scrollTop(main)).toBe(before);
   await drag(page, cardHandle, -500);
-  await expectWidth(slot, 560);
+  await expectWidth(slot, 800);
   await expectWidth(legend, 272);
   await expectConnector(main, paper, slot);
 
   await drag(page, legendHandle, 175);
   await expectWidth(legend, 220);
-  await expectWidth(slot, 560);
+  await expectWidth(slot, 800);
   await drag(page, legendHandle, -500);
-  await expectWidth(legend, 420);
-  await expectWidth(slot, 560);
+  await expectWidth(legend, 640);
+  await expectWidth(slot, 800);
   await expectConnector(main, paper, slot);
   expect(await scrollTop(main)).toBe(before);
 
@@ -122,14 +122,16 @@ test('document splitters resize independently and persist only the intended widt
   await cardHandle.press('ArrowRight');
   await expect(cardHandle).toBeFocused();
   expect((await cardHandle.boundingBox()).x - beforeCard).toBeCloseTo(8);
-  await expectWidth(slot, 552);
+  await expectWidth(slot, 792);
   const beforeLegend = (await legendHandle.boundingBox()).x;
   await legendHandle.press('Shift+ArrowRight');
   expect((await legendHandle.boundingBox()).x - beforeLegend).toBeCloseTo(32);
-  await expectWidth(legend, 388);
+  await expectWidth(legend, 608);
   await legendHandle.press('Shift+ArrowLeft');
   await cardHandle.press('ArrowLeft');
-  await expectRanges([260, 560, 560], [220, 420, 420]);
+  await expectRanges([260, 800, 800], [220, 640, 640]);
+  await expectWidth(paper, initialPaper - (800 - 372) - (640 - 272));
+  expect(await width(paper)).toBeGreaterThanOrEqual(420);
 
   await page.setViewportSize({ width: 1100, height: 950 });
   // Use measured workspace width (classic scrollbars can reduce it) and the
@@ -142,7 +144,7 @@ test('document splitters resize independently and persist only the intended widt
   await expectRanges([260, 260, 260], [220, 312, 312]);
   await expectConnector(main, paper, slot);
   await expectNoOverflow(main);
-  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ card: 560, legend: 420 });
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ card: 800, legend: 640 });
   console.log('1100px clamped paper/card/legend:', await width(paper), await width(slot), await width(legend));
 
   await page.setViewportSize({ width: 1099, height: 950 });
@@ -158,26 +160,26 @@ test('document splitters resize independently and persist only the intended widt
   expect(legendBox.y).toBeGreaterThanOrEqual(paperBox.y + paperBox.height);
   await expectNoOverflow(main);
 
-  await page.setViewportSize({ width: 1800, height: 1000 });
-  await expectWidth(slot, 560);
-  await expectWidth(legend, 420);
+  await page.setViewportSize({ width: 2220, height: 1000 });
+  await expectWidth(slot, 800);
+  await expectWidth(legend, 640);
   await expectConnector(main, paper, slot);
   await page.reload();
   await openRecentCheck(page, TITLE);
   await selectReference();
-  await expectWidth(slot, 560);
-  await expectWidth(legend, 420);
+  await expectWidth(slot, 800);
+  await expectWidth(legend, 640);
 
   // Reset only the operated splitter (the other preference and visible width survive).
   await legendHandle.dblclick();
   await expectWidth(legend, 272);
-  await expectWidth(slot, 560);
-  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ card: 560 });
+  await expectWidth(slot, 800);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ card: 800 });
   await legendHandle.press('End');
   await cardHandle.dblclick();
   await expectWidth(slot, 372);
-  await expectWidth(legend, 420);
-  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ legend: 420 });
+  await expectWidth(legend, 640);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE)).toEqual({ legend: 640 });
   await legendHandle.dblclick();
   await expectWidth(legend, 272);
   await expectWidth(paper, initialPaper);
@@ -192,7 +194,7 @@ test('document splitters resize independently and persist only the intended widt
 });
 
 test('focused document separators advertise Enter to reset only their own width', async ({ page }) => {
-  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.setViewportSize({ width: 2220, height: 1000 });
   await mockCheck(page);
   const card = page.getByRole('separator', { name: 'Resize document and change card' });
   const legend = page.getByRole('separator', { name: 'Resize canvas and references overview' });
@@ -211,28 +213,28 @@ test('focused document separators advertise Enter to reset only their own width'
 
   await card.press('End');
   await legend.press('End');
-  expect(await preferences()).toEqual({ card: 560, legend: 420 });
+  expect(await preferences()).toEqual({ card: 800, legend: 640 });
   await reload();
 
   await resetWithKeyboard(legend);
   await expect(legend).toHaveAttribute('aria-valuenow', '272');
-  await expect(card).toHaveAttribute('aria-valuenow', '560');
-  expect(await preferences()).toEqual({ card: 560 });
+  await expect(card).toHaveAttribute('aria-valuenow', '800');
+  expect(await preferences()).toEqual({ card: 800 });
   await expect(legend).toHaveAttribute('aria-keyshortcuts', 'Enter');
   await expect(legend).toHaveAccessibleDescription(/press enter to reset width/i);
   await expect(legend.getByText(/press enter to reset width/i)).toBeVisible();
   await reload();
   await expect(legend).toHaveAttribute('aria-valuenow', '272');
-  await expect(card).toHaveAttribute('aria-valuenow', '560');
+  await expect(card).toHaveAttribute('aria-valuenow', '800');
 
   await legend.press('End');
   await resetWithKeyboard(card);
   await expect(card).toHaveAttribute('aria-valuenow', '372');
-  await expect(legend).toHaveAttribute('aria-valuenow', '420');
-  expect(await preferences()).toEqual({ legend: 420 });
+  await expect(legend).toHaveAttribute('aria-valuenow', '640');
+  expect(await preferences()).toEqual({ legend: 640 });
   await reload();
   await expect(card).toHaveAttribute('aria-valuenow', '372');
-  await expect(legend).toHaveAttribute('aria-valuenow', '420');
+  await expect(legend).toHaveAttribute('aria-valuenow', '640');
 });
 
 test('document splitter ends cleanly on pointer cancellation, lost capture and stacking', async ({ page }) => {

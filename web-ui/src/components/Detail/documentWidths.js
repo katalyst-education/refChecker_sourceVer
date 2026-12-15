@@ -1,7 +1,7 @@
 export const WIDTHS_KEY = 'sourceverifier.document-widths.v1'
 export const DEFAULT_LEGEND_WIDTH = 272
-const CARD = { min: 260, max: 560 }
-const LEGEND = { min: 220, max: 420 }
+const CARD = { min: 260, max: 800 }
+const LEGEND = { min: 220, max: 640 }
 const PAPER_TARGET = 420
 
 export const clampWidth = (width, { min, max }) => Math.min(max, Math.max(min, width))
