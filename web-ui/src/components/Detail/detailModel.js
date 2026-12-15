@@ -295,7 +295,6 @@ export function citingPassages(ref) {
 }
 
 
-/** Body excerpt: contexts shown before "Show more"; a new reference starts at this budget again. */
 /**
  * Start-phase text for a running check before any reference exists, taken
  * from the live backend status ("Extracting text from file...", "Extracting
@@ -308,6 +307,7 @@ export function startPhaseText(message) {
   return text.replace(/\.\.\.$/, '…')
 }
 
+/** Body excerpt: contexts shown before "Show more"; a new reference starts at this budget again. */
 export const INITIAL_CONTEXTS = 4
 
 const hasCitingPassages = row => citingPassages(row.ref).length > 0

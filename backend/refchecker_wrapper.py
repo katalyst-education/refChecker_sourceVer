@@ -669,9 +669,11 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_heade
     out = []
     for i, sent in enumerate(sentences):
         s = (sent or "").strip()
-        # _is_header_noise is local to _attach_citation_contexts; a 5-word
-        # title phrase almost never lands in a running header anyway, so the
-        # module-level table-noise guard plus a length floor is enough here.
+        # Deliberately no header check on the candidate sentence itself: a
+        # 5-word title phrase almost never lands in a running header, and
+        # dropping the whole candidate would lose a real mention merged with
+        # a header line. Table noise plus a length floor is enough here;
+        # ``is_header_noise`` only filters the neighbour snippets.
         if not s or len(s) < 25 or _is_table_noise(s):
             continue
         sl = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s.lower()))

@@ -84,7 +84,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
   })
 })
 
-function renderEmpty({ inProgress, statusMessage = '' }) {
+function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in_progress' : 'completed' }) {
   actions.current = {
     refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
     corrections: { decisions: {} },
@@ -94,7 +94,7 @@ function renderEmpty({ inProgress, statusMessage = '' }) {
   render(
     <CheckDetail checkId={41} references={[]} stats={{ total_refs: 0, processed_refs: 0 }}
       isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="fresh.pdf" sourceType="file" paperSource={null}
-      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} />,
+      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} status={status} />,
   )
 }
 
@@ -115,6 +115,27 @@ describe('CheckDetail without any reference entries', () => {
   it('keeps the generic start text for the initial started message', () => {
     renderEmpty({ inProgress: true, statusMessage: 'Check started: Initializing...' })
     expect(screen.getByRole('status')).toHaveTextContent('Starting the check…')
+  })
+
+  it('keeps the generic start text after reconnecting to a running check', () => {
+    renderEmpty({ inProgress: true, statusMessage: 'Reconnected to in-progress check' })
+    expect(screen.getByRole('status')).toHaveTextContent('Starting the check…')
+  })
+
+  it('does not claim an empty document when the check was cancelled or failed early', () => {
+    renderEmpty({ inProgress: false, status: 'cancelled' })
+    expect(within(paper()).getByText('The check was cancelled before any references were extracted.')).toBeInTheDocument()
+    expect(within(paper()).queryByText(/No references were found/)).not.toBeInTheDocument()
+  })
+
+  it('names an error that stopped the check before extraction', () => {
+    renderEmpty({ inProgress: false, status: 'error' })
+    expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()
+  })
+
+  it('stays neutral without a known check status', () => {
+    renderEmpty({ inProgress: false, status: null })
+    expect(within(paper()).getByText('No reference results are available.')).toBeInTheDocument()
   })
 
   it('ignores a leftover status message once the check is complete', () => {

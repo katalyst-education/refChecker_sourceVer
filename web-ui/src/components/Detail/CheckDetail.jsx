@@ -53,7 +53,7 @@ const ALT_VIEWS = { corrections: 'Corrections overview', document: 'Original doc
  * draw stay reachable through the "More views" menu (\`legacy\`).
  */
 export default function CheckDetail({ checkId, references, stats, isComplete, inProgress, lists, fileName,
-  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false, statusMessage = '' }) {
+  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false, statusMessage = '', status = null }) {
   const format = useStyleStore(s => s.format)
   const phase = inProgress ? startPhaseText(statusMessage) : null
   const canMove = checkId > 0 && isComplete && lists.length > 0
@@ -242,7 +242,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
-        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} phase={phase} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={<>{entryPopoverNode}{narrow && card}</>} />}
       card={narrow ? null : card}

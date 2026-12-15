@@ -304,6 +304,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           isComplete={isComplete}
           inProgress={isInProgress}
           statusMessage={useLiveCheckStore ? checkStoreStatusMessage : ''}
+          status={displayStatus}
           loading={isLoadingDetail}
           lists={referenceLists}
           fileName={(hasSelectedCheckData && selectedCheck.original_filename) || displayPaperTitle || displayPaperSource || 'Check'}

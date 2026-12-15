@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems } from './detailModel'
+import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -76,5 +76,23 @@ describe('check detail model', () => {
     expect(deepSearchState({ ...operation, status: 'completed', reference: match })).toEqual({ kind: 'better', total: 2, reference: match })
     expect(deepSearchState({ ...operation, status: 'error', error_message: 'Service unavailable' })).toEqual({ kind: 'stopped', total: 2, message: 'Service unavailable' })
     expect(deepSearchState({ operation_type: 'verify', status: 'completed' })).toBeNull()
+  })
+})
+
+describe('startPhaseText', () => {
+  it('returns null for empty and generic start messages', () => {
+    for (const message of [undefined, null, '', '   ', 'Check started: Initializing...', 'Starting check...', 'Reconnected to in-progress check']) {
+      expect(startPhaseText(message)).toBeNull()
+    }
+  })
+
+  it('trims whitespace and turns a trailing "..." into one ellipsis', () => {
+    expect(startPhaseText('  Extracting text from file...  ')).toBe('Extracting text from file…')
+    expect(startPhaseText('Extracting references via LLM (chunk 2/5)...')).toBe('Extracting references via LLM (chunk 2/5)…')
+  })
+
+  it('keeps messages that already end in an ellipsis or without one', () => {
+    expect(startPhaseText('Fetching example.org/paper.pdf…')).toBe('Fetching example.org/paper.pdf…')
+    expect(startPhaseText('Found bibliography section. Parsing references')).toBe('Found bibliography section. Parsing references')
   })
 })
