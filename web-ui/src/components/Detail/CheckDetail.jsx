@@ -30,7 +30,7 @@ import { ArrowLeftIcon } from './DetailIcons'
 import LegacyReferenceDetails from './LegacyReferenceDetails'
 import './Detail.scss'
 
-const NARROW = '(max-width: 1099px)'
+const NARROW = '(width < 1100px)'
 
 function useNarrow() {
   const query = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(NARROW) : null
@@ -225,7 +225,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   )
 
   const documentView = (
-    <DocumentView entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
+    <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} removedCitations={removedCitations} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
         entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}

@@ -157,15 +157,43 @@
 .sv-canvas { flex: 1 1 auto; min-inline-size: 0; background: var(--sv-layer-hover-01); }
 // Keep the card track even when no reference is selected, so the paper never reflows on selection.
 .sv-canvas__flow {
+  --sv-canvas-gap: 18px;
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(300px, 32%, 372px);
+  grid-template-columns: minmax(0, 1fr) var(--sv-card-width, clamp(300px, 32%, 372px));
   align-items: start;
-  gap: 18px;
+  gap: var(--sv-canvas-gap);
   padding: 18px 24px 48px clamp(16px, 3.8vw, 55px);
 }
 .sv-canvas__aside { position: relative; min-inline-size: 0; }
-.sv-connector { position: absolute; inset-inline-start: -18px; inline-size: 18px; block-size: 0; border-block-start: 1px dashed var(--sv-border-strong-01); }
+.sv-connector { pointer-events: none; position: absolute; inset-inline-start: calc(-1 * var(--sv-canvas-gap)); inline-size: var(--sv-canvas-gap); block-size: 0; border-block-start: 1px dashed var(--sv-border-strong-01); }
+
+// Out-of-flow hit areas preserve the original gap and pane widths.
+.sv-splitter {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  inline-size: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  &::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 5px;
+    inline-size: 2px;
+    background: var(--sv-border-subtle-01);
+  }
+  &:is(:hover, :focus-visible, [data-dragging])::before { background: var(--sv-focus); }
+  &:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
+}
+.sv-splitter--card { grid-column: 2 / 3; inset-inline-start: calc(-1 * (var(--sv-canvas-gap) / 2 + 6px)); }
+.sv-splitter--legend { inset-inline-end: calc(var(--sv-legend-width, 272px) - 6px); }
+.sv-docview:has(.sv-splitter[data-dragging]) {
+  cursor: col-resize;
+  overflow-anchor: none;
+  &, & * { user-select: none; }
+}
 
 // ---- §4 paper ----------------------------------------------------------
 .sv-paper {
@@ -263,7 +291,7 @@
 .sv-note__text { font-size: 13px; line-height: 18px; color: var(--sv-text-secondary); }
 
 // ---- §5 side panel -----------------------------------------------------
-.sv-side { box-sizing: border-box; flex: 0 0 272px; inline-size: 272px; padding: 16px; background: var(--sv-layer-01); border-inline-start: 1px solid var(--sv-border-subtle-00); }
+.sv-side { box-sizing: border-box; flex: 0 0 var(--sv-legend-width, 272px); inline-size: var(--sv-legend-width, 272px); padding: 16px; background: var(--sv-layer-01); border-inline-start: 1px solid var(--sv-border-subtle-00); }
 .sv-side__inner { position: sticky; inset-block-start: 16px; }
 .sv-dremoved { margin-block-start: 16px; font-size: 12px; line-height: 18px; }
 .sv-dremoved summary { cursor: pointer; }
@@ -531,7 +559,8 @@
 .sv-toast :is(button):focus-visible { outline: 2px solid var(--sv-layer-01); outline-offset: 2px; }
 
 // ---- narrow: stack (no horizontal scrolling at 390 px) ------------------
-@media (max-width: 1099px) {
+@media (width < 1100px) {
+  .sv-splitter { display: none; }
   .sv-docview { flex-direction: column; }
   .sv-canvas__flow { display: flex; flex-direction: column; align-items: stretch; padding: 12px; }
   .sv-paper { flex: none; inline-size: 100%; padding: 20px 16px 40px; }
