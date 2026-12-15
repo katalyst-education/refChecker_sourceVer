@@ -331,9 +331,7 @@
 .sv-entry__tool:hover { background: var(--sv-layer-hover-01); }
 .sv-entry__tool--danger { color: var(--sv-error); }
 
-.sv-gap__btn { display: block; inline-size: 100%; block-size: 25px; padding: 0; border: 0; background: none; cursor: pointer; }
-.sv-gap__btn::before { content: '· · ·'; font-family: var(--sv-font-serif); font-size: 13px; line-height: 21px; letter-spacing: 6px; color: var(--sv-border-subtle-01); }
-.sv-gap__btn:hover::before { color: var(--sv-text-secondary); }
+.sv-gap__btn { min-block-size: 24px; padding-inline: 8px; }
 
 .sv-stillchecking { padding: 8px 0 4px; }
 .sv-stillchecking > div { display: flex; align-items: center; gap: 6px; padding-block-start: 8px; border-block-start: 1px dashed var(--sv-border-strong-01); font-family: var(--sv-font); font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }

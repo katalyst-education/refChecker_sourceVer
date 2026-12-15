@@ -70,9 +70,9 @@ export function matchesView(row, { listId = null, status = null } = {}) {
 }
 
 /**
- * Paper entries with gap rows (§4): entries next to a flagged or selected
- * reference stay visible, longer runs of verified entries collapse into one
- * "· · ·" row. A run of one entry is shown instead of a gap.
+ * Paper entries in document order. When compacting the live view, entries
+ * next to a flagged or selected reference stay visible, and longer verified
+ * runs become gap rows. A single entry is shown instead of a gap.
  */
 export function paperItems(rows, { selectedId = null, expandAll = false } = {}) {
   if (expandAll || rows.length <= 8) return rows.map(row => ({ type: 'entry', row }))

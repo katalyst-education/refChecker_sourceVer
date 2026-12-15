@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { CloseIcon, ListIcon } from '../DetailIcons'
 import { STATUS_LABEL } from '../detailModel'
 
@@ -58,14 +59,17 @@ export function StillChecking({ uncheckedRows }) {
   )
 }
 
-/** "· · ·" row for omitted entries; expands the full list on click (§4). */
-export function GapRow({ rows, onExpand }) {
-  const first = rows[0].label.entry
-  const last = rows.at(-1).label.entry
+/** Reveals all omitted entries and continues at this gap. */
+export function GapRow({ first: { id, label: { gridName } }, hiddenCount, onExpand, onFocusedRemoval }) {
+  const label = 'Show ' + hiddenCount + ' more references'
+  const buttonRef = useCallback(button => () => {
+    // Completion can remove the focused button without an activation event.
+    if (button.ownerDocument.activeElement === button) onFocusedRemoval(id)
+  }, [id, onFocusedRemoval])
   return (
     <li className="sv-gap">
-      <button type="button" className="no-hover-fx sv-gap__btn" onClick={onExpand}
-        aria-label={'Show ' + rows.length + ' more references (' + first + ' to ' + last + ')'} />
+      <button ref={buttonRef} type="button" className="no-hover-fx sv-dlink sv-gap__btn" onClick={() => onExpand(id)}
+        aria-label={label + '; go to ' + gridName}>{label}</button>
     </li>
   )
 }

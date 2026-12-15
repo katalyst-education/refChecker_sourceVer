@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef } from 'react'
 import { BookmarkIcon } from '../DetailIcons'
 import { paperItems } from '../detailModel'
 import { FilterLine, GapRow, StillChecking } from './PaperBars'
@@ -29,9 +30,21 @@ function EmptyListHint() {
 export default function Paper({ rows, allRows, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
   inProgress, phase, checkStatus, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
-  const items = filtered
-    ? rows.map(row => ({ type: 'entry', row }))
-    : paperItems(rows, { selectedId, expandAll })
+  const items = paperItems(rows, { selectedId, expandAll: !inProgress || filtered || expandAll })
+  const hiddenCount = items.reduce((count, item) => count + (item.type === 'gap' ? item.rows.length : 0), 0)
+  const revealFocusId = useRef(null)
+  const rememberRevealFocus = useCallback(id => { revealFocusId.current = id }, [])
+  useLayoutEffect(() => {
+    const id = revealFocusId.current
+    revealFocusId.current = null
+    if (id != null) entryRefs.current[id]?.querySelector('.sv-entry__text')?.focus()
+  })
+
+  function revealReferences(id) {
+    rememberRevealFocus(id)
+    onExpand()
+  }
+
   const uncheckedRows = inProgress ? rows.filter(row => row.status === 'not-checked') : []
   const firstUnchecked = uncheckedRows[0]
   return (
@@ -44,7 +57,11 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
       {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : emptyPaperText(inProgress, phase, checkStatus)}</p>}
       <ol className="sv-paper__entries">
         {items.map(item => {
-          if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />
+          if (item.type === 'gap') {
+            const first = item.rows[0]
+            return <GapRow key={'gap-' + first.id} first={first} hiddenCount={hiddenCount}
+              onExpand={revealReferences} onFocusedRemoval={rememberRevealFocus} />
+          }
           const { row } = item
           return [
             row === firstUnchecked && <StillChecking key="still" uncheckedRows={uncheckedRows} />,
