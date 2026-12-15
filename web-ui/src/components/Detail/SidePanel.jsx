@@ -53,7 +53,7 @@ function Legend({ counts, filter, onFilter, showNotChecked }) {
 }
 
 /** Right panel of the document view: heading, reference grid, legend (§5). */
-export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, counts, filter, onFilter, showNotChecked, removed, restoreBusy, onRestore }) {
+export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, counts, filter, onFilter, showNotChecked, removed, shownRemovedKey, onShowRemoved, restoreBusy, onRestore }) {
   return (
     <aside className="sv-side" aria-label="References overview">
       <div className="sv-side__inner">
@@ -66,12 +66,19 @@ export default function SidePanel({ heading, filterSummary, squares, selectedId,
           <details className="sv-dremoved">
             <summary>{'Removed references (' + removed.length + ')'}</summary>
             <ul>
-              {removed.map(({ snapshot, label }) => (
-                <li key={snapshot._stashKey}>
-                  <button type="button" className="no-hover-fx sv-dlink sv-dlink--12" disabled={restoreBusy}
-                    onClick={() => onRestore(snapshot)}>{'Restore ' + (label.sourceNumber == null ? (snapshot.title || 'unnumbered reference') : 'reference ' + label.entry)}</button>
-                </li>
-              ))}
+              {removed.map(({ snapshot, label }) => {
+                const name = label.sourceNumber == null ? (snapshot.title || 'unnumbered reference') : 'reference ' + label.entry
+                return (
+                  <li key={snapshot._stashKey} className="sv-dremoved__item">
+                    {onShowRemoved && (
+                      <button type="button" className="no-hover-fx sv-dlink sv-dlink--12" aria-pressed={shownRemovedKey === snapshot._stashKey}
+                        onClick={() => onShowRemoved(snapshot._stashKey)}>{'Show ' + name + ' in document'}</button>
+                    )}
+                    <button type="button" className="no-hover-fx sv-dlink sv-dlink--12" disabled={restoreBusy}
+                      onClick={() => onRestore(snapshot)}>{'Restore ' + name}</button>
+                  </li>
+                )
+              })}
             </ul>
           </details>
         )}

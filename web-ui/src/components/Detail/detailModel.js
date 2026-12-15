@@ -305,14 +305,27 @@ const hasCitingPassages = row => citingPassages(row.ref).length > 0
  * entry of the current view, otherwise the first entry of the view. When that
  * first entry was never located in the text, the first entry that was is shown
  * instead, so the excerpt is not empty while other entries have citations.
+ * While a check runs, `preferredId` (the margin-note reference) is the default
+ * before that rule, as long as it is in the view and was located in the text.
  * Removed references are not part of `rows` and can never become the default.
  */
-export function contextReference(rows, selectedId, view) {
+export function contextReference(rows, selectedId, view, preferredId = null) {
   const visible = rows.filter(row => matchesView(row, view))
   const selected = visible.find(row => row.id === selectedId)
   if (selected) return selected
+  const preferred = preferredId != null && visible.find(row => row.id === preferredId)
+  if (preferred && hasCitingPassages(preferred)) return preferred
   if (!visible.length || hasCitingPassages(visible[0])) return visible[0] || null
   return visible.find(hasCitingPassages) || null
+}
+
+/**
+ * Row-like view of a removed reference for the body excerpt. It has no status
+ * of its own, so it never matches a view and never becomes a default; it is
+ * shown only when chosen in the "Removed references" disclosure.
+ */
+export function removedContextRow(snapshot, label) {
+  return { id: 'removed:' + snapshot._stashKey, status: 'removed', removed: true, label, ref: snapshot }
 }
 
 /** Only mark text that actually occurs in the extracted context. */

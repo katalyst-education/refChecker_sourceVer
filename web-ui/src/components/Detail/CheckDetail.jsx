@@ -22,7 +22,7 @@ import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
-import { buildDetailRows, countStatuses, matchesView } from './detailModel'
+import { buildDetailRows, countStatuses, matchesView, removedContextRow } from './detailModel'
 import Paper from './paper/Paper'
 import { ListBar } from './paper/PaperBars'
 import useDetailActions from './useDetailActions'
@@ -64,6 +64,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [tab, setTab] = useState('references')
   const [filter, setFilter] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+  // Removed reference whose citations the body excerpt shows (stash key). It is
+  // chosen only in the "Removed references" disclosure, independent of the
+  // status filter and list tab, and is cleared by any other selection.
+  const [removedKey, setRemovedKey] = useState(null)
   const [focusRequest, requestFocus] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [entryPopover, setEntryPopover] = useState(null)
@@ -96,6 +100,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
 
   const select = useCallback(id => {
+    setRemovedKey(null)
     if (id === selectedId) return
     setSelectedId(id)
     setSheetOpen(false)
@@ -155,6 +160,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     return list
   }, [rows, refs.removedRefs])
   const removedCount = refs.removedRefs.length
+  const removedSquare = removedKey == null ? null : squares.find(square => square.removed && square.key === removedKey)
+  const removedRow = removedSquare ? removedContextRow(removedSquare.snapshot, removedSquare.label) : null
+  const showRemoved = useCallback(key => {
+    setSelectedId(null)
+    setSheetOpen(false)
+    setEntryPopover(null)
+    setRemovedKey(key)
+  }, [])
+  const removedRowId = removedRow?.id
+  useLayoutEffect(() => {
+    if (removedRowId && !altView && tab !== 'chat') selectedContextRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [removedRowId, altView, tab])
 
   // The check's summary can report more references than its returned results.
   // Removed rows account for their own cells, not for unreturned results.
@@ -179,6 +196,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   }
   const restoreRemoved = async snapshot => {
     if (await refs.handleRestoreRef(snapshot)) {
+      setRemovedKey(current => current === snapshot._stashKey ? null : current)
       setToast(current => current?.snapshot._stashKey === snapshot._stashKey ? null : current)
     }
   }
@@ -223,7 +241,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
-        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={<>{entryPopoverNode}{narrow && card}</>} />}
       card={narrow ? null : card}
@@ -231,7 +249,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
         dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
         onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
-        removed={squares.filter(square => square.removed)}
+        removed={squares.filter(square => square.removed)} shownRemovedKey={removedRow ? removedKey : null} onShowRemoved={showRemoved}
         restoreBusy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
       sheet={sheetOpen && selectedRow && (
         <InfoSheet key={selectedRow.id} row={selectedRow} checkId={checkId} onClose={() => {

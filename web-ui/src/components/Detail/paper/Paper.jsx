@@ -14,7 +14,7 @@ function EmptyListHint() {
  * the bibliography entries of the current view.
  */
 export default function Paper({ rows, allRows, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
-  inProgress, emphasizedCitationId, expandAll, onExpand, listBar, onClearFilter }) {
+  inProgress, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = filtered
     ? rows.map(row => ({ type: 'entry', row }))
@@ -24,7 +24,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
   return (
     <section className="sv-paper" aria-label="Document">
       <PaperBody rows={allRows} selectedId={selectedId} selectedContextRef={selectedContextRef}
-        view={view} emphasizedCitationId={emphasizedCitationId} onSelect={onSelect} />
+        view={view} emphasizedCitationId={emphasizedCitationId} removedRow={removedRow} onSelect={onSelect} />
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}

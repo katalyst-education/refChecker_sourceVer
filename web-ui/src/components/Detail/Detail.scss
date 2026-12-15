@@ -237,7 +237,12 @@
 .sv-paper__contexts { margin: 0; padding: 0; list-style: none; }
 .sv-paper__context + .sv-paper__context { margin-block-start: 8px; }
 .sv-paper__context-neighbour { color: var(--sv-text-secondary); }
+.sv-paper__context:focus { outline: none; }
+.sv-paper__context:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: 2px; }
+/* Removed reference shown from the side panel: grey, nothing to open. */
+.sv-paper__body--removed { color: var(--sv-text-secondary); }
 .sv-paper__contexts-more {
+  min-block-size: 24px;
   margin-block-start: 8px;
   padding: 0;
   border: 0;
@@ -340,6 +345,7 @@
 .sv-dremoved { margin-block-start: 16px; font-size: 12px; line-height: 18px; }
 .sv-dremoved summary { cursor: pointer; }
 .sv-dremoved ul { margin-block-start: 8px; padding-inline-start: 16px; }
+.sv-dremoved__item { display: flex; flex-wrap: wrap; column-gap: 12px; }
 .sv-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin-block-start: 8px !important; }
 .sv-grid__key { font-size: 12px; margin-block: 4px 0; }
 .sv-detail [data-position-label] { text-decoration: underline dotted; text-underline-offset: 0.15em; }

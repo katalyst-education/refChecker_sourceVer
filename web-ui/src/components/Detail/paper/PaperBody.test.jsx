@@ -1,6 +1,6 @@
 import { createRef } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { INITIAL_CONTEXTS, contextReference } from '../detailModel'
+import { INITIAL_CONTEXTS, contextReference, removedContextRow } from '../detailModel'
 import PaperBody from './PaperBody'
 
 const context = (n, extra = {}) => ({ sentence: 'Sentence ' + n + ' cites [' + n + '].', marker: '[' + n + ']', ...extra })
@@ -80,6 +80,17 @@ describe('PaperBody reference-scoped contexts', () => {
     expect(items()).toHaveLength(INITIAL_CONTEXTS)
   })
 
+  it('moves focus to the first context "Show more" revealed', () => {
+    renderBody({ rows: [row('a', 1, { contexts: many(1, 6) })] })
+    expect(items()[0]).not.toHaveAttribute('tabindex')
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (2)' }))
+    const revealed = items()[INITIAL_CONTEXTS]
+    expect(revealed).toHaveTextContent('Use 5 of reference 1')
+    expect(revealed).toHaveAttribute('tabindex', '-1')
+    expect(revealed).toHaveFocus()
+    expect(items().filter(item => item.hasAttribute('tabindex'))).toHaveLength(1)
+  })
+
   it('offers no "Show more" for four or fewer contexts', () => {
     renderBody({ rows: [row('a', 1, { contexts: many(1, 4) })] })
     expect(items()).toHaveLength(4)
@@ -127,6 +138,63 @@ describe('PaperBody reference-scoped contexts', () => {
   })
 })
 
+describe('PaperBody with a removed reference', () => {
+  const removedLabel = { gridName: 'Reference 4', entry: '[4]', sourceNumber: 4 }
+  const snapshot = contexts => ({ _stashKey: 'r4', title: 'Removed paper', citation_contexts: contexts })
+  const rows = [row('a', 1, { contexts: [context(1)] })]
+
+  it('shows the removed reference grey, with the same structure and without an Open button', () => {
+    const ref = createRef()
+    const removedRow = removedContextRow(snapshot([context(4, { before: 'Before four.', after: 'After four.' })]), removedLabel)
+    renderBody({ rows, removedRow, selectedContextRef: ref })
+    const list = screen.getByRole('list', { name: 'In-text citations of removed reference 4' })
+    expect(list.closest('.sv-paper__body')).toHaveClass('sv-paper__body--removed')
+    expect(ref.current).toBe(list.closest('.sv-paper__body'))
+    expect(items()).toHaveLength(1)
+    expect(items()[0].textContent).toBe('Before four. Sentence 4 cites [4]. After four.')
+    expect(items()[0].querySelectorAll('.sv-paper__context-neighbour')).toHaveLength(2)
+    const chip = items()[0].querySelector('.sv-chip')
+    expect(chip).toHaveClass('sv-chip--removed')
+    expect(chip.tagName).toBe('SPAN')
+    expect(chip).toHaveTextContent('[4]')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Sentence 1/)).not.toBeInTheDocument()
+  })
+
+  it('takes precedence over a selection and pages with "Show more" like any reference', () => {
+    const removedRow = removedContextRow(snapshot(many(4, 5)), removedLabel)
+    const { rerenderWith } = renderBody({ rows, selectedId: 'a', removedRow })
+    expect(items()).toHaveLength(INITIAL_CONTEXTS)
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (1)' }))
+    expect(items()).toHaveLength(5)
+    expect(items()[INITIAL_CONTEXTS]).toHaveFocus()
+    rerenderWith({ removedRow: null })
+    expect(items()).toHaveLength(1)
+    expect(items()[0]).toHaveTextContent('Sentence 1 cites [1].')
+  })
+
+  it('renders nothing for a removed reference without citations', () => {
+    const { container } = renderBody({ rows, removedRow: removedContextRow(snapshot([]), removedLabel) })
+    expect(container).toBeEmptyDOMElement()
+  })
+})
+
+describe('PaperBody while a check runs', () => {
+  it('defaults to the margin-note reference when it was located in the text', () => {
+    const rows = [row('a', 1, { contexts: [context(1)] }), row('b', 2, { contexts: [context(2)] })]
+    renderBody({ rows, emphasizedCitationId: 'b' })
+    expect(items()).toHaveLength(1)
+    expect(items()[0]).toHaveTextContent('Sentence 2 cites [2].')
+    expect(screen.getByRole('button', { name: 'Open reference 2' })).toHaveClass('is-emphasized')
+  })
+
+  it('keeps the previous default when the margin-note reference has no citations', () => {
+    const rows = [row('a', 1, { contexts: [context(1)] }), row('b', 2)]
+    renderBody({ rows, emphasizedCitationId: 'b' })
+    expect(items()[0]).toHaveTextContent('Sentence 1 cites [1].')
+  })
+})
+
 describe('contextReference with filters', () => {
   const rows = [
     row('a', 1, { status: 'error', contexts: [context(1)] }),
@@ -144,6 +212,13 @@ describe('contextReference with filters', () => {
   it('keeps a selected reference that matches the filter, ignores one outside it', () => {
     expect(contextReference(rows, 'd', { status: null, listId: 'L' }).id).toBe('d')
     expect(contextReference(rows, 'a', { status: 'warning', listId: null }).id).toBe('c')
+  })
+
+  it('prefers the margin-note reference only without a selection and inside the view', () => {
+    expect(contextReference(rows, undefined, noView, 'c').id).toBe('c')
+    expect(contextReference(rows, 'd', noView, 'c').id).toBe('d')
+    expect(contextReference(rows, undefined, { status: 'error', listId: null }, 'c').id).toBe('a')
+    expect(contextReference(rows, undefined, noView, 'b').id).toBe('a')
   })
 
   it('returns null for an empty view or a view without citations', () => {

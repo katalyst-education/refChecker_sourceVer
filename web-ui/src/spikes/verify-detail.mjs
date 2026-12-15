@@ -193,7 +193,10 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(toast).toBeVisible()
   await expect(side.getByText('35 references · 1 removed')).toBeVisible()
   await expect(side.getByRole('img', { name: `Reference 4: ${removed.get('r4').reference.title} — removed`, exact: true })).toBeVisible()
-  await expect(paper.getByText('The retrieved and included papers are published as a dataset', { exact: false })).toBeVisible()
+  // A removed reference is never the default excerpt: it moves to the first located reference.
+  const removedSentence = 'The retrieved and included papers are published as a dataset'
+  await expect(paper.getByText(removedSentence, { exact: false })).toHaveCount(0)
+  await expect(paper.getByRole('list', { name: 'In-text citations of reference 1' })).toBeVisible()
   await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
   await expect(main.getByText(/35 references: .* · 1 removed/)).toBeVisible()
   await checkA11y(page, 'Removed + undo toast', '.sv-detail')
@@ -210,9 +213,25 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(side.getByText('35 references · 1 removed')).toBeVisible()
   await side.getByText('Removed references (1)').click()
   await checkA11y(page, 'Removed references disclosure', '.sv-detail')
+  // Still reachable: the disclosure shows the removed reference's citations, grey and without links.
+  await expect(paper.getByText(removedSentence, { exact: false })).toHaveCount(0)
+  await side.getByRole('button', { name: 'Show reference [4] in document' }).click()
+  await expect(side.getByRole('button', { name: 'Show reference [4] in document' })).toHaveAttribute('aria-pressed', 'true')
+  const removedExcerpt = paper.getByRole('list', { name: 'In-text citations of removed reference 4' })
+  await expect(removedExcerpt.getByText(removedSentence, { exact: false })).toBeVisible()
+  await expect(removedExcerpt.getByRole('listitem')).toHaveCount(2)
+  await expect(removedExcerpt.locator('.sv-chip--removed')).toHaveCount(2)
+  await expect(removedExcerpt.locator('.sv-chip--removed').first()).toHaveText('[4]')
+  await expect(removedExcerpt.getByRole('listitem').first()).toHaveCSS('color', 'rgb(82, 82, 82)')
+  await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
+  await expect(removedExcerpt.getByRole('button')).toHaveCount(0)
+  await checkA11y(page, 'Removed reference excerpt', '.sv-detail')
+  await shot(page, 'detail-1440-removed-excerpt')
   await side.getByRole('button', { name: 'Restore reference [4]' }).click()
   await expect(side.getByRole('button', { name: /^Reference 4: Retrieved/ })).toBeVisible()
   await expect(side.getByText('All 36 references')).toBeVisible()
+  await expect(paper.getByRole('list', { name: 'In-text citations of removed reference 4' })).toHaveCount(0)
+  await expect(paper.getByText(removedSentence, { exact: false })).toHaveCount(0)
   if (calls.remove !== 2 || calls.restore !== 2 || calls.library !== 2) throw new Error('Unexpected remove/restore calls: ' + JSON.stringify(calls))
   console.log('Production detail: two removals, accurate library notices, Undo and per-reference restore passed')
 
@@ -299,12 +318,18 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(main.getByRole('button', { name: 'Share results' })).toBeDisabled()
   await expect(main.getByText('References 22 to 36 are still being checked')).toBeVisible()
   await expect(main.locator('.sv-card')).toHaveCount(0)
-  await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCSS('border-top-width', '2px')
-  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCSS('border-top-width', '1px')
+  // Without a selection the excerpt shows the margin-note reference ([4]) with its chip emphasized.
+  await expect(paper.getByRole('list', { name: 'In-text citations of reference 4' })).toBeVisible()
+  await expect(paper.getByRole('button', { name: 'Open reference 4' }).first()).toHaveCSS('border-top-width', '2px')
+  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCount(0)
   await expect(main.locator('.sv-canvas')).toHaveCSS('background-color', 'rgb(232, 232, 232)')
   await expect(side.getByRole('button', { name: /^Not checked yet/ })).toBeVisible()
   await checkA11y(page, 'Running check', '.sv-detail')
   await shot(page, 'detail-1440-running')
+  // Another reference replaces the default; its chip is not emphasized.
+  await side.getByRole('button', { name: /^Reference 17:/ }).click()
+  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCSS('border-top-width', '1px')
+  await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
   console.log('Production detail: running check progress, Cancel check, still-checking row and not-checked squares passed')
 
   // ---- 390 px -----------------------------------------------------------------
