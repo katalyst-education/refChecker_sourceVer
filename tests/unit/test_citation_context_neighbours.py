@@ -1,0 +1,119 @@
+"""Citation-context neighbours and de-duplication (synthetic text, no provider/network)."""
+import asyncio
+import json
+
+from backend.refchecker_wrapper import (
+    NEIGHBOUR_CHARS,
+    ProgressRefChecker,
+    _attach_citation_contexts,
+    _clip_after,
+    _clip_before,
+    _title_phrase_contexts,
+)
+
+LONG_PREV = "Opening words that should be cut away from the snippet " + "filler " * 30 + "and these closing words lead straight into the citation."
+TABLE_ROW = "Table 2 Age 75 [69, 82] (50-99) Female 1125 (64.9) Male 608 (35.1) Total 1733 (100)."
+HEADER = "Page 3 of 9 Smith et al. BMC Medicine (2024) 22:118"
+
+
+def _refs(count=3):
+    return [{"index": i + 1, "title": f"Paper {i + 1}", "authors": ["X Y"], "year": 2020} for i in range(count)]
+
+
+def test_clip_before_keeps_the_end_with_a_leading_ellipsis():
+    clipped = _clip_before(LONG_PREV)
+    assert clipped.startswith("…")
+    assert clipped.endswith("lead straight into the citation.")
+    assert "Opening words" not in clipped
+    assert len(clipped) <= NEIGHBOUR_CHARS + 1
+    assert _clip_before("  Short sentence.  ") == "Short sentence."
+    assert _clip_before("x" * NEIGHBOUR_CHARS) == "x" * NEIGHBOUR_CHARS
+    assert _clip_before("") == ""
+
+
+def test_clip_after_keeps_the_start():
+    assert _clip_after(LONG_PREV) == LONG_PREV[:NEIGHBOUR_CHARS]
+    assert _clip_after(None) == ""
+
+
+def test_numeric_pass_lists_a_sentence_once_per_reference():
+    references = _refs()
+    paper_text = "Intro sentence here. Both [1] and later [1] agree, see also [1-2]. Separate claim [1]."
+
+    _attach_citation_contexts(references, paper_text)
+
+    first = [ctx["sentence"] for ctx in references[0]["citation_contexts"]]
+    assert len(first) == len(set(first)) == 2
+    assert references[0]["citation_count"] == 2
+    assert [ctx["sentence"] for ctx in references[1]["citation_contexts"]] == [first[0]]
+
+
+def test_numeric_pass_keeps_the_end_of_a_long_previous_sentence():
+    references = _refs()
+    paper_text = LONG_PREV + " The method follows the original design [1]."
+
+    _attach_citation_contexts(references, paper_text)
+
+    before = references[0]["citation_contexts"][0]["before"]
+    assert before.startswith("…") and before.endswith("lead straight into the citation.")
+
+
+def test_author_year_neighbours_use_the_numeric_noise_filter_and_clipping():
+    references = [{"index": 1, "title": "First paper", "authors": ["Smith"], "year": 2020}, *_refs(3)[1:]]
+    paper_text = " ".join([
+        TABLE_ROW, "Smith (2020) introduced the cohort design.", HEADER,
+        "Unrelated prose follows here.", LONG_PREV, "Later, Smith (2020) refined the protocol.",
+    ])
+
+    _attach_citation_contexts(references, paper_text)
+
+    first, second = references[0]["citation_contexts"]
+    assert first["before"] == "" and first["after"] == ""
+    assert second["before"].startswith("…") and second["before"].endswith("lead straight into the citation.")
+
+
+def test_title_mention_before_is_clipped_the_same_way():
+    ref = {"index": 1, "title": "Deep residual learning for image recognition"}
+    contexts = _title_phrase_contexts(ref, [LONG_PREV, "Our variant builds on deep residual learning for image recognition."])
+    assert contexts[0]["before"].startswith("…")
+
+
+class _FakeLlm:
+    def __init__(self, response):
+        self.response = response
+
+    def _call_llm(self, prompt):
+        return self.response
+
+
+def _checker_with(llm):
+    checker = object.__new__(ProgressRefChecker)
+    checker.llm = llm
+    return checker
+
+
+def test_llm_sentences_are_deduplicated_and_neighbours_clipped():
+    quote = "The cohort was followed for ten years overall."
+    paper_text = LONG_PREV + " " + quote + " A closing sentence follows the quote."
+    sentences = [quote, "  The cohort   was followed for ten years overall.  ", quote]
+    llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": sentences}]))
+    references = [{"index": 1, "title": "Cohort study", "authors": ["Doe"], "year": 2021}]
+
+    asyncio.run(_checker_with(llm)._attach_citation_contexts_via_llm(references, paper_text))
+
+    contexts = references[0]["citation_contexts"]
+    assert len(contexts) == references[0]["citation_count"] == 1
+    assert contexts[0]["before"].startswith("…") and contexts[0]["before"].endswith("lead straight into the citation.")
+    assert contexts[0]["after"] == "A closing sentence follows the quote."
+
+
+def test_llm_neighbour_search_matches_quotes_against_normalized_paper_text():
+    paper_text = "First   line of the study\nwith a break inside it. The quoted sentence spans\n two lines of text. End."
+    llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": ["The quoted sentence spans two lines of text."]}]))
+    references = [{"index": 1, "title": "Cohort study", "authors": ["Doe"], "year": 2021}]
+
+    asyncio.run(_checker_with(llm)._attach_citation_contexts_via_llm(references, paper_text))
+
+    ctx = references[0]["citation_contexts"][0]
+    assert ctx["before"] == "First line of the study with a break inside it."
+    assert ctx["after"] == "End."

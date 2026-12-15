@@ -593,6 +593,28 @@ def _extract_clause_containing_marker(sentence, marker):
     return clause
 
 
+# Neighbour snippets around a citing sentence are capped at this many characters.
+NEIGHBOUR_CHARS = 160
+
+
+def _clip_before(text):
+    """Previous-sentence snippet: keep its END, which leads into the citing
+    sentence, and mark a cut with a leading ellipsis."""
+    text = (text or "").strip()
+    if len(text) <= NEIGHBOUR_CHARS:
+        return text
+    return "…" + text[-NEIGHBOUR_CHARS:].lstrip()
+
+
+def _clip_after(text):
+    """Next-sentence snippet: keep its start (it follows the citing sentence)."""
+    return (text or "").strip()[:NEIGHBOUR_CHARS]
+
+
+def _normalize_ws(text):
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
 def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
     """Fallback context finder for references with no in-text marker.
 
@@ -624,8 +646,8 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
             out.append({
                 "sentence": s[:400],
                 "marker": "(title mention)",
-                "before": (sentences[i - 1].strip()[:160] if i > 0 else ""),
-                "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else ""),
+                "before": (_clip_before(sentences[i - 1]) if i > 0 else ""),
+                "after": (_clip_after(sentences[i + 1]) if i + 1 < len(sentences) else ""),
             })
             if len(out) >= limit:
                 break
@@ -639,26 +661,26 @@ def _neighbour_sentences(sentences, sentence, header_noise_re):
     gives the same neighbour snippets as the heuristic pass. A quote that cannot
     be found verbatim (paraphrase, merged lines) gets empty neighbours; noisy
     neighbours (page headers, table/figure captions) are dropped.
-    """
-    def normalized(text):
-        return re.sub(r"\s+", " ", (text or "")).strip()
 
-    target = normalized(sentence)
+    ``sentences`` must already be whitespace-normalized (``_normalize_ws``); the
+    caller does that once per paper instead of once per quoted sentence.
+    """
+    target = _normalize_ws(sentence)
     if len(target) < 25:
         return "", ""
     for i, candidate in enumerate(sentences):
-        if target not in normalized(candidate):
+        if target not in candidate:
             continue
 
         def neighbour(j):
             if not 0 <= j < len(sentences):
                 return ""
-            text = normalized(sentences[j])
+            text = sentences[j]
             if not text or _is_table_noise(text) or (len(text) >= 12 and header_noise_re.search(text)):
                 return ""
-            return text[:160]
+            return text
 
-        return neighbour(i - 1), neighbour(i + 1)
+        return _clip_before(neighbour(i - 1)), _clip_after(neighbour(i + 1))
     return "", ""
 
 
@@ -870,6 +892,21 @@ def _attach_citation_contexts(references, paper_text):
     # entries — one per occurrence, with surrounding sentences trimmed
     # so the UI has a small context window without spilling the whole
     # paragraph.
+    def _neighbour_text(j):
+        """Neighbour sentence j, or "" when it is out of range or page-header /
+        table / figure noise (never the matched sentence) — worst case a
+        slightly shorter context, never a dropped citation."""
+        if not 0 <= j < len(sentences):
+            return ""
+        text = sentences[j].strip()
+        if not text or _is_header_noise(text) or _is_table_noise(text):
+            return ""
+        return text
+
+    def _neighbours(i):
+        """(before, after) snippets, filtered and clipped alike for every pass."""
+        return _clip_before(_neighbour_text(i - 1)), _clip_after(_neighbour_text(i + 1))
+
     by_index = {}
     for i, sent in enumerate(sentences):
         stripped = sent.strip()
@@ -943,22 +980,20 @@ def _attach_citation_contexts(references, paper_text):
             # so a context can't bleed into a following table/figure caption.
             if _style == "bracket":
                 sent_clean = _extract_clause_containing_marker(sent_clean, marker_text)[:420]
-            # Neighbour context: drop a before/after snippet when it's page-header
-            # or table/figure noise (never the matched sentence) — worst case a
-            # slightly shorter context, never a dropped citation.
-            _prev = sentences[i - 1].strip() if i > 0 else ""
-            _next = sentences[i + 1].strip() if i + 1 < len(sentences) else ""
-            before = (_prev[:160] + " ") if (_prev and not _is_header_noise(_prev) and not _is_table_noise(_prev)) else ""
-            after = (" " + _next[:160]) if (_next and not _is_header_noise(_next) and not _is_table_noise(_next)) else ""
+            before, after = _neighbours(i)
             for n in expanded:
                 lst = by_index.setdefault(n, [])
                 if len(lst) >= MAX_CITATION_CONTEXTS:
                     continue
+                # One context per sentence and reference: "[1] … [1]" or
+                # "[1], [1-3]" in the same sentence must not list it twice.
+                if any(existing.get("sentence") == sent_clean for existing in lst):
+                    continue
                 lst.append({
                     "sentence": sent_clean,
                     "marker": marker_text,
-                    "before": before.strip(),
-                    "after": after.strip(),
+                    "before": before,
+                    "after": after,
                 })
 
     # Second pass: author-year markers (APA / Chicago / natbib).
@@ -1010,11 +1045,12 @@ def _attach_citation_contexts(references, paper_text):
                     # paper uses both styles).
                     if any(existing.get("sentence") == sent_clean for existing in lst):
                         continue
+                    before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
                         "marker": m.group(0),
-                        "before": (sentences[i - 1].strip()[:160] if i > 0 else "").strip(),
-                        "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else "").strip(),
+                        "before": before,
+                        "after": after,
                     })
 
             # Multi-citation bracket sweep: "[Wang et al., 2022;
@@ -1044,11 +1080,12 @@ def _attach_citation_contexts(references, paper_text):
                         continue
                     if any(existing.get("sentence") == sent_clean for existing in lst):
                         continue
+                    before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
                         "marker": bm.group(0),
-                        "before": (sentences[i - 1].strip()[:160] if i > 0 else "").strip(),
-                        "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else "").strip(),
+                        "before": before,
+                        "after": after,
                     })
 
     for ref in references:
@@ -1466,7 +1503,8 @@ class ProgressRefChecker:
             return 0
 
         # Neighbour sentences come from the same excerpt the LLM read; no extra call.
-        paper_sentences = _sentence_tokenize(paper_excerpt)
+        # Normalized once here, not once per quoted sentence in _neighbour_sentences.
+        paper_sentences = [_normalize_ws(s) for s in _sentence_tokenize(paper_excerpt)]
 
         # Build a refs-by-index map for fast assignment.
         refs_by_index: Dict[int, Dict[str, Any]] = {}
@@ -1505,12 +1543,21 @@ class ProgressRefChecker:
                 r"|\b(?:bmc|plos|nature|frontiers|jama|lancet|cell|science|"
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
-            for s in sentences[:MAX_CITATION_CONTEXTS]:
+            seen = set()
+            for s in sentences:
+                if len(contexts) >= MAX_CITATION_CONTEXTS:
+                    break
                 if not isinstance(s, str) or not s.strip():
                     continue
                 clean = s.strip()
                 if len(clean) >= 12 and _hdr_re.search(clean):
                     continue
+                # The LLM may quote one sentence twice; list it once (a repeat
+                # does not use up the cap).
+                key = _normalize_ws(clean)
+                if key in seen:
+                    continue
+                seen.add(key)
                 before, after = _neighbour_sentences(paper_sentences, clean, _hdr_re)
                 contexts.append({
                     "sentence": clean[:420],
