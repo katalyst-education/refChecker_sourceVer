@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { preferredDroppedFile } from '../../utils/uploadFiles'
 
 function getConfigApiKey(keyStore, config) {
   if (!config) return null
@@ -70,7 +71,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const { getSelectedExtractionConfig, getSelectedConfig } = useConfigStore()
   const { selectCheck } = useHistoryStore()
   
-  const fileUpload = useFileUpload()
+  const fileUpload = useFileUpload({ disabled: isSubmitting })
 
   // Drag-drop on the whole window + "Open With → SourceVerifier" from the OS
   // both push the file in via this DOM event so we don't duplicate the
@@ -363,16 +364,9 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     })
   }
 
-  // Outer-banner drag-drop. When the user drops a file ANYWHERE on the
-  // input card (above the tabs, on the title, around the inner zone),
-  // the GlobalDropZone's document listener should catch it — but the
-  // user reported drops outside the dashed zone silently did nothing.
-  // Adding explicit handlers on the outer card guarantees the drop
-  // fires regardless of how event bubbling interacts with the inner
-  // FileDropZone.
+  // Drops on the outer card (outside the dedicated zones) reach this handler.
   const handleBannerDragOver = (e) => {
-    // Permissive file-drag detection — matches GlobalDropZone's
-    // looksLikeFileDrag. macOS Tauri webview reports drags via
+    // macOS Tauri webview reports drags via
     // 'public.file-url' / 'NSFilenamesPboardType' rather than 'Files',
     // and pre-drop dataTransfer.types is sometimes empty. preventDefault
     // is required on dragover or the browser refuses the drop entirely.
@@ -386,14 +380,17 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     try { e.dataTransfer.dropEffect = 'copy' } catch { /* read-only on some webviews */ }
   }
   const handleBannerDrop = (e) => {
-    const files = Array.from(e.dataTransfer?.files || [])
-    if (files.length === 0) return
+    const file = preferredDroppedFile(Array.from(e.dataTransfer?.files || []))
+    if (!file) return
     e.preventDefault()
     e.stopPropagation()
-    // Route through the same custom event GlobalDropZone uses so the
-    // existing onOpenFile listener handles state + auto-submit.
+    if (submittingRef.current) return
+    if (inputMode === 'file') {
+      fileUpload.handleFile(file)
+      return
+    }
     window.dispatchEvent(new CustomEvent('refchecker:open-file', {
-      detail: { file: files[0], sourceLabel: files[0].name },
+      detail: { file, sourceLabel: file.name },
     }))
   }
 

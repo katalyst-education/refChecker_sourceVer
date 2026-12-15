@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isTauri } from '../../utils/tauriBridge'
+import { hasSingleUploadExtension, preferredDroppedFile } from '../../utils/uploadFiles'
 
 /**
  * Full-window drag-drop overlay.
@@ -21,17 +22,6 @@ import { isTauri } from '../../utils/tauriBridge'
  * the HTML5 drop handlers run unconditionally; the Tauri event listener
  * only fires when invoke is available.
  */
-
-const SUPPORTED_EXTS = [
-  '.pdf', '.bib', '.bbl', '.tex', '.latex', '.txt',
-  '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-]
-
-function looksLikeAcceptedFile(name) {
-  if (!name) return false
-  const lower = name.toLowerCase()
-  return SUPPORTED_EXTS.some((ext) => lower.endsWith(ext))
-}
 
 function broadcastFile(file, sourceLabel) {
   if (!file) return
@@ -123,21 +113,25 @@ export default function GlobalDropZone() {
         e.preventDefault()
         try { e.dataTransfer.dropEffect = 'copy' } catch { /* read-only on some webviews */ }
       }
-      const handleDrop = (e) => {
-        e.preventDefault()
+      const dismissOverlay = () => {
         setCounter(0)
         setActive(false)
+      }
+      const handleDrop = (e) => {
+        e.preventDefault()
         const files = Array.from(e.dataTransfer?.files || [])
-        if (files.length === 0) return
-        const usable = files.find((f) => looksLikeAcceptedFile(f.name)) || files[0]
-        broadcastFile(usable)
+        broadcastFile(preferredDroppedFile(files))
       }
       document.addEventListener('dragover', handleDragOver)
+      // Local dropzones stop bubbling. Dismiss the overlay for those drops,
+      // but run the global file shortcut only for unhandled drops.
+      document.addEventListener('drop', dismissOverlay, true)
       document.addEventListener('drop', handleDrop)
       return () => {
         document.removeEventListener('dragenter', handleDragEnter)
         document.removeEventListener('dragleave', handleDragLeave)
         document.removeEventListener('dragover', handleDragOver)
+        document.removeEventListener('drop', dismissOverlay, true)
         document.removeEventListener('drop', handleDrop)
       }
     }
@@ -165,7 +159,7 @@ export default function GlobalDropZone() {
       console.info(`[GlobalDropZone] consumePaths(${source}) called with`,
         Array.isArray(paths) ? paths.length : '(not-array)', 'paths:', paths)
       if (!Array.isArray(paths) || paths.length === 0) return
-      const usable = paths.find((p) => looksLikeAcceptedFile(p)) || paths[0]
+      const usable = paths.find(hasSingleUploadExtension) || paths[0]
       try {
         const file = await tauriPathToFile(usable)
         console.info(`[GlobalDropZone] tauriPathToFile OK — broadcasting`, usable, file.size, 'bytes')
@@ -289,35 +283,8 @@ export default function GlobalDropZone() {
 
   if (!active) return null
 
-  const inTauri = isTauri()
-
-  // Overlay-as-drop-target — ONLY when running outside Tauri. In
-  // Tauri the overlay is visual-only (pointer-events: none) so the
-  // NSWindow drag-drop handler isn't blocked by the WebKit overlay
-  // capturing the drop ahead of it. The user reported the banner
-  // appearing but the drop never being captured; the fix is to let
-  // the native handler own the drop entirely in desktop mode.
-  const overlayDragOver = (e) => {
-    if (inTauri) return
-    e.preventDefault()
-    try { e.dataTransfer.dropEffect = 'copy' } catch { /* read-only on some webviews */ }
-  }
-  const overlayDrop = (e) => {
-    if (inTauri) return
-    e.preventDefault()
-    e.stopPropagation()
-    setCounter(0)
-    setActive(false)
-    const files = Array.from(e.dataTransfer?.files || [])
-    if (files.length === 0) return
-    const usable = files.find((f) => looksLikeAcceptedFile(f.name)) || files[0]
-    broadcastFile(usable)
-  }
-
   return (
     <div
-      onDragOver={overlayDragOver}
-      onDrop={overlayDrop}
       style={{
         position: 'fixed',
         inset: 0,
@@ -325,11 +292,9 @@ export default function GlobalDropZone() {
         backgroundColor: 'rgba(59, 130, 246, 0.12)',
         backdropFilter: 'blur(2px)',
         border: '3px dashed var(--color-accent, #3b82f6)',
-        // In Tauri, click-through so the native NSWindow drag-drop
-        // handler receives the drop, not the WebKit overlay. In web
-        // mode keep pointer-events:auto so the overlay catches drops
-        // that land on areas not covered by FileDropZone.
-        pointerEvents: inTauri ? 'none' : 'auto',
+        // Visual only: browser dropzones and the native desktop handler
+        // must receive drops without the overlay intercepting them.
+        pointerEvents: 'none',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -345,7 +310,6 @@ export default function GlobalDropZone() {
           border: '1px solid var(--color-border)',
           boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
           textAlign: 'center',
-          pointerEvents: 'none',  // keep the card click-through, the wrapper owns the drop
         }}
       >
         <div style={{ fontSize: 36, marginBottom: 8 }}>📎</div>
