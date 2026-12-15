@@ -106,6 +106,12 @@ def _make_cli_checker(llm_provider, extraction_mode='cascade'):
     return cli_checker
 
 
+# Shared per-reference cap for stored citation contexts. Every context source
+# (numeric, author-year, title-mention and LLM fallback) and the LLM prompt use
+# it, so citation_count (= len(citation_contexts)) is bounded by this value.
+# Checks stored before the cap was raised keep their up-to-3 contexts as-is.
+MAX_CITATION_CONTEXTS = 12
+
 # All-forms numeric citation marker (brackets / parens / superscripts). Used by
 # the author-year detection pass to decide whether a paper's parenthetical
 # numerics are equation numbers vs citations. (The per-paper STYLE-AWARE regex
@@ -587,7 +593,7 @@ def _extract_clause_containing_marker(sentence, marker):
     return clause
 
 
-def _title_phrase_contexts(ref, sentences, limit=2):
+def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
     """Fallback context finder for references with no in-text marker.
 
     Matches a reference by a 5-consecutive-word slice of its title appearing
@@ -626,6 +632,36 @@ def _title_phrase_contexts(ref, sentences, limit=2):
     return out
 
 
+def _neighbour_sentences(sentences, sentence, header_noise_re):
+    """Return ``(before, after)`` for a sentence the LLM quoted from the paper.
+
+    The LLM only returns the citing sentence. Locating it in the tokenized paper
+    gives the same neighbour snippets as the heuristic pass. A quote that cannot
+    be found verbatim (paraphrase, merged lines) gets empty neighbours; noisy
+    neighbours (page headers, table/figure captions) are dropped.
+    """
+    def normalized(text):
+        return re.sub(r"\s+", " ", (text or "")).strip()
+
+    target = normalized(sentence)
+    if len(target) < 25:
+        return "", ""
+    for i, candidate in enumerate(sentences):
+        if target not in normalized(candidate):
+            continue
+
+        def neighbour(j):
+            if not 0 <= j < len(sentences):
+                return ""
+            text = normalized(sentences[j])
+            if not text or _is_table_noise(text) or (len(text) >= 12 and header_noise_re.search(text)):
+                return ""
+            return text[:160]
+
+        return neighbour(i - 1), neighbour(i + 1)
+    return "", ""
+
+
 def _attach_citation_contexts(references, paper_text):
     """Find the sentences in the paper where each reference is cited.
 
@@ -641,7 +677,7 @@ def _attach_citation_contexts(references, paper_text):
     - ``citation_contexts`` — list of ``{sentence, marker, before, after}``
       where each entry is one occurrence with its surrounding clause and
       the literal marker text (so the frontend can render it bold). Up to
-      3 occurrences per ref.
+      ``MAX_CITATION_CONTEXTS`` occurrences per ref.
     - ``citation_context`` — legacy single-string field, kept so older UI
       paths that haven't migrated still render something. Joined with " … ".
 
@@ -916,7 +952,7 @@ def _attach_citation_contexts(references, paper_text):
             after = (" " + _next[:160]) if (_next and not _is_header_noise(_next) and not _is_table_noise(_next)) else ""
             for n in expanded:
                 lst = by_index.setdefault(n, [])
-                if len(lst) >= 3:
+                if len(lst) >= MAX_CITATION_CONTEXTS:
                     continue
                 lst.append({
                     "sentence": sent_clean,
@@ -967,7 +1003,7 @@ def _attach_citation_contexts(references, paper_text):
                         continue
                     sent_clean = re.sub(r"\s+", " ", stripped)[:420]
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= 3:
+                    if len(lst) >= MAX_CITATION_CONTEXTS:
                         continue
                     # Skip if this exact sentence already attributed to
                     # this ref via the numeric pass (avoid dupes when a
@@ -1004,7 +1040,7 @@ def _attach_citation_contexts(references, paper_text):
                         continue
                     sent_clean = re.sub(r"\s+", " ", stripped)[:420]
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= 3:
+                    if len(lst) >= MAX_CITATION_CONTEXTS:
                         continue
                     if any(existing.get("sentence") == sent_clean for existing in lst):
                         continue
@@ -1390,7 +1426,7 @@ class ProgressRefChecker:
             "You are extracting inline citation contexts from an "
             "academic paper. Given the paper body and a list of cited "
             "references (by ref_id, title, first author, year), find "
-            "up to 3 sentences in the paper where each reference is "
+            f"up to {MAX_CITATION_CONTEXTS} sentences in the paper where each reference is "
             "cited. Return STRICT JSON: an array of objects with "
             "{ref_id: string, sentences: [string]}. Skip refs you "
             "can't find. Do not include refs with no matches.\n\n"
@@ -1429,6 +1465,9 @@ class ProgressRefChecker:
         if not isinstance(parsed, list):
             return 0
 
+        # Neighbour sentences come from the same excerpt the LLM read; no extra call.
+        paper_sentences = _sentence_tokenize(paper_excerpt)
+
         # Build a refs-by-index map for fast assignment.
         refs_by_index: Dict[int, Dict[str, Any]] = {}
         for ref in references:
@@ -1466,17 +1505,18 @@ class ProgressRefChecker:
                 r"|\b(?:bmc|plos|nature|frontiers|jama|lancet|cell|science|"
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
-            for s in sentences[:3]:
+            for s in sentences[:MAX_CITATION_CONTEXTS]:
                 if not isinstance(s, str) or not s.strip():
                     continue
                 clean = s.strip()
                 if len(clean) >= 12 and _hdr_re.search(clean):
                     continue
+                before, after = _neighbour_sentences(paper_sentences, clean, _hdr_re)
                 contexts.append({
                     "sentence": clean[:420],
                     "marker": "",  # LLM doesn't return a literal marker
-                    "before": "",
-                    "after": "",
+                    "before": before,
+                    "after": after,
                 })
             if not contexts:
                 continue

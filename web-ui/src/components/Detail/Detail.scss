@@ -234,6 +234,22 @@
 }
 .sv-paper__body { text-align: justify; text-align-last: left; hyphens: auto; }
 .sv-paper__context-selected { text-decoration: underline; text-underline-offset: 0.2em; }
+.sv-paper__contexts { margin: 0; padding: 0; list-style: none; }
+.sv-paper__context + .sv-paper__context { margin-block-start: 8px; }
+.sv-paper__context-neighbour { color: var(--sv-text-secondary); }
+.sv-paper__contexts-more {
+  margin-block-start: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sv-link);
+  font-family: var(--sv-font);
+  font-size: 12.5px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.sv-paper__contexts-more:hover { text-decoration: underline; }
+.sv-paper__contexts-more:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: 2px; }
 .sv-paper__heading { margin-block: 26px 8px !important; font-family: var(--sv-font-serif); font-size: 14px; font-weight: 700; line-height: 22px; }
 .sv-paper__heading:first-child { margin-block-start: 0 !important; }
 .sv-paper__empty { padding-block: 8px; font-family: var(--sv-font); font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }

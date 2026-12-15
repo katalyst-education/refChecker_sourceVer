@@ -295,6 +295,26 @@ export function citingPassages(ref) {
 }
 
 
+/** Body excerpt: contexts shown before "Show more"; a new reference starts at this budget again. */
+export const INITIAL_CONTEXTS = 4
+
+const hasCitingPassages = row => citingPassages(row.ref).length > 0
+
+/**
+ * The reference whose in-text citations the body excerpt shows: the selected
+ * entry of the current view, otherwise the first entry of the view. When that
+ * first entry was never located in the text, the first entry that was is shown
+ * instead, so the excerpt is not empty while other entries have citations.
+ * Removed references are not part of `rows` and can never become the default.
+ */
+export function contextReference(rows, selectedId, view) {
+  const visible = rows.filter(row => matchesView(row, view))
+  const selected = visible.find(row => row.id === selectedId)
+  if (selected) return selected
+  if (!visible.length || hasCitingPassages(visible[0])) return visible[0] || null
+  return visible.find(hasCitingPassages) || null
+}
+
 /** Only mark text that actually occurs in the extracted context. */
 export function contextMarker(row, context) {
   const marker = context.marker || (row.label.sourceNumber != null ? row.label.entry : '')

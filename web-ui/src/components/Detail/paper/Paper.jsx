@@ -13,7 +13,7 @@ function EmptyListHint() {
  * The paper sheet (§4, §6, §14, §16): body excerpt, "References" heading and
  * the bibliography entries of the current view.
  */
-export default function Paper({ rows, allRows, removedCitations, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
+export default function Paper({ rows, allRows, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
   inProgress, emphasizedCitationId, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = filtered
@@ -23,7 +23,7 @@ export default function Paper({ rows, allRows, removedCitations, view, selectedI
   const lastNumber = rows.at(-1)?.label.sourceNumber
   return (
     <section className="sv-paper" aria-label="Document">
-      <PaperBody rows={allRows} removedCitations={removedCitations} selectedId={selectedId} selectedContextRef={selectedContextRef}
+      <PaperBody rows={allRows} selectedId={selectedId} selectedContextRef={selectedContextRef}
         view={view} emphasizedCitationId={emphasizedCitationId} onSelect={onSelect} />
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}

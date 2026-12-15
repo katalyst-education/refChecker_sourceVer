@@ -145,10 +145,6 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
   }, [rows, select])
 
-  const removedCitations = useMemo(() => refs.removedRefs.map(snapshot => {
-    const position = snapshot._originalPosition
-    return { id: 'uid:' + snapshot.ref_uid, position, ref: snapshot, label: referenceLabel(snapshot, position) }
-  }), [refs.removedRefs])
   const squares = useMemo(() => {
     const list = rows.map(row => ({ key: row.id, label: row.label, row }))
     const removed = [...refs.removedRefs].sort((a, b) => (a._originalPosition ?? 0) - (b._originalPosition ?? 0))
@@ -226,7 +222,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
-      paper={<Paper rows={viewRows} allRows={rows} removedCitations={removedCitations} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
+      paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
         entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={<>{entryPopoverNode}{narrow && card}</>} />}

@@ -4,6 +4,10 @@ import AxeBuilder from '@axe-core/playwright';
 
 const title = 'Synthetic study of shoreline measurement';
 const shared = 'The baseline and the high-resolution method agree [1], [36].';
+const later = [
+  { sentence: 'A later comparison [37] finds no drift.', marker: '[37]', before: 'Drift was a concern in early surveys.', after: 'The trend therefore holds.' },
+  ...[2, 3, 4, 5, 6].map(n => ({ sentence: 'Survey ' + n + ' repeats the comparison [37].', marker: '[37]', before: '', after: '' })),
+];
 const refs = [
   { title: 'Baseline method', label: 1, sentence: shared, marker: '[1]' },
   { title: 'Independent check', sentence: 'An independent check confirms the measured trend.' },
@@ -12,14 +16,15 @@ const refs = [
   { title: 'Sampling design', label: 7, sentence: 'We reuse the sampling design [7].', marker: '[7]' },
   { title: 'Seasonal adjustment', label: 8, sentence: 'We adjust for seasonality [8].', marker: '[8]' },
   { title: 'High-resolution method', label: 36, sentence: shared, marker: '[36]' },
-  { title: 'Longitudinal comparison', label: 37, sentence: 'A later comparison [37] finds no drift.', marker: '[37]' },
+  { title: 'Longitudinal comparison', label: 37, contexts: later },
   { title: 'Archive record without context', label: 36 },
-].map(({ title, label, sentence, marker }, index) => ({
+].map(({ title, label, sentence, marker, contexts }, index) => ({
   title, index, ref_uid: 'synthetic-' + index, entry_number: label,
   authors: ['Ada Example'], year: 2024, venue: 'Journal of Coastal Measurement', status: index === 0 ? 'error' : label === 8 ? 'verified' : 'warning',
   warnings: label === 8 ? [] : [{ warning_type: 'year', warning_details: 'The publication year needs review.' }],
   errors: index === 0 ? [{ error_type: 'year', error_details: 'The publication year is incorrect.' }] : [],
   ...(sentence && { citation_contexts: [{ sentence, marker }] }),
+  ...(contexts && { citation_contexts: contexts }),
 }));
 
 for (const width of [1440, 390]) {
@@ -62,9 +67,12 @@ for (const width of [1440, 390]) {
     const later = grid.getByRole('button', { name: /^Reference 37: Longitudinal/ });
     const archival = grid.getByRole('button', { name: /^Reference 36: Archive/ });
 
+    // Without a selection the excerpt shows the first reference of the view.
+    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toBeVisible();
+    await expect(excerpt.getByRole('listitem')).toHaveCount(1);
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(baseline).toBeDisabled();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 36' })).toBeVisible();
+    await expect(excerpt).toContainText('An independent check confirms the measured trend.');
     await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toHaveCount(0);
     await side.getByRole('button', { name: 'Show all' }).click();
 
@@ -80,10 +88,18 @@ for (const width of [1440, 390]) {
     await expect(archival).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByRole('article', { name: /^High-resolution method/ })).toBeVisible();
 
-    // This distinct context is beyond the default four-sentence budget.
+    // Six occurrences: four first, the rest on demand, back to four after a switch.
     await later.click();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 37' })).toBeInViewport();
-    await expect(excerpt.locator(':scope > span')).toHaveCount(4);
+    await expect(excerpt.getByRole('button', { name: 'Open reference 37' }).first()).toBeInViewport();
+    await expect(excerpt.getByRole('button', { name: 'Open reference 36' })).toHaveCount(0);
+    await expect(excerpt.getByRole('listitem')).toHaveCount(4);
+    await expect(excerpt.getByRole('listitem').first()).toHaveText('Drift was a concern in early surveys. A later comparison [37] finds no drift. The trend therefore holds.');
+    await excerpt.getByRole('button', { name: 'Show more (2)' }).click();
+    await expect(excerpt.getByRole('listitem')).toHaveCount(6);
+    await high.click();
+    await expect(excerpt.getByRole('listitem')).toHaveCount(1);
+    await later.click();
+    await expect(excerpt.getByRole('listitem')).toHaveCount(4);
     const { violations } = await new AxeBuilder({ page }).include('.sv-detail')
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
     expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
@@ -98,6 +114,8 @@ for (const width of [1440, 390]) {
     const card = page.getByRole('article', { name: /^Archive record without context/ });
     await expect(paper.getByRole('button', { name: /^\[36\].*Archive record/ })).toBeInViewport();
     await expect(card.getByText('none', { exact: true }).first()).toBeVisible();
+    // A selected reference without in-text citations shows no excerpt, not another reference's.
+    await expect(excerpt).toHaveCount(0);
     await card.getByRole('button', { name: 'Close reference card' }).click();
     await expect(archival).toHaveAttribute('aria-pressed', 'false');
 
@@ -105,9 +123,10 @@ for (const width of [1440, 390]) {
     await expect(unnumbered).toHaveText('[2]');
     await expect(unnumbered).toHaveAttribute('title', 'List position, not a citation number');
     await expect(paper.getByRole('button', { name: /^\[2\] .*Independent check/ })).toBeVisible();
-    await expect(excerpt).toContainText('An independent check confirms the measured trend.');
-    await expect(excerpt.getByRole('button', { name: 'Open position 2' })).toHaveCount(0);
+    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toBeVisible();
+    await expect(excerpt).not.toContainText('An independent check');
     await unnumbered.click();
+    await expect(excerpt.getByRole('button', { name: 'Open position 2' })).toHaveCount(0);
     await expect(excerpt.getByText('An independent check confirms the measured trend.')).toBeInViewport();
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(paper.getByText('Showing 7 of 9 references')).toBeVisible();
@@ -116,6 +135,10 @@ for (const width of [1440, 390]) {
     await expect(side.getByRole('heading', { name: '8 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
+    // The removed reference never becomes the default; the first warning entry has no
+    // citations, so the first one with citations is shown.
+    await expect(excerpt).toContainText('The calibration study [2] covers tidal effects.');
+    await expect(excerpt).not.toContainText('An independent check');
     await expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }
