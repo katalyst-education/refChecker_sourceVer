@@ -164,6 +164,30 @@ describe('findTextOccurrence', () => {
       expect(findTextOccurrence(text, 'quick brown fox jumps\u2026')).toEqual(expected);
     });
 
+    it('strips leading and paired clip markers without changing offsets', () => {
+      expect(findTextOccurrence(text, '…quick brown fox jumps')).toEqual(expected);
+      expect(findTextOccurrence(text, '…quick brown fox jumps…')).toEqual(expected);
+      expect(findTextOccurrence(text, '... quick brown fox jumps …')).toEqual(expected);
+    });
+
+    it('keeps literal punctuation before a generated Unicode clip marker', () => {
+      const source = 'He wrote e.g. before the citation.';
+      expect(matchedSlice(source, '…wrote e.g.…')).toBe('wrote e.g.');
+    });
+
+    it('uses the near edges of clipped neighbours to disambiguate', () => {
+      const sentence = 'A citation here.';
+      const source = 'First lead. A citation here. First tail. Second lead. A citation here. Second tail.';
+      const start = source.lastIndexOf(sentence);
+      expect(findTextOccurrence(source, sentence, { before: '…Second lead.', after: 'Second tail.…' }))
+        .toEqual({ status: 'found', start, end: start + sentence.length });
+    });
+
+    it('does not trust neighbours across omitted parts of the citing sentence', () => {
+      const source = 'Actual lead. Additional opening A citation here then elaboration. Unrelated lead. A citation here Unrelated tail.';
+      expect(findTextOccurrence(source, '…A citation here…', { before: 'Unrelated lead.', after: 'Unrelated tail.' })).toEqual(AMBIGUOUS);
+    });
+
     it('strips spaced and repeated trailing ellipses', () => {
       expect(findTextOccurrence(text, 'quick brown fox jumps ... \u2026 ')).toEqual(expected);
     });
@@ -270,6 +294,14 @@ describe('findTextOccurrenceAcrossBreaks', () => {
 
   it('keeps real compounds and does not bridge before capitals', () => {
     expect(findTextOccurrenceAcrossBreaks('A Hilbert- Schmidt operator is used here.', 'HilbertSchmidt operator is used').status).toBe('missing');
+  });
+
+  it('bridges a clipped quote while preserving a suspended hyphen and UTF-16 offsets', () => {
+    const text = '😀 Intro. The pre- and post-test method was estab- lished in prior work. End.';
+    const clip = 'pre- and post-test method was estab- lished';
+    expect(findTextOccurrenceAcrossBreaks(text, '…pre- and post-test method was established…')).toEqual({
+      status: 'found', start: text.indexOf(clip), end: text.indexOf(clip) + clip.length,
+    });
   });
 
   it('prefers the exact match and keeps ambiguity', () => {

@@ -49,6 +49,8 @@
   --sv-gray-80: #393939;             // unverified tag text
   --sv-divider: #f0f0f0;             // link-row divider
   --sv-suggested: #b28600;           // yellow-50: wavy "suggested" underline
+  --sv-context-highlight-bg: #fddc69;   // yellow-20: selected citation context
+  --sv-context-highlight-text: #161616; // gray-100 on yellow-20: 13.6:1
   --sv-corrected-text: #0043ce;      // blue-70
   --sv-corrected-tag-bg: #d0e2ff;    // blue-20
   --sv-corrected-banner-bg: #edf5ff; // blue-10
@@ -103,6 +105,8 @@
   --sv-gray-80: #e0e0e0;
   --sv-divider: #393939;
   --sv-suggested: #f1c21b;
+  --sv-context-highlight-bg: #8e6a00;   // yellow-60: dimmed highlighter on g100
+  --sv-context-highlight-text: #ffffff; // white on yellow-60: 5.0:1
   --sv-corrected-text: #78a9ff;
   --sv-corrected-tag-bg: #002d9c;
   --sv-corrected-banner-bg: #001d6c;

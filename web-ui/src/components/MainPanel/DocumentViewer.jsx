@@ -4,7 +4,7 @@ import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { ZoomControls, FindBar } from '../common/ViewerControls'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import NativePdfViewer from './NativePdfViewer'
-import { findTextOccurrence } from './textOccurrence'
+import { findTextOccurrenceAcrossBreaks } from './textOccurrence'
 
 /**
  * In-document highlighter. Fetches the extracted body text of a check's source
@@ -195,7 +195,7 @@ export default function DocumentViewer({
     let ambiguousCount = 0
     spans.forEach((sp, si) => {
       const context = sp?.citationContext
-      const r = findTextOccurrence(text, context?.sentence ?? sp?.quote, context)
+      const r = findTextOccurrenceAcrossBreaks(text, context?.sentence ?? sp?.quote, context)
       if (r.status === 'found') { ranges.push([r.start, r.end, si]); foundCount += 1 }
       else unlocated.push({ span: sp, status: r.status })
       if (r.status === 'ambiguous') ambiguousCount += 1

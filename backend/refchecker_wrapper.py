@@ -599,22 +599,152 @@ NEIGHBOUR_SENTENCES = 2
 NEIGHBOUR_CHARS = 160 * NEIGHBOUR_SENTENCES
 
 
+# Citing-sentence caps: marker/LLM contexts and title-mention contexts.
+CONTEXT_SENTENCE_CHARS = 420
+TITLE_SENTENCE_CHARS = 400
+LEGACY_SENTENCE_CHARS = 240
+
+# PDF line-wrap hyphenation: a letter, "-", whitespace, then the rest of the word
+# ("estab- lished"). The look-ahead captures that word so the join can be vetoed.
+_LINE_BREAK_HYPHEN_RE = re.compile(r"(?<=[^\W\d_])-\s+(?=([^\W\d_]+))")
+# Suspended hyphens ("pre- and post-test", "Vor- und Nachteile") are real text.
+_SUSPENDED_HYPHEN_WORDS = frozenset({"and", "or", "nor", "to", "versus", "vs", "und", "oder", "bis", "sowie"})
+
+
+def _join_line_break_hyphen(match):
+    word = match.group(1)
+    # Same rule as the viewer's matcher (textOccurrence.js LINE_BREAK_HYPHEN):
+    # only a lowercase continuation is a wrapped word; "Hilbert- Schmidt" stays.
+    if not word[0].islower() or word.lower() in _SUSPENDED_HYPHEN_WORDS:
+        return match.group(0)
+    return ""
+
+
+def _normalize_context_text(text):
+    """Display/matching form of every context text (sentence, before, after):
+    whitespace runs become one space, and PDF line-break hyphenation
+    ("estab- lished") is joined. Idempotent."""
+    return _LINE_BREAK_HYPHEN_RE.sub(_join_line_break_hyphen, _normalize_ws(text))
+
+
+def _word_safe_slice(text, start, end):
+    """Trim a normalized window inward to whole whitespace-delimited tokens."""
+    if start >= end:
+        return ""
+    if start > 0 and not text[start - 1].isspace() and not text[start].isspace():
+        space = text.find(" ", start, end)
+        if space == -1:
+            return ""
+        start = space + 1
+    if end < len(text) and not text[end].isspace() and not text[end - 1].isspace():
+        end = text.rfind(" ", start, end)
+        if end == -1:
+            return ""
+    return text[start:end].strip()
+
+
 def _clip_before(text):
     """Preceding-context snippet: keep its END, which leads into the citing
-    sentence, and mark a cut with a leading ellipsis."""
-    text = (text or "").strip()
+    sentence, and mark a cut with a leading ellipsis (whole words only)."""
+    text = _normalize_context_text(text)
     if len(text) <= NEIGHBOUR_CHARS:
         return text
-    return "…" + text[-NEIGHBOUR_CHARS:].lstrip()
+    return "…" + _word_safe_slice(text, len(text) - NEIGHBOUR_CHARS, len(text))
 
 
 def _clip_after(text):
     """Following-context snippet: keep its START (it follows the citing
-    sentence), and mark a cut with a trailing ellipsis."""
-    text = (text or "").strip()
+    sentence), and mark a cut with a trailing ellipsis (whole words only)."""
+    text = _normalize_context_text(text)
     if len(text) <= NEIGHBOUR_CHARS:
         return text
-    return text[:NEIGHBOUR_CHARS].rstrip() + "…"
+    return _word_safe_slice(text, 0, NEIGHBOUR_CHARS) + "…"
+
+
+def _clip_sentence(text, limit, marker="", marker_at=None):
+    """Cap a citing sentence at ``limit`` characters, ellipses included.
+
+    Cuts fall on word boundaries and are marked with "…". When ``marker``
+    occurs in the text, it stays visible: the start is kept if the marker fits
+    there, otherwise a window around the marker. ``text`` should already be
+    normalized (``_normalize_context_text``); only outer whitespace is trimmed
+    here so a caller's marker-preserving form is not changed again."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    at = marker_at if marker_at is not None else (text.find(marker) if marker else -1)
+    if at < 0:
+        return _word_safe_slice(text, 0, limit - 1) + "…"
+
+    # Keep complete tokens containing the marker, including attached punctuation.
+    marker_start = text.rfind(" ", 0, at) + 1
+    marker_end = text.find(" ", at + len(marker))
+    if marker_end == -1:
+        marker_end = len(text)
+    if marker_end <= limit - 1:
+        return _word_safe_slice(text, 0, limit - 1) + "…"
+    marker_width = marker_end - marker_start
+    budget = limit - 2
+    if marker_width > budget:
+        if marker_end == len(text) and marker_width == limit - 1:
+            return "…" + text[marker_start:marker_end]
+        # A marker that cannot fit is left out entirely, not cut mid-marker.
+        return _word_safe_slice(text, 0, min(marker_start, limit - 1)) + "…"
+    end = min(len(text), marker_end + min(80, budget - marker_width))
+    start = end - (limit - 1 if end == len(text) else budget)
+    piece = _word_safe_slice(text, start, end)
+    return ("…" if start > 0 else "") + piece + ("…" if end < len(text) else "")
+
+
+def _context_sentence(text, marker, limit=CONTEXT_SENTENCE_CHARS, clause=False, marker_at=None):
+    """``(sentence, marker)`` for display: normalized, optionally reduced to
+    the marker's clause (bracket papers), clipped to ``limit``.
+
+    The returned marker is a substring of the display sentence (as the
+    UI expects for bolding). If hyphen repair would break the marker, the
+    sentence keeps whitespace-only normalization; if the marker is not found
+    at all it is returned unchanged (previous behaviour). A marker omitted
+    because it does not fit is cleared."""
+    marker = marker or ""
+    sentence = _normalize_context_text(text)
+    shown = _normalize_ws(marker)
+
+    def normalized_offset(form, normalize):
+        if not shown:
+            return -1
+        if marker_at is None:
+            return form.find(shown)
+        prefix = normalize(text[:marker_at])
+        # Prefix normalization strips its trailing space; in the full sentence
+        # that space still separates it from the marker.
+        offset = len(prefix) + int(bool(prefix) and text[marker_at - 1].isspace())
+        return offset if form.startswith(shown, offset) else -1
+
+    at = normalized_offset(sentence, _normalize_context_text)
+    if shown and at < 0:
+        ws_only = _normalize_ws(text)
+        at = normalized_offset(ws_only, _normalize_ws)
+        if at >= 0:
+            sentence = ws_only
+        else:
+            shown = marker
+    if clause:
+        sentence = _extract_clause_containing_marker(sentence, shown)
+        at = sentence.find(shown) if shown else -1
+    clipped = _clip_sentence(sentence, limit, shown, marker_at=at)
+    return clipped, "" if shown in sentence and shown not in clipped else shown
+
+
+def _legacy_citation_context(contexts):
+    """Keep the old two-preview string, using one ellipsis at the join."""
+    previews = [
+        _clip_sentence(c["sentence"], LEGACY_SENTENCE_CHARS, c["marker"])
+        for c in contexts[:2]
+    ]
+    if len(previews) == 1:
+        return previews[0]
+    first, second = previews
+    return " ".join(part for part in (first.removesuffix("…"), "…", second.removeprefix("…")) if part)
 
 
 def _context_window(sentences, i, neighbour_text):
@@ -627,7 +757,7 @@ def _context_window(sentences, i, neighbour_text):
     NEIGHBOUR_SENTENCES positions wide and is simply shorter at the document
     start/end."""
     def side(indices):
-        return " ".join(t for t in (neighbour_text(j) for j in indices) if t)
+        return _normalize_context_text(" ".join(t for t in (neighbour_text(j) for j in indices) if t))
 
     before = side(range(i - NEIGHBOUR_SENTENCES, i))
     after = side(range(i + 1, i + 1 + NEIGHBOUR_SENTENCES))
@@ -676,11 +806,14 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_heade
         # ``is_header_noise`` only filters the neighbour snippets.
         if not s or len(s) < 25 or _is_table_noise(s):
             continue
-        sl = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s.lower()))
-        if any(g in sl for g in grams):
+        clean = _normalize_context_text(s)
+        # Match the raw and the de-hyphenated text: "self- reported" must still
+        # match a "Self-reported ..." title, "estab- lished" an "established" one.
+        variants = {s, clean}
+        if any(g in _normalize_ws(re.sub(r"[^a-z0-9 ]+", " ", v.lower())) for v in variants for g in grams):
             before, after = _context_window(sentences, i, neighbour_text)
             out.append({
-                "sentence": s[:400],
+                "sentence": _clip_sentence(clean, TITLE_SENTENCE_CHARS),
                 "marker": "(title mention)",
                 "before": before,
                 "after": after,
@@ -698,10 +831,10 @@ def _neighbour_sentences(sentences, sentence, header_noise_re):
     be found verbatim (paraphrase, merged lines) gets empty neighbours; noisy
     neighbours (page headers, table/figure captions) are dropped.
 
-    ``sentences`` must already be whitespace-normalized (``_normalize_ws``); the
+    ``sentences`` must already be normalized (``_normalize_context_text``); the
     caller does that once per paper instead of once per quoted sentence.
     """
-    target = _normalize_ws(sentence)
+    target = _normalize_context_text(sentence)
     if len(target) < 25:
         return "", ""
     for i, candidate in enumerate(sentences):
@@ -1011,21 +1144,21 @@ def _attach_citation_contexts(references, paper_text):
                 continue
             # Trim the sentence aggressively but keep enough on either
             # side of the marker that the citation reads naturally.
-            sent_clean = re.sub(r"\s+", " ", stripped)[:420]
             # Bracket papers: isolate the clause that actually holds the marker
             # so a context can't bleed into a following table/figure caption.
-            if _style == "bracket":
-                sent_clean = _extract_clause_containing_marker(sent_clean, marker_text)[:420]
+            sent_clean, shown_marker = _context_sentence(
+                stripped, marker_text, clause=_style == "bracket", marker_at=m.start(),
+            )
             before, after = _neighbours(i)
             for n in expanded:
                 lst = by_index.setdefault(n, [])
                 # One context per sentence and reference: "[1] … [1]" or
                 # "[1], [1-3]" in the same sentence must not list it twice.
-                if any(existing.get("sentence") == sent_clean for existing in lst):
+                if any(existing["_pos"] == i for existing in lst):
                     continue
                 lst.append({
                     "sentence": sent_clean,
-                    "marker": marker_text,
+                    "marker": shown_marker,
                     "before": before,
                     "after": after,
                     "_pos": i,
@@ -1071,17 +1204,17 @@ def _attach_citation_contexts(references, paper_text):
                     ref_idx = author_year_lookup.get((name, yr))
                     if not ref_idx:
                         continue
-                    sent_clean = re.sub(r"\s+", " ", stripped)[:420]
+                    sent_clean, shown_marker = _context_sentence(stripped, m.group(0))
                     lst = by_index.setdefault(ref_idx, [])
-                    # Skip if this exact sentence already attributed to
+                    # Skip if this source sentence was already attributed to
                     # this ref via the numeric pass (avoid dupes when a
                     # paper uses both styles).
-                    if any(existing.get("sentence") == sent_clean for existing in lst):
+                    if any(existing["_pos"] == i for existing in lst):
                         continue
                     before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
-                        "marker": m.group(0),
+                        "marker": shown_marker,
                         "before": before,
                         "after": after,
                         "_pos": i,
@@ -1108,14 +1241,14 @@ def _attach_citation_contexts(references, paper_text):
                     ref_idx = author_year_lookup.get((name, yr))
                     if not ref_idx:
                         continue
-                    sent_clean = re.sub(r"\s+", " ", stripped)[:420]
+                    sent_clean, shown_marker = _context_sentence(stripped, bm.group(0))
                     lst = by_index.setdefault(ref_idx, [])
-                    if any(existing.get("sentence") == sent_clean for existing in lst):
+                    if any(existing["_pos"] == i for existing in lst):
                         continue
                     before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
-                        "marker": bm.group(0),
+                        "marker": shown_marker,
                         "before": before,
                         "after": after,
                         "_pos": i,
@@ -1154,7 +1287,7 @@ def _attach_citation_contexts(references, paper_text):
         ref["is_inline_cited"] = True
         # Legacy single-string field — kept so consumers that don't yet
         # know about citation_contexts still see something useful.
-        ref["citation_context"] = " … ".join(h["sentence"][:240] for h in hits[:2])
+        ref["citation_context"] = _legacy_citation_context(hits)
 
 
 def _extract_pdf_text_cli_style(pdf_path: str, llm_provider) -> str:
@@ -1545,7 +1678,7 @@ class ProgressRefChecker:
 
         # Neighbour sentences come from the same excerpt the LLM read; no extra call.
         # Normalized once here, not once per quoted sentence in _neighbour_sentences.
-        paper_sentences = [_normalize_ws(s) for s in _sentence_tokenize(paper_excerpt)]
+        paper_sentences = [_normalize_context_text(s) for s in _sentence_tokenize(paper_excerpt)]
 
         # Build a refs-by-index map for fast assignment.
         refs_by_index: Dict[int, Dict[str, Any]] = {}
@@ -1595,13 +1728,13 @@ class ProgressRefChecker:
                     continue
                 # The LLM may quote one sentence twice; list it once (a repeat
                 # does not use up the cap).
-                key = _normalize_ws(clean)
+                key = _normalize_context_text(clean)
                 if key in seen:
                     continue
                 seen.add(key)
-                before, after = _neighbour_sentences(paper_sentences, clean, _hdr_re)
+                before, after = _neighbour_sentences(paper_sentences, key, _hdr_re)
                 contexts.append({
-                    "sentence": clean[:420],
+                    "sentence": _clip_sentence(key, CONTEXT_SENTENCE_CHARS),
                     "marker": "",  # LLM doesn't return a literal marker
                     "before": before,
                     "after": after,
@@ -1610,7 +1743,7 @@ class ProgressRefChecker:
                 continue
             ref["citation_contexts"] = contexts
             ref["citation_count"] = len(contexts)
-            ref["citation_context"] = " … ".join(c["sentence"][:240] for c in contexts[:2])
+            ref["citation_context"] = _legacy_citation_context(contexts)
             added_refs += 1
 
         return added_refs

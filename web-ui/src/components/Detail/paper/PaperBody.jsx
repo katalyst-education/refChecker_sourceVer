@@ -7,7 +7,7 @@ function CitationSentence({ row, context, selected, emphasized, onSelect }) {
   const at = marker ? sentence.indexOf(marker) : -1
   if (at < 0) return <span className={selected ? 'sv-paper__context-selected' : undefined}>{sentence}</span>
   return (
-    <span>
+    <span className={selected && !row.removed ? 'sv-paper__context-selected' : undefined}>
       {sentence.slice(0, at)}
       {row.removed
         // A removed reference has no entry or card to open: a plain grey chip.

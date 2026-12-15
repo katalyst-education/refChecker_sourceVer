@@ -100,6 +100,14 @@ it('does not highlight a repeated citation passage at an arbitrary location', as
   expect(container.querySelector('mark[id^="docmark-"]')).toBeNull()
 })
 
+it('highlights a two-sided clip in extracted text with a PDF line break', async () => {
+  const passage = 'the method was estab- lished in earlier work'
+  const sentence = '…the method was established in earlier work…'
+  getPaperTextMock.mockResolvedValueOnce({ data: { text: 'Here ' + passage + ' by another team.', available: true } })
+  render(<DocumentViewer checkId={4} sourceType="text" spans={[{ quote: sentence }]} onClose={vi.fn()} />)
+  expect(await screen.findByText(passage, { selector: 'mark' })).toBeInTheDocument()
+})
+
 it('highlights and focuses a unique sentence even when context has truncation gaps', async () => {
   const sentence = 'The cited method improves accuracy [1].'
   const before = 'Previous sentence beginning ' + 'x'.repeat(132)

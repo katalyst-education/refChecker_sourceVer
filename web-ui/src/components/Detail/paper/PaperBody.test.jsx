@@ -127,6 +127,17 @@ describe('PaperBody reference-scoped contexts', () => {
     expect(items()[0].querySelector('.sv-paper__context-selected')).not.toBeNull()
   })
 
+  it('marks the active citing sentence including its chip, not its neighbours', () => {
+    const rows = [row('a', 1, { contexts: [context(1, { before: 'Before.', after: 'After.' })] })]
+    const { rerenderWith } = renderBody({ rows })
+    const selected = () => items()[0].querySelector('.sv-paper__context-selected')
+    expect(selected()).toBeNull()
+    rerenderWith({ selectedId: 'a' })
+    expect(selected()).toHaveTextContent('Sentence 1 cites [1].')
+    expect(selected().querySelector('button')).toBeInTheDocument()
+    expect(selected().textContent).not.toMatch(/Before|After/)
+  })
+
   it('anchors the selected contexts for scrolling, but not a default reference', () => {
     const ref = createRef()
     const rows = [row('a', 1, { contexts: [context(1)] }), row('b', 2, { contexts: [context(2)] })]

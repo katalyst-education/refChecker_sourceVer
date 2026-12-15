@@ -5,7 +5,7 @@ import { getPaperPdf } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getStatusColors } from '../../utils/statusColors'
 import { usePdfFind } from '../../utils/usePdfFind'
-import { findTextOccurrenceAcrossBreaks } from './textOccurrence'
+import { findTextOccurrenceAcrossBreaks, hasClipEllipsis } from './textOccurrence'
 
 // Vite resolves `?url` to the emitted worker asset; pdfjs needs it set once.
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -84,12 +84,12 @@ function locate(pageText, rawQuote) {
 // geometry + the current spans, so it can be recomputed cheaply whenever `spans`
 // changes WITHOUT refetching or re-parsing the PDF (which caused the viewer to
 // flip between "Rendering PDF…" and the page). Returns { highlights, located }.
-function computeHighlights(rawPage, spans, ranges = null) {
+function computeHighlights(rawPage, spans, ranges, strictSpans) {
   const { pageNumber: n, pageText, items } = rawPage
   const highlights = []
   let located = 0
   ;(spans || []).forEach((sp, si) => {
-    const range = ranges ? ranges.get(si) : locate(pageText, sp?.quote || '')
+    const range = strictSpans?.[si] ? ranges.get(si) : locate(pageText, sp?.quote || '')
     if (!range) return
     const [qs, qe, continued = false] = range
     const boxes = items.filter((it) => it.end > qs && it.start < qe && it.w > 0)
@@ -178,7 +178,13 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   // only when the document (rawPages) or the spans' content (spansKey) changes —
   // never resets `status`, never refetches the PDF.
   const { pages, passageStatus } = useMemo(() => {
-    if (!exactPassages) {
+    // A clipped preview may join non-adjacent text. Match its sentence instead,
+    // but keep the older overlay fallback for uncut previews and bibliography entries.
+    const strictSpans = spans.map(span => {
+      const { sentence, before, after } = span?.citationContext || {}
+      return exactPassages || (!!sentence && [sentence, before, after].some(hasClipEllipsis))
+    })
+    if (!exactPassages && !strictSpans.some(Boolean)) {
       return { pages: rawPages.map(rp => ({ ...rp, highlights: computeHighlights(rp, spans).highlights })), passageStatus: null }
     }
     // Search across all pages before painting to avoid picking the first of
@@ -193,7 +199,9 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     const text = rawPages.map(page => page.pageText).join('\n')
     const ranges = rawPages.map(() => new Map())
     const statuses = spans.map((span, si) => {
-      const match = findTextOccurrenceAcrossBreaks(text, span.quote, span.citationContext)
+      if (!strictSpans[si]) return null
+      const sentence = span.citationContext?.sentence
+      const match = findTextOccurrenceAcrossBreaks(text, sentence ?? span.quote, span.citationContext)
       if (match.status !== 'found') return match.status
       let continued = false
       rawPages.forEach((rp, pos) => {
@@ -206,8 +214,8 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       return 'found'
     })
     return {
-      pages: rawPages.map((rp, i) => ({ ...rp, highlights: computeHighlights(rp, spans, ranges[i]).highlights })),
-      passageStatus: rawPages.length ? statuses : null,
+      pages: rawPages.map((rp, i) => ({ ...rp, highlights: computeHighlights(rp, spans, ranges[i], strictSpans).highlights })),
+      passageStatus: exactPassages && rawPages.length ? statuses : null,
     }
   }, [rawPages, spansKey, exactPassages]) // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -5,10 +5,12 @@
 const MAX_QUOTE_CHARS = 700;
 const MIN_TOLERANT_CHARS = 8;
 const MIN_TOLERANT_TOKENS = 3;
-// Slack for trailing ellipsis markers before the length bound is applied.
+// Slack for outer ellipsis markers before the length bound is applied.
 const CLEAN_SLACK_CHARS = 32;
 
-const TRAILING_ELLIPSIS = /[.…\s]+$/;
+// Match each dot run as one marker, not as multiple backtracking partitions.
+const LEADING_ELLIPSIS = /^(?:(?:\.{3,}(?!\.)|…)\s*)+/u;
+const TRAILING_ELLIPSIS = /(?:\s*(?:\.{3,}(?!\.)|…))+$/u;
 
 function missing() {
   return { status: 'missing' };
@@ -26,12 +28,18 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+export function hasClipEllipsis(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return LEADING_ELLIPSIS.test(trimmed) || TRAILING_ELLIPSIS.test(trimmed);
+}
+
 // Returns the cleaned quote, or '' when it is unusable (empty or overlong).
 function cleanQuote(rawQuote) {
   const trimmed = rawQuote.trim();
-  // Bound the input before running the ellipsis regex on it.
+  // Bound the input before running the ellipsis regexes on it.
   if (trimmed.length > MAX_QUOTE_CHARS + CLEAN_SLACK_CHARS) return '';
-  const cleaned = /(?:\.{3}|…)$/.test(trimmed) ? trimmed.replace(TRAILING_ELLIPSIS, '') : trimmed;
+  const cleaned = trimmed.replace(LEADING_ELLIPSIS, '').replace(TRAILING_ELLIPSIS, '');
   if (cleaned.length > MAX_QUOTE_CHARS) return '';
   return cleaned;
 }
@@ -44,9 +52,9 @@ function normalizedContext(value) {
   return value.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
-// PDF line breaks split words as "estab- lished"; only bridge a hyphen followed
-// by whitespace and a lowercase letter, so compounds like "Hilbert-Schmidt" stay.
-const LINE_BREAK_HYPHEN = /(?<=\p{L})-\s+(?=\p{Ll})/gu;
+// Match backend context normalization, including suspended hyphens such as "pre- and post-test".
+const LINE_BREAK_HYPHEN = /(?<=\p{L})-\s+(?=(\p{L}+))/gu;
+const SUSPENDED_HYPHEN_WORDS = new Set(['and', 'or', 'nor', 'to', 'versus', 'vs', 'und', 'oder', 'bis', 'sowie']);
 let joinedCache = { text: null, joined: null, origin: null };
 
 function withoutLineBreakHyphens(text) {
@@ -55,6 +63,8 @@ function withoutLineBreakHyphens(text) {
   let origin = null;
   let last = 0;
   for (const match of text.matchAll(LINE_BREAK_HYPHEN)) {
+    const word = match[1];
+    if (!/^\p{Ll}/u.test(word) || SUSPENDED_HYPHEN_WORDS.has(word.toLowerCase())) continue;
     origin ??= [];
     for (let k = last; k < match.index; k += 1) origin.push(k);
     joined += text.slice(last, match.index);
@@ -92,9 +102,12 @@ export function findTextOccurrence(text, rawQuote, context) {
   const regex = tolerant ? new RegExp(tokens.map(escapeRegExp).join('\\s+'), 'gi') : null;
   const wordStart = WORD_START.test(quote);
   const wordEnd = WORD_END.test(quote);
-  const normalizeSnippet = (value) => normalizedContext(typeof value === 'string' ? value.slice(0, CONTEXT_WINDOW) : '');
-  const before = normalizeSnippet(context?.before);
-  const after = normalizeSnippet(context?.after);
+  // When the quote itself was clipped on a side, its original neighbour is
+  // no longer adjacent and is not reliable evidence on that side.
+  const before = typeof context?.before === 'string' && !LEADING_ELLIPSIS.test(rawQuote.trimStart())
+    ? normalizedContext(context.before.slice(-CONTEXT_WINDOW).trim().replace(LEADING_ELLIPSIS, '')) : '';
+  const after = typeof context?.after === 'string' && !TRAILING_ELLIPSIS.test(rawQuote.trimEnd())
+    ? normalizedContext(context.after.slice(0, CONTEXT_WINDOW).trim().replace(TRAILING_ELLIPSIS, '')) : '';
 
   let first = null;
   let supported = null;
