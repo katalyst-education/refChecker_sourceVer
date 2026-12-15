@@ -90,6 +90,7 @@ function App() {
   // open no header tab is current. Settings wins when both flags are set, so a
   // deep link from anywhere (openSettings(section)) always shows.
   const page = settingsOpen ? 'settings' : statisticsOpen ? 'statistics' : section
+  const checkWorkspaceVisible = page === 'checks' || page === 'library'
   const closePages = () => { closeSettings(); setStatisticsOpen(false) }
   // Closing a page returns to the view below it (an open check, an open
   // folder) and to the control that opened the page.
@@ -229,7 +230,7 @@ function App() {
         </AppHeader>
         
         {/* Main Panel */}
-        <div className={page === 'checks' || page === 'library' ? 'contents' : 'hidden'}>
+        <div hidden={!checkWorkspaceVisible} className={checkWorkspaceVisible ? 'contents' : 'hidden'}>
           <MainPanel checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
             onStartCheck={showChecks}
             view={section === 'library' ? 'seen' : null}

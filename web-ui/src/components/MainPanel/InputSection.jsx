@@ -30,6 +30,23 @@ function extractionModelLabel(config) {
 
 const wordCount = (text) => (text.trim().match(/\S+/g) || []).length
 
+function hasCheckSession(check) {
+  return typeof check?.session_id === 'string' && check.session_id.trim().length > 0
+    && Number.isInteger(check.check_id) && check.check_id > 0
+}
+
+function startErrorMessage(error) {
+  const status = error?.response?.status
+  // A lost response or server error does not prove that no scan was created.
+  const beforeRetry = ' Check Recent checks before trying again.'
+  if (status === 405) return 'Starting checks is not allowed on this server.'
+  if (status === 429) return 'Too many checks are running. Wait for a check to finish or submit fewer documents.'
+  if (status >= 500) return 'The server returned an error.' + beforeRetry
+  if (!status && error?.request) return 'The connection was interrupted.' + beforeRetry
+  if (!status) return 'The start could not be confirmed.' + beforeRetry
+  return 'Check your input and try again.'
+}
+
 /**
  * Input card of the start page (Figma 47:699 / 150:4790 / 150:6152):
  * contained tabs for upload, pasted text and bulk, with the submit column.
@@ -45,21 +62,13 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const [bulkFiles, setBulkFiles] = useState([])
   const [bulkMode, setBulkMode] = useState('files') // files or urls
   const [isSubmitting, setIsSubmitting] = useState(false)
-  
-  const { 
-    status, 
-    startCheck, 
-    reset,
-    setError,
-  } = useCheckStore(useShallow(s => ({
-    status: s.status,
-    startCheck: s.startCheck,
-    reset: s.reset,
-    setError: s.setError,
-  })))
+  const [startError, setStartError] = useState(null)
+  const inputRef = useRef(null)
+  const submittingRef = useRef(false)
+  const { startCheck } = useCheckStore(useShallow(s => ({ startCheck: s.startCheck })))
   
   const { getSelectedExtractionConfig, getSelectedConfig } = useConfigStore()
-  const { fetchHistory, clearSelection, selectCheck } = useHistoryStore()
+  const { selectCheck } = useHistoryStore()
   
   const fileUpload = useFileUpload()
 
@@ -68,6 +77,8 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   // submit pipeline.
   useEffect(() => {
     const onOpenFile = (e) => {
+      // Do not change the draft or queue a second POST during a pending start.
+      if (submittingRef.current || inputRef.current?.closest('[hidden]')) return
       const f = e.detail?.file
       if (!f) return
       setInputMode('file')
@@ -85,6 +96,35 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const submitStart = async (request, applyAcceptedStart) => {
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setIsSubmitting(true)
+    setPendingAutoSubmit(false)
+    setStartError(null)
+    const { selectedCheckId, selectedBatchId } = useHistoryStore.getState()
+
+    let accepted
+    try {
+      accepted = await request()
+    } catch (error) {
+      logger.error('InputSection', 'Could not start the check', error?.message)
+      if (inputRef.current) setStartError(startErrorMessage(error))
+      return
+    } finally {
+      submittingRef.current = false
+      if (inputRef.current) setIsSubmitting(false)
+    }
+
+    // A delayed success still represents a real scan. Keep it in history
+    // without replacing a view the user has since navigated to.
+    const selection = useHistoryStore.getState()
+    const ownsView = !!inputRef.current && !inputRef.current.closest('[hidden]')
+      && (selection.selectedCheckId ?? -1) === (selectedCheckId ?? -1)
+      && selection.selectedBatchId === selectedBatchId
+    applyAcceptedStart(accepted, ownsView)
+  }
+
   const handleSubmit = async () => {
     // Validate input
     if (inputMode === 'file' && !fileUpload.file) {
@@ -96,9 +136,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       return
     }
 
-    setIsSubmitting(true)
-    
-    try {
+    await submitStart(async () => {
       // Get selected LLM configs
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
       
@@ -159,19 +197,20 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       // For file uploads, the filename becomes the paper title
       const displayTitle = inputMode === 'file' ? fileUpload.file?.name : null
 
-      // Clear any previous history selection now that validation passed
-      clearSelection()
-
       // Start the check
       logger.info('API', 'Sending POST /api/check')
       const response = await api.startCheck(formData)
-      const { session_id, check_id, message } = response.data
-      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
+      if (!hasCheckSession(response.data)) throw new Error('Invalid check start response')
+      return { data: response.data, config, displaySource, sourceType, displayTitle }
+    }, ({ data, config, displaySource, sourceType, displayTitle }, ownsView) => {
+      const { session_id, check_id, message } = data
+      if (ownsView && uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('API', 'Check started successfully', { session_id, check_id, message })
 
       // Initialize check state with the check_id, source, sourceType, and title
-      startCheck(session_id, check_id, displaySource, sourceType, displayTitle)
+      if (ownsView) startCheck(session_id, check_id, displaySource, sourceType, displayTitle)
+      else useCheckStore.getState().registerSession(session_id, check_id)
 
       // IMPORTANT: Add to history IMMEDIATELY so WebSocket updates have a target
       // This prevents race conditions where messages arrive before fetchHistory completes
@@ -194,14 +233,8 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       })
       
       // Select the current check in history so user can navigate away and back
-      selectCheck(check_id)
-
-    } catch (error) {
-      logger.error('InputSection', 'Failed to start check', error)
-      setError(error.response?.data?.detail || error.message || 'Failed to start check')
-    } finally {
-      setIsSubmitting(false)
-    }
+      if (ownsView) selectCheck(check_id)
+    })
   }
 
   // Auto-submit hooks live AFTER handleSubmit is declared so the effect
@@ -228,13 +261,8 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       return
     }
 
-    clearSelection()
-
-    setIsSubmitting(true)
-
-    try {
+    await submitStart(async () => {
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
-      const { addToHistory } = useHistoryStore.getState()
       const keyStore = useKeyStore.getState()
       const llmKey = getConfigApiKey(keyStore, config)
       const ssKey = keyStore.getKey('semantic_scholar')
@@ -284,8 +312,14 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
         response = await api.startBatchFileCheck(formData)
       }
 
-      const { batch_id, batch_label, checks } = response.data
-      if (uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
+      const checks = response.data?.checks
+      if (!Array.isArray(checks) || !checks.length || !checks.every(hasCheckSession)) {
+        throw new Error('Invalid batch start response')
+      }
+      return { data: response.data, config }
+    }, ({ data, config }, ownsView) => {
+      const { batch_id, batch_label, checks } = data
+      if (ownsView && uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('Batch', `Started batch ${batch_id} with ${checks.length} papers`)
 
@@ -296,6 +330,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       }
 
       // Add all checks to history immediately
+      const { addToHistory } = useHistoryStore.getState()
       for (const check of checks) {
         addToHistory({
           id: check.check_id,
@@ -318,37 +353,15 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       }
 
       // Select the first check and set it as the active check display
-      if (checks.length > 0) {
-        selectCheck(checks[0].check_id)
-        startCheck(checks[0].session_id, checks[0].check_id, checks[0].source, bulkMode === 'urls' ? 'url' : 'file', null)
+      if (ownsView) {
+        const [first] = checks
+        selectCheck(first.check_id)
+        startCheck(first.session_id, first.check_id, first.source, bulkMode === 'urls' ? 'url' : 'file', null)
+        setBulkUrls('')
+        setBulkFiles([])
       }
-
-      // Clear bulk inputs
-      setBulkUrls('')
-      setBulkFiles([])
-
-    } catch (error) {
-      logger.error('InputSection', 'Failed to start bulk check', error)
-      setError(error.response?.data?.detail || error.message || 'Failed to start bulk check')
-    } finally {
-      setIsSubmitting(false)
-    }
+    })
   }
-
-  const handleRestart = () => {
-    reset()
-    // Refresh history to include the completed check
-    fetchHistory()
-  }
-
-  // Get selectedCheckId to determine if we're on the "New SourceVerify" placeholder
-  const { selectedCheckId } = useHistoryStore.getState()
-  const isNewRefcheckMode = !!uploadFolder || selectedCheckId === -1
-  
-  // Only consider it "checking" if we're not in "new SourceVerify" mode
-  // This allows starting a new check while another is running
-  const isChecking = status === 'checking' && !isNewRefcheckMode
-  const isComplete = (status === 'completed' || status === 'cancelled' || status === 'error') && !isNewRefcheckMode
 
   // Outer-banner drag-drop. When the user drops a file ANYWHERE on the
   // input card (above the tabs, on the title, around the inner zone),
@@ -385,13 +398,13 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   }
 
   const modes = MODES.filter((mode) => !uploadFolder || mode.id !== 'text')
-  const selectMode = (id) => { if (!isChecking) setInputMode(id) }
+  const selectMode = (id) => { if (!isSubmitting) setInputMode(id) }
   const onTabKey = (event) => {
     const index = modes.findIndex((mode) => mode.id === inputMode)
     const next = event.key === 'ArrowRight' ? modes[(index + 1) % modes.length]
       : event.key === 'ArrowLeft' ? modes[(index - 1 + modes.length) % modes.length]
         : event.key === 'Home' ? modes[0] : event.key === 'End' ? modes[modes.length - 1] : null
-    if (!next || isChecking) return
+    if (!next || isSubmitting) return
     event.preventDefault()
     setInputMode(next.id)
     tabRefs.current[next.id]?.focus()
@@ -406,12 +419,12 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     ? (bulkMode === 'urls' ? !bulkUrls.trim() : bulkFiles.length === 0)
     : (inputMode === 'file' ? !fileUpload.file : !textValue.trim()))
   const folderField = (
-    <FolderTarget value={targetFolderId} onChange={setTargetFolderId} lockedFolder={uploadFolder} disabled={isChecking || isSubmitting} />
+    <FolderTarget value={targetFolderId} onChange={setTargetFolderId} lockedFolder={uploadFolder} disabled={isSubmitting} />
   )
   const words = wordCount(textValue)
 
   return (
-    <section className="sv-input" aria-label="Check a document" onDragOver={handleBannerDragOver} onDrop={handleBannerDrop}>
+    <section ref={inputRef} className="sv-input" aria-label="Check a document" onDragOver={handleBannerDragOver} onDrop={handleBannerDrop}>
       {uploadFolder && (
         <div className="sv-input__folder">
           <p>Upload to folder: <strong>{uploadFolder.name}</strong>. Only completed checks will be added to this folder.</p>
@@ -422,7 +435,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
         {modes.map(({ id, label, Icon }) => (
           <button key={id} type="button" role="tab" id={tabIds + id} ref={(node) => { tabRefs.current[id] = node }}
             className="no-hover-fx sv-tabs__tab" aria-selected={inputMode === id} aria-controls={tabIds + 'panel'}
-            tabIndex={inputMode === id ? 0 : -1} disabled={isChecking && inputMode !== id} onClick={() => selectMode(id)}>
+            tabIndex={inputMode === id ? 0 : -1} disabled={isSubmitting && inputMode !== id} onClick={() => selectMode(id)}>
             <Icon size={15} />{label}
           </button>
         ))}
@@ -442,7 +455,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
                 onDrop={fileUpload.handleDrop}
                 onFileSelect={fileUpload.handleInputChange}
                 onClear={fileUpload.clearFile}
-                disabled={isChecking}
+                disabled={isSubmitting}
               />
               {(fileUpload.file || uploadFolder) && folderField}
             </>
@@ -457,7 +470,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
                   value={textValue}
                   onChange={(e) => setTextValue(e.target.value)}
                   placeholder="Paste the document or its bibliography here…"
-                  disabled={isChecking}
+                  disabled={isSubmitting}
                 />
                 <span className="sv-paste__fade" aria-hidden="true" />
               </div>
@@ -465,7 +478,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
                 <span>About {words.toLocaleString('en-US')} {words === 1 ? 'word' : 'words'} pasted</span>
                 <span>References are found in the text automatically. You don’t need to cut out the reference list.</span>
                 <span className="sv-input__spacer" />
-                <button type="button" className="no-hover-fx sv-link" disabled={isChecking || !textValue} onClick={() => setTextValue('')}>Clear</button>
+                <button type="button" className="no-hover-fx sv-link" disabled={isSubmitting || !textValue} onClick={() => setTextValue('')}>Clear</button>
               </div>
             </>
           )}
@@ -479,7 +492,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
               setBulkUrls={setBulkUrls}
               bulkFiles={bulkFiles}
               setBulkFiles={setBulkFiles}
-              disabled={isChecking}
+              disabled={isSubmitting}
               folderField={bulkMode === 'files' || uploadFolder ? folderField : null}
             />
           )}
@@ -487,16 +500,11 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
 
         <div className="sv-input__submit">
           <p className="sv-input__model">Extraction model: {extractionModelLabel(config)}</p>
-          {isComplete ? (
-            <button type="button" className="no-hover-fx sv-button sv-button--primary sv-input__button" onClick={handleRestart}>
-              New check<ArrowRightIcon size={16} />
-            </button>
-          ) : !isChecking && (
-            <button type="button" className="no-hover-fx sv-button sv-button--primary sv-input__button" aria-busy={isSubmitting || undefined}
-              disabled={submitDisabled} onClick={isBulk ? handleBulkSubmit : handleSubmit}>
-              {isSubmitting ? 'Starting…' : submitLabel}<ArrowRightIcon size={16} />
-            </button>
-          )}
+          {startError && <p className="sv-input__error" role="alert">Could not start the check. {startError}</p>}
+          <button type="button" className="no-hover-fx sv-button sv-button--primary sv-input__button" aria-busy={isSubmitting || undefined}
+            disabled={submitDisabled} onClick={isBulk ? handleBulkSubmit : handleSubmit}>
+            {isSubmitting ? 'Starting…' : submitLabel}<ArrowRightIcon size={16} />
+          </button>
         </div>
       </div>
     </section>

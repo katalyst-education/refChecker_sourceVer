@@ -109,8 +109,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   // Determine what to display:
   // - selectedCheckId === -1: "New SourceVerify" placeholder -> show input form
   // - selectedCheckId is set: show that check's data from selectedCheck
-  // - No selection but check running: show input (shouldn't happen normally)
-  const isNewRefcheckSelected = selectedCheckId === -1
+  // - No selection: show input, even when another check runs or has failed
   const isViewingCheck = selectedCheckId !== null && selectedCheckId !== -1
   // v0.7.45: batch summary view takes over the main panel when a batch
   // row is selected from the sidebar. Per-paper drill-in keeps the
@@ -122,15 +121,14 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     clearStatusFilter()
   }, [selectedCheckId, clearStatusFilter])
 
-  // Show input when "New SourceVerify" is selected OR no check and idle
+  // Return to the checks view when opening the start form from a folder.
   useEffect(() => {
     if (uploadFolder || checkNavigation > 0) setGlobalView(null)
     if (!uploadFolder && checkNavigation > 0) mainRef.current?.focus()
   }, [checkNavigation, uploadFolder, setGlobalView])
 
-  const showInput = !!uploadFolder || isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
   // The start page (input card + Recent checks) replaces the check view.
-  const showStart = showInput && globalView !== 'seen' && !isViewingBatch
+  const showStart = (!!uploadFolder || !isViewingCheck) && globalView !== 'seen' && !isViewingBatch
   
   // Show content when viewing any check
   const showContent = isViewingCheck

@@ -160,7 +160,10 @@ describe('InputSection bulk mode', () => {
   })
 
   it('uses the existing batch file path with a folder destination', async () => {
-    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'batch', batch_label: 'Batch', checks: [] } })
+    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'batch', batch_label: 'Batch', checks: [
+      { session_id: 'session-1', check_id: 42, source: 'first.txt' },
+      { session_id: 'session-2', check_id: 43, source: 'second.txt' },
+    ] } })
     const onStarted = vi.fn()
     const { container } = render(<InputSection uploadFolder={{ id: 8, name: 'Course' }} onFolderUploadStarted={onStarted} />)
     fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
@@ -200,7 +203,7 @@ describe('InputSection bulk mode', () => {
       })
     })
 
-    expect(mocks.clearSelection).toHaveBeenCalledTimes(1)
+    expect(mocks.clearSelection).not.toHaveBeenCalled()
     expect(mocks.registerSession).toHaveBeenCalledWith('session-1', 42)
     expect(mocks.addToHistory).toHaveBeenCalledWith(expect.objectContaining({
       id: 42,
@@ -269,7 +272,10 @@ describe('InputSection contained tabs', () => {
   })
 
   it('sends an optional bulk folder chosen in the Add to folder select', async () => {
-    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'b', batch_label: 'Batch', checks: [] } })
+    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'b', batch_label: 'Batch', checks: [
+      { session_id: 'session-1', check_id: 42, source: 'a.pdf' },
+      { session_id: 'session-2', check_id: 43, source: 'b.pdf' },
+    ] } })
     const { container } = render(<InputSection />)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
