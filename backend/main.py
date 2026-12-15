@@ -129,6 +129,7 @@ from .thumbnail import (
     get_text_preview_async,
     get_thumbnail_cache_path,
     get_preview_cache_path,
+    is_blank_text_thumbnail,
     is_probably_placeholder_thumbnail,
 )
 from .usage_tracking import (
@@ -4050,6 +4051,12 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             'arxiv.org' not in paper_source.lower()
         )
         force_pdf_thumbnail_regen = False
+        # Non-PDF uploads and pasted text are rendered by get_text_thumbnail below.
+        is_text_source = not is_direct_pdf_url and not arxiv_match and (
+            source_type == 'text'
+            or (source_type == 'file' and not paper_source.lower().endswith('.pdf'))
+        )
+        stale_text_thumbnail = None
 
         # Check if we already have a cached thumbnail path
         thumbnail_path = check.get('thumbnail_path')
@@ -4057,6 +4064,9 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             if is_direct_pdf_url and is_probably_placeholder_thumbnail(thumbnail_path):
                 logger.info(f"Regenerating placeholder PDF thumbnail for check {check_id}: {thumbnail_path}")
                 force_pdf_thumbnail_regen = True
+            elif is_text_source and is_blank_text_thumbnail(thumbnail_path):
+                logger.info(f"Regenerating blank text thumbnail for check {check_id}: {thumbnail_path}")
+                stale_text_thumbnail = thumbnail_path
             else:
                 return FileResponse(
                     thumbnail_path,
@@ -4065,7 +4075,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 )
 
         # Stale thumbnail path — clear it from DB so we regenerate cleanly
-        if thumbnail_path:
+        if thumbnail_path and not stale_text_thumbnail:
             logger.info(f"Thumbnail file missing for check {check_id}, regenerating: {thumbnail_path}")
             await db.update_check_thumbnail(check_id, "")
         
@@ -4171,6 +4181,9 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 source_identifier=f"check_{check_id}_{source_type}",
                 cache_dir=cache_dir,
             )
+
+        if stale_text_thumbnail and not (thumbnail_path and os.path.exists(thumbnail_path)):
+            thumbnail_path = stale_text_thumbnail
         
         if thumbnail_path and os.path.exists(thumbnail_path):
             # Cache the thumbnail path in the database
