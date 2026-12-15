@@ -22,7 +22,7 @@ import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
-import { buildDetailRows, countStatuses, matchesView, removedContextRow } from './detailModel'
+import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPhaseText } from './detailModel'
 import Paper from './paper/Paper'
 import { ListBar } from './paper/PaperBars'
 import useDetailActions from './useDetailActions'
@@ -53,8 +53,9 @@ const ALT_VIEWS = { corrections: 'Corrections overview', document: 'Original doc
  * draw stay reachable through the "More views" menu (\`legacy\`).
  */
 export default function CheckDetail({ checkId, references, stats, isComplete, inProgress, lists, fileName,
-  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false }) {
+  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false, statusMessage = '' }) {
   const format = useStyleStore(s => s.format)
+  const phase = inProgress ? startPhaseText(statusMessage) : null
   const canMove = checkId > 0 && isComplete && lists.length > 0
   const { refs, corrections, forRow, remove } = useDetailActions({ checkId, format, canMove })
   const rows = useMemo(() => buildDetailRows(references, { format, decisions: corrections.decisions, isComplete }),
@@ -241,7 +242,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
-        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} phase={phase} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={<>{entryPopoverNode}{narrow && card}</>} />}
       card={narrow ? null : card}
@@ -272,7 +273,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   return (
     <div className="sv-detail">
       <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} inProgress={inProgress}
-        progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length }}
+        progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length, phase }}
         onBack={() => {
           const history = useHistoryStore.getState()
           history.ensureNewRefcheckItem?.()

@@ -84,6 +84,52 @@ describe('CheckDetail: removed references in the body excerpt', () => {
   })
 })
 
+function renderEmpty({ inProgress, statusMessage = '' }) {
+  actions.current = {
+    refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
+    corrections: { decisions: {} },
+    forRow: () => ({ canApply: false, decision: null, on: new Proxy({}, { get: () => () => {} }) }),
+    remove: vi.fn(),
+  }
+  render(
+    <CheckDetail checkId={41} references={[]} stats={{ total_refs: 0, processed_refs: 0 }}
+      isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="fresh.pdf" sourceType="file" paperSource={null}
+      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} />,
+  )
+}
+
+describe('CheckDetail without any reference entries', () => {
+  it('says the check is starting while it runs', () => {
+    renderEmpty({ inProgress: true })
+    expect(within(paper()).getByText('Starting the check… References will appear here shortly.')).toBeInTheDocument()
+    expect(within(paper()).queryByText(/No reference/)).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Starting the check…')
+  })
+
+  it('shows the live start phase from the backend in the title bar and the paper', () => {
+    renderEmpty({ inProgress: true, statusMessage: 'Extracting references via LLM (chunk 2/5)...' })
+    expect(screen.getByRole('status')).toHaveTextContent('Extracting references via LLM (chunk 2/5)…')
+    expect(within(paper()).getByText('Extracting references via LLM (chunk 2/5)… References will appear here shortly.')).toBeInTheDocument()
+  })
+
+  it('keeps the generic start text for the initial started message', () => {
+    renderEmpty({ inProgress: true, statusMessage: 'Check started: Initializing...' })
+    expect(screen.getByRole('status')).toHaveTextContent('Starting the check…')
+  })
+
+  it('ignores a leftover status message once the check is complete', () => {
+    renderEmpty({ inProgress: false, statusMessage: 'Extracting text from file...' })
+    expect(within(paper()).getByText('No references were found in this document.')).toBeInTheDocument()
+    expect(screen.queryByText(/Extracting text/)).not.toBeInTheDocument()
+  })
+
+  it('says no references were found once the check is complete', () => {
+    renderEmpty({ inProgress: false })
+    expect(within(paper()).getByText('No references were found in this document.')).toBeInTheDocument()
+    expect(within(paper()).queryByText(/Starting the check/)).not.toBeInTheDocument()
+  })
+})
+
 describe('CheckDetail while a check runs', () => {
   it('shows the margin-note reference in the body excerpt by default', () => {
     setup({ inProgress: true, canApply: row => row.label.sourceNumber === 17 })

@@ -17,7 +17,7 @@ function MetaLine({ total, counts, removed }) {
 }
 
 /** Spinner + "Checking reference 22 of 36 · …" + progress bar (§16). */
-function ProgressLine({ processed, total, counts }) {
+function ProgressLine({ processed, total, counts, phase }) {
   const current = Math.min(processed + 1, total)
   const sofar = [counts.verified + ' verified', counts.warning && counts.warning + (counts.warning === 1 ? ' warning' : ' warnings'),
     counts.error && counts.error + (counts.error === 1 ? ' error' : ' errors')].filter(Boolean).join(', ')
@@ -26,7 +26,7 @@ function ProgressLine({ processed, total, counts }) {
     <div className="sv-title__progress">
       <p className="sv-title__progress-line" role="status">
         <span className="sv-dspinner" aria-hidden="true" />
-        <span>{total > 0 ? <>Checking reference <strong>{current + ' of ' + total}</strong>{' · ' + sofar + ' so far'}</> : 'Starting the check…'}</span>
+        <span>{total > 0 ? <>Checking reference <strong>{current + ' of ' + total}</strong>{' · ' + sofar + ' so far'}</> : phase || 'Starting the check…'}</span>
       </p>
       <div className="sv-title__bar" role="progressbar" aria-label="Check progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
         <span style={{ inlineSize: percent + '%' }} />
@@ -49,7 +49,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, inP
         </button>
         <h2 className="sv-title__name">{fileName}</h2>
         {inProgress
-          ? <ProgressLine processed={progress.processed} total={progress.total} counts={counts} />
+          ? <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
           : <MetaLine total={total} counts={counts} removed={removed} />}
         {tabs}
       </div>

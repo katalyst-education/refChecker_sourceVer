@@ -75,6 +75,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     stats: checkStoreStats,
     currentCheckId,
     providerHealth: checkStoreProviderHealth,
+    statusMessage: checkStoreStatusMessage,
     clearStatusFilter,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
@@ -82,6 +83,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     stats: s.stats,
     currentCheckId: s.currentCheckId,
     providerHealth: s.providerHealth,
+    statusMessage: s.statusMessage,
     clearStatusFilter: s.clearStatusFilter,
   })))
   const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
@@ -301,6 +303,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           stats={displayStats}
           isComplete={isComplete}
           inProgress={isInProgress}
+          statusMessage={useLiveCheckStore ? checkStoreStatusMessage : ''}
           loading={isLoadingDetail}
           lists={referenceLists}
           fileName={(hasSelectedCheckData && selectedCheck.original_filename) || displayPaperTitle || displayPaperSource || 'Check'}

@@ -296,6 +296,18 @@ export function citingPassages(ref) {
 
 
 /** Body excerpt: contexts shown before "Show more"; a new reference starts at this budget again. */
+/**
+ * Start-phase text for a running check before any reference exists, taken
+ * from the live backend status ("Extracting text from file...", "Extracting
+ * references via LLM (chunk 2/5)..."). Generic start messages and empty input
+ * return null so the caller keeps its default wording.
+ */
+export function startPhaseText(message) {
+  const text = (message || '').trim()
+  if (!text || /^(check started|starting check|reconnected)/i.test(text)) return null
+  return text.replace(/\.\.\.$/, '…')
+}
+
 export const INITIAL_CONTEXTS = 4
 
 const hasCitingPassages = row => citingPassages(row.ref).length > 0

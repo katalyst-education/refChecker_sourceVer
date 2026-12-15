@@ -5,6 +5,11 @@ import PaperBody from './PaperBody'
 import PaperEntry from './PaperEntry'
 
 /** Points to the card's Save to list button; the icon is decorative because the text names the button. */
+/** Empty paper without a filter: a running check has not produced entries yet; a finished one found none. */
+function emptyPaperText(inProgress, phase) {
+  return inProgress ? (phase || 'Starting the check…') + ' References will appear here shortly.' : 'No references were found in this document.'
+}
+
 function EmptyListHint() {
   return <>No references in this list yet. Add a reference to a list with the <BookmarkIcon size={15} className="sv-paper__empty-icon" /> Save button.</>
 }
@@ -14,7 +19,7 @@ function EmptyListHint() {
  * the bibliography entries of the current view.
  */
 export default function Paper({ rows, allRows, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
-  inProgress, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
+  inProgress, phase, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = filtered
     ? rows.map(row => ({ type: 'entry', row }))
@@ -28,7 +33,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
-      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : 'No reference results are available.'}</p>}
+      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : emptyPaperText(inProgress, phase)}</p>}
       <ol className="sv-paper__entries">
         {items.map(item => {
           if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />
