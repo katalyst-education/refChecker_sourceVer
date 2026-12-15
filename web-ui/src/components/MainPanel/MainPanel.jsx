@@ -151,6 +151,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   
   const isInProgress = displayStatus === 'in_progress' || displayStatus === 'checking'
   const isComplete = displayStatus === 'completed' || displayStatus === 'cancelled'
+  const scanDatabaseRows = useCheckStore(s => isInProgress ? s.databaseProgress[selectedCheckId]?.rows : undefined)
   // Get paper title and source for export
   const displayPaperTitle = hasSelectedCheckData 
     ? (selectedCheck.custom_label || selectedCheck.paper_title)
@@ -161,22 +162,28 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   // Build unified references list FIRST (needed by buildStats)
   // For current check, prefer live checkStore data; for other checks, use selectedCheck
   const displayRefs = useMemo(() => {
+    const withDatabaseProgress = ref => {
+      const progress = scanDatabaseRows?.get(ref.ref_uid)
+      if (!isInProgress || !['pending', 'checking'].includes(ref.status)) return ref
+      return progress || ref.status === 'checking'
+        ? { ...ref, scan_checking: true, scan_database_progress: progress } : ref
+    }
     // Current check: use live WebSocket data from checkStore
     if (useLiveCheckStore && checkStoreRefs && checkStoreRefs.length > 0) {
-      return checkStoreRefs
+      return isInProgress ? checkStoreRefs.map(withDatabaseProgress) : checkStoreRefs
     }
     
     // Other checks or current check without live data: use selectedCheck
     // Remap to 0-based indices since backend may send 1-based indices
     if (hasSelectedCheckData && selectedCheck.results) {
-      return selectedCheck.results.map((ref, idx) => ({
+      return selectedCheck.results.map((ref, idx) => withDatabaseProgress({
         ...ref,
         index: idx  // Override with 0-based index
       }))
     }
     
     return []
-  }, [useLiveCheckStore, checkStoreRefs, hasSelectedCheckData, selectedCheck])
+  }, [useLiveCheckStore, checkStoreRefs, hasSelectedCheckData, selectedCheck, scanDatabaseRows, isInProgress])
 
   // Build unified stats
   // For current check, prefer live checkStore stats; for other checks, compute from selectedCheck

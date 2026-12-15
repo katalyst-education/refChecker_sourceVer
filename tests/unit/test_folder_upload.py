@@ -230,8 +230,8 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
             for check in checks:
                 await asyncio.wait_for(checker_reported.get(), timeout=5)
                 assert await check_state(database, check['check_id']) == ('in_progress', None, folder_id)
-            # The checker already called its terminal callback. Only folder uploads defer it.
-            assert len(emitted) == (0 if targeted else len(checks))
+            # Both normal and folder scans defer terminal events until SQLite commits.
+            assert not emitted
             if outcome == 'cancelled':
                 cancel = f"batch/{result['batch_id']}" if batch else result['session_id']
                 response = await client.post(f'/api/cancel/{cancel}')
@@ -243,7 +243,7 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
         expected = (outcome, folder_id if outcome == 'completed' else None, None)
         assert len(emitted) == len(checks)
         for _, event, data, state_at_emit in emitted:
-            assert (event, state_at_emit) == (outcome, expected if targeted else ('in_progress', None, None))
+            assert (event, state_at_emit) == (outcome, expected)
             assert await check_state(database, data['check_id']) == expected
             if outcome == 'completed':
                 assert data['message'] == message

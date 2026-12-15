@@ -3001,6 +3001,7 @@ async def run_check(
     scan_run = ScanRun.start(check_id, paper_source, source_type)
     run_status = "error"
     cache_dir = None
+    error_event = None
     try:
         if folder_upload and cancel_event.is_set():
             raise asyncio.CancelledError
@@ -3040,26 +3041,28 @@ async def run_check(
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, last_save_count, completion_event
-            if folder_upload:
-                if cancel_event.is_set():
-                    raise asyncio.CancelledError
-                if event_type == "completed":
-                    completion_event = {**data, "check_id": check_id}
-                    return
-                if event_type == "error":
-                    return  # run_check emits the error after persisting the terminal status.
+            nonlocal last_save_count, completion_event, error_event
+            if folder_upload and cancel_event.is_set():
+                raise asyncio.CancelledError
+            if event_type == "completed":
+                completion_event = {**data, "check_id": check_id}
+                return
+            if event_type == "error":
+                if error_event is None:
+                    error_event = {**data, "check_id": check_id}
+                return  # run_check emits after persisting the terminal status.
+            if event_type == "reference_database_progress" and session_id not in manager.active_connections:
+                return  # Live-only: do not displace legacy result/terminal replay frames.
             if event_type == "provider_health":
                 try:
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
-            # Assign the durable row identity before either transport or
-            # persistence sees the reference. Doing this across the accumulated
-            # list also disambiguates two otherwise identical citation rows.
             if event_type == "reference_result":
-                accumulated_results = ensure_reference_uids([*accumulated_results, data])
-                data = accumulated_results[-1]
+                # Normal scans already assigned durable UIDs in document order.
+                if not data.get("ref_uid"):
+                    data = ensure_reference_uids([*accumulated_results, data])[-1]
+                accumulated_results.append(data)
 
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
@@ -3225,10 +3228,9 @@ async def run_check(
             terminal = await db.get_check_by_id(check_id)
             run_status = terminal["status"] if terminal else "cancelled"
             return
-        if folder_upload:
-            run_status = "completed"
-            if completion_event is not None:
-                await manager.send_message(session_id, "completed", completion_event)
+        run_status = "completed"
+        if completion_event is not None:
+            await manager.send_message(session_id, "completed", completion_event)
 
         if retraction_dois(result["references"]):
             schedule_retraction_screening(db, check_id)
@@ -3358,7 +3360,7 @@ async def run_check(
                 "failure_class": type(e).__name__,
             },
         )
-        await manager.send_message(session_id, "error", {
+        await manager.send_message(session_id, "error", error_event or {
             "message": f"Check failed: {str(e)}",
             "details": type(e).__name__,
             "check_id": check_id

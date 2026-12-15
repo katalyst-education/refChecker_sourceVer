@@ -29,7 +29,8 @@ if _src_path not in sys.path and os.path.exists(_src_path):
 
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
-from backend.database import get_data_dir
+from backend.database import ensure_reference_uids, get_data_dir
+from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
@@ -1173,7 +1174,9 @@ class ProgressRefChecker:
         ss_api_key = semantic_scholar_api_key
         if ss_api_key:
             logger.info("Semantic Scholar API key configured")
+        self._database_progress = None
         self.checker = EnhancedHybridReferenceChecker(
+            progress_callback=record_scan_database_progress,
             semantic_scholar_api_key=ss_api_key,
             paperclip_api_key=self.paperclip_api_key,
             google_books_api_key=self.google_books_api_key,
@@ -2221,6 +2224,7 @@ class ProgressRefChecker:
             # is recomputed from len(references) here (after all extraction /
             # de-dup / merge passes have run) so processed can never overshoot
             # an early estimate and push the bar past 100% ("28/23 · 122%").
+            references = ensure_reference_uids(references)
             total_refs = len(references)
             await self.emit_progress("references_extracted", {
                 "total_refs": total_refs,
@@ -2228,6 +2232,7 @@ class ProgressRefChecker:
                 "references": [
                     {
                         "index": idx,
+                        "ref_uid": ref["ref_uid"],
                         # The printed bibliography label is not the stream index.
                         "entry_number": ref.get("entry_number"),
                         "title": ref.get("title") or ref.get("cited_url") or ref.get("url") or "Unknown Title",
@@ -2246,6 +2251,9 @@ class ProgressRefChecker:
                 "message": f"Checking {total_refs} references..."
             })
 
+
+            if getattr(self, "progress_callback", None):
+                self._database_progress = ScanDatabaseProgress(self.emit_progress)
 
             # Process references in parallel.
             # `extraction_method` is the bibliography-extraction stage we
@@ -2311,11 +2319,15 @@ class ProgressRefChecker:
             }
 
 
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.close()
             await self.emit_progress("completed", {**final_result["summary"], "check_id": self.check_id, "paper_title": paper_title})
 
             return final_result
 
         except Exception as e:
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.close()
             logger.error(f"Error checking paper: {e}", exc_info=True)
             await self.emit_progress("error", {
                 "message": str(e),
@@ -2323,6 +2335,9 @@ class ProgressRefChecker:
             })
             raise
         finally:
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.close()
+                self._database_progress = None
             if provider_health_task is not None and not provider_health_task.done():
                 provider_health_task.cancel()
                 await asyncio.gather(provider_health_task, return_exceptions=True)
@@ -3023,14 +3038,10 @@ class ProgressRefChecker:
             except Exception as _e:
                 logger.debug("Global cache lookup skipped: %s", _e)
 
-            # Use the hybrid checker with timeout protection
-            import asyncio
-            loop = asyncio.get_event_loop()
-
-            # Run verification in a thread with timeout
+            # Run verification in a thread with timeout and keep run attribution.
             try:
                 verified_data, errors, url = await asyncio.wait_for(
-                    loop.run_in_executor(None, self._verify_reference, reference),
+                    asyncio.to_thread(self._verify_reference, reference),
                     timeout=120.0  # 120 second timeout per reference
                 )
             except asyncio.TimeoutError:
@@ -3314,17 +3325,16 @@ class ProgressRefChecker:
             except Exception as _e:
                 logger.debug("Global cache lookup skipped: %s", _e)
 
+            database_progress = getattr(self, "_database_progress", None)
+            uid = reference.get("ref_uid")
+            verify, args = self._check_reference_sync, (reference, idx + 1)
+            if database_progress is not None and uid:
+                database_progress.start(uid)
+                verify, args = database_progress.run, (uid, verify, *args)
             try:
-                # Run the sync check in a thread
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None,  # Use default executor
-                        self._check_reference_sync,
-                        reference,
-                        idx + 1
-                    ),
-                    timeout=120.0  # 120 second timeout per reference
-                )
+                # to_thread copies the scan recorder context; run adds the row
+                # UID before the checker submits its own provider tasks.
+                result = await asyncio.wait_for(asyncio.to_thread(verify, *args), timeout=120.0)
             except asyncio.TimeoutError:
                 result = {
                     "index": idx + 1,
@@ -3369,6 +3379,10 @@ class ProgressRefChecker:
                     "citation_context": reference.get('citation_context'),
                     "citation_count": reference.get('citation_count') or 0,
                 }
+
+            finally:
+                if database_progress is not None and uid:
+                    await database_progress.finish(uid)
 
         # ── Cross-check against Seen-Refs cache (v0.7.43) ──────────────
         # For every checked ref, scan the global Seen-Refs cache for
@@ -3564,7 +3578,9 @@ class ProgressRefChecker:
                         "corrected_reference": None
                     }
                 
-                # Store result
+                # Keep the settled identity even on timeout/cache/error paths.
+                if references[idx].get("ref_uid"):
+                    result["ref_uid"] = references[idx]["ref_uid"]
                 results[idx] = result
 
                 # Sanitize year: never send 0 to the frontend
@@ -3624,10 +3640,6 @@ class ProgressRefChecker:
         total_time = time.time() - start_time
         debug_log(f"[TIMING] Total parallel check completed in {total_time:.3f}s for {total_refs} refs")
         
-        # Small delay to ensure all WebSocket messages are sent before returning
-        # This prevents the 'completed' event from arriving before final progress updates
-        await asyncio.sleep(0.1)
-
         # Build the final ordered reference list.
         # Convert dict to ordered list
         results_list = [results.get(i) for i in range(total_refs)]

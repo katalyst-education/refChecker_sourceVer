@@ -142,6 +142,31 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['verified', 'warning'])
   })
 
+  it('routes database progress by check, session and UID without changing verdicts', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const store = useCheckStore.getState
+    const send = (session_id, check_id, sequence, done) => store().handleWebSocketMessage({
+      type: 'reference_database_progress', session_id, check_id, sequence,
+      references: [{ ref_uid: 'same-uid', done, total: 3 }],
+    })
+    store().startCheck('scan', 7)
+    store().registerSession('other', 8)
+    useCheckStore.setState({ references: [{ ref_uid: 'same-uid', status: 'pending' }] })
+    send('scan', 7, 2, 2)
+    send('scan', 7, 1, 1)
+    send('other', 7, 8, 3)
+    send('other', 8, 1, 0)
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 2, total: 3 })
+    expect(store().databaseProgress[8].rows.get('same-uid')).toEqual({ done: 0, total: 3 })
+    expect(store().references[0].status).toBe('pending')
+    store().unregisterSession('scan')
+    send('scan', 7, 3, 3)
+    expect(store().databaseProgress[7]).toBeUndefined()
+    store().registerSession('new-scan', 7)
+    send('new-scan', 7, 1, 0)
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 0, total: 3 })
+  })
+
   it('keeps availability with the correct run across concurrent sessions and later progress', async () => {
     const { useCheckStore } = await import('./useCheckStore')
     const { useHistoryStore } = await import('./useHistoryStore')

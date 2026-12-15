@@ -61,6 +61,16 @@
 .sv-dspinner--11 { inline-size: 11px; block-size: 11px; border-width: 1.5px; }
 @keyframes sv-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sv-dspinner { animation-duration: 2.4s; } }
+.sv-entry__db-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 4px;
+  color: var(--sv-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+@media (prefers-reduced-motion: reduce) { .sv-entry__db-progress .sv-dspinner { animation: none; } }
 
 // ---- §1 title bar ------------------------------------------------------
 .sv-title {

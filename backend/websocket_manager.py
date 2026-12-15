@@ -88,7 +88,8 @@ class ConnectionManager:
 
         # Send to all connections for this session
         disconnected = set()
-        for websocket in self.active_connections[session_id]:
+        # Connections can reconnect while this coroutine is waiting for a send.
+        for websocket in tuple(self.active_connections[session_id]):
             try:
                 await websocket.send_text(message_json)
             except Exception as e:

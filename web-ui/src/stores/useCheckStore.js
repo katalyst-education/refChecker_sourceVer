@@ -21,6 +21,7 @@ export const useCheckStore = create((set, get) => ({
   sourceType: null, // 'url', 'file', or 'text'
   statusMessage: '',
   providerHealth: null,
+  databaseProgress: {}, // transient snapshots by check, never a saved verdict
   progress: 0,
   references: [],
   stats: {
@@ -104,11 +105,15 @@ export const useCheckStore = create((set, get) => ({
   // Remove a session when it completes
   unregisterSession: (sessionId) => {
     if (!sessionId) return
-    const { sessionToCheckMap, activeSessions } = get()
+    const { sessionToCheckMap, activeSessions, databaseProgress } = get()
     const newMap = { ...sessionToCheckMap }
+    const checkId = newMap[sessionId]
     delete newMap[sessionId]
+    const nextProgress = { ...databaseProgress }
+    if (nextProgress[checkId]?.sessionId === sessionId) delete nextProgress[checkId]
     set({
       sessionToCheckMap: newMap,
+      databaseProgress: nextProgress,
       activeSessions: activeSessions.filter(s => s !== sessionId),
     })
   },
@@ -450,6 +455,25 @@ export const useCheckStore = create((set, get) => ({
     // Determine which check_id this message belongs to
     const checkIdForMessage = messageCheckId || store.sessionToCheckMap[messageSessionId] || store.currentCheckId
 
+    if (type === 'reference_database_progress') {
+      // Do not infer the destination from the selected check or an array index.
+      if (!messageSessionId || !messageCheckId || store.sessionToCheckMap[messageSessionId] !== messageCheckId
+        || !Number.isSafeInteger(data.sequence) || data.sequence <= 0 || !Array.isArray(data.references)) return
+      const previous = store.databaseProgress[messageCheckId]
+      if (previous?.sessionId === messageSessionId && data.sequence <= previous.sequence) return
+      const rows = new Map()
+      for (const entry of data.references) {
+        const { ref_uid, done, total } = entry || {}
+        if (typeof ref_uid !== 'string' || !ref_uid || !Number.isSafeInteger(done)
+          || !Number.isSafeInteger(total) || total < 1 || done < 0 || done > total) continue
+        rows.set(ref_uid, { done, total })
+      }
+      set({ databaseProgress: { ...store.databaseProgress,
+        [messageCheckId]: { sessionId: messageSessionId, sequence: data.sequence, rows },
+      } })
+      return
+    }
+
     // Keep availability with its run, including concurrent sessions. Progress
     // messages can replace statusMessage while the saved observation remains.
     if (type === 'provider_health') {
@@ -459,8 +483,8 @@ export const useCheckStore = create((set, get) => ({
       return
     }
 
-    // If this message is for a different session than the current one, route updates to history only
-    const isOtherSession = messageSessionId && store.sessionId && messageSessionId !== store.sessionId
+    // Restored sessions may only be registered in history, with no current scan.
+    const isOtherSession = messageSessionId && messageSessionId !== store.sessionId
     
     if (isOtherSession) {
       if (!checkIdForMessage) {
@@ -783,7 +807,7 @@ export const useCheckStore = create((set, get) => ({
       // which applies session-aware routing (updates history store, not current check).
       // Without this guard, a concurrent session's summary_update / reference_result
       // would overwrite the current session's stats and references.
-      const isOtherSession = messageSessionId && store.sessionId && messageSessionId !== store.sessionId
+      const isOtherSession = messageSessionId && messageSessionId !== store.sessionId
       if (isOtherSession) {
         store.handleWebSocketMessage(message)
         continue
