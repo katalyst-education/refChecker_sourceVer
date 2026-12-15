@@ -1,0 +1,126 @@
+"""Text thumbnails must show content even when the excerpt overflows the box.
+
+PyMuPDF's ``insert_textbox`` writes nothing when the text does not fit, so a
+DOCX (long paragraphs) or a large .bib produced a blank card (QA B11).
+"""
+import zipfile
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend import main as backend_main
+from backend.auth import UserInfo, require_user
+from backend.thumbnail import get_text_thumbnail
+
+
+def _dark_pixels(path: str) -> int:
+    with Image.open(path).convert("L") as image:
+        width, height = image.size
+        # Skip the 2px frame; count clearly dark (text) pixels only.
+        return sum(
+            1
+            for y in range(2, height - 2)
+            for x in range(2, width - 2)
+            if image.getpixel((x, y)) < 160
+        )
+
+
+def _docx_paragraphs() -> list[str]:
+    body = (
+        "Generative AI tools increasingly assist with academic writing, yet the "
+        "references they produce are frequently fabricated, incomplete or attributed "
+        "to the wrong authors. This mapping study collects evidence on how reliable "
+        "referencing can be ensured and which verification strategies are proposed. "
+    )
+    return [
+        "A Synthetic Mapping Study of Reliable Referencing",
+        "Reliable Referencing in the Age of Generative AI",
+        "Jane Doe",
+        "Example University, Faculty of Computer Science",
+        *[f"{i}. {body * 2}" for i in range(1, 8)],
+    ]
+
+
+def _write_docx(path: Path, paragraphs: list[str]) -> None:
+    paras = "".join(f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{paras}</w:body></w:document>"
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", xml)
+
+
+def test_text_thumbnail_renders_overflowing_paragraph_text(tmp_path):
+    text_file = tmp_path / "paper.docx.txt"
+    text_file.write_text("\n".join(_docx_paragraphs()), encoding="utf-8")
+
+    path = get_text_thumbnail(
+        1, "", str(text_file), source_identifier=str(text_file), cache_dir=str(tmp_path / "cache")
+    )
+
+    assert path and Path(path).exists()
+    assert _dark_pixels(path) > 500
+
+
+def test_text_thumbnail_renders_long_bib_with_many_short_lines(tmp_path):
+    bib = tmp_path / "large.bib"
+    bib.write_text(
+        "\n".join(
+            f"@article{{key{i},\n  title={{Short title {i}}},\n  author={{A and B}},\n  year={{2020}}}}"
+            for i in range(40)
+        ),
+        encoding="utf-8",
+    )
+
+    path = get_text_thumbnail(2, "", str(bib), source_identifier=str(bib), cache_dir=str(tmp_path / "cache"))
+
+    assert path and Path(path).exists()
+    assert _dark_pixels(path) > 500
+
+
+def test_text_thumbnail_short_text_and_placeholder_still_render(tmp_path):
+    short = tmp_path / "mini.bib"
+    short.write_text("@article{a,\n  title={Attention is all you need},\n  year={2017}}\n", encoding="utf-8")
+    text_path = get_text_thumbnail(3, "", str(short), source_identifier=str(short), cache_dir=str(tmp_path / "c1"))
+    placeholder_path = get_text_thumbnail(4, "", source_identifier="check_4_seeded", cache_dir=str(tmp_path / "c2"))
+
+    assert _dark_pixels(text_path) > 100
+    # Placeholder skeleton ("T" icon + grey lines) is still drawn.
+    assert Path(placeholder_path).exists()
+    with Image.open(placeholder_path).convert("L") as image:
+        assert min(image.getdata()) < 200
+
+
+def test_thumbnail_endpoint_shows_docx_text(monkeypatch, tmp_path):
+    docx_path = tmp_path / "paper.docx"
+    _write_docx(docx_path, _docx_paragraphs())
+    converted = docx_path.with_suffix(".docx.txt")
+    cache_dir = tmp_path / "cache"
+
+    async def _fake_owned(check_id, user):
+        return {"id": check_id, "source_type": "file", "paper_source": str(converted)}
+
+    async def _fake_cache_dir():
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return str(cache_dir)
+
+    async def _fake_update_thumbnail(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(backend_main, "_get_owned_check_or_404", _fake_owned)
+    monkeypatch.setattr(backend_main, "_get_configured_cache_dir", _fake_cache_dir)
+    monkeypatch.setattr(backend_main.db, "update_check_thumbnail", _fake_update_thumbnail)
+    backend_main.app.dependency_overrides[require_user] = lambda: UserInfo(id=1, provider="test")
+    try:
+        resp = TestClient(backend_main.app).get("/api/thumbnail/4?phase=completed")
+    finally:
+        backend_main.app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    out = tmp_path / "thumb.png"
+    out.write_bytes(resp.content)
+    assert _dark_pixels(str(out)) > 500

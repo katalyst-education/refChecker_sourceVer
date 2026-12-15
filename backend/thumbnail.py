@@ -646,14 +646,19 @@ def get_text_thumbnail(
             if len(text_content) > 2000:
                 display_text += "\n..."
             
-            # Insert text with small font
-            page.insert_textbox(
-                text_rect,
-                display_text,
-                fontsize=6,
-                color=(0.2, 0.2, 0.2),
-                fontname="helv"
-            )
+            # insert_textbox writes nothing when the text overflows the box
+            # (e.g. long DOCX paragraphs), so shrink the excerpt until it fits.
+            while True:
+                overflow = page.insert_textbox(
+                    text_rect,
+                    display_text,
+                    fontsize=6,
+                    color=(0.2, 0.2, 0.2),
+                    fontname="helv"
+                )
+                if overflow >= 0 or len(display_text) <= 40:
+                    break
+                display_text = display_text[:int(len(display_text) * 0.85)].rstrip() + "\n..."
         else:
             # Fallback: Draw placeholder lines
             line_height = 12
