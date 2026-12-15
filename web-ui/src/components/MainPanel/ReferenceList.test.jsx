@@ -49,6 +49,14 @@ beforeEach(() => {
   useReferenceSearchStore.setState({ operations: {} })
 })
 
+it('visibly labels the suggestion citation-style picker', () => {
+  render(<SavedReferenceList />)
+
+  const picker = screen.getByRole('combobox', { name: /^Citation style/ })
+  expect(picker.labels).toHaveLength(1)
+  expect(picker.labels[0]).toBeVisible()
+})
+
 it('files citations in document order and returns a searched citation to its original place', async () => {
   const filed = { ...first, review_list: customList.id, review_revision: 'first-move' }
   moveReferenceReviewList.mockResolvedValue({ data: { reference: filed } })

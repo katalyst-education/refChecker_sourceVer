@@ -104,7 +104,7 @@ describe('database availability trigger and drawer', () => {
   it('shows a refresh failure without blocking verification', () => {
     mock.health = { ...mock.health, providers: [], error: 'Database availability could not be checked. Verification can continue.' }
     render(<DatabaseAvailabilityHeader />)
-    const drawer = openDrawer(/Check failed/)
+    const drawer = openDrawer('Databases · Check failed')
     expect(within(drawer).getByText('Availability refresh failed')).toBeVisible()
     expect(within(drawer).getByText(/could not be checked/)).toBeVisible()
   })

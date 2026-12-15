@@ -305,6 +305,8 @@ function SuggestionStylePicker() {
   const customs = listCustomCitationStyles()
 
   return (
+    <label className="text-xs flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
+      Citation style
       <select
           value={format}
           onChange={(event) => setFormat(event.target.value, { userSelected: true })}
@@ -329,6 +331,7 @@ function SuggestionStylePicker() {
             </optgroup>
         )}
       </select>
+    </label>
   )
 }
 

@@ -399,18 +399,20 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
               <input type="checkbox" checked={showDiff} onChange={(e) => setShowDiff(e.target.checked)} />
               Highlight diff
             </label>
-            <select
-              value={format}
-              onChange={(e) => setFormat(e.target.value, { userSelected: true })}
-              className="px-2 py-1 rounded border text-xs"
-              style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-              title="Citation style"
-            >
-              {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
-              {customStyles.length > 0 && <optgroup label="Custom">
-                {customStyles.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
-              </optgroup>}
-            </select>
+            <label className="text-xs flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
+              Citation style
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value, { userSelected: true })}
+                className="px-2 py-1 rounded border text-xs"
+                style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+              >
+                {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                {customStyles.length > 0 && <optgroup label="Custom">
+                  {customStyles.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
+                </optgroup>}
+              </select>
+            </label>
             <button
               onClick={() => setShowStyleCustomize(v => !v)}
               className="px-2 py-1 rounded-md text-xs font-medium"

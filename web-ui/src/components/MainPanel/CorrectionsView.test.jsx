@@ -86,6 +86,14 @@ const openAddForm = async () => {
   return screen.findByPlaceholderText('Title')
 }
 
+it('visibly labels the corrections citation-style picker', () => {
+  render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete />)
+
+  const picker = screen.getByRole('combobox', { name: 'Citation style', exact: true })
+  expect(picker.labels).toHaveLength(1)
+  expect(picker.labels[0]).toBeVisible()
+})
+
 describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
   it('alerts "already reference [N]" when the backend rejects the manual add with 409', async () => {
     const err = new Error('Request failed with status code 409')

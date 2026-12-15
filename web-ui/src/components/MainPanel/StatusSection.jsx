@@ -1295,7 +1295,7 @@ export default function StatusSection({ reextraction }) {
           {renderThumbnail()}
           <div className="flex-1 min-w-0">
             {displayTitle && (
-              <h3
+              <p
                 className="font-medium"
                 style={{
                   color: 'var(--color-text-primary)',
@@ -1304,7 +1304,7 @@ export default function StatusSection({ reextraction }) {
                 }}
               >
                 {displayTitle}
-              </h3>
+              </p>
             )}
             {/* Hide source info for pasted text since it shows the file path or text content */}
             {sourceInfo && thumbnailInfo?.type !== 'text' && (

@@ -76,6 +76,14 @@ describe('StatusSection model display', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shows the paper title as status metadata, not a document heading', () => {
+    historyState.selectedCheck.status = 'completed'
+    render(<StatusSection />)
+
+    expect(screen.getAllByText('Active paper')[0]).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Active paper' })).not.toBeInTheDocument()
+  })
+
   it('shows extraction model metadata', () => {
     render(<StatusSection />)
 
