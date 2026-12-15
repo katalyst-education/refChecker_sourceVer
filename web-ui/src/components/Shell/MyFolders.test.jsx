@@ -99,6 +99,8 @@ describe('My folders', () => {
     click('Remove from folder')
     expect(await screen.findByText('Loading checks…')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ready paper' })).not.toBeInTheDocument()
+    // The loading state can render before the delayed refresh request starts.
+    await waitFor(() => expect(rejectRefresh).toBeTypeOf('function'))
     rejectRefresh(new Error('offline'))
     expect(await screen.findByRole('alert')).toHaveTextContent('The request failed')
     expect(screen.queryByRole('button', { name: 'Ready paper' })).not.toBeInTheDocument()
