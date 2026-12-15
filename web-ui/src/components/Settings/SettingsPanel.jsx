@@ -1009,9 +1009,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             )} />
         )}
 
-        <SettingsRow title="Theme" hint="Light, dark, or the same as your system."
+        <SettingsRow title="Theme" controlId="settings-theme" hint="Light, dark, or the same as your system."
           control={<span className="sv-settings__select">
-            <select aria-label="Theme" className="sv-settings__field" value={theme} onChange={(e) => onThemeChange(e.target.value)}>
+            <select id="settings-theme" className="sv-settings__field" value={theme} onChange={(e) => onThemeChange(e.target.value)}>
               <option value="system">System</option>
               <option value="dark">Dark</option>
               <option value="light">Light</option>
@@ -1020,9 +1020,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           </span>} />
 
         {settings.extraction_mode && (
-          <SettingsRow title="Reference extraction" hint="Cascade tries the cheap method first and uses the language model only when needed."
+          <SettingsRow title="Reference extraction" controlId="settings-extraction-mode" hint="Cascade tries the cheap method first and uses the language model only when needed."
             control={<span className="sv-settings__select">
-              <select aria-label="Reference extraction" className="sv-settings__field" value={settings.extraction_mode.value || 'cascade'}
+              <select id="settings-extraction-mode" className="sv-settings__field" value={settings.extraction_mode.value || 'cascade'}
                 onChange={(e) => handleSettingChange('extraction_mode', e.target.value)}>
                 <option value="cascade">Cascade (cheap first)</option>
                 <option value="llm-only">Language model only</option>
@@ -1033,9 +1033,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
         {/* Concurrency (single-user only) */}
         {!multiuser && (
-          <SettingsRow title="Concurrent checks"
+          <SettingsRow title="Concurrent checks" controlId="settings-concurrent-checks"
             hint={`How many references are checked at the same time (${settings.max_concurrent_checks?.min ?? 1} to ${settings.max_concurrent_checks?.max ?? 20}).`}
-            control={<input type="number" aria-label="Concurrent checks" className="sv-settings__field sv-settings__field--number"
+            control={<input type="number" id="settings-concurrent-checks" className="sv-settings__field sv-settings__field--number"
               value={settings.max_concurrent_checks?.value ?? 6}
               min={settings.max_concurrent_checks?.min ?? 1}
               max={settings.max_concurrent_checks?.max ?? 20}
@@ -1219,12 +1219,12 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               </div>
 
               <div className="flex items-center gap-2 mb-3">
-                <label className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
+                <label htmlFor="settings-openalex-minimum-year" className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
                   OpenAlex minimum year
                 </label>
                 <input
                   type="number"
-                  aria-label="OpenAlex minimum year"
+                  id="settings-openalex-minimum-year"
                   min="1900"
                   max="2100"
                   step="1"
@@ -1660,13 +1660,13 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between">
           <div>
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Open Library Rate Limit</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <label htmlFor="settings-open-library-delay" className="block font-medium" style={{ color: 'var(--color-text-primary)' }}>Open Library Rate Limit</label>
+            <div id="settings-open-library-delay-hint" className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Minimum delay between Open Library requests. Use 0.34 s or more with a contact email; anonymous requests remain limited to 1.0 s.
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" aria-label="Open Library rate limit, seconds between requests" min="0.34" max="10" step="0.01" value={settings?.open_library_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0.34) updateSetting('open_library_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" id="settings-open-library-delay" aria-describedby="settings-open-library-delay-hint" min="0.34" max="10" step="0.01" value={settings?.open_library_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0.34) updateSetting('open_library_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -1674,13 +1674,13 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between">
           <div>
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Google Books Request Delay</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-              Minimum delay between final-resort Google Books requests. The active quota is shown in your Google Cloud project.
+            <label htmlFor="settings-google-books-delay" className="block font-medium" style={{ color: 'var(--color-text-primary)' }}>Google Books Request Delay</label>
+            <div id="settings-google-books-delay-hint" className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+              Minimum delay in seconds between final-resort Google Books requests. The active quota is shown in your Google Cloud project.
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" aria-label="Google Books request delay in seconds" min="0" max="10" step="0.1" value={settings?.google_books_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0) updateSetting('google_books_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" id="settings-google-books-delay" aria-describedby="settings-google-books-delay-hint" min="0" max="10" step="0.1" value={settings?.google_books_rate_limit_delay?.value ?? 1.0} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 0) updateSetting('google_books_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -1705,13 +1705,13 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between">
           <div>
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>DBLP Request Delay</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <label htmlFor="settings-dblp-delay" className="block font-medium" style={{ color: 'var(--color-text-primary)' }}>DBLP Request Delay</label>
+            <div id="settings-dblp-delay-hint" className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Minimum delay between DBLP requests, shared by all checks. The public SPARQL service requires at least 10 seconds. Default: 10 s.
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
-            <input type="number" aria-label="DBLP request delay in seconds" min="10" max="60" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 10} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 10 && value <= 60) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="number" id="settings-dblp-delay" aria-describedby="settings-dblp-delay-hint" min="10" max="60" step="0.1" value={settings?.dblp_rate_limit_delay?.value ?? 10} onChange={(e) => { const value = parseFloat(e.target.value); if (!isNaN(value) && value >= 10 && value <= 60) updateSetting('dblp_rate_limit_delay', value) }} className="w-20 px-2 py-1 text-sm rounded border text-right" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
             <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>s</span>
           </div>
         </div>
@@ -1720,17 +1720,18 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="flex items-center justify-between">
           <div>
-            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+            <label htmlFor="settings-semantic-scholar-delay" className="block font-medium" style={{ color: 'var(--color-text-primary)' }}>
               Semantic Scholar Rate Limit
-            </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            </label>
+            <div id="settings-semantic-scholar-delay-hint" className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Minimum delay between API requests (seconds). Must be ≥ 1.0 s. Default: 1.1 s.
             </div>
           </div>
           <div className="flex items-center gap-2 ml-4">
             <input
                 type="number"
-                aria-label="Semantic Scholar rate limit, seconds between requests"
+                id="settings-semantic-scholar-delay"
+                aria-describedby="settings-semantic-scholar-delay-hint"
                 min="1.0"
                 max="10.0"
                 step="0.1"

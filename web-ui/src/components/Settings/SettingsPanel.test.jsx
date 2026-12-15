@@ -162,6 +162,24 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     mocks.setAuthConfig.mockResolvedValue({ data: { ok: true } })
   })
 
+  it.each([
+    ['Open Library Rate Limit', 1, '0.34', '10', '0.01'],
+    ['Google Books Request Delay', 1, '0', '10', '0.1'],
+    ['DBLP Request Delay', 10, '10', '60', '0.1'],
+    ['Semantic Scholar Rate Limit', 1.1, '1.0', '10.0', '0.1'],
+  ])('associates %s with its numeric field without changing its defaults or bounds', async (name, value, min, max, step) => {
+    render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'API keys' }))
+
+    const field = await screen.findByRole('spinbutton', { name: new RegExp(name, 'i') })
+    expect(Array.from(field.labels, label => label.textContent.trim())).toEqual([name])
+    expect(field).toHaveAccessibleDescription(/\bseconds\b|\bs\b/)
+    expect(field).toHaveValue(value)
+    expect(field).toHaveAttribute('min', min)
+    expect(field).toHaveAttribute('max', max)
+    expect(field).toHaveAttribute('step', step)
+  })
+
   it('shows and closes the reusable authenticated browser session', async () => {
     mocks.getAuthenticatedSourceSession.mockResolvedValueOnce({
       data: { active: true, domain: 'search.ebscohost.com' },

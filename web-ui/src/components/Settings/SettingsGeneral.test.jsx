@@ -101,6 +101,16 @@ describe('Settings page, General', () => {
     expect(mocks.updateSetting).toHaveBeenCalledWith('max_concurrent_checks', '8')
   })
 
+  it.each([
+    ['combobox', 'Theme'],
+    ['combobox', 'Reference extraction'],
+    ['spinbutton', 'Concurrent checks'],
+  ])('associates the %s with its visible %s label', (role, name) => {
+    open()
+    const field = screen.getByRole(role, { name })
+    expect(Array.from(field.labels, label => label.textContent)).toEqual([name])
+  })
+
   it('offers Save for a path only after a change and stores it', async () => {
     const fetchMock = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ message: 'Cache directory saved' }) }))
     vi.stubGlobal('fetch', fetchMock)
