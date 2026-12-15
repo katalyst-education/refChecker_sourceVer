@@ -384,7 +384,7 @@
 .sv-dsquare--verified { background: var(--sv-success); color: #161616; }
 .sv-dsquare--corrected { background: var(--sv-corrected); color: #161616; }
 .sv-dsquare--warning { background: var(--sv-warning); color: #161616; }
-.sv-dsquare--error { background: var(--sv-error); color: var(--sv-text-on-color); }
+.sv-dsquare--error { background: var(--sv-error); color: var(--sv-text-on-error); }
 .sv-dsquare--unverified { background: var(--sv-unverified); color: #161616; }
 .sv-dsquare--not-checked { background: var(--sv-not-checked); border: 1px solid var(--sv-border-subtle-01); color: var(--sv-text-helper); }
 .sv-dsquare--removed { background: var(--sv-not-checked); border: 1px solid var(--sv-border-subtle-01); color: var(--sv-text-helper); text-decoration: line-through; cursor: default; }

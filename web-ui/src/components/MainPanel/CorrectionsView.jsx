@@ -32,11 +32,16 @@ import { referenceLabel } from '../../utils/correctionFields'
  * in useCheckStore.statusFilter so the Summary chips drive both tabs.
  */
 const CATEGORY_META = {
-  error:         { label: 'Errors',        color: 'var(--color-error, #ef4444)' },
-  warning:       { label: 'Warnings',      color: 'var(--color-warning, #f59e0b)' },
-  unverified:    { label: 'Unverified',    color: 'var(--color-text-secondary)' },
-  suggestion:    { label: 'Suggestions',   color: 'var(--color-suggestion, #3b82f6)' },
+  error:      { label: 'Error',      color: 'var(--sv-tag-red)',        backgroundColor: 'var(--sv-deleted-bg)' },
+  warning:    { label: 'Warning',    color: 'var(--sv-tag-yellow)',     backgroundColor: 'var(--sv-warning-bg)' },
+  unverified: { label: 'Unverified', color: 'var(--color-text-muted)',  backgroundColor: 'var(--color-bg-primary)' },
+  suggestion: { label: 'Suggestion', color: 'var(--sv-corrected-text)', backgroundColor: 'var(--sv-corrected-tag-bg)' },
 }
+
+const SUCCESS_BUTTON = { backgroundColor: 'var(--sv-tag-green)', color: 'var(--sv-layer-01)' }
+const ACCENT_BUTTON = { backgroundColor: 'var(--sv-primary)', color: 'var(--sv-text-on-primary)' }
+const MUTED_BUTTON = { backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-muted)' }
+const DEFAULT_BUTTON = { backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }
 
 function DiffSide({ ops, side, fontFamily }) {
   return (
@@ -49,9 +54,9 @@ function DiffSide({ ops, side, fontFamily }) {
         if (side === 'cited' && op.type === 'del') {
           return (
             <span key={idx} style={{
-              color: 'var(--color-error, #ef4444)',
+              color: 'var(--sv-tag-red)',
               textDecoration: 'line-through',
-              backgroundColor: 'rgba(239,68,68,0.12)',
+              backgroundColor: 'var(--sv-deleted-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word + op.sep}</span>
@@ -60,9 +65,9 @@ function DiffSide({ ops, side, fontFamily }) {
         if (side === 'corrected' && op.type === 'add') {
           return (
             <span key={idx} style={{
-              color: 'var(--color-success, #22c55e)',
+              color: 'var(--sv-tag-green)',
               fontWeight: 600,
-              backgroundColor: 'rgba(34,197,94,0.12)',
+              backgroundColor: 'var(--sv-success-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word + op.sep}</span>
@@ -382,7 +387,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
             <strong style={{ color: 'var(--color-text-primary)' }}>{filtered.length}</strong>{' '}
             of {categorized.length} flagged shown
             {' · '}
-            <span style={{ color: 'var(--color-success, #22c55e)' }}>{appliedCount} applied</span>
+            <span style={{ color: 'var(--sv-tag-green)' }}>{appliedCount} applied</span>
             {' · '}
             <span style={{ color: 'var(--color-text-muted)' }}>{rejectedCount} rejected</span>
             {summaryActive && (
@@ -412,7 +417,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
               style={{
                 border: '1px solid var(--color-border)',
                 background: showStyleCustomize ? 'var(--color-bg-tertiary)' : 'var(--color-bg-primary)',
-                color: 'var(--color-text-secondary)',
+                color: 'var(--color-text-primary)',
               }}
               title="Tune authors / URL / build a custom style"
             >
@@ -483,7 +488,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                   <button
                     onClick={handleSaveCustomStyle}
                     className="px-3 py-1 rounded-md text-xs font-medium"
-                    style={{ background: 'var(--color-accent, #3b82f6)', color: 'white' }}
+                    style={ACCENT_BUTTON}
                   >Save style</button>
                 </div>
                 <textarea
@@ -510,7 +515,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                     {s.label || s.id}
                     <button
                       onClick={() => handleDeleteCustomStyle(s.id)}
-                      style={{ color: 'var(--color-error, #ef4444)' }}
+                      style={{ color: 'var(--sv-tag-red)' }}
                       title="Delete this custom style"
                     >×</button>
                   </span>
@@ -523,7 +528,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
         <div className="flex items-center gap-2 flex-wrap">
           <button onClick={applyAllVisible} disabled={filtered.length === 0 || Object.values(correctionPending).some(Boolean)}
             className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-success, #22c55e)', color: 'white', opacity: filtered.length === 0 ? 0.5 : 1 }}
+            style={{ ...SUCCESS_BUTTON, opacity: filtered.length === 0 ? 0.5 : 1 }}
             type="button"
           >Apply all visible</button>
           <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0 || Object.values(correctionPending).some(Boolean)}
@@ -538,7 +543,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
           >{copiedKey === '__applied__' ? '✓ Copied' : 'Copy applied'}</button>
           <button onClick={exportChangedList} disabled={appliedCount === 0}
             className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: appliedCount === 0 ? 0.5 : 1 }}
+            style={{ ...ACCENT_BUTTON, opacity: appliedCount === 0 ? 0.5 : 1 }}
             type="button"
             title="Download just the corrections you applied, in the selected style"
           >Export changed list ({appliedCount})</button>
@@ -573,7 +578,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
           <div className="flex gap-2">
             <button onClick={handleAddRef} disabled={busyKey === '__add__'}
               className="px-3 py-1 rounded text-xs font-medium"
-              style={{ backgroundColor: 'var(--color-success, #22c55e)', color: 'white', opacity: busyKey === '__add__' ? 0.5 : 1 }}
+              style={{ ...SUCCESS_BUTTON, opacity: busyKey === '__add__' ? 0.5 : 1 }}
               type="button"
             >{busyKey === '__add__' ? 'Adding…' : 'Save reference'}</button>
             <button onClick={() => setShowAdd(false)} className="px-3 py-1 rounded text-xs font-medium border" type="button"
@@ -682,20 +687,17 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                     <span title={label.fallbackHint}>{label.entry}</span> {ref.title || '(no title)'}
                   </strong>
                   <div className="flex gap-1 flex-shrink-0">
-                    {tagBadges.map(t => (
-                      <span key={t.id} className="text-[10px] px-1.5 py-0.5 rounded-full"
-                        style={{ backgroundColor: t.color, color: 'white' }}>
-                        {t.label.replace(/s$/, '')}
+                    {tagBadges.map(({ id, label, color, backgroundColor }) => (
+                      <span key={id} className="text-[10px] px-1.5 py-0.5 rounded-full"
+                        style={{ backgroundColor, color }}>
+                        {label}
                       </span>
                     ))}
                     {decision && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{
-                        backgroundColor:
-                          decision.status === 'applied' ? 'var(--color-success, #22c55e)' :
-                          decision.status === 'rejected' ? 'var(--color-text-muted, #94a3b8)' :
-                          'var(--color-accent, #3b82f6)',
-                        color: 'white',
-                      }}>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={
+                        decision.status === 'applied' ? SUCCESS_BUTTON :
+                          decision.status === 'rejected' ? MUTED_BUTTON : ACCENT_BUTTON
+                      }>
                         {decision.status}
                       </span>
                     )}
@@ -703,16 +705,12 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
                   {keptCited ? (
-                    <span className="px-2 py-0.5 rounded text-xs" style={{
-                      backgroundColor: 'var(--color-text-muted, #94a3b8)',
-                      color: 'white',
-                    }}>Kept as cited</span>
+                    <span className="px-2 py-0.5 rounded text-xs" style={MUTED_BUTTON}>Kept as cited</span>
                   ) : (<>
                   <button onClick={() => applyAndReverify(ref, i)}
                     disabled={!!correctionPending[key]}
                     className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'applied' ? 'var(--color-success, #22c55e)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'applied' ? 'white' : 'var(--color-text-primary)',
+                    style={{ ...(decision?.status === 'applied' ? SUCCESS_BUTTON : DEFAULT_BUTTON),
                              border: '1px solid var(--color-border)' }}
                     type="button"
                     title={isConfirmation
@@ -722,8 +720,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                   <button onClick={() => rejectCorrection(ref, i, key)}
                     disabled={!!correctionPending[key]}
                     className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'rejected' ? 'var(--color-text-muted, #94a3b8)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'rejected' ? 'white' : 'var(--color-text-primary)',
+                    style={{ ...(decision?.status === 'rejected' ? MUTED_BUTTON : DEFAULT_BUTTON),
                              border: '1px solid var(--color-border)' }}
                     type="button"
                     title={isConfirmation
@@ -733,8 +730,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                   </>)}
                   <button onClick={() => startEditing(key, correctedStr)}
                     className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: editingKey === key ? 'var(--color-accent, #3b82f6)' : 'var(--color-bg-primary)',
-                             color: editingKey === key ? 'white' : 'var(--color-text-primary)',
+                    style={{ ...(editingKey === key ? ACCENT_BUTTON : DEFAULT_BUTTON),
                              border: '1px solid var(--color-border)' }}
                     type="button"
                   >Edit</button>
@@ -749,7 +745,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                       className="px-2 py-0.5 rounded text-xs"
                       style={{
                         backgroundColor: 'var(--color-bg-primary)',
-                        color: 'var(--color-accent, #3b82f6)',
+                        color: 'var(--sv-corrected-text)',
                         border: '1px solid var(--color-border)',
                       }}
                       type="button"
@@ -758,7 +754,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                         : 'Clear this local decision.'}
                     >↺ Restore</button>
                   )}
-                  {correctionErrors[key] && <p role="alert" className="w-full text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>{correctionErrors[key]}</p>}
+                  {correctionErrors[key] && <p role="alert" className="w-full text-xs" style={{ color: 'var(--sv-tag-red)' }}>{correctionErrors[key]}</p>}
                   {/* Remove/Suggest need the undo bar and suggestion panel, which only the Corrections tab shows. */}
                   {!focused && (() => {
                     const ident = referenceRowIdentity(ref, i)
@@ -771,7 +767,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                           className="px-2 py-0.5 rounded text-xs"
                           style={{
                             backgroundColor: 'var(--color-bg-primary)',
-                            color: 'var(--color-accent, #3b82f6)',
+                            color: 'var(--sv-corrected-text)',
                             border: '1px solid var(--color-border)',
                             opacity: disabled ? 0.5 : 1,
                           }}
@@ -782,7 +778,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                           className="px-2 py-0.5 rounded text-xs"
                           style={{
                             backgroundColor: 'var(--color-bg-primary)',
-                            color: 'var(--color-error, #ef4444)',
+                            color: 'var(--sv-tag-red)',
                             border: '1px solid var(--color-border)',
                             opacity: disabled ? 0.5 : 1,
                           }}
@@ -806,7 +802,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                     )}
                   </div>
                   {(ref.errors || []).length > 0 && (
-                    <ul className="mt-2 text-[11px] list-disc list-inside" style={{ color: 'var(--color-error, #ef4444)' }}>
+                    <ul className="mt-2 text-[11px] list-disc list-inside" style={{ color: 'var(--sv-tag-red)' }}>
                       {(ref.errors || []).slice(0, 4).map((e, j) => (
                         <li key={j}>{formatIssueLine(e)}</li>
                       ))}
@@ -817,7 +813,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 <div className="p-3" style={{ borderLeft: '1px solid var(--color-border)', minWidth: 0 }}>
                   <div className="text-[10px] uppercase tracking-wider mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
                     {keptCited ? 'Outcome' : 'Suggested correction'}
-                    {decision?.status === 'edited' && <span style={{ color: 'var(--color-accent, #3b82f6)' }}>(edited)</span>}
+                    {decision?.status === 'edited' && <span style={{ color: 'var(--sv-corrected-text)' }}>(edited)</span>}
                   </div>
                     {keptCited ? (
                       <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -840,7 +836,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                       <div className="flex gap-2">
                         <button onClick={() => saveEdit(key)}
                           className="px-3 py-1 rounded text-xs font-medium"
-                          style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white' }}
+                          style={ACCENT_BUTTON}
                           type="button"
                         >Save edit</button>
                         <button onClick={cancelEdit}

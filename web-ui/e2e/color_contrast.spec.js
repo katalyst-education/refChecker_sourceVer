@@ -1,0 +1,99 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+import { openRecentCheck, openSettings } from './helpers.js';
+
+const reference = {
+  index: 0, entry_number: 1, ref_uid: 'contrast-reference', title: 'Fixture reference',
+  authors: ['Ada Example'], year: 2024, venue: 'Journal of Examples', status: 'error',
+  errors: [{ error_type: 'year', error_details: 'The publication year is incorrect.' }],
+  corrected_reference: { year: 2025 },
+  citation_contexts: [{ sentence: 'The baseline [1] is reproduced.', marker: '[1]' }],
+};
+const check = {
+  id: 401, paper_title: 'Synthetic contrast check', timestamp: '2026-01-01T10:00:00Z',
+  status: 'completed', total_refs: 1, results: [reference],
+};
+const responses = {
+  '/api/auth/providers': { providers: [], multiuser: false },
+  '/api/history': [check],
+  '/api/history/401': check,
+  '/api/history/401/reextract-errors': { operations: [] },
+  '/api/llm-configs': [],
+  '/api/references/seen': { total: 1, items: [{
+    ...reference, identity_key: reference.ref_uid, times_seen: 1,
+    last_seen_check_id: check.id, last_seen_paper_title: check.paper_title,
+  }] },
+  '/api/settings': { extraction_mode: { value: 'cascade' }, db_path: { value: '' } },
+  '/api/settings/semantic-scholar': { has_key: false },
+  '/api/settings/google-books': { has_key: false },
+  '/api/settings/springer-nature': { has_key: false },
+  '/api/settings/paperclip': { has_key: false },
+  '/api/settings/contact-email': { contact_email: '' },
+  '/api/authenticated-sources/session': { active: false },
+  '/api/user/preferences': {},
+  '/api/reference-searches/active': { operations: [] },
+  '/api/version': { version: 'test' },
+  '/api/databases/download/status': { tasks: {} },
+};
+
+async function checkContrast(page, surface) {
+  const { violations } = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+  const failures = violations.flatMap(({ id, impact, nodes }) => nodes.map(({ target, failureSummary }) =>
+    `${id} (${impact}) ${target.join(' → ')}: ${failureSummary}`));
+  expect.soft(failures, `${surface}: WCAG AA text contrast`).toEqual([]);
+}
+
+for (const colorScheme of ['light', 'dark']) {
+  test(`text contrast on core surfaces (${colorScheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route('**/api/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      const method = route.request().method();
+      if (method === 'POST' && path === '/api/databases/health') {
+        return route.fulfill({ json: { providers: [{ provider: 'crossref', label: 'Crossref', status: 'ok', enabled: true }] } });
+      }
+      if (method === 'GET' && Object.hasOwn(responses, path)) {
+        return route.fulfill({ json: responses[path] });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: 'Recent checks' })
+      .getByRole('button', { name: check.paper_title, exact: true })).toBeVisible();
+    const root = page.locator('html');
+    if (colorScheme === 'dark') await expect(root).toHaveClass(/\bdark\b/);
+    else await expect(root).not.toHaveClass(/\bdark\b/);
+    await checkContrast(page, 'Start and recent checks');
+
+    await openRecentCheck(page, check.paper_title);
+    await expect(page.getByRole('article', { name: reference.title })).toBeVisible();
+    await checkContrast(page, 'Check detail');
+    await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
+    await expect(page.getByText(reference.errors[0].error_details, { exact: false }).first()).toBeVisible();
+    await checkContrast(page, 'Corrections');
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Save edit', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '+ Add reference', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Save reference', exact: true })).toBeVisible();
+    await checkContrast(page, 'Corrections: edit and add forms');
+    await page.getByRole('button', { name: 'Customize style', exact: true }).click();
+    const hideStyle = page.getByRole('button', { name: 'Hide style options', exact: true });
+    await hideStyle.hover();
+    await checkContrast(page, 'Corrections: open style options on hover');
+
+    await page.getByRole('navigation', { name: 'SourceVerifier sections' })
+      .getByRole('button', { name: 'Reference library' }).click();
+    await expect(page.getByRole('table', { name: 'References' }).getByText(reference.title, { exact: true })).toBeVisible();
+    await checkContrast(page, 'Reference library');
+
+    await openSettings(page);
+    const settings = page.getByRole('main', { name: 'Settings' });
+    for (const section of ['General', 'Language models', 'API keys']) {
+      await settings.getByRole('button', { name: section, exact: true }).click();
+      await expect(settings.getByRole('region', { name: section, exact: true })).toBeVisible();
+      await checkContrast(page, `Settings: ${section}`);
+    }
+  });
+}

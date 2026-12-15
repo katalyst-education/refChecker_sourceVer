@@ -261,7 +261,7 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
           >
             <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
               <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-              <text x="12" y="16" textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">?</text>
+              <text x="12" y="16" textAnchor="middle" fill="var(--color-symbol-on-muted)" fontSize="12" fontWeight="bold">?</text>
             </svg>
             <span className="text-sm font-bold" style={{ color: 'var(--color-text-muted)' }}>{refsUnverified}</span>
           </button>

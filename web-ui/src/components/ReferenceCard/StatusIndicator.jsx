@@ -61,8 +61,8 @@ export default function StatusIndicator({ status }) {
           icon: (
             <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none">
               <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-              <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
-              <circle cx="12" cy="16" r="1" fill="#fff" />
+              <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="var(--color-symbol-on-muted)" strokeWidth="1.6" strokeLinecap="round" />
+              <circle cx="12" cy="16" r="1" fill="var(--color-symbol-on-muted)" />
             </svg>
           ),
           color: 'var(--color-text-muted)',

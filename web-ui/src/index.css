@@ -10,7 +10,8 @@
   --color-bg-hover: #e0e0e5;
   --color-text-primary: #0d0d0d;
   --color-text-secondary: #676767;
-  --color-text-muted: #8e8ea0;
+  --color-text-muted: #626272;
+  --color-symbol-on-muted: #ffffff;
   --color-border: #e5e5e5;
   --color-accent: #10a37f;
   --color-accent-hover: #0d8a6f;
@@ -75,7 +76,8 @@
   --color-bg-hover: #525252;
   --color-text-primary: #ececec;
   --color-text-secondary: #b4b4b4;
-  --color-text-muted: #8e8e8e;
+  --color-text-muted: #b0b0b0;
+  --color-symbol-on-muted: #161616;
   --color-border: #444444;
   --color-accent: #10a37f;
   --color-accent-hover: #1a7f64;
