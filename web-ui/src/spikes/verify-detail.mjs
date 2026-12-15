@@ -326,9 +326,10 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(side.getByRole('button', { name: /^Not checked yet/ })).toBeVisible()
   await checkA11y(page, 'Running check', '.sv-detail')
   await shot(page, 'detail-1440-running')
-  // Another reference replaces the default; its chip is not emphasized.
+  // Selecting another reference replaces the margin-note default; the selected chip carries the emphasis.
   await side.getByRole('button', { name: /^Reference 17:/ }).click()
-  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCSS('border-top-width', '1px')
+  await expect(paper.getByRole('list', { name: 'In-text citations of reference 17' })).toBeVisible()
+  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCSS('border-top-width', '2px')
   await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
   console.log('Production detail: running check progress, Cancel check, still-checking row and not-checked squares passed')
 
