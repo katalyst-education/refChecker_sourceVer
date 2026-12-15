@@ -70,6 +70,14 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   // status filter and list tab, and is cleared by any other selection.
   const [removedKey, setRemovedKey] = useState(null)
   const [focusRequest, requestFocus] = useState(0)
+  // Opening a saved check shows its first reference ([1]) with the card and
+  // the highlighted context. Decided once, when the first results arrive
+  // (CheckDetail is keyed by check id, so every check decides afresh): an
+  // explicit selection wins, a closed card stays closed, and a check that is
+  // still running keeps its margin note and progress (§16) instead.
+  const [initialPending, setInitialPending] = useState(true)
+  // The opening selection is not the reader's: it neither scrolls nor focuses.
+  const [quietId, setQuietId] = useState(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [entryPopover, setEntryPopover] = useState(null)
   const [toast, setToast] = useState(null)
@@ -97,11 +105,19 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const view = { listId: activeList ? listId : null, status: filter }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
+  if (initialPending && (inProgress || rows.length > 0)) {
+    setInitialPending(false)
+    if (!inProgress && selectedId == null && removedKey == null) {
+      setSelectedId(rows[0].id)
+      setQuietId(rows[0].id)
+    }
+  }
   const noteRow = !selectedRow && inProgress
     ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
 
   const select = useCallback(id => {
     setRemovedKey(null)
+    setQuietId(null)
     if (id === selectedId) return
     setSelectedId(id)
     setSheetOpen(false)
@@ -112,7 +128,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   useLayoutEffect(() => {
     const repeatedSelection = previousVisibleId.current === visibleSelectedId
     previousVisibleId.current = visibleSelectedId
-    if (!visibleSelectedId || altView || tab === 'chat') return
+    if (!visibleSelectedId || visibleSelectedId === quietId || altView || tab === 'chat') return
     const excerpt = selectedContextRef.current
     const entry = entryRefs.current[visibleSelectedId]
     const pane = entry?.closest('main')
@@ -131,7 +147,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const nearby = excerptRect && (!entryRect || Math.abs(entryRect.top - excerptRect.top) < viewportHeight)
     const target = nearby && !keepEntry ? excerpt : entry
     target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [visibleSelectedId, altView, tab, focusRequest])
+  }, [visibleSelectedId, quietId, altView, tab, focusRequest])
 
   // A citation highlight in the original document links back to its reference.
   useEffect(() => {

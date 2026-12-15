@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
@@ -189,5 +189,103 @@ describe('CheckDetail while a check runs', () => {
     setup({ inProgress: true, canApply: row => row.label.sourceNumber === 17 })
     expect(within(paper()).getByRole('list', { name: 'In-text citations of reference 17' })).toBeInTheDocument()
     expect(within(paper()).getByRole('button', { name: 'Open reference 17' })).toHaveClass('is-emphasized')
+  })
+})
+
+function detailProps({ all = detailReferences(), inProgress = false, loading = false, checkId = 40 } = {}) {
+  actions.current = {
+    refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
+    corrections: { decisions: {} },
+    forRow: () => ({ canApply: false, decision: null, on: new Proxy({}, { get: () => () => {} }) }),
+    remove: vi.fn(),
+  }
+  return {
+    checkId, references: all, stats: { total_refs: all.length, processed_refs: all.length }, isComplete: !inProgress,
+    inProgress, loading, lists: [], fileName: 'paper.pdf', sourceType: 'file', paperSource: null, canReviewDocument: false,
+    notices: null, legacy: {}, status: inProgress ? 'in_progress' : 'completed',
+  }
+}
+
+const R1_TITLE = 'Reference title number 1 about citation verification'
+const cards = () => screen.queryAllByRole('article')
+const entry = number => within(paper()).getByRole('button', { name: new RegExp('^\\[' + number + '\\] ') })
+
+describe('CheckDetail: initial reference when a saved check opens (variant B)', () => {
+  it('opens [1] with its card and highlights its context without moving focus', () => {
+    const before = document.activeElement
+    render(<CheckDetail {...detailProps()} />)
+    expect(cards()).toHaveLength(1)
+    expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'true')
+    const excerpt = within(paper()).getByRole('list', { name: 'In-text citations of reference 1' })
+    expect(excerpt.querySelector('.sv-paper__context-selected')).toHaveTextContent('Earlier work is summarised in [1].')
+    expect(within(side()).getByRole('button', { name: /^Reference 1:/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(document.activeElement).toBe(before)
+  })
+
+  it('does not scroll to the opening reference, but does to a reference the reader picks', () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    try {
+      render(<CheckDetail {...detailProps()} />)
+      expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      fireEvent.click(within(side()).getByRole('button', { name: /^Reference 17:/ }))
+      expect(scrollIntoView).toHaveBeenCalled()
+    } finally {
+      delete Element.prototype.scrollIntoView
+    }
+  })
+
+  it('opens the first regular reference when [1] is not part of the results', () => {
+    render(<CheckDetail {...detailProps({ all: detailReferences().slice(1) })} />)
+    expect(screen.getByRole('article', { name: 'Reference title number 2 about citation verification' })).toBeInTheDocument()
+    expect(entry(2)).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('waits for the saved references to load and then opens [1]', () => {
+    const { rerender } = render(<CheckDetail {...detailProps({ all: [], loading: true })} />)
+    expect(screen.getByText('Loading references…')).toBeInTheDocument()
+    rerender(<CheckDetail {...detailProps()} />)
+    expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+  })
+
+  it('does not reopen the card after the reader closed it', () => {
+    const { rerender } = render(<CheckDetail {...detailProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
+    expect(cards()).toHaveLength(0)
+    rerender(<CheckDetail {...detailProps({ all: detailReferences() })} />)
+    expect(cards()).toHaveLength(0)
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('keeps an explicit selection and a document deep link instead of [1]', () => {
+    const { rerender } = render(<CheckDetail {...detailProps()} />)
+    fireEvent.click(within(side()).getByRole('button', { name: /^Reference 17:/ }))
+    rerender(<CheckDetail {...detailProps({ all: detailReferences() })} />)
+    expect(entry(17)).toHaveAttribute('aria-pressed', 'true')
+    expect(cards()).toHaveLength(1)
+    act(() => { window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId: 18 } })) })
+    expect(entry(18)).toHaveAttribute('aria-pressed', 'true')
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('starts over for another check (MainPanel keys CheckDetail by check id)', () => {
+    const { rerender } = render(<CheckDetail key={40} {...detailProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
+    rerender(<CheckDetail key={42} {...detailProps({ checkId: 42 })} />)
+    expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+  })
+
+  it('keeps the running check without a card: progress, margin-note excerpt and empty state stay as before', () => {
+    const { rerender } = render(<CheckDetail {...detailProps({ all: [], inProgress: true })} />)
+    expect(within(paper()).getByText('Starting the check… References will appear here shortly.')).toBeInTheDocument()
+    rerender(<CheckDetail {...detailProps({ all: runningCheck().results, inProgress: true })} />)
+    expect(cards()).toHaveLength(0)
+    expect(within(paper()).getByRole('status')).toHaveTextContent('References 22 to 36 are still being checked')
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+    // Watched live, the check does not jump to [1] when it completes.
+    rerender(<CheckDetail {...detailProps({ all: detailReferences() })} />)
+    expect(cards()).toHaveLength(0)
   })
 })

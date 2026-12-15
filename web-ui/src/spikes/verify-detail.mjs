@@ -110,6 +110,14 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const expectedNumbers = results.map(ref => `[${ref.entry_number}]`)
   await expect(entryNumbers).toHaveText(expectedNumbers)
   await expect(paper.getByRole('button', { name: /more references/ })).toHaveCount(0)
+  // Opening a saved check shows [1] with its card and its context marked yellow, without taking focus.
+  const firstTitle = 'Reference title number 1 about citation verification'
+  await expect(main.getByRole('article', { name: firstTitle })).toBeVisible()
+  await expect(paper.getByRole('button', { name: /^\[1\] / })).toHaveAttribute('aria-pressed', 'true')
+  await expect(paper.getByRole('list', { name: 'In-text citations of reference 1' }).locator('.sv-paper__context-selected'))
+    .toHaveCSS('background-color', 'rgb(253, 220, 105)')
+  expect(await page.evaluate(() => !!document.activeElement?.closest('.sv-card, .sv-paper, .sv-side'))).toBe(false)
+  await checkA11y(page, 'Check detail opened on [1]', '.sv-detail')
   await paper.getByRole('button', { name: /^\[4\] / }).click()
   const card = main.getByRole('article', { name: /^Retrieved & Included Papers/ })
   await expect(card.getByText('Reference [4] · Used 2× in this paper', { exact: true })).toBeVisible()
@@ -347,9 +355,16 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
 
   // ---- 390 px -----------------------------------------------------------------
   await main.getByRole('button', { name: 'Recent checks' }).click()
-  await recent.getByRole('button', { name: 'A Systematic Mapping Study of Reliable Referencing', exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
+  await recent.getByRole('button', { name: 'A Systematic Mapping Study of Reliable Referencing', exact: true }).click()
   await expect(main.getByRole('heading', { level: 2, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
+  // Opened at 390 px, the check shows [1] with its inline card and no horizontal overflow.
+  await expect(paper.getByRole('article', { name: firstTitle })).toBeVisible()
+  await expect(paper.locator('.sv-paper__context-selected')).toHaveCSS('background-color', 'rgb(253, 220, 105)')
+  const openOverflowX = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ...[...document.querySelectorAll('main, .sv-detail, .sv-title, .sv-paper, .sv-card, .sv-side')].map((el) => el.scrollWidth - el.clientWidth)])
+  if (openOverflowX.some((delta) => delta > 0)) throw new Error('Horizontal overflow at 390 px after opening: ' + openOverflowX.join(','))
+  await checkA11y(page, 'Check detail 390 opened on [1]', '.sv-detail')
   await paper.getByRole('button', { name: /^\[4\] / }).click()
   await expect(main.getByRole('article', { name: /^Retrieved & Included Papers/ })).toBeVisible()
   const overflowX = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth,
