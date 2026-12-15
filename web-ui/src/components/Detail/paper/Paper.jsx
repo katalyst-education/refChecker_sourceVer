@@ -32,8 +32,8 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
   const items = filtered
     ? rows.map(row => ({ type: 'entry', row }))
     : paperItems(rows, { selectedId, expandAll })
-  const firstUnchecked = inProgress ? rows.find(row => row.status === 'not-checked') : null
-  const lastNumber = rows.at(-1)?.label.sourceNumber
+  const uncheckedRows = inProgress ? rows.filter(row => row.status === 'not-checked') : []
+  const firstUnchecked = uncheckedRows[0]
   return (
     <section className="sv-paper" aria-label="Document">
       <PaperBody rows={allRows} selectedId={selectedId} selectedContextRef={selectedContextRef}
@@ -47,7 +47,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
           if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />
           const { row } = item
           return [
-            row === firstUnchecked && <StillChecking key="still" from={row.label.sourceNumber} to={lastNumber} />,
+            row === firstUnchecked && <StillChecking key="still" uncheckedRows={uncheckedRows} />,
             <PaperEntry key={row.id} ref={node => { entryRefs.current[row.id] = node }} row={row} format={format}
               selected={row.id === selectedId} onSelect={onSelect} tools={inProgress ? null : tools}
               popover={row.id === selectedId ? popover : null} />,

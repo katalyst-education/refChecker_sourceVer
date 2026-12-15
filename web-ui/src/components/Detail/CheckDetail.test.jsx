@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
-import { detailReferences } from '../../spikes/detail-fixture.mjs'
+import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
 const actions = vi.hoisted(() => ({ current: null }))
 
@@ -18,13 +18,13 @@ vi.mock('../Modals/ShareModal', () => ({ default: () => null }))
 
 const R4_FIRST = 'The retrieved and included papers are published as a dataset'
 
-function setup({ removed = [], inProgress = false, canApply = () => false } = {}) {
-  const all = detailReferences()
+function setup({ all = detailReferences(), removed = [], inProgress = false, canApply = () => false } = {}) {
   const snapshots = removed.map(number => {
     const reference = all[number - 1]
     return { ...reference, _stashKey: reference.ref_uid, _originalPosition: number - 1 }
   })
   const references = all.filter(reference => !removed.includes(reference.entry_number))
+  const processed = references.filter(reference => reference.status !== 'pending').length
   const handleRestoreRef = vi.fn(async () => true)
   actions.current = {
     refs: { removedRefs: snapshots, canRemoveOrRestore: true, globalBusy: null, handleRestoreRef },
@@ -33,7 +33,7 @@ function setup({ removed = [], inProgress = false, canApply = () => false } = {}
     remove: vi.fn(),
   }
   render(
-    <CheckDetail checkId={40} references={references} stats={{ total_refs: all.length, processed_refs: references.length }}
+    <CheckDetail checkId={40} references={references} stats={{ total_refs: all.length, processed_refs: processed }}
       isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="paper.pdf" sourceType="file" paperSource={null}
       canReviewDocument={false} notices={null} legacy={{}} />,
   )
@@ -103,6 +103,7 @@ describe('CheckDetail without any reference entries', () => {
     renderEmpty({ inProgress: true })
     expect(within(paper()).getByText('Starting the check… References will appear here shortly.')).toBeInTheDocument()
     expect(within(paper()).queryByText(/No reference/)).not.toBeInTheDocument()
+    expect(within(paper()).queryByRole('status')).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Starting the check…')
   })
 
@@ -152,6 +153,38 @@ describe('CheckDetail without any reference entries', () => {
 })
 
 describe('CheckDetail while a check runs', () => {
+  const withPending = (...numbers) => detailReferences().map(ref => numbers.includes(ref.entry_number)
+    ? { ...ref, status: 'pending', errors: [], warnings: [], matched_database: null }
+    : ref)
+  const checkingText = () => within(paper()).getByRole('status').textContent
+
+  it('names only reference 15 when references 16 through 36 have already finished', () => {
+    setup({ all: withPending(15), inProgress: true })
+    expect(checkingText()).toBe('Reference 15 is still being checked')
+  })
+
+  it('does not imply a range across checked references between pending references', () => {
+    setup({ all: withPending(15, 17), inProgress: true })
+    expect(checkingText()).toBe('The remaining references are still being checked')
+  })
+
+  it('does not show a range for adjacent pending rows with a gap in citation numbering', () => {
+    const all = withPending(15, 17).filter(ref => ref.entry_number !== 16)
+    setup({ all, inProgress: true })
+    expect(checkingText()).toBe('The remaining references are still being checked')
+  })
+
+  it('uses singular copy for a single pending reference without a citation number', () => {
+    const all = withPending(15).map(ref => ref.entry_number === 15 ? { ...ref, entry_number: null } : ref)
+    setup({ all, inProgress: true })
+    expect(checkingText()).toBe('One reference is still being checked')
+  })
+
+  it('keeps the range for a continuous pending block from 22 through 36', () => {
+    setup({ all: runningCheck().results, inProgress: true })
+    expect(checkingText()).toBe('References 22 to 36 are still being checked')
+  })
+
   it('shows the margin-note reference in the body excerpt by default', () => {
     setup({ inProgress: true, canApply: row => row.label.sourceNumber === 17 })
     expect(within(paper()).getByRole('list', { name: 'In-text citations of reference 17' })).toBeInTheDocument()

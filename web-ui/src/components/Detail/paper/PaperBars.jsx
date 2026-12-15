@@ -32,13 +32,28 @@ export function ListBar({ list, count, total, onRename, onDelete, renameRef, del
   )
 }
 
+function stillCheckingText(uncheckedRows) {
+  const first = uncheckedRows[0]
+  const from = first.label.sourceNumber
+  if (uncheckedRows.length === 1) {
+    return (from == null ? 'One reference' : 'Reference ' + from) + ' is still being checked'
+  }
+
+  // A range must be continuous both in the bibliography and in its printed numbering.
+  const continuous = from != null && uncheckedRows.every((row, i) =>
+    row.position === first.position + i && row.label.sourceNumber != null
+    && Number(row.label.sourceNumber) === Number(from) + i)
+  if (!continuous) return 'The remaining references are still being checked'
+  const to = uncheckedRows.at(-1).label.sourceNumber
+  return 'References ' + from + ' to ' + to + ' are still being checked'
+}
+
 /** Dashed row before the first unchecked entry while the check runs (§16). */
-export function StillChecking({ from, to }) {
+export function StillChecking({ uncheckedRows }) {
   return (
     <li className="sv-stillchecking">
       <div role="status"><span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
-        {from == null || to == null ? 'The remaining references are still being checked'
-          : from === to ? 'Reference ' + from + ' is still being checked' : 'References ' + from + ' to ' + to + ' are still being checked'}</div>
+        {stillCheckingText(uncheckedRows)}</div>
     </li>
   )
 }
