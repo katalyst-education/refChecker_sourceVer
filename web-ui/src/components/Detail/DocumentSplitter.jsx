@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { clampWidth } from './documentWidths'
 
 const KEY_STEP = 8
@@ -6,6 +6,7 @@ const LARGE_KEY_STEP = 32
 const ariaWidth = (width) => Math.round(width * 100) / 100
 
 export default function DocumentSplitter({ pane, label, range, onResize, onCommit }) {
+  const hintId = useId()
   const active = useRef(null)
   const [dragging, setDragging] = useState(false)
 
@@ -45,7 +46,13 @@ export default function DocumentSplitter({ pane, label, range, onResize, onCommi
     if (release(pointerId)) setDragging(false)
   }
 
+  const reset = () => onResize(pane, null)
   const keyResize = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (!event.repeat && !active.current) reset()
+      return
+    }
     const step = event.shiftKey ? LARGE_KEY_STEP : KEY_STEP
     // Both controlled panes are on the right, so a move left makes them wider.
     const steps = { ArrowLeft: range.now + step, ArrowRight: range.now - step, Home: range.min, End: range.max }
@@ -57,9 +64,11 @@ export default function DocumentSplitter({ pane, label, range, onResize, onCommi
 
   return (
     <div className={`sv-splitter sv-splitter--${pane}`} role="separator" tabIndex={0} aria-label={label} aria-orientation="vertical"
-      aria-valuemin={ariaWidth(range.min)} aria-valuemax={ariaWidth(range.max)} aria-valuenow={ariaWidth(range.now)}
+      aria-describedby={hintId} aria-keyshortcuts="Enter" aria-valuemin={ariaWidth(range.min)} aria-valuemax={ariaWidth(range.max)} aria-valuenow={ariaWidth(range.now)}
       data-dragging={dragging || undefined} onPointerDown={start} onPointerMove={move}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
-      onDoubleClick={() => onResize(pane, null)} onKeyDown={keyResize} />
+      onDoubleClick={reset} onKeyDown={keyResize}>
+      <span className="sv-splitter__hint" id={hintId}>Press Enter to reset width</span>
+    </div>
   )
 }

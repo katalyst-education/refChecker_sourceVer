@@ -191,6 +191,50 @@ test('document splitters resize independently and persist only the intended widt
   console.log('1100px default paper/card/legend:', await width(paper), await width(slot), await width(legend));
 });
 
+test('focused document separators advertise Enter to reset only their own width', async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await mockCheck(page);
+  const card = page.getByRole('separator', { name: 'Resize document and change card' });
+  const legend = page.getByRole('separator', { name: 'Resize canvas and references overview' });
+  const preferences = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE);
+  const reload = async () => {
+    await page.reload();
+    await openRecentCheck(page, TITLE);
+  };
+  const resetWithKeyboard = async handle => {
+    await handle.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(handle).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(handle).toBeFocused();
+  };
+
+  await card.press('End');
+  await legend.press('End');
+  expect(await preferences()).toEqual({ card: 560, legend: 420 });
+  await reload();
+
+  await resetWithKeyboard(legend);
+  await expect(legend).toHaveAttribute('aria-valuenow', '272');
+  await expect(card).toHaveAttribute('aria-valuenow', '560');
+  expect(await preferences()).toEqual({ card: 560 });
+  await expect(legend).toHaveAttribute('aria-keyshortcuts', 'Enter');
+  await expect(legend).toHaveAccessibleDescription(/press enter to reset width/i);
+  await expect(legend.getByText(/press enter to reset width/i)).toBeVisible();
+  await reload();
+  await expect(legend).toHaveAttribute('aria-valuenow', '272');
+  await expect(card).toHaveAttribute('aria-valuenow', '560');
+
+  await legend.press('End');
+  await resetWithKeyboard(card);
+  await expect(card).toHaveAttribute('aria-valuenow', '372');
+  await expect(legend).toHaveAttribute('aria-valuenow', '420');
+  expect(await preferences()).toEqual({ legend: 420 });
+  await reload();
+  await expect(card).toHaveAttribute('aria-valuenow', '372');
+  await expect(legend).toHaveAttribute('aria-valuenow', '420');
+});
+
 test('document splitter ends cleanly on pointer cancellation, lost capture and stacking', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await mockCheck(page);

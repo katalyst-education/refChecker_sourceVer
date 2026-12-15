@@ -187,6 +187,22 @@
   &:is(:hover, :focus-visible, [data-dragging])::before { background: var(--sv-focus); }
   &:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; }
 }
+.sv-splitter__hint {
+  position: sticky;
+  inset-block-start: 8px;
+  display: block;
+  inline-size: max-content;
+  transform: translateX(calc(-100% - 4px));
+  padding: 4px 8px;
+  border: 1px solid var(--sv-border-subtle-01);
+  background: var(--sv-layer-01);
+  color: var(--sv-text-primary);
+  font-size: 12px;
+  line-height: 16px;
+  visibility: hidden;
+  pointer-events: none;
+}
+.sv-splitter:is(:hover, :focus-visible):not([data-dragging]) .sv-splitter__hint { visibility: visible; }
 .sv-splitter--card { grid-column: 2 / 3; inset-inline-start: calc(-1 * (var(--sv-canvas-gap) / 2 + 6px)); }
 .sv-splitter--legend { inset-inline-end: calc(var(--sv-legend-width, 272px) - 6px); }
 .sv-docview:has(.sv-splitter[data-dragging]) {
