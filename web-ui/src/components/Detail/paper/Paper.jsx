@@ -1,7 +1,13 @@
+import { BookmarkIcon } from '../DetailIcons'
 import { paperItems } from '../detailModel'
 import { FilterLine, GapRow, StillChecking } from './PaperBars'
 import PaperBody from './PaperBody'
 import PaperEntry from './PaperEntry'
+
+/** Points to the card's Save to list button; the icon is decorative because the text names the button. */
+function EmptyListHint() {
+  return <>No references in this list yet. Add a reference to a list with the <BookmarkIcon size={15} className="sv-paper__empty-icon" /> Save button.</>
+}
 
 /**
  * The paper sheet (§4, §6, §14, §16): body excerpt, "References" heading and
@@ -22,7 +28,7 @@ export default function Paper({ rows, allRows, removedCitations, view, selectedI
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
-      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? 'No references in this list yet.' : 'No reference results are available.'}</p>}
+      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : 'No reference results are available.'}</p>}
       <ol className="sv-paper__entries">
         {items.map(item => {
           if (item.type === 'gap') return <GapRow key={'gap-' + item.rows[0].id} rows={item.rows} onExpand={onExpand} />

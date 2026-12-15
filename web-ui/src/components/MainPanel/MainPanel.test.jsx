@@ -97,6 +97,7 @@ describe('reference review', () => {
     tab(/^Further Checks/)
     const paper = within(screen.getByRole('region', { name: 'Document' }))
     expect(paper.getByRole('button', { name: /Filed citation/ })).toBeVisible()
+    expect(paper.queryByText(/No references in this list yet/)).not.toBeInTheDocument()
     expect(paper.queryByRole('button', { name: /Reference A/ })).not.toBeInTheDocument()
     openView('Classic reference list')
     expect(screen.getByText('Review list: Further Checks')).toBeVisible()
@@ -114,6 +115,13 @@ describe('reference review', () => {
     expect(results.getByRole('tab', { name: /Ask librarian/ })).toHaveAttribute('aria-selected', 'true')
     expect(data.createList).toHaveBeenCalledWith(12, 'Ask librarian')
     // The alternate view unmounts the original document region.
-    expect(within(screen.getByRole('region', { name: 'Document' })).getByText('No references in this list yet.')).toBeVisible()
+    const message = within(screen.getByRole('region', { name: 'Document' })).getByText(
+      'No references in this list yet. Add a reference to a list with the Save button.',
+    )
+    expect(message).toBeVisible()
+    const icon = message.querySelector('svg')
+    expect(icon).toBeVisible()
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(icon).toHaveAttribute('focusable', 'false')
   })
 })
