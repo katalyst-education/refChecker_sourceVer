@@ -173,3 +173,23 @@ def test_llm_neighbour_search_matches_quotes_against_normalized_paper_text():
     ctx = references[0]["citation_contexts"][0]
     assert ctx["before"] == "First line of the study with a break inside it."
     assert ctx["after"] == "End."
+
+
+def test_mixed_citation_styles_are_listed_in_reading_order():
+    references = [{"index": 1, "title": "First paper", "authors": ["Smith"], "year": 2020}, *_refs(3)[1:]]
+    paper_text = " ".join([
+        "Smith (2020) first described the cohort design.",
+        "Unrelated prose follows here.",
+        "Later work [1] extended the design to new sites.",
+        "Smith (2020) also reported the follow-up.",
+    ])
+
+    _attach_citation_contexts(references, paper_text)
+
+    sentences = [ctx["sentence"] for ctx in references[0]["citation_contexts"]]
+    assert sentences == [
+        "Smith (2020) first described the cohort design.",
+        "Later work [1] extended the design to new sites.",
+        "Smith (2020) also reported the follow-up.",
+    ]
+    assert all("_pos" not in ctx for ctx in references[0]["citation_contexts"])

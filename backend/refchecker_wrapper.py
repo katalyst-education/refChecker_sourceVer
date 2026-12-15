@@ -1013,8 +1013,6 @@ def _attach_citation_contexts(references, paper_text):
             before, after = _neighbours(i)
             for n in expanded:
                 lst = by_index.setdefault(n, [])
-                if len(lst) >= MAX_CITATION_CONTEXTS:
-                    continue
                 # One context per sentence and reference: "[1] … [1]" or
                 # "[1], [1-3]" in the same sentence must not list it twice.
                 if any(existing.get("sentence") == sent_clean for existing in lst):
@@ -1024,6 +1022,7 @@ def _attach_citation_contexts(references, paper_text):
                     "marker": marker_text,
                     "before": before,
                     "after": after,
+                    "_pos": i,
                 })
 
     # Second pass: author-year markers (APA / Chicago / natbib).
@@ -1068,8 +1067,6 @@ def _attach_citation_contexts(references, paper_text):
                         continue
                     sent_clean = re.sub(r"\s+", " ", stripped)[:420]
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= MAX_CITATION_CONTEXTS:
-                        continue
                     # Skip if this exact sentence already attributed to
                     # this ref via the numeric pass (avoid dupes when a
                     # paper uses both styles).
@@ -1081,6 +1078,7 @@ def _attach_citation_contexts(references, paper_text):
                         "marker": m.group(0),
                         "before": before,
                         "after": after,
+                        "_pos": i,
                     })
 
             # Multi-citation bracket sweep: "[Wang et al., 2022;
@@ -1106,8 +1104,6 @@ def _attach_citation_contexts(references, paper_text):
                         continue
                     sent_clean = re.sub(r"\s+", " ", stripped)[:420]
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= MAX_CITATION_CONTEXTS:
-                        continue
                     if any(existing.get("sentence") == sent_clean for existing in lst):
                         continue
                     before, after = _neighbours(i)
@@ -1116,6 +1112,7 @@ def _attach_citation_contexts(references, paper_text):
                         "marker": bm.group(0),
                         "before": before,
                         "after": after,
+                        "_pos": i,
                     })
 
     for ref in references:
@@ -1127,6 +1124,14 @@ def _attach_citation_contexts(references, paper_text):
         if idx <= 0:
             continue
         hits = by_index.get(idx)
+        if hits:
+            # The passes (numeric, author-year, bracket) append one after
+            # another; with mixed citation styles that is not reading order.
+            # Sort by sentence position, then cap, so the first contexts shown
+            # are always the earliest in the paper.
+            hits = sorted(hits, key=lambda h: h["_pos"])[:MAX_CITATION_CONTEXTS]
+            for h in hits:
+                h.pop("_pos", None)
         if not hits:
             # Fallback for references that carry no numeric / author-year
             # marker in the body — narrative or title-mention citations

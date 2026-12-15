@@ -919,7 +919,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 {contextOpen && (
                   reference.citation_contexts?.length > 0 ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
+                      {/* All stored contexts (capped at 12 by the backend), matching the Context (N×) count. */}
+                      {reference.citation_contexts.map((ctx, i) => {
                         // Split sentence at marker for inline bold
                         // without dangerouslySetInnerHTML.
                         const marker = ctx.marker || ''

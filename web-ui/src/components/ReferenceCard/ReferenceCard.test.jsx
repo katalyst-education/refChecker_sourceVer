@@ -95,6 +95,24 @@ describe('ReferenceCard', () => {
     expect(container.textContent).toContain('groups (Black et al., 2022).')
   })
 
+  it('lists every stored context so the list matches the Context (N×) count', () => {
+    const contexts = Array.from({ length: 5 }, (_, n) => ({ marker: '[1]', sentence: `Occurrence ${n + 1} of the claim [1].` }))
+    const reference = {
+      status: 'verified',
+      title: 'Cited five times',
+      citation_count: contexts.length,
+      citation_contexts: contexts,
+      errors: [],
+      warnings: [],
+      suggestions: [],
+    }
+
+    const { container } = render(<ReferenceCard reference={reference} index={1} />)
+    fireEvent.click(screen.getByRole('button', { name: /Context \(5×\)/ }))
+
+    for (let n = 1; n <= 5; n += 1) expect(container.textContent).toContain(`Occurrence ${n} of the claim`)
+  })
+
   it('renders the website-verified icon and website source label', () => {
     const reference = {
       status: 'verified',
