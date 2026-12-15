@@ -187,6 +187,8 @@ describe('useCheckStore', () => {
   })
 
   it('routes database progress by check, session and UID without changing verdicts', async () => {
+    const { logger } = await import('../utils/logger')
+    const warn = vi.spyOn(logger, 'warn')
     const { useCheckStore } = await import('./useCheckStore')
     const store = useCheckStore.getState
     const send = (session_id, check_id, sequence, done) => store().handleWebSocketMessage({
@@ -209,6 +211,12 @@ describe('useCheckStore', () => {
     store().registerSession('new-scan', 7)
     send('new-scan', 7, 1, 0)
     expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 0, total: 3 })
+    store().startCheck('new-scan', 7)
+    store().flushBatchedMessages([{ type: 'reference_database_progress', session_id: 'new-scan', check_id: 7,
+      sequence: 2, references: [{ ref_uid: 'same-uid', done: 1, total: 3 }] }])
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 1, total: 3 })
+    // QA B13: live telemetry is a known frame, never an "Unknown message type".
+    expect(warn.mock.calls.filter(([, text]) => String(text).startsWith('Unknown message type'))).toEqual([])
   })
 
   it('keeps availability with the correct run across concurrent sessions and later progress', async () => {
