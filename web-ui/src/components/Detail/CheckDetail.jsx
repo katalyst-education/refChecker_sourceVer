@@ -127,7 +127,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const visibleSelectedId = selectedRow?.id
   useLayoutEffect(() => {
     const repeatedSelection = previousVisibleId.current === visibleSelectedId
-    previousVisibleId.current = visibleSelectedId
+    // The automatic opening must not turn the reader's first click into a repeat.
+    previousVisibleId.current = visibleSelectedId === quietId ? null : visibleSelectedId
     if (!visibleSelectedId || visibleSelectedId === quietId || altView || tab === 'chat') return
     const excerpt = selectedContextRef.current
     const entry = entryRefs.current[visibleSelectedId]

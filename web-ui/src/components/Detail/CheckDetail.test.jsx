@@ -237,6 +237,33 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     }
   })
 
+  it('treats the first click on the opening reference as a new scroll selection', () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    try {
+      render(<CheckDetail {...detailProps()} />)
+      const overview = within(side())
+      fireEvent.click(overview.getByRole('button', { name: /^Warning/ }))
+      fireEvent.click(overview.getByRole('button', { name: 'Show all' }))
+      expect(scrollIntoView).not.toHaveBeenCalled()
+
+      // The excerpt is just above the viewport while its entry (with card) is visible.
+      const excerpt = within(paper()).getByRole('list', { name: 'In-text citations of reference 1' }).parentElement
+      const bibliographyEntry = entry(1).closest('li')
+      excerpt.getBoundingClientRect = () => new DOMRect(0, -60, 320, 40)
+      bibliographyEntry.getBoundingClientRect = () => new DOMRect(0, 30, 320, 170)
+      const square = overview.getByRole('button', { name: /^Reference 1:/ })
+      fireEvent.click(square)
+      expect(scrollIntoView.mock.contexts[0]).toBe(excerpt)
+
+      // With the excerpt off-screen again, a true repeat still keeps the entry.
+      fireEvent.click(square)
+      expect(scrollIntoView.mock.contexts[1]).toBe(bibliographyEntry)
+    } finally {
+      delete Element.prototype.scrollIntoView
+    }
+  })
+
   it('opens the first regular reference when [1] is not part of the results', () => {
     render(<CheckDetail {...detailProps({ all: detailReferences().slice(1) })} />)
     expect(screen.getByRole('article', { name: 'Reference title number 2 about citation verification' })).toBeInTheDocument()
