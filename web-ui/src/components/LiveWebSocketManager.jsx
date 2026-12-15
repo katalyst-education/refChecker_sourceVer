@@ -230,7 +230,7 @@ export default function LiveWebSocketManager() {
                   logger.info('LiveWebSocketManager', `Syncing partial progress: ${processedRefs} refs processed`)
                   lastMessageTimeRef.current.set(sessionId, Date.now())
                   store.setStatusMessage(`Checking references (${processedRefs}/${detail.total_refs || '?'})...`)
-                  store.setReferences(detail.results)
+                  store.mergePolledReferences(detail.results)
 
                   // Sync stats so the progress bar and history card stay current
                   // when the WebSocket connection has stalled.

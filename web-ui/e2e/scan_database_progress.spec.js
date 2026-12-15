@@ -12,12 +12,14 @@ test('isolates duplicate labels, restores live counts on reconnect, and loads ol
   const sockets = [];
   let status = 'in_progress';
   const checked = { ...placeholders[1], status: 'verified', errors: [], warnings: [] };
+  const checkedFirst = { ...placeholders[0], status: 'verified', errors: [], warnings: [] };
+  let persisted = [];
   await page.routeWebSocket('**/api/ws/' + session, socket => sockets.push(socket));
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     const check = { id: 40, paper_title: title, source_type: 'text', timestamp: new Date().toISOString(),
       total_refs: 2, processed_refs: status === 'completed' ? 2 : 0,
-      results: status === 'completed' ? [checked] : placeholders,
+      results: persisted,
       session_id: status === 'in_progress' ? session : null, status };
     if (path === '/api/auth/providers') return route.fulfill({ json: { providers: [] } });
     if (path === '/api/llm-configs') return route.fulfill({ json: [] });
@@ -35,9 +37,9 @@ test('isolates duplicate labels, restores live counts on reconnect, and loads ol
   const paper = page.getByRole('region', { name: 'Document' });
   const first = paper.locator('[data-ref-id="uid:first"]');
   const second = paper.locator('[data-ref-id="uid:second"]');
-  await expect(second.getByRole('button')).toBeVisible();
-  await expect(paper.getByText('Checking databases', { exact: false })).toHaveCount(0);
+  await expect(second).toHaveCount(0);
   frame('references_extracted', { total_refs: 2, references: placeholders });
+  await expect(second.getByRole('button')).toBeVisible();
   frame('checking_reference', { index: 2 });
   progress(1, 0, 2);
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/0\/2 observed/);
@@ -50,21 +52,24 @@ test('isolates duplicate labels, restores live counts on reconnect, and loads ol
   progress(2, 1, 2); // obsolete frame on a reconnected socket
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/1\/3 observed/);
 
+  frame('reference_result', checked); // B finished before A.
+  persisted = [checked];
+  await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await page.reload();
   await openRecentCheck(page, title);
   await expect.poll(() => sockets.length).toBe(3);
-  await expect(second.getByRole('button')).toBeVisible();
-  await expect(paper.getByText('Checking databases', { exact: false })).toHaveCount(0);
-  frame('checking_reference', { index: 2 });
-  await expect(second.getByRole('button')).toHaveAccessibleDescription(/Checking…/);
-  progress(4, 2, 3);
-  await expect(second.getByRole('button')).toHaveAccessibleDescription(/2\/3 observed/);
-  frame('reference_result', checked);
-  progress(5, 3, 3); // telemetry cannot replace a finished verdict
+  await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
+  await expect(first).toHaveCount(0);
+  frame('scan_reference_snapshot', { references: [{ ...placeholders[0], status: 'checking' }, checked] });
+  await expect(first.getByRole('button')).toHaveAccessibleDescription(/Checking…/);
+  frame('reference_result', checkedFirst);
+  progress(5, 3, 3); // delayed B telemetry cannot replace its finished verdict
+  await expect(first.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await expect(second.getByText('Checking databases', { exact: false })).toHaveCount(0);
   status = 'completed';
-  frame('completed', { total_refs: 1, processed_refs: 1, refs_verified: 1 });
+  persisted = [checkedFirst, checked];
+  frame('completed', { total_refs: 2, processed_refs: 2, refs_verified: 2 });
   await page.reload();
   await openRecentCheck(page, title);
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);

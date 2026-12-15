@@ -16,19 +16,22 @@ export default function useCancelCheck() {
 
   const cancel = async () => {
     if (!viewedSessionId) return
-    const { updateHistoryProgress } = useHistoryStore.getState()
-    const { cancelCheck, setError } = useCheckStore.getState()
+    const { updateHistoryProgress, fetchHistory } = useHistoryStore.getState()
     try {
       logger.info('StatusSection', 'Cancelling check ' + viewedSessionId)
-      await api.cancelCheck(viewedSessionId)
+      const response = await api.cancelCheck(viewedSessionId)
+      if (response?.data?.cancelled === false) {
+        await fetchHistory()
+        return
+      }
       if (selectedCheckId) updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-      if (viewedSessionId === sessionId) cancelCheck()
+      const current = useCheckStore.getState()
+      if (viewedSessionId === current.sessionId) current.cancelCheck()
     } catch (error) {
       logger.error('StatusSection', 'Failed to cancel', error)
-      // Still mark as cancelled since the check may have already finished
-      if (selectedCheckId) updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-      if (viewedSessionId === sessionId) cancelCheck()
-      setError(error.response?.data?.detail || error.message || 'Failed to cancel')
+      // The session may have just finished or the response may have been lost.
+      // Neither case is authority to replace its terminal status locally.
+      await fetchHistory()
     }
   }
 

@@ -4204,7 +4204,8 @@ class Database:
                 row = await cursor.fetchone()
                 return dict(row) if row else None
 
-    async def cancel_batch(self, batch_id: str, user_id: Optional[int] = None) -> int:
+    async def cancel_batch(self, batch_id: str, user_id: Optional[int] = None, *,
+                           return_ids: bool = False) -> int | set[int]:
         """Cancel every non-terminal check in a batch (in_progress, pending,
         queued, etc.). Returns count of cancelled checks.
 
@@ -4219,6 +4220,7 @@ class Database:
         """
         terminal = ("completed", "cancelled", "error")
         placeholders = ",".join("?" for _ in terminal)
+        returning = "RETURNING id" if return_ids else ""
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             if user_id is not None:
@@ -4227,7 +4229,7 @@ class Database:
                     UPDATE check_history
                     SET status = 'cancelled', pending_folder_id = NULL
                     WHERE batch_id = ? AND user_id = ?
-                          AND status NOT IN ({placeholders})
+                          AND status NOT IN ({placeholders}) {returning}
                     """,
                     (batch_id, user_id, *terminal),
                 )
@@ -4237,12 +4239,13 @@ class Database:
                     UPDATE check_history
                     SET status = 'cancelled', pending_folder_id = NULL
                     WHERE batch_id = ?
-                          AND status NOT IN ({placeholders})
+                          AND status NOT IN ({placeholders}) {returning}
                     """,
                     (batch_id, *terminal),
                 )
+            cancelled = {row[0] for row in await cursor.fetchall()} if return_ids else cursor.rowcount
             await db.commit()
-            return cursor.rowcount
+            return cancelled
 
     async def delete_batch(self, batch_id: str, user_id: Optional[int] = None) -> int:
         """Delete all checks in a batch. Returns count of deleted checks."""

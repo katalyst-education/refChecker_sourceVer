@@ -142,6 +142,25 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['verified', 'warning'])
   })
 
+  it('reconciles compact history by UID before and after the reconnect snapshot', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const { useHistoryStore } = await import('./useHistoryStore')
+    const store = useCheckStore.getState()
+    const b = { ref_uid: 'b', index: 2, title: 'B', status: 'verified' }
+    const check = { id: 7, session_id: 'scan', results: [b], total_refs: 2, status: 'in_progress' }
+    store.registerSession('scan', 7)
+    store.adoptSession(check)
+    useHistoryStore.setState({ history: [check], selectedCheck: check, selectedCheckId: 7 })
+    const frame = (type, data) => ({ type, session_id: 'scan', check_id: 7, ...data })
+    const a = { ref_uid: 'a', index: 1, title: 'A', status: 'warning' }
+    store.flushBatchedMessages([frame('reference_result', a), frame('scan_reference_snapshot', {
+      references: [{ ...a, status: 'pending' }, b],
+    })])
+    for (const rows of [useCheckStore.getState().references, useHistoryStore.getState().selectedCheck.results]) {
+      expect(rows.map(({ ref_uid, status }) => [ref_uid, status])).toEqual([['a', 'warning'], ['b', 'verified']])
+    }
+  })
+
   it('routes database progress by check, session and UID without changing verdicts', async () => {
     const { useCheckStore } = await import('./useCheckStore')
     const store = useCheckStore.getState

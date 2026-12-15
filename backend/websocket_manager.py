@@ -24,8 +24,9 @@ class ConnectionManager:
         self._pending_messages: Dict[str, list] = {}
         # Track when each pending buffer was created
         self._pending_timestamps: Dict[str, float] = {}
+        self._bootstrapping: Dict[WebSocket, list[str]] = {}
 
-    async def connect(self, websocket: WebSocket, session_id: str):
+    async def connect(self, websocket: WebSocket, session_id: str, *, scan_snapshot=None):
         """Accept a new WebSocket connection and replay any buffered messages"""
         await websocket.accept()
         if session_id not in self.active_connections:
@@ -33,17 +34,28 @@ class ConnectionManager:
         self.active_connections[session_id].add(websocket)
         logger.info(f"WebSocket connected for session: {session_id}")
 
-        # Replay buffered messages
+        # Queue any live frames produced while this socket is replaying its
+        # bootstrap. A terminal frame must never overtake a replayed update.
+        queued = self._bootstrapping[websocket] = []
         pending = self._pending_messages.pop(session_id, [])
         self._pending_timestamps.pop(session_id, None)
-        if pending:
-            logger.info(f"Replaying {len(pending)} buffered messages for session {session_id}")
+        try:
             for msg_json in pending:
-                try:
+                await websocket.send_text(msg_json)
+            snapshot = scan_snapshot() if scan_snapshot is not None else None
+            if snapshot is not None:
+                await websocket.send_text(json.dumps({
+                    "type": "scan_reference_snapshot", "session_id": session_id, **snapshot,
+                }))
+            while queued:
+                batch, queued[:] = queued.copy(), []
+                for msg_json in batch:
                     await websocket.send_text(msg_json)
-                except Exception as e:
-                    logger.error(f"Error replaying buffered message: {e}")
-                    break
+        except Exception:
+            logger.debug("Could not replay live WebSocket state", exc_info=True)
+            self.disconnect(websocket, session_id)
+        finally:
+            self._bootstrapping.pop(websocket, None)
 
     def disconnect(self, websocket: WebSocket, session_id: str):
         """Remove a WebSocket connection"""
@@ -90,6 +102,13 @@ class ConnectionManager:
         disconnected = set()
         # Connections can reconnect while this coroutine is waiting for a send.
         for websocket in tuple(self.active_connections[session_id]):
+            queued = self._bootstrapping.get(websocket)
+            if queued is not None:
+                if message_type == "reference_database_progress":
+                    continue  # Telemetry is best effort, never part of replay.
+                if len(queued) < 500 or message_type in {"completed", "cancelled", "error"}:
+                    queued.append(message_json)
+                continue
             try:
                 await websocket.send_text(message_json)
             except Exception as e:

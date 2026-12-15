@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 from contextvars import ContextVar
 from unittest.mock import AsyncMock
@@ -30,6 +31,39 @@ class Clock:
                 self.timers.pop(token)
                 callback()
                 await sink._task
+
+
+def test_websocket_bootstrap_queues_live_results_without_replaying_telemetry():
+    from backend.websocket_manager import ConnectionManager
+
+    async def scenario():
+        manager = ConnectionManager()
+        session = 'synthetic-reconnect'
+        replay_started, allow_replay = asyncio.Event(), asyncio.Event()
+        received = []
+
+        class Socket:
+            async def accept(self):
+                pass
+
+            async def send_text(self, text):
+                kind = json.loads(text)['type']
+                if kind == 'references_extracted':
+                    replay_started.set()
+                    await allow_replay.wait()
+                received.append(kind)
+
+        await manager.send_message(session, 'references_extracted', {})
+        reconnect = asyncio.create_task(manager.connect(Socket(), session, scan_snapshot=lambda: {'check_id': 2}))
+        await replay_started.wait()
+        await manager.send_message(session, 'reference_database_progress', {})
+        await manager.send_message(session, 'reference_result', {})
+        await manager.send_message(session, 'completed', {})
+        allow_replay.set()
+        await reconnect
+        assert received == ['references_extracted', 'scan_reference_snapshot', 'reference_result', 'completed']
+
+    asyncio.run(scenario())
 
 
 def test_coalesces_threads_per_uid_and_flushes_in_order():
@@ -65,10 +99,11 @@ def test_coalesces_threads_per_uid_and_flushes_in_order():
         assert not messages
         await clock.advance(sink, 1)
         await events('row-b', 'crossref', 'no_match')
-        await sink.finish('row-b')
+        sink.finish('row-b')
         await emit('reference_result', {'ref_uid': 'row-b'})
         await events('row-b', 'late-source', 'matched')
         await events('row-a', 'openalex', 'rate_limited')
+        await clock.advance(sink, 200)
         await sink.close()
         await events('row-a', 'late-source', 'matched')
         await emit('completed', {})
@@ -76,10 +111,8 @@ def test_coalesces_threads_per_uid_and_flushes_in_order():
         assert messages == [
             ('reference_database_progress', {'sequence': 1, 'references': [
                 {'ref_uid': 'row-a', 'done': 1, 'total': 2}, {'ref_uid': 'row-b', 'done': 0, 'total': 1}]}),
-            ('reference_database_progress', {'sequence': 2, 'references': [
-                {'ref_uid': 'row-a', 'done': 1, 'total': 2}, {'ref_uid': 'row-b', 'done': 1, 'total': 1}]}),
             ('reference_result', {'ref_uid': 'row-b'}),
-            ('reference_database_progress', {'sequence': 3, 'references': [{'ref_uid': 'row-a', 'done': 2, 'total': 2}]}),
+            ('reference_database_progress', {'sequence': 2, 'references': [{'ref_uid': 'row-a', 'done': 2, 'total': 2}]}),
             ('completed', {}),
         ]
         assert not clock.timers
@@ -136,7 +169,7 @@ def test_normal_scan_uses_the_same_uids_for_settled_placeholders_workers_and_row
         progress = [i for i, (kind, payload) in enumerate(received) if kind == 'reference_database_progress'
                     and any(row['ref_uid'] == uid for row in payload['references'])]
         final = next(i for i, (kind, payload) in enumerate(received) if kind == 'reference_result' and payload['ref_uid'] == uid)
-        assert progress and max(progress) < final
+        assert all(position < final for position in progress)
     assert received[-1][0] == 'completed'
 
 
@@ -150,15 +183,24 @@ def test_slow_progress_socket_cannot_hold_result_ordering():
             finally:
                 calls.append('send cancelled')
 
-        sink = ScanDatabaseProgress(emit, send_timeout=0.01)
+        clock = Clock()
+        began = asyncio.Event()
+        original_emit = emit
+
+        async def blocked_emit(kind, payload):
+            began.set()
+            await original_emit(kind, payload)
+
+        sink = ScanDatabaseProgress(blocked_emit, schedule=clock.schedule)
         sink.start('a')
         sink.record('a', {'database': 'crossref', 'status': 'searching'})
-        await asyncio.wait_for(sink.finish('a'), timeout=1)
+        await asyncio.sleep(0)
+        _, tick = next(iter(clock.timers.values()))
+        tick()
+        await began.wait()
+        sink.finish('a')
         calls.append('reference_result')
-        sink.start('b')
-        sink.record('b', {'database': 'crossref', 'status': 'matched'})
-        await sink.finish('b')
-        await sink.close()
-        assert calls == ['send cancelled', 'reference_result']
+        await sink.abort()
+        assert calls == ['reference_result', 'send cancelled']
 
     asyncio.run(scenario())

@@ -5,6 +5,9 @@ import { previewCorrection, revertCorrectionPreview } from '../utils/correctionF
 import { useHistoryStore } from './useHistoryStore'
 import { referenceMatchesIdentity, referenceRowIdentity } from '../utils/referenceIdentity'
 import { healthProviders } from '../utils/databaseHealth'
+import { mergeScanReferences } from '../utils/scanReferences'
+
+const SCAN_ROW_MESSAGES = new Set(['checking_reference', 'reference_result', 'scan_reference_snapshot'])
 
 /**
  * Store for current check state management
@@ -169,6 +172,7 @@ export const useCheckStore = create((set, get) => ({
     }
 
     logger.info('CheckStore', `Adopting in-progress session ${session_id} for check ${id}`)
+    if (session_id && id) get().registerSession(session_id, id)
 
     set({
       status: 'checking',
@@ -271,6 +275,10 @@ export const useCheckStore = create((set, get) => ({
     })
     set({ references: mappedRefs })
   },
+
+  mergePolledReferences: (references) => set(state => ({
+    references: mergeScanReferences(state.references, [{ type: 'scan_reference_snapshot', data: { references } }]),
+  })),
 
   updateReference: (index, data, { replace = false } = {}) => {
     logger.debug('CheckStore', `Reference ${index} updated`, data)
@@ -474,6 +482,19 @@ export const useCheckStore = create((set, get) => ({
       return
     }
 
+    if (SCAN_ROW_MESSAGES.has(type) || type === 'references_extracted') {
+      const registered = store.sessionToCheckMap[messageSessionId]
+      if (messageSessionId && checkIdForMessage && registered !== checkIdForMessage) return
+      if (type === 'scan_reference_snapshot' && (!messageCheckId || registered !== messageCheckId
+        || !Array.isArray(data.references))) return
+      const packets = [{ type, data }]
+      if (!messageSessionId || messageSessionId === store.sessionId) {
+        set({ references: mergeScanReferences(store.references, packets) })
+      }
+      historyStore.mergeHistoryScanReferences(checkIdForMessage, packets)
+      if (type !== 'references_extracted') return
+    }
+
     // Keep availability with its run, including concurrent sessions. Progress
     // messages can replace statusMessage while the saved observation remains.
     if (type === 'provider_health') {
@@ -507,41 +528,13 @@ export const useCheckStore = create((set, get) => ({
           }
           break
         case 'references_extracted': {
-          // Store the extracted references so they can be displayed
-          const extractedRefs = data.references 
-            ? data.references.map((ref, index) => ({
-                ...ref,
-                index,
-                status: 'pending',
-                errors: [],
-                warnings: [],
-                authoritative_urls: [],
-              }))
-            : []
           historyStore.updateHistoryProgress(checkIdForMessage, {
             status: 'in_progress',
             total_refs: data.total_refs || data.count || 0,
-            processed_refs: 0, // Reset to 0 when refs first extracted
-            results: extractedRefs, // Store the full reference list
             extraction_method: data.extraction_method,
           })
           break
         }
-        case 'checking_reference':
-          // Mark reference as 'checking' in the history store for concurrent sessions
-          if (typeof data.index === 'number') {
-            historyStore.updateHistoryReference(checkIdForMessage, data.index - 1, { 
-              status: 'checking' 
-            })
-          }
-          break
-        case 'reference_result':
-          // Update individual reference result for concurrent session
-          historyStore.updateHistoryReference(checkIdForMessage, data.index - 1, {
-            ...data,
-            status: data.status || 'checked',
-          })
-          break
         case 'summary_update':
           historyStore.updateHistoryProgress(checkIdForMessage, {
             status: 'in_progress',
@@ -643,53 +636,16 @@ export const useCheckStore = create((set, get) => ({
         
       case 'references_extracted':
         store.setStatusMessage(`Found ${countLabel(data.total_refs || data.count || 0, 'reference')}, starting verification...`)
-        if (data.references) {
-          store.setReferences(data.references)
-        }
         if (typeof data.total_refs === 'number') {
           useHistoryStore.getState().updateHistoryProgress(store.currentCheckId, {
             status: 'in_progress',
             total_refs: data.total_refs,
-            processed_refs: 0, // Reset to 0 when refs first extracted
             extraction_method: data.extraction_method,
-            results: Array.isArray(data.references)
-              ? data.references.map((ref, index) => ({ ...ref, index, status: ref.status || 'pending' }))
-              : undefined,
           })
         }
         // Store extraction_method in stats for real-time display
         if (data.extraction_method) {
           store.updateStats({ ...get().stats, extraction_method: data.extraction_method })
-        }
-        break
-        
-      case 'checking_reference':
-        // Don't update status message here - it causes flashing. Let summary_update handle it.
-        if (typeof data.index === 'number') {
-          // Inline the update to avoid extra set() call
-          set(state => ({
-            references: state.references.map((ref, i) =>
-              i === data.index - 1 ? { ...ref, status: 'checking' } : ref
-            )
-          }))
-        }
-        break
-        
-      case 'reference_result':
-        // Inline the update to avoid extra set() call
-        {
-          const refIndex = data.index - 1
-          const normalizedStatus = data?.status ? data.status.toLowerCase() : 'checked'
-          const { index: _backendIndex, ...dataWithoutIndex } = data
-          set(state => ({
-            references: state.references.map((ref, i) =>
-              i === refIndex ? { ...ref, ...dataWithoutIndex, index: i, status: normalizedStatus } : ref
-            )
-          }))
-          useHistoryStore.getState().updateHistoryReference(store.currentCheckId, refIndex, {
-            ...dataWithoutIndex,
-            status: normalizedStatus,
-          })
         }
         break
         
@@ -797,11 +753,10 @@ export const useCheckStore = create((set, get) => ({
     let latestStatusMessage = null
     let historyPayload = null     // last summary_update payload for history
 
-    // Track which refs changed to avoid unnecessary .map() per message
-    const refPatches = new Map()  // index -> patch object
+    const scanRows = []
 
     for (const message of messages) {
-      const { type, session_id: messageSessionId, check_id: _checkId, ...data } = message
+      const { type, session_id: messageSessionId, check_id: messageCheckId, ...data } = message
 
       // Route messages from other sessions through the standard handler
       // which applies session-aware routing (updates history store, not current check).
@@ -813,28 +768,16 @@ export const useCheckStore = create((set, get) => ({
         continue
       }
 
-      // Only accumulate batch patches for the current session.
+      if (SCAN_ROW_MESSAGES.has(type)) {
+        if (messageCheckId && (messageCheckId !== store.currentCheckId
+          || (messageSessionId && store.sessionToCheckMap[messageSessionId] !== messageCheckId))) continue
+        if (type === 'scan_reference_snapshot' && (!messageCheckId
+          || store.sessionToCheckMap[messageSessionId] !== messageCheckId || !Array.isArray(data.references))) continue
+        scanRows.push({ type, data })
+        continue
+      }
+
       switch (type) {
-        case 'checking_reference':
-          if (typeof data.index === 'number') {
-            const idx = data.index - 1
-            refPatches.set(idx, { ...(refPatches.get(idx) || {}), status: 'checking' })
-          }
-          break
-
-        case 'reference_result': {
-          const idx = data.index - 1
-          const normalizedStatus = data?.status ? data.status.toLowerCase() : 'checked'
-          const { index: _backendIndex, ...dataWithoutIndex } = data
-          refPatches.set(idx, {
-            ...(refPatches.get(idx) || {}),
-            ...dataWithoutIndex,
-            index: idx,
-            status: normalizedStatus,
-          })
-          break
-        }
-
         case 'summary_update':
           latestStats = data
           latestProgress = data.progress_percent || 0
@@ -876,16 +819,7 @@ export const useCheckStore = create((set, get) => ({
     // Build a single state patch
     const patch = {}
 
-    // Apply ref patches in one pass
-    // Re-read references from store in case a default-case handler
-    // (e.g. references_extracted) replaced them mid-batch.
-    if (refPatches.size > 0) {
-      const currentRefs = get().references
-      patch.references = currentRefs.map((ref, i) => {
-        const p = refPatches.get(i)
-        return p ? { ...ref, ...p } : ref
-      })
-    }
+    if (scanRows.length) patch.references = mergeScanReferences(get().references, scanRows)
 
     if (latestStats !== null) patch.stats = latestStats
     if (latestProgress !== null) patch.progress = latestProgress
@@ -900,12 +834,7 @@ export const useCheckStore = create((set, get) => ({
     if (historyPayload && store.currentCheckId) {
       useHistoryStore.getState().updateHistoryProgress(store.currentCheckId, historyPayload)
     }
-    if (refPatches.size > 0 && store.currentCheckId) {
-      const historyStore = useHistoryStore.getState()
-      for (const [idx, patch] of refPatches) {
-        historyStore.updateHistoryReference(store.currentCheckId, idx, patch)
-      }
-    }
+    if (scanRows.length) useHistoryStore.getState().mergeHistoryScanReferences(store.currentCheckId, scanRows)
   },
 }))
 

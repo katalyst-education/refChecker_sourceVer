@@ -3,6 +3,7 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
+import { mergeScanReferences } from '../utils/scanReferences'
 import { getCorrectionCandidate } from '../utils/formatters'
 import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 
@@ -861,6 +862,17 @@ export const useHistoryStore = create((set, get) => ({
       // Finish the current WebSocket batch before capturing the refresh guard.
       return Promise.resolve().then(() => get().refreshTerminalCheck(id))
     }
+  },
+
+  mergeHistoryScanReferences: (id, packets) => {
+    if (!id) return
+    const merge = item => item?.id === id && ACTIVE_CHECK_STATUSES.includes(item.status)
+      ? { ...item, results: mergeScanReferences(item.results, packets) } : item
+    set(state => {
+      const detailCache = { ...state.detailCache }
+      delete detailCache[id]
+      return { history: state.history.map(merge), selectedCheck: merge(state.selectedCheck), detailCache }
+    })
   },
 
   // Update a single reference result within a history item (for concurrent session updates)

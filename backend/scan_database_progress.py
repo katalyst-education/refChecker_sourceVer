@@ -27,7 +27,6 @@ class ScanDatabaseProgress:
         self._interval = interval
         self._send_timeout = send_timeout
         self._lock = threading.Lock()
-        self._send_lock = asyncio.Lock()
         self._rows = {}
         self._dirty = set()
         self._scheduled = False
@@ -82,46 +81,53 @@ class ScanDatabaseProgress:
             if self._scheduled:
                 self._arm()
 
-    async def _flush(self, *, finish=None, close=False):
-        async with self._send_lock:
-            with self._lock:
-                # Send a current snapshot, not an unbounded history of rows.
-                # A finishing row is included once, before it is sealed.
-                rows = []
-                if self._dirty and (finish is None or finish in self._dirty):
-                    rows = [dict(ref_uid=uid, done=sum(states.values()), total=len(states))
-                            for uid, states in sorted(self._rows.items()) if states]
-                    self._dirty.clear()
-                if close:
-                    self._rows.clear()
-                elif finish is not None:
-                    self._rows.pop(finish, None)
-            if rows and self._loop.time() >= self._muted_until:
-                self._sequence += 1
-                try:
-                    await asyncio.wait_for(self._emit("reference_database_progress", {
-                        "sequence": self._sequence, "references": rows,
-                    }), timeout=self._send_timeout)
-                except asyncio.TimeoutError:
-                    # Do not impose another wait on every queued row finish.
-                    self._muted_until = self._loop.time() + 1.0
-                    logger.debug("Temporarily muting stalled scan database progress")
-                except Exception:
-                    logger.debug("Skipping undeliverable scan database progress", exc_info=True)
-
-    async def finish(self, uid):
-        # Drain the final dirty snapshot and seal the row before reference_result.
-        await self._flush(finish=uid)
-
-    async def close(self):
+    async def _flush(self):
         with self._lock:
-            if self._closed:
+            if self._closed or not self._dirty:
                 return
+            rows = [dict(ref_uid=uid, done=sum(states.values()), total=len(states))
+                    for uid, states in sorted(self._rows.items()) if states]
+            self._dirty.clear()
+        if rows and self._loop.time() >= self._muted_until:
+            self._sequence += 1
+            try:
+                await asyncio.wait_for(self._emit("reference_database_progress", {
+                    "sequence": self._sequence, "references": rows,
+                }), timeout=self._send_timeout)
+            except asyncio.TimeoutError:
+                self._muted_until = self._loop.time() + 1.0
+                logger.debug("Temporarily muting stalled scan database progress")
+            except Exception:
+                logger.debug("Skipping undeliverable scan database progress", exc_info=True)
+
+    def finish(self, uid):
+        # A verdict supersedes telemetry. Closing a row never sends or waits.
+        with self._lock:
+            self._rows.pop(uid, None)
+            self._dirty.discard(uid)
+
+    def _seal(self):
+        with self._lock:
             self._closed = True
-            # No callback may add data while the last snapshots drain.
-            self._rows = {uid: states for uid, states in self._rows.items() if uid in self._dirty}
+            self._rows.clear()
+            self._dirty.clear()
         if self._timer is not None:
             self._timer.cancel()
+            self._timer = None
+
+    async def close(self):
+        # Successful termination drains a send already under way, never emits
+        # a new frame for finished rows. The transport timeout bounds the wait.
+        self._seal()
         if self._task is not None:
             await self._task
-        await self._flush(close=True)
+
+    def discard(self):
+        self._seal()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+
+    async def abort(self):
+        self.discard()
+        if self._task is not None:
+            await asyncio.gather(self._task, return_exceptions=True)

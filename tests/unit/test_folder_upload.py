@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -169,6 +170,8 @@ class ConnectedSessions:
 @pytest.mark.parametrize('batch,user_id,outcome,targeted', [
     (False, 0, 'completed', True), (True, 11, 'completed', True), (False, 0, 'error', True),
     (False, 11, 'cancelled', True), (True, 11, 'cancelled', True), (False, 0, 'completed', False),
+    (False, 0, 'cancelled', False), (False, 0, 'completed_stop_late', False),
+    (False, 0, 'cancelled_at_write', False), (False, 0, 'completed_reconnect', False),
 ])
 async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, batch, user_id, outcome, targeted):
     folder_id = await create_folder(database, user_id or None) if targeted else None
@@ -184,15 +187,40 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
 
     release_checker = asyncio.Event()
     checker_reported = asyncio.Queue()
+    committed = asyncio.Event()
+    release_after_commit = asyncio.Event()
+    if outcome == 'completed_stop_late':
+        async def hold_in_seen_refs_backstop(*args, **kwargs):
+            committed.set()
+            await release_after_commit.wait()
+
+        monkeypatch.setattr(database, 'upsert_verified_reference', hold_in_seen_refs_backstop)
+    if outcome == 'cancelled_at_write':
+        save = database.update_check_results
+
+        async def hold_before_commit(**kwargs):
+            committed.set()
+            await release_after_commit.wait()
+            return await save(**kwargs)
+
+        monkeypatch.setattr(database, 'update_check_results', hold_before_commit)
     emitted = []
     summary = dict(total_refs=0, errors_count=0, warnings_count=0, unverified_count=0)
     message = 'Preserve the wrapper completion payload'
+    row_a = {'index': 1, 'ref_uid': 'a', 'title': 'A'}
+    row_b = {'index': 2, 'ref_uid': 'b', 'title': 'B', 'status': 'verified'}
+    if outcome == 'completed_reconnect':
+        summary['total_refs'] = 2
 
     class Checker:
         def __init__(self, progress_callback, **_):
             self.progress = progress_callback
 
         async def check_paper(self, source, _source_type):
+            if outcome == 'completed_reconnect':
+                await self.progress('references_extracted', {'references': [row_a, row_b], 'total_refs': 2})
+                await self.progress('reference_result', row_b)
+                await self.progress('summary_update', {**summary, 'processed_refs': 1})
             if outcome == 'error':
                 await self.progress('error', {'message': 'checker failure'})
             else:
@@ -201,16 +229,29 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
             await release_checker.wait()
             if outcome == 'error':
                 raise RuntimeError('checker failure')
-            return {'paper_title': 'Paper', 'paper_source': source, 'summary': summary, 'references': []}
+            refs = []
+            if outcome == 'completed_stop_late':
+                refs = [row_b]
+            elif outcome == 'completed_reconnect':
+                checked_a = {**row_a, 'status': 'verified'}
+                await self.progress('reference_result', checked_a)
+                refs = [checked_a, row_b]
+            return {'paper_title': 'Paper', 'paper_source': source, 'summary': summary, 'references': refs}
 
         def close(self):
             pass
 
     async def send(session, event, data):
-        emitted.append((session, event, data, await check_state(database, data['check_id'])))
+        if event in {'completed', 'error', 'cancelled'}:
+            emitted.append((session, event, data, await check_state(database, data['check_id'])))
 
+    from backend.websocket_manager import ConnectionManager
+    manager = ConnectionManager()
+    manager.active_connections = ConnectedSessions()
+    manager.send_message = send
     monkeypatch.setattr(api, 'ProgressRefChecker', Checker)
-    monkeypatch.setattr(api, 'manager', SimpleNamespace(active_connections=ConnectedSessions(), send_message=send))
+    monkeypatch.setattr(api, 'get_available_providers', lambda: [])
+    monkeypatch.setattr(api, 'manager', manager)
 
     path = '/api/check/batch/files' if batch else '/api/check'
     files = [('files' if batch else 'file', ('paper.txt', b'contents', 'text/plain'))]
@@ -236,10 +277,42 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
                 cancel = f"batch/{result['batch_id']}" if batch else result['session_id']
                 response = await client.post(f'/api/cancel/{cancel}')
                 assert response.status_code == 200, response.text
+            if outcome == 'completed_reconnect':
+                check = checks[0]
+                detail = (await client.get(f"/api/history/{check['check_id']}")).json()
+                assert [row['ref_uid'] for row in detail['results']] == ['b']
+                messages = []
+
+                async def receive():
+                    raise api.WebSocketDisconnect()
+
+                async def send_socket(frame):
+                    messages.append(json.loads(frame))
+
+                # The history API stays compact; only the live socket has both rows.
+                manager.active_connections = {}
+                class Socket:
+                    accept = AsyncMock()
+                    send_text = staticmethod(send_socket)
+                    receive_text = staticmethod(receive)
+
+                await api.websocket_endpoint(Socket(), check['session_id'])
+                assert messages == [{'type': 'scan_reference_snapshot', 'session_id': check['session_id'],
+                                     'check_id': check['check_id'], 'references': [{**row_a, 'status': 'pending'}, row_b]}]
+            if outcome in {'completed_stop_late', 'cancelled_at_write'}:
+                release_checker.set()
+                await asyncio.wait_for(committed.wait(), timeout=5)
+                response = await client.post(f"/api/cancel/{checks[0]['session_id']}")
+                assert response.status_code == 200, response.text
+                winner = 'completed' if outcome == 'completed_stop_late' else 'cancelled'
+                assert await check_state(database, checks[0]['check_id']) == (winner, None, None)
+                assert not tasks[0].done()
         finally:
             release_checker.set()
+            release_after_commit.set()
             await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
 
+        outcome = outcome.split('_')[0]
         expected = (outcome, folder_id if outcome == 'completed' else None, None)
         assert len(emitted) == len(checks)
         for _, event, data, state_at_emit in emitted:

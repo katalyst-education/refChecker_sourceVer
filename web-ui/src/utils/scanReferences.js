@@ -1,0 +1,44 @@
+// Backend stream positions are one-based; citation labels are not identities.
+// A compact history response may put the second finished reference at array slot zero.
+export function mergeScanReferences(current, packets) {
+  const rows = [...(current || [])]
+  const byUid = new Map()
+  const legacyPositions = new Map()
+  const remember = (row, slot) => {
+    if (row.ref_uid) byUid.set(row.ref_uid, slot)
+    else if (row.scan_position != null) legacyPositions.set(row.scan_position, slot)
+  }
+  rows.forEach(remember)
+  const unfinished = row => !row?.status || ['pending', 'checking'].includes(row.status)
+  for (const { type, data } of packets) {
+    const listed = type === 'references_extracted' || type === 'scan_reference_snapshot'
+    const refs = listed ? data.references || [] : [data]
+    for (const [offset, ref] of refs.entries()) {
+      const position = type === 'references_extracted' ? offset : ref.index - 1
+      if (!Number.isSafeInteger(position) || position < 0) continue
+      let slot = ref.ref_uid ? byUid.get(ref.ref_uid) : legacyPositions.get(position)
+      // Permit adopting an explicitly positioned, UID-less unfinished placeholder;
+      // never fall back to an arbitrary array slot in compact history results.
+      if (slot == null && ref.ref_uid) {
+        const legacy = legacyPositions.get(position)
+        if (legacy != null && unfinished(rows[legacy])) {
+          slot = legacy
+          legacyPositions.delete(position)
+        }
+      }
+      const existing = rows[slot]
+      if (type === 'checking_reference' && (!existing || !unfinished(existing))) continue
+      if (!existing && !listed && !ref.ref_uid) continue
+      const status = type === 'checking_reference' ? 'checking'
+        : (ref.status || (listed ? 'pending' : 'checked')).toLowerCase()
+      const keep = existing && listed && (!unfinished(existing)
+        || (existing.status === 'checking' && status === 'pending'))
+      const incoming = type === 'checking_reference' ? { status } : { ...ref, status }
+      const row = { ...existing, ...(keep ? {} : incoming), scan_position: position, index: position }
+      const target = slot ?? rows.length
+      rows[target] = row
+      remember(row, target)
+    }
+  }
+  return rows.sort((a, b) => (a.scan_position ?? Infinity) - (b.scan_position ?? Infinity))
+}

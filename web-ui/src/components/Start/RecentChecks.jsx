@@ -103,14 +103,16 @@ export default function RecentChecks({ onOpenCheck }) {
       await store().fetchHistory()
       return
     }
-    try {
-      await api.cancelCheck(row.item.session_id)
-    } finally {
-      // As before: mark cancelled even if the check finished meanwhile.
-      store().updateHistoryProgress(row.item.id, { status: 'cancelled' })
-      if (row.item.session_id === useCheckStore.getState().sessionId) useCheckStore.getState().cancelCheck()
+    const response = await api.cancelCheck(row.item.session_id)
+    if (response?.data?.cancelled === false) {
+      await store().fetchHistory()
+      setNotice({ tone: 'info', text: 'This check already finished.' })
+      return
     }
-  }, 'Cancelled “' + row.title + '”.', 'The check could not be cancelled.')
+    store().updateHistoryProgress(row.item.id, { status: 'cancelled' })
+    if (row.item.session_id === useCheckStore.getState().sessionId) useCheckStore.getState().cancelCheck()
+    setNotice({ tone: 'info', text: 'Cancellation requested for “' + row.title + '”.' })
+  }, null, 'The check could not be cancelled.')
 
   const submitDialog = () => {
     const { row } = dialog

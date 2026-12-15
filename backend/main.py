@@ -2570,7 +2570,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             )
             await websocket.close(code=4001, reason="Unauthorized")
             return
-    await manager.connect(websocket, session_id)
+    def scan_snapshot():
+        active = active_checks.get(session_id)
+        if not active or active["cancel_event"].is_set() or not active.get("scan_rows"):
+            return None
+        return {"check_id": active["check_id"], "references": list(active["scan_rows"].values())}
+
+    await manager.connect(websocket, session_id, scan_snapshot=scan_snapshot)
     try:
         # Keep connection alive and handle incoming messages
         while True:
@@ -2992,9 +2998,7 @@ async def run_check(
         use_llm: Whether to use LLM
         semantic_scholar_api_key: Semantic Scholar API key from browser storage or the single-user database
     """
-    user_row = await db.get_user_by_id(user_id) if user_id else None
-    provider = user_row.get("provider") if user_row else None
-    email_domain = extract_email_domain(user_row.get("email")) if user_row else None
+    provider = email_domain = None
     start_monotonic = time.perf_counter()
     # Preserve the scan's backend output (and, with REFCHECKER_DEBUG_DIR, the
     # document, UI report and metadata) beyond terminal scrollback.
@@ -3002,8 +3006,16 @@ async def run_check(
     run_status = "error"
     cache_dir = None
     error_event = None
+    active_scan = active_checks.get(session_id, {})
     try:
-        if folder_upload and cancel_event.is_set():
+        active_scan["started"] = True
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
+        user_row = await db.get_user_by_id(user_id) if user_id else None
+        if user_row:
+            provider = user_row.get("provider")
+            email_domain = extract_email_domain(user_row.get("email"))
+        if cancel_event.is_set():
             raise asyncio.CancelledError
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
@@ -3036,13 +3048,18 @@ async def run_check(
 
         # Track accumulated results for incremental saving
         accumulated_results = []
+        scan_rows = {}  # Process-local UI projection, never part of stored results or exports.
+        if session_id in active_checks:
+            active_checks[session_id]["scan_rows"] = scan_rows
         last_save_count = 0  # Track when we last saved to reduce lock contention
         completion_event = None
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
             nonlocal last_save_count, completion_event, error_event
-            if folder_upload and cancel_event.is_set():
+            if cancel_event.is_set():
+                if event_type == "reference_database_progress":
+                    return
                 raise asyncio.CancelledError
             if event_type == "completed":
                 completion_event = {**data, "check_id": check_id}
@@ -3058,11 +3075,18 @@ async def run_check(
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
+            if event_type == "references_extracted":
+                scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
+                                 for row in data.get("references", []) if row.get("ref_uid"))
+            elif event_type == "checking_reference" and data.get("ref_uid") in scan_rows:
+                uid = data["ref_uid"]
+                scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
             if event_type == "reference_result":
                 # Normal scans already assigned durable UIDs in document order.
                 if not data.get("ref_uid"):
                     data = ensure_reference_uids([*accumulated_results, data])[-1]
                 accumulated_results.append(data)
+                scan_rows[data["ref_uid"]] = data
 
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
@@ -3166,6 +3190,7 @@ async def run_check(
         )
 
         # Run the check
+        active_scan["discard_database_progress"] = getattr(checker, "discard_database_progress", None)
         result = await checker.check_paper(paper_source, source_type)
         if folder_upload and cancel_event.is_set():
             raise asyncio.CancelledError
@@ -3195,6 +3220,7 @@ async def run_check(
             result.get("bibliography_source_kind")
             or infer_bibliography_source_kind(result.get("extraction_method"))
         )
+        active_scan["terminalizing"] = True
         results_saved = await db.update_check_results(
             check_id=check_id,
             paper_title=result_title,
@@ -3223,10 +3249,10 @@ async def run_check(
         )
         if not results_saved:
             # Cancellation or orphan reconciliation may have won the terminal write.
-            if folder_upload:
-                raise asyncio.CancelledError
             terminal = await db.get_check_by_id(check_id)
             run_status = terminal["status"] if terminal else "cancelled"
+            if run_status == "cancelled":
+                raise asyncio.CancelledError
             return
         run_status = "completed"
         if completion_event is not None:
@@ -3293,6 +3319,7 @@ async def run_check(
         run_status = "completed"
 
     except asyncio.CancelledError:
+        active_scan["terminalizing"] = True
         run_status = "cancelled"
         logger.info(f"Check cancelled: {session_id}")
         completed_at = utcnow_sqlite()
@@ -3303,9 +3330,9 @@ async def run_check(
             cancel_reason='user_requested',
             completed_at=completed_at,
             duration_ms=duration_ms,
-            only_in_progress=folder_upload,
+            only_in_progress=True,
         )
-        if folder_upload and not status_saved:
+        if not status_saved:
             # A cancel endpoint may already have saved the cancellation. Never emit
             # a conflicting terminal event if completion or reconciliation won.
             row = await db.get_check_by_id(check_id)
@@ -3327,6 +3354,7 @@ async def run_check(
         )
         await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
     except Exception as e:
+        active_scan["terminalizing"] = True
         logger.error(f"Error in run_check: {e}", exc_info=True)
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
@@ -3336,9 +3364,9 @@ async def run_check(
             failure_class=type(e).__name__,
             completed_at=completed_at,
             duration_ms=duration_ms,
-            only_in_progress=folder_upload,
+            only_in_progress=True,
         )
-        if folder_upload and not status_saved:
+        if not status_saved:
             row = await db.get_check_by_id(check_id)
             run_status = row["status"] if row else "error"
             if run_status == "cancelled":
@@ -5084,6 +5112,15 @@ async def recheck(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _stop_cancelled_scan(active):
+    """Signal only after SQLite granted cancellation; do not interrupt terminal IO."""
+    active["cancel_event"].set()
+    if discard := active.get("discard_database_progress"):
+        discard()
+    if active.get("started") and not active.get("folder_upload") and not active.get("terminalizing"):
+        active["task"].cancel()
+
+
 @app.post("/api/cancel/{session_id}")
 async def cancel_check(
     session_id: str,
@@ -5098,16 +5135,15 @@ async def cancel_check(
     folder_upload = active.get("folder_upload", False)
     if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    if folder_upload:
-        # Race the atomic completion in SQLite, not by interrupting its commit await.
-        if await db.update_check_status(
-            active["check_id"], "cancelled", cancel_reason="user_requested",
-            completed_at=utcnow_sqlite(), only_in_progress=True,
-        ):
-            active["cancel_event"].set()
+    # Race completion in SQLite before interrupting any task (including while
+    # the completion write is already committed and its cache backstop awaits).
+    if await db.update_check_status(
+        active["check_id"], "cancelled", cancel_reason="user_requested",
+        completed_at=utcnow_sqlite(), only_in_progress=True,
+    ):
+        _stop_cancelled_scan(active)
     else:
-        active["cancel_event"].set()
-        active["task"].cancel()
+        return {"message": "Check already finished", "cancelled": False}
     await _log_usage_event_safe(
         "check.cancel_requested",
         current_user=current_user,
@@ -5118,7 +5154,7 @@ async def cancel_check(
         status_code=202,
         reason_code="user_requested",
     )
-    return {"message": "Cancellation requested"}
+    return {"message": "Cancellation requested", "cancelled": True}
 
 
 # ============ Batch Operations ============
@@ -5618,16 +5654,12 @@ async def cancel_batch(
         # Flip the DB first — covers queued/pending children that haven't
         # yet acquired a concurrency slot, and stops any running task's
         # next status write from racing past us.
-        db_cancelled = await db.cancel_batch(batch_id, user_id=user_id)
-        # Now interrupt every active task that belongs to this batch.
+        cancelled_ids = await db.cancel_batch(batch_id, user_id=user_id, return_ids=True)
+        db_cancelled = len(cancelled_ids)
         cancelled_sessions = 0
-        for session_id, meta in list(active_checks.items()):
-            if meta.get("batch_id") == batch_id and (user_id is None or meta.get("user_id") == user_id):
-                meta["cancel_event"].set()
-                # Targeted workers stop cooperatively; cancelling their task can
-                # interrupt notification after a completion that already won.
-                if not meta.get("folder_upload"):
-                    meta["task"].cancel()
+        for meta in list(active_checks.values()):
+            if meta.get("check_id") in cancelled_ids:
+                _stop_cancelled_scan(meta)
                 cancelled_sessions += 1
         
         logger.info(f"Cancelled batch {batch_id}: {cancelled_sessions} active, {db_cancelled} in DB")

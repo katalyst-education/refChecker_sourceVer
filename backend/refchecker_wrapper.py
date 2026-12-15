@@ -1312,6 +1312,11 @@ class ProgressRefChecker:
         if self.progress_callback:
             await self.progress_callback(event_type, data)
 
+    def discard_database_progress(self):
+        sink = getattr(self, "_database_progress", None)
+        if sink is not None:
+            sink.discard()
+
     async def _check_cancelled(self):
         if self.cancel_event and self.cancel_event.is_set():
             raise asyncio.CancelledError()
@@ -2327,7 +2332,7 @@ class ProgressRefChecker:
 
         except Exception as e:
             if getattr(self, "_database_progress", None) is not None:
-                await self._database_progress.close()
+                await self._database_progress.abort()
             logger.error(f"Error checking paper: {e}", exc_info=True)
             await self.emit_progress("error", {
                 "message": str(e),
@@ -2336,7 +2341,7 @@ class ProgressRefChecker:
             raise
         finally:
             if getattr(self, "_database_progress", None) is not None:
-                await self._database_progress.close()
+                await self._database_progress.abort()
                 self._database_progress = None
             if provider_health_task is not None and not provider_health_task.done():
                 provider_health_task.cancel()
@@ -3186,6 +3191,7 @@ class ProgressRefChecker:
             # Emit that this reference is now being checked
             await self.emit_progress("checking_reference", {
                 "index": idx + 1,
+                "ref_uid": reference.get("ref_uid"),
                 "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
                 "total": total_refs
             })
@@ -3382,7 +3388,7 @@ class ProgressRefChecker:
 
             finally:
                 if database_progress is not None and uid:
-                    await database_progress.finish(uid)
+                    database_progress.finish(uid)
 
         # ── Cross-check against Seen-Refs cache (v0.7.43) ──────────────
         # For every checked ref, scan the global Seen-Refs cache for
