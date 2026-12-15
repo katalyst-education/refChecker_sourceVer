@@ -598,7 +598,8 @@ function renderSourceMethodLine({
     )
   }
 
-  if (lowerKind === 'text' && checkId) {
+  // Converted uploads have a text bibliography, but use the uploaded-file link below.
+  if (lowerKind === 'text' && sourceType !== 'file' && checkId) {
     return (
       <p 
         className="text-sm"

@@ -91,6 +91,27 @@ describe('StatusSection model display', () => {
     expect(screen.getByText('google / gemini-3.1-flash-lite-preview')).toBeInTheDocument()
   })
 
+  it.each([
+    ['completed DOCX upload', 'file', 'paper.docx', 'text', 'Uploaded file', '/api/file/42'],
+    ['legacy upload without filename', 'file', null, 'text', 'Uploaded file', '/api/file/42'],
+    ['pasted text', 'text', null, 'text', 'Pasted text', '/api/text/42'],
+    ['BibTeX upload', 'file', 'paper.bib', 'bib', 'Uploaded .bib file', '/api/bibliography/42'],
+  ])('links the extraction label for %s to the matching endpoint', (_case, sourceType, filename, kind, label, href) => {
+    historyState.selectedCheck = {
+      ...historyState.selectedCheck,
+      status: 'completed',
+      paper_source: filename ? `uploads/session_${filename}${kind === 'text' ? '.txt' : ''}` : 'fixture.txt',
+      source_type: sourceType,
+      original_filename: filename,
+      bibliography_source_kind: kind,
+    }
+    render(<StatusSection />)
+
+    const link = screen.getByRole('link', { name: label })
+    expect(screen.getByText('Extraction:')).toContainElement(link)
+    expect(link).toHaveAttribute('href', href)
+  })
+
   it('retries thumbnail after a check completes', () => {
     const { rerender } = render(<StatusSection />)
     const image = screen.getByAltText('Paper thumbnail')
