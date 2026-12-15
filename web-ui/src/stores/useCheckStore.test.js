@@ -161,6 +161,31 @@ describe('useCheckStore', () => {
     }
   })
 
+  it('merges polled and history results by UID without regressing verdicts', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const { useHistoryStore } = await import('./useHistoryStore')
+    useCheckStore.setState({ references: [
+      { ref_uid: 'a', index: 0, scan_position: 0, status: 'verified' },
+      { ref_uid: 'b', index: 1, scan_position: 1, status: 'checking' },
+    ] })
+    useCheckStore.getState().mergePolledReferences([
+      { ref_uid: 'b', index: 2, status: 'warning' }, { ref_uid: 'a', index: 1, status: 'pending' },
+    ])
+    expect(useCheckStore.getState().references.map(r => [r.ref_uid, r.status])).toEqual([['a', 'verified'], ['b', 'warning']])
+
+    const check = { id: 9, status: 'in_progress', results: [{ ref_uid: 'b', index: 2, status: 'verified' }] }
+    useHistoryStore.setState({ history: [check], selectedCheck: check, selectedCheckId: 9, detailCache: { 9: { check } } })
+    useHistoryStore.getState().mergeHistoryScanReferences(9, [{ type: 'reference_result', data: { ref_uid: 'a', index: 1, status: 'error' } }])
+    const state = useHistoryStore.getState()
+    for (const rows of [state.history[0].results, state.selectedCheck.results]) {
+      expect(rows.map(r => [r.ref_uid, r.status])).toEqual([['a', 'error'], ['b', 'verified']])
+    }
+    expect(state.detailCache[9]).toBeUndefined()
+    useHistoryStore.setState({ history: [{ ...check, status: 'completed' }], selectedCheck: null })
+    useHistoryStore.getState().mergeHistoryScanReferences(9, [{ type: 'reference_result', data: { ref_uid: 'c', index: 3 } }])
+    expect(useHistoryStore.getState().history[0].results).toHaveLength(1)
+  })
+
   it('routes database progress by check, session and UID without changing verdicts', async () => {
     const { useCheckStore } = await import('./useCheckStore')
     const store = useCheckStore.getState

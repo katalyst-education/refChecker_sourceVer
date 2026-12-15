@@ -103,6 +103,7 @@ def test_check_mutations_are_user_scoped(auth_db):
         "cancel_event": cancel_event,
         "check_id": check_id,
         "user_id": owner.id,
+        "started": True,
     }
 
     with pytest.raises(HTTPException) as exc:
@@ -115,6 +116,27 @@ def test_check_mutations_are_user_scoped(auth_db):
     assert result["message"] == "Cancellation requested"
     assert task.cancel_called
     assert cancel_event.is_set()
+
+
+def test_cancel_before_start_signals_without_interrupting_the_task(auth_db):
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-prestart"))
+    check_id = _run(db.create_pending_check(
+        paper_title="Queued check", paper_source="https://example.org/paper",
+        source_type="url", user_id=owner.id,
+    ))
+    cancel_event = asyncio.Event()
+    task = _DummyTask()
+    # No "started": run_check has not entered its try block yet. Cancelling the
+    # task now would skip the handler that records and announces cancellation.
+    api_main.active_checks["session-prestart"] = {
+        "task": task, "cancel_event": cancel_event, "check_id": check_id, "user_id": owner.id,
+    }
+    result = _run(api_main.cancel_check("session-prestart", owner))
+    assert result == {"message": "Cancellation requested", "cancelled": True}
+    assert cancel_event.is_set()
+    assert not task.cancel_called
+    assert _run(db.get_check_by_id(check_id, user_id=owner.id))["status"] == "cancelled"
 
 
 def test_batch_routes_are_user_scoped(auth_db):
@@ -148,6 +170,7 @@ def test_batch_routes_are_user_scoped(auth_db):
         "check_id": first_check_id,
         "batch_id": batch_id,
         "user_id": owner.id,
+        "started": True,
     }
 
     with pytest.raises(HTTPException) as exc:

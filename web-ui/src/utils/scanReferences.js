@@ -8,7 +8,10 @@ export function mergeScanReferences(current, packets) {
     if (row.ref_uid) byUid.set(row.ref_uid, slot)
     else if (row.scan_position != null) legacyPositions.set(row.scan_position, slot)
   }
-  rows.forEach(remember)
+  // Legacy rows carry neither identity nor live position: their array slot is
+  // the only safe position, and only for UID-less frames or unfinished rows.
+  rows.forEach((row, slot) => (row?.ref_uid || row?.scan_position != null
+    ? remember(row, slot) : legacyPositions.set(slot, slot)))
   const unfinished = row => !row?.status || ['pending', 'checking'].includes(row.status)
   for (const { type, data } of packets) {
     const listed = type === 'references_extracted' || type === 'scan_reference_snapshot'

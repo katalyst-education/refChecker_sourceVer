@@ -31,7 +31,11 @@ export default function useCancelCheck() {
       logger.error('StatusSection', 'Failed to cancel', error)
       // The session may have just finished or the response may have been lost.
       // Neither case is authority to replace its terminal status locally.
-      await fetchHistory()
+      try {
+        await fetchHistory()
+      } catch (refreshError) {
+        logger.warn('StatusSection', 'Could not refresh after a failed cancel', refreshError)
+      }
     }
   }
 
