@@ -593,12 +593,14 @@ def _extract_clause_containing_marker(sentence, marker):
     return clause
 
 
-# Neighbour snippets around a citing sentence are capped at this many characters.
-NEIGHBOUR_CHARS = 160
+# Each side of a citing sentence shows up to this many neighbouring sentences ...
+NEIGHBOUR_SENTENCES = 2
+# ... capped at this many characters per side (160 per sentence).
+NEIGHBOUR_CHARS = 160 * NEIGHBOUR_SENTENCES
 
 
 def _clip_before(text):
-    """Previous-sentence snippet: keep its END, which leads into the citing
+    """Preceding-context snippet: keep its END, which leads into the citing
     sentence, and mark a cut with a leading ellipsis."""
     text = (text or "").strip()
     if len(text) <= NEIGHBOUR_CHARS:
@@ -607,8 +609,29 @@ def _clip_before(text):
 
 
 def _clip_after(text):
-    """Next-sentence snippet: keep its start (it follows the citing sentence)."""
-    return (text or "").strip()[:NEIGHBOUR_CHARS]
+    """Following-context snippet: keep its START (it follows the citing
+    sentence), and mark a cut with a trailing ellipsis."""
+    text = (text or "").strip()
+    if len(text) <= NEIGHBOUR_CHARS:
+        return text
+    return text[:NEIGHBOUR_CHARS].rstrip() + "…"
+
+
+def _context_window(sentences, i, neighbour_text):
+    """``(before, after)`` for sentence ``i``: up to NEIGHBOUR_SENTENCES
+    sentences on each side, joined in reading order and clipped.
+
+    ``neighbour_text(j)`` returns the usable text of sentence j or "" (out of
+    range or page-header / table noise). A noisy or missing neighbour is
+    skipped, never replaced by one further away, so the window stays at most
+    NEIGHBOUR_SENTENCES positions wide and is simply shorter at the document
+    start/end."""
+    def side(indices):
+        return " ".join(t for t in (neighbour_text(j) for j in indices) if t)
+
+    before = side(range(i - NEIGHBOUR_SENTENCES, i))
+    after = side(range(i + 1, i + 1 + NEIGHBOUR_SENTENCES))
+    return _clip_before(before), _clip_after(after)
 
 
 def _normalize_ws(text):
@@ -633,6 +656,12 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
     if len(words) < 5:
         return []
     grams = {" ".join(words[i:i + 5]) for i in range(0, len(words) - 4)}
+    def neighbour_text(j):
+        if not 0 <= j < len(sentences):
+            return ""
+        text = (sentences[j] or "").strip()
+        return "" if not text or _is_table_noise(text) else text
+
     out = []
     for i, sent in enumerate(sentences):
         s = (sent or "").strip()
@@ -643,11 +672,12 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
             continue
         sl = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s.lower()))
         if any(g in sl for g in grams):
+            before, after = _context_window(sentences, i, neighbour_text)
             out.append({
                 "sentence": s[:400],
                 "marker": "(title mention)",
-                "before": (_clip_before(sentences[i - 1]) if i > 0 else ""),
-                "after": (_clip_after(sentences[i + 1]) if i + 1 < len(sentences) else ""),
+                "before": before,
+                "after": after,
             })
             if len(out) >= limit:
                 break
@@ -680,7 +710,7 @@ def _neighbour_sentences(sentences, sentence, header_noise_re):
                 return ""
             return text
 
-        return _clip_before(neighbour(i - 1)), _clip_after(neighbour(i + 1))
+        return _context_window(sentences, i, neighbour)
     return "", ""
 
 
@@ -905,7 +935,7 @@ def _attach_citation_contexts(references, paper_text):
 
     def _neighbours(i):
         """(before, after) snippets, filtered and clipped alike for every pass."""
-        return _clip_before(_neighbour_text(i - 1)), _clip_after(_neighbour_text(i + 1))
+        return _context_window(sentences, i, _neighbour_text)
 
     by_index = {}
     for i, sent in enumerate(sentences):

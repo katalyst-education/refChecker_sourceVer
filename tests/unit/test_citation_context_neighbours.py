@@ -4,10 +4,12 @@ import json
 
 from backend.refchecker_wrapper import (
     NEIGHBOUR_CHARS,
+    NEIGHBOUR_SENTENCES,
     ProgressRefChecker,
     _attach_citation_contexts,
     _clip_after,
     _clip_before,
+    _context_window,
     _title_phrase_contexts,
 )
 
@@ -31,9 +33,49 @@ def test_clip_before_keeps_the_end_with_a_leading_ellipsis():
     assert _clip_before("") == ""
 
 
-def test_clip_after_keeps_the_start():
-    assert _clip_after(LONG_PREV) == LONG_PREV[:NEIGHBOUR_CHARS]
+def test_clip_after_keeps_the_start_with_a_trailing_ellipsis():
+    long_next = LONG_PREV + " " + LONG_PREV
+    clipped = _clip_after(long_next)
+    assert clipped.startswith("Opening words") and clipped.endswith("…")
+    assert len(clipped) <= NEIGHBOUR_CHARS + 1
+    assert _clip_after("  Short sentence.  ") == "Short sentence."
+    assert _clip_after("x" * NEIGHBOUR_CHARS) == "x" * NEIGHBOUR_CHARS
     assert _clip_after(None) == ""
+
+
+def _plain(sentences):
+    return lambda j: sentences[j] if 0 <= j < len(sentences) else ""
+
+
+def test_window_is_two_sentences_on_each_side():
+    assert NEIGHBOUR_SENTENCES == 2
+    s = [f"Sentence {n}." for n in range(7)]
+    assert _context_window(s, 3, _plain(s)) == ("Sentence 1. Sentence 2.", "Sentence 4. Sentence 5.")
+
+
+def test_window_is_shorter_at_the_document_start_and_end():
+    s = [f"Sentence {n}." for n in range(4)]
+    assert _context_window(s, 0, _plain(s)) == ("", "Sentence 1. Sentence 2.")
+    assert _context_window(s, 1, _plain(s)) == ("Sentence 0.", "Sentence 2. Sentence 3.")
+    assert _context_window(s, 3, _plain(s)) == ("Sentence 1. Sentence 2.", "")
+    assert _context_window(["Only."], 0, _plain(["Only."])) == ("", "")
+
+
+def test_window_skips_noise_without_reaching_further():
+    s = ["Far before.", "Near before.", "NOISE", "Citing [1].", "NOISE", "Near after.", "Far after."]
+    text = lambda j: "" if not 0 <= j < len(s) or s[j] == "NOISE" else s[j]
+    assert _context_window(s, 3, text) == ("Near before.", "Near after.")
+
+
+def test_numeric_pass_uses_two_neighbours_each_side():
+    references = _refs()
+    paper_text = "Alpha one. Beta two. Gamma three. The method follows the design [1]. Delta four. Epsilon five. Zeta six."
+
+    _attach_citation_contexts(references, paper_text)
+
+    ctx = references[0]["citation_contexts"][0]
+    assert ctx["before"] == "Beta two. Gamma three."
+    assert ctx["after"] == "Delta four. Epsilon five."
 
 
 def test_numeric_pass_lists_a_sentence_once_per_reference():
@@ -68,14 +110,28 @@ def test_author_year_neighbours_use_the_numeric_noise_filter_and_clipping():
     _attach_citation_contexts(references, paper_text)
 
     first, second = references[0]["citation_contexts"]
-    assert first["before"] == "" and first["after"] == ""
+    # Table row before, page header after: both skipped; the window still reaches
+    # the second sentence after (LONG_PREV), clipped at its start.
+    assert first["before"] == ""
+    assert first["after"] == _clip_after(LONG_PREV)
+    assert "Page 3 of 9" not in first["after"] and "Table 2" not in first["after"]
     assert second["before"].startswith("…") and second["before"].endswith("lead straight into the citation.")
+    assert "Page 3 of 9" not in second["before"]
 
 
 def test_title_mention_before_is_clipped_the_same_way():
     ref = {"index": 1, "title": "Deep residual learning for image recognition"}
     contexts = _title_phrase_contexts(ref, [LONG_PREV, "Our variant builds on deep residual learning for image recognition."])
     assert contexts[0]["before"].startswith("…")
+
+
+def test_title_mention_uses_two_neighbours_and_skips_table_rows():
+    ref = {"index": 1, "title": "Deep residual learning for image recognition"}
+    sentences = ["First lead-in.", TABLE_ROW, "Our variant builds on deep residual learning for image recognition.",
+                 "Next one.", "Next two.", "Next three."]
+    ctx = _title_phrase_contexts(ref, sentences)[0]
+    assert ctx["before"] == "First lead-in."
+    assert ctx["after"] == "Next one. Next two."
 
 
 class _FakeLlm:

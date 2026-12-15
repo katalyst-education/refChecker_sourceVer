@@ -31,7 +31,8 @@ def test_numeric_contexts_are_capped_and_counted():
     assert references[0]["citation_count"] == MAX_CITATION_CONTEXTS
     assert contexts[0]["before"] == ""
     assert contexts[1]["before"] == "Finding number 0 supports the claim [1]."
-    assert contexts[1]["after"] == "Finding number 2 supports the claim [1]."
+    assert contexts[1]["after"] == "Finding number 2 supports the claim [1]. Finding number 3 supports the claim [1]."
+    assert contexts[2]["before"] == "Finding number 0 supports the claim [1]. Finding number 1 supports the claim [1]."
     # The legacy single-string field still joins only the first two sentences.
     assert references[0]["citation_context"].count("Finding number") == 2
 
@@ -95,8 +96,9 @@ def test_llm_fallback_caps_sentences_and_adds_neighbours():
     assert f"up to {MAX_CITATION_CONTEXTS} sentences" in llm.prompts[0]
     contexts = references[0]["citation_contexts"]
     assert references[0]["citation_count"] == len(contexts) == MAX_CITATION_CONTEXTS
-    assert contexts[0] == {"sentence": body[0], "marker": "", "before": "", "after": body[1]}
-    assert contexts[5]["before"] == body[4] and contexts[5]["after"] == body[6]
+    assert contexts[0] == {"sentence": body[0], "marker": "", "before": "", "after": body[1] + " " + body[2]}
+    assert contexts[5]["before"] == body[3] + " " + body[4]
+    assert contexts[5]["after"] == body[6] + " " + body[7]
 
 
 def test_llm_neighbours_stay_empty_when_quote_is_not_found_or_noisy():
