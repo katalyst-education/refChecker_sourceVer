@@ -323,6 +323,105 @@ describe('CorrectionsView — authoritative correction responses', () => {
     expect(checkState.references[0]).toEqual(ref)
   })
 
+  describe('B14 — friendly Apply fix failure messages', () => {
+    const axiosError = (message, extra = {}) => Object.assign(new Error(message), { isAxiosError: true, ...extra })
+    const timeout = () => axiosError('timeout of 90000ms exceeded', { code: 'ECONNABORTED', request: {} })
+
+    it('shows a friendly message instead of the raw axios timeout string', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(timeout())
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
+      expect(alert).not.toHaveTextContent(/timeout of|ms exceeded|ECONNABORTED/i)
+      expect(checkState.updateReference).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Apply fix' })).toBeEnabled()
+    })
+
+    it('shows the friendly timeout message for Apply all visible', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(axiosError('timeout exceeded', { code: 'ETIMEDOUT', request: {} }))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Verification is taking too long. Please try again.')
+      expect(checkState.updateReference).not.toHaveBeenCalled()
+    })
+
+    it('treats a gateway timeout (504) as a timeout, not as a raw server error', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(axiosError('Request failed with status code 504', {
+        request: {}, response: { status: 504, data: '<html>504 Gateway Time-out</html>' },
+      }))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
+      expect(alert).not.toHaveTextContent(/504|Gateway|status code/i)
+    })
+
+    it('keeps the readable backend detail of a client-side rejection (409)', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(axiosError('Request failed with status code 409', {
+        request: {}, response: { status: 409, data: { detail: 'The reference changed before verification started.' } },
+      }))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('The reference changed before verification started.')
+      expect(alert).not.toHaveTextContent(/status code/i)
+    })
+
+    it('keeps its own message when the server returns no updated reference', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockResolvedValue({ data: {} })
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('The server returned no updated reference. Please try again.')
+      expect(checkState.updateReference).not.toHaveBeenCalled()
+    })
+
+    it('hides raw server error details behind a friendly message', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(axiosError('Request failed with status code 500', {
+        request: {}, response: { status: 500, data: { detail: 'Traceback (most recent call last): KeyError: doi' } },
+      }))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('The server could not update this reference. Please try again.')
+      expect(alert).not.toHaveTextContent(/Traceback|KeyError|status code/i)
+    })
+
+    it('explains a lost connection without the raw network error', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(axiosError('Network Error', { code: 'ERR_NETWORK', request: {} }))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('The connection was interrupted. Please try again.')
+      expect(alert).not.toHaveTextContent('Network Error')
+    })
+
+    it('falls back to a generic message for unexpected client errors', async () => {
+      const ref = original()
+      seed(ref)
+      verifyReferenceInCheck.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'data')"))
+      render(<CorrectionsView references={[ref]} isCheckComplete />)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('The reference could not be updated. Please try again.')
+      expect(alert).not.toHaveTextContent(/Cannot read properties|TypeError/)
+    })
+  })
+
   it.each(['Restore', 'Reset decisions'])(
     'restores every original citation field through the server using %s', async action => {
       const ref = original()
@@ -365,7 +464,8 @@ describe('CorrectionsView — authoritative correction responses', () => {
     view.rerender(<CorrectionsView references={[applied]} isCheckComplete />)
     verifyReferenceInCheck.mockRejectedValueOnce(new Error('Restore failed. Please retry.'))
     fireEvent.click(screen.getByRole('button', { name: /Restore/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Restore failed. Please retry.')
+    // Unknown client errors surface the generic, user-facing text (B14).
+    expect(await screen.findByRole('alert')).toHaveTextContent('The reference could not be updated. Please try again.')
     expect(checkState.updateReference).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: /Restore/ })).toBeEnabled()
     expect(checkState.references[0]._pre_correction).toEqual(ref)

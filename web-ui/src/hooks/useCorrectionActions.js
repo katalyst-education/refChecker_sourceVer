@@ -5,6 +5,38 @@ import { useCheckStore } from '../stores/useCheckStore'
 import { referenceRowIdentity, toApiReferenceId } from '../utils/referenceIdentity'
 import { useSharedCorrectionState } from '../stores/useCorrectionDecisionsStore'
 import { previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../utils/correctionFields'
+import { logger } from '../utils/logger'
+
+// User-facing texts for failed Apply fix / Restore requests, kept in one
+// place so they can be localized together. Raw transport or server errors
+// (axios "timeout of 90000ms exceeded", tracebacks) only go to the log.
+export const CORRECTION_ERROR_MESSAGES = {
+  timeout: 'Verification is taking too long. Please try again.',
+  connection: 'The connection was interrupted. Please try again.',
+  server: 'The server could not update this reference. Please try again.',
+  fallback: 'The reference could not be updated. Please try again.',
+}
+
+// Thrown by this hook itself; its message is already written for the user.
+class CorrectionResponseError extends Error {}
+
+// Client-side axios timeouts plus gateway/proxy timeouts (408, 504).
+const isTimeout = (error) => error?.code === 'ETIMEDOUT'
+  || (error?.code === 'ECONNABORTED' && /timeout/i.test(String(error?.message || '')))
+  || error?.response?.status === 408 || error?.response?.status === 504
+
+export function correctionErrorMessage(error) {
+  if (error instanceof CorrectionResponseError) return error.message
+  if (isTimeout(error)) return CORRECTION_ERROR_MESSAGES.timeout
+  const status = error?.response?.status
+  const detail = error?.response?.data?.detail
+  // Client-side rejections (e.g. stale source, 409) carry a deliberate,
+  // readable detail from the backend; 5xx details may be internal.
+  if (!(status >= 500) && typeof detail === 'string' && detail.trim()) return detail
+  if (status >= 500) return CORRECTION_ERROR_MESSAGES.server
+  if (!status && (error?.request || error?.isAxiosError)) return CORRECTION_ERROR_MESSAGES.connection
+  return CORRECTION_ERROR_MESSAGES.fallback
+}
 
 // Locate the same logical reference without ever comparing one row's `id`
 // against another row's `index`. Numeric ids and citation indices frequently
@@ -89,7 +121,10 @@ export default function useCorrectionActions(selectedCheckId) {
   }
 
   const setCorrectionError = (k, error) => {
-    setCorrectionErrors(prev => ({ ...prev, [k]: error?.response?.data?.detail || error?.message || 'The reference could not be updated. Please try again.' }))
+    logger.warn('Corrections', 'Correction request failed', {
+      code: error?.code ?? null, status: error?.response?.status ?? null, message: error?.message ?? String(error),
+    })
+    setCorrectionErrors(prev => ({ ...prev, [k]: correctionErrorMessage(error) }))
   }
 
   // When the user accepts a correction we trigger a live re-verify so
@@ -114,7 +149,7 @@ export default function useCorrectionActions(selectedCheckId) {
           expected_title: ref?.title ?? null,
         })
         const updated = response?.data?.reference
-        if (!updated) throw new Error('The server returned no updated reference. Please try again.')
+        if (!updated) throw new CorrectionResponseError('The server returned no updated reference. Please try again.')
         commitCorrectionResponse(ref, updated)
         setDecision(k, { status: 'applied' })
       } catch (error) {
@@ -158,7 +193,7 @@ export default function useCorrectionActions(selectedCheckId) {
         expected_title: ref?.title ?? null,
       })
       const updated = response?.data?.reference
-      if (!updated) throw new Error('The server returned no restored reference. Please try again.')
+      if (!updated) throw new CorrectionResponseError('The server returned no restored reference. Please try again.')
       commitCorrectionResponse(ref, updated, true)
       setDecision(k, null)
     } catch (error) {
