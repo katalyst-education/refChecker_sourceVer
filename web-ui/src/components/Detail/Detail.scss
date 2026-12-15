@@ -155,13 +155,20 @@
 // ---- §3 document view --------------------------------------------------
 .sv-docview { position: relative; display: flex; flex: 1; min-block-size: 640px; }
 .sv-canvas { flex: 1 1 auto; min-inline-size: 0; background: var(--sv-layer-hover-01); }
-.sv-canvas__flow { position: relative; display: flex; align-items: flex-start; gap: 18px; padding: 18px 24px 48px clamp(16px, 3.8vw, 55px); }
-.sv-canvas__aside { position: relative; flex: 0 1 372px; min-inline-size: 300px; }
+// Keep the card track even when no reference is selected, so the paper never reflows on selection.
+.sv-canvas__flow {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 32%, 372px);
+  align-items: start;
+  gap: 18px;
+  padding: 18px 24px 48px clamp(16px, 3.8vw, 55px);
+}
+.sv-canvas__aside { position: relative; min-inline-size: 0; }
 .sv-connector { position: absolute; inset-inline-start: -18px; inline-size: 18px; block-size: 0; border-block-start: 1px dashed var(--sv-border-strong-01); }
 
 // ---- §4 paper ----------------------------------------------------------
 .sv-paper {
-  flex: 0 1 620px;
   box-sizing: border-box;
   min-inline-size: 0;
   padding: 34px 52px 179px;
@@ -526,9 +533,8 @@
 // ---- narrow: stack (no horizontal scrolling at 390 px) ------------------
 @media (max-width: 1099px) {
   .sv-docview { flex-direction: column; }
-  .sv-canvas__flow { flex-direction: column; align-items: stretch; padding: 12px; }
+  .sv-canvas__flow { display: flex; flex-direction: column; align-items: stretch; padding: 12px; }
   .sv-paper { flex: none; inline-size: 100%; padding: 20px 16px 40px; }
-  .sv-canvas__aside { flex: none; min-inline-size: 0; }
   .sv-side { flex: none; inline-size: auto; border-inline-start: 0; border-block-start: 1px solid var(--sv-border-subtle-00); }
   .sv-side__inner { position: static; }
   .sv-entry .sv-card { margin-block: 8px 12px; text-indent: 0; }

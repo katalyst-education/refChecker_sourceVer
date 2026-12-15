@@ -53,6 +53,72 @@ async function openOriginal(page) {
   await page.getByText('Original document', { exact: true }).click();
 }
 
+test('bibliography paper grows on desktop without shifting when a reference opens', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const check = { id: 488, paper_title: 'Synthetic bibliography layout', paper_source: 'layout.docx', source_type: 'file',
+    timestamp: new Date().toISOString(), status: 'completed', total_refs: 1, results: [{
+      ref_uid: 'layout-ref', entry_number: 1, title: 'Synthetic layout reference', status: 'warning',
+      warnings: [{ warning_type: 'year' }], citation_context: 'A synthetic citation [1].',
+    }] };
+  await mockCheck(page, check);
+  await page.goto('/');
+  await openCheck(page, check.paper_title);
+  const paper = page.getByRole('region', { name: 'Document' });
+  const legend = page.getByRole('complementary', { name: 'References overview' });
+  const entry = paper.getByRole('button', { name: /^\[1\].*Synthetic layout reference/ });
+  const card = page.getByRole('article', { name: 'Synthetic layout reference' });
+  const box = async locator => {
+    await expect(locator).toBeVisible();
+    return locator.boundingBox();
+  };
+  const checkOverflow = async () => {
+    for (const locator of [page.locator('html'), page.locator('main'), paper, legend, card]) {
+      expect(await locator.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+  };
+
+  const widths = [];
+  for (const width of [1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    const before = await box(paper);
+    const legendBefore = await box(legend);
+    await entry.click();
+    const selected = await box(paper);
+    const correction = await box(card);
+    const legendAfter = await box(legend);
+    for (const [after, initial] of [[selected, before], [legendAfter, legendBefore]]) {
+      expect(after.width).toBeCloseTo(initial.width, 0);
+      expect(after.x).toBeCloseTo(initial.x, 0);
+    }
+    expect(correction.width).toBeGreaterThanOrEqual(300);
+    expect(correction.x).toBeGreaterThanOrEqual(selected.x + selected.width);
+    expect(correction.x + correction.width).toBeLessThanOrEqual(legendAfter.x);
+    await checkOverflow();
+    widths.push({ viewport: width, paper: selected.width, card: correction.width, legend: legendAfter.width });
+    await card.getByRole('button', { name: 'Close reference card' }).click();
+    await expect(card).toHaveCount(0);
+  }
+  expect(widths[1].paper - widths[0].paper).toBeGreaterThan(300);
+
+  await page.setViewportSize({ width: 390, height: 850 });
+  const narrow = await box(paper);
+  const narrowLegend = await box(legend);
+  expect(narrowLegend.y).toBeGreaterThanOrEqual(narrow.y + narrow.height);
+  await entry.click();
+  await expect(paper.getByRole('article', { name: 'Synthetic layout reference' })).toBeVisible();
+  const selected = await box(paper);
+  const correction = await box(card);
+  const legendAfter = await box(legend);
+  expect(selected.width).toBeCloseTo(narrow.width, 0);
+  expect(legendAfter.width).toBeCloseTo(narrowLegend.width, 0);
+  expect(correction.x).toBeGreaterThanOrEqual(selected.x);
+  expect(correction.x + correction.width).toBeLessThanOrEqual(selected.x + selected.width);
+  expect(legendAfter.y).toBeGreaterThanOrEqual(selected.y + selected.height);
+  await checkOverflow();
+  widths.push({ viewport: 390, paper: selected.width, card: correction.width, legend: legendAfter.width });
+  console.log('Bibliography widths (px):', JSON.stringify(widths));
+});
+
 test('original PDF fits its pane while the viewport shrinks and grows', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const ref = { ref_uid: 'wide-ref', entry_number: 1, title: 'Synthetic reference', status: 'verified',
@@ -77,10 +143,16 @@ test('original PDF fits its pane while the viewport shrinks and grows', async ({
   }).toBe(true);
   await expectFit();
   const desktop = await geometry();
-  for (const width of [1050, 320, 1440]) {
+  for (const width of [1920, 1050, 320, 1440]) {
     await page.setViewportSize({ width, height: 850 });
     await expectFit();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    if (width === 1920) {
+      const wide = await geometry();
+      expect(wide.pane).toBeGreaterThan(desktop.pane);
+      expect(wide.page).toBeGreaterThan(desktop.page);
+      console.log('Original PDF widths (px):', JSON.stringify({ 1440: desktop, 1920: wide }));
+    }
     if (width === 320) {
       expect((await geometry()).page).toBeLessThan(desktop.page);
       await viewer.getByRole('button', { name: /Find/ }).click();
