@@ -638,7 +638,7 @@ def _normalize_ws(text):
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
-def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
+def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_header_noise=None):
     """Fallback context finder for references with no in-text marker.
 
     Matches a reference by a 5-consecutive-word slice of its title appearing
@@ -647,6 +647,8 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
     conservative: a single shared keyword can't trigger it, so it adds
     coverage without fabricating contexts. Returns up to ``limit`` contexts in
     the same ``{sentence, marker, before, after}`` shape as the marker passes.
+    ``is_header_noise`` (the caller's running-header check) also drops page
+    headers from the neighbour snippets, as the marker passes do.
     """
     title = (ref.get("title") or "").strip()
     if not title:
@@ -660,7 +662,9 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS):
         if not 0 <= j < len(sentences):
             return ""
         text = (sentences[j] or "").strip()
-        return "" if not text or _is_table_noise(text) else text
+        if not text or _is_table_noise(text) or (is_header_noise and is_header_noise(text)):
+            return ""
+        return text
 
     out = []
     for i, sent in enumerate(sentences):
@@ -1138,7 +1142,7 @@ def _attach_citation_contexts(references, paper_text):
             # ("As demonstrated in <Title>, ..."). Conservative: requires a
             # 5-consecutive-word slice of the reference title to appear in a
             # sentence, so we don't fabricate contexts.
-            hits = _title_phrase_contexts(ref, sentences)
+            hits = _title_phrase_contexts(ref, sentences, is_header_noise=_is_header_noise)
             if not hits:
                 continue
         ref["citation_contexts"] = hits

@@ -134,6 +134,27 @@ def test_title_mention_uses_two_neighbours_and_skips_table_rows():
     assert ctx["after"] == "Next one. Next two."
 
 
+def test_title_mention_skips_running_headers_in_the_neighbours():
+    ref = {"index": 1, "title": "Deep residual learning for image recognition"}
+    sentences = ["First lead-in.", "Our variant builds on deep residual learning for image recognition.", HEADER, "Next one."]
+    ctx = _title_phrase_contexts(ref, sentences, is_header_noise=lambda text: text.startswith("Page "))[0]
+    assert ctx["after"] == "Next one."
+
+
+def test_title_mention_in_paper_drops_running_headers_from_neighbours():
+    references = [{"index": 1, "title": "Deep residual learning for image recognition", "authors": ["He"], "year": 2016}]
+    paper_text = " ".join([
+        "First lead-in sentence for the passage.",
+        "Our variant builds on deep residual learning for image recognition in this study.",
+        HEADER + ".",
+        "The next sentence continues the argument.",
+    ])
+    _attach_citation_contexts(references, paper_text)
+    ctx = references[0]["citation_contexts"][0]
+    assert "Page 3 of 9" not in ctx["after"]
+    assert "The next sentence continues the argument." in ctx["after"]
+
+
 class _FakeLlm:
     def __init__(self, response):
         self.response = response

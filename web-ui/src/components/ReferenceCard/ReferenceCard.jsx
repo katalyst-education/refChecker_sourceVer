@@ -867,7 +867,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {/* Citation context — the actual passage(s) in the paper body
               where this reference is cited. v0.7.67: collapsed by
               default behind a `▶ Context (N×)` toggle, then renders one
-              SEPARATE box per occurrence (up to 3) with the citation
+              SEPARATE box per stored occurrence (the backend caps them at 12) with the citation
               marker highlighted so the user can spot misattributions at
               a glance. Falls back to the legacy single-string
               `citation_context` field when the backend hasn't populated
