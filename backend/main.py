@@ -73,6 +73,7 @@ from .database import (
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
+from .pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title, display_pasted_text_title
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from .folder_routes import folder_router
@@ -1799,6 +1800,8 @@ async def _log_usage_event_safe(
     payload: Optional[dict] = None,
 ) -> None:
     """Best-effort wrapper around the structured usage event logger."""
+    if source_type == "text":
+        paper_title = PASTED_TEXT_TITLE  # never log pasted content (B12)
     try:
         request_metadata = get_request_metadata(connection)
         identity = infer_paper_identity(source_value, paper_title=paper_title, source_type=source_type)
@@ -2823,7 +2826,7 @@ async def start_check(
             with open(text_file_path, "w", encoding="utf-8", newline='\n') as f:
                 f.write(normalized_text)
             paper_source = str(text_file_path)
-            paper_title = "Pasted Text"
+            paper_title = derive_pasted_text_title(normalized_text)
             input_bytes = len(normalized_text.encode("utf-8"))
         elif source_type == "url":
             raw_source = (source_value or "").strip()
@@ -2852,7 +2855,7 @@ async def start_check(
 
         source_identity = infer_paper_identity(
             source_value if source_type == "url" else None,
-            paper_title=paper_title,
+            paper_title=PASTED_TEXT_TITLE if source_type == "text" else paper_title,
             source_type=source_type,
         )
 
@@ -3206,6 +3209,8 @@ async def run_check(
         result_title = result["paper_title"]
         if source_type == "file" and result_title == "Unknown Paper":
             result_title = None  # Don't update title
+        elif source_type == "text":
+            result_title = None  # derived title was stored at creation (B12)
         
         # Update the existing check entry with results
         completed_at = utcnow_sqlite()
@@ -3213,7 +3218,7 @@ async def run_check(
         issue_type_counts = build_issue_type_counts(result["references"])
         paper_identity = infer_paper_identity(
             result.get("paper_source") or paper_source,
-            paper_title=result.get("paper_title"),
+            paper_title=PASTED_TEXT_TITLE if source_type == "text" else result.get("paper_title"),
             source_type=source_type,
         )
         cache_hit = result.get("extraction_method") == "cache"
@@ -3462,6 +3467,7 @@ async def get_history(
 
         enriched = []
         for item in history:
+            item["paper_title"] = display_pasted_text_title(item)
             if item.get("status") == "in_progress":
                 session_id = _session_id_for_check(item["id"])
                 if session_id:
@@ -3515,6 +3521,7 @@ async def get_check_detail(
                 except Exception as e:  # noqa: BLE001 — read must still return
                     logger.warning("On-demand reconcile failed for check %s: %s", check_id, e)
         check.pop("retraction_lookup", None)
+        check["paper_title"] = display_pasted_text_title(check)
         return check
     except HTTPException:
         raise

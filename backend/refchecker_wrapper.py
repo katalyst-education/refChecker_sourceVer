@@ -31,6 +31,7 @@ from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
 from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
+from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
@@ -1555,7 +1556,9 @@ class ProgressRefChecker:
                     self._global_cache_writes += 1
             except Exception as _e:
                 logger.warning("Global cache upsert failed in emit_progress: %s", _e)
-        logger.info(f"Emitting progress: {event_type} - {str(data)[:200]}")
+        # Titles may hold the head of a pasted body; keep them out of the log (B12).
+        logged = {**data, "paper_title": "<redacted>"} if isinstance(data, dict) and "paper_title" in data else data
+        logger.info(f"Emitting progress: {event_type} - {str(logged)[:200]}")
         if self.progress_callback:
             await self.progress_callback(event_type, data)
 
@@ -2270,10 +2273,15 @@ class ProgressRefChecker:
                         with open(paper_source, 'r', encoding='utf-8') as f:
                             return f.read()
                     paper_text = await asyncio.to_thread(read_text_file)
+                    # Stored at check creation already; only tell the UI (B12).
+                    # Derived only from a read paste file, never from a stale path.
+                    paper_title = derive_pasted_text_title(paper_text)
+                    if paper_title != PASTED_TEXT_TITLE:
+                        await self.emit_progress("title_updated", {"paper_title": paper_title})
                 else:
                     # Fallback: paper_source is the actual text (legacy behavior)
                     paper_text = paper_source
-                paper_title = "Pasted Text"
+                    paper_title = PASTED_TEXT_TITLE
                 set_extraction_method('text')
                 
                 # Check if the pasted text is LaTeX thebibliography format (.bbl)
@@ -2316,7 +2324,6 @@ class ProgressRefChecker:
                         arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                         set_extraction_method('text')
                         logger.info(f"Extracted {len(arxiv_source_references)} references from plain text")
-                # Don't update title for pasted text - keep the placeholder
             else:
                 raise ValueError(f"Unsupported source type: {source_type}")
 
