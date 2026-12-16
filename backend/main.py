@@ -3916,8 +3916,15 @@ def _safe_download_stem(name: Optional[str], fallback: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "")[:80].strip(".-") or fallback
 
 
+def _download_filename(name: Optional[str], fallback: str, ext: str) -> str:
+    # A title taken from an upload ("paper.docx") must not end up as "paper.docx.docx":
+    # drop a trailing extension identical to the export's before appending it.
+    stem = re.sub(rf"\.{re.escape(ext)}$", "", name or "", flags=re.IGNORECASE)
+    return f"{_safe_download_stem(stem, fallback)}.{ext}"
+
+
 def _export_filename(title: str, check_id: int, ext: str) -> str:
-    return f"{_safe_download_stem(title, f'sourceverifier-{check_id}')}.{ext}"
+    return _download_filename(title, f"sourceverifier-{check_id}", ext)
 
 
 def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -4010,8 +4017,7 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
         if download:
-            safe = _safe_download_stem(label, "batch-report")
-            headers["Content-Disposition"] = f'attachment; filename="{safe}.{ext}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_download_filename(label, "batch-report", ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
