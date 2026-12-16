@@ -338,5 +338,8 @@ test('reference map distinguishes returned results, list filters and reported to
   await map.getByRole('button', { name: 'Restore reference [36]' }).click();
   await expect(map.getByRole('heading', { name: '196 of 262 references available' })).toBeVisible();
   await original.click();
-  await expect(paper.getByText('The extracted example', { exact: false })).toBeVisible();
+  // The selected reference's citing passage sits in the details slot above its card, not in the paper.
+  await expect(page.locator('main').getByRole('list', { name: 'In-text citations of reference 36' })
+    .getByText('The extracted example', { exact: false })).toBeVisible();
+  await expect(paper.locator('.sv-paper__body')).toHaveCount(0);
 });

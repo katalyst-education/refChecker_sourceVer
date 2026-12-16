@@ -521,8 +521,9 @@
 .sv-links__row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-block-end: 1px solid var(--sv-divider); font-size: 12.5px; line-height: 18px; color: var(--sv-link); }
 .sv-links__row:last-child { border-block-end: 0; }
 .sv-links__label { flex: 0 0 74px; color: var(--sv-text-secondary); }
-.sv-links__url { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; color: var(--sv-link); text-decoration: none; white-space: nowrap; text-overflow: ellipsis; }
-.sv-links__url:hover { text-decoration: underline; }
+// Outweighs the global a[href^="http"] accent colour and underline in index.css (as .sv-card a.sv-card__link does).
+.sv-links a.sv-links__url { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; color: var(--sv-link); text-decoration: none; white-space: nowrap; text-overflow: ellipsis; }
+.sv-links a.sv-links__url:hover { text-decoration: underline; }
 
 .sv-about { display: flex; align-items: center; gap: 10px; inline-size: 100%; box-sizing: border-box; margin-block-start: 14px; padding: 10px 13px; border: 1px solid var(--sv-border-strong-01); background: var(--sv-layer-01); font: inherit; text-align: start; cursor: pointer; color: var(--sv-text-primary); }
 .sv-about__icon { flex-shrink: 0; color: var(--sv-primary); }

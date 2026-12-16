@@ -108,14 +108,19 @@ for (const width of [1440, 390]) {
     await expect(row).toHaveAttribute('aria-pressed', 'true');
     await expect(fallback).toHaveCount(0);
     await expect.poll(async () => Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
-    await main.getByRole('article', { name: 'Longitudinal comparison' }).getByRole('button', { name: 'Close reference card' }).click();
+    const close = main.getByRole('article', { name: 'Longitudinal comparison' }).getByRole('button', { name: 'Close reference card' });
+    // At 390px the citing passages sit between the row and its card, so the close button can start
+    // below the fold. Reveal it first: the click's own scroll is not part of what closing must keep.
+    await close.scrollIntoViewIfNeeded();
+    const atClose = (await row.boundingBox()).y;
+    await close.click();
     await expect(row).toHaveAttribute('aria-pressed', 'false');
     await expect(fallback).toHaveCount(1);
     await expect(row).toBeFocused();
-    await expect.poll(async () => Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
+    await expect.poll(async () => Math.abs((await row.boundingBox()).y - atClose)).toBeLessThan(3);
     // Neither the restore nor a late native anchoring correction moves it afterwards.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
+    expect(Math.abs((await row.boundingBox()).y - atClose)).toBeLessThan(3);
   });
 
   test('reference provenance and context switching at ' + width + 'px', async ({ page }) => {
