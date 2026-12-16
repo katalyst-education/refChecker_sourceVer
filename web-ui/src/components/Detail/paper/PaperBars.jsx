@@ -60,12 +60,16 @@ export function StillChecking({ uncheckedRows }) {
 }
 
 /** Reveals all omitted entries and continues at this gap. */
-export function GapRow({ first: { id, label: { gridName } }, hiddenCount, onExpand, onFocusedRemoval }) {
+export function GapRow({ first: { id, label: { gridName } }, hiddenCount, revealButtonRef, onExpand, onFocusedRemoval }) {
   const label = 'Show ' + hiddenCount + ' more references'
-  const buttonRef = useCallback(button => () => {
-    // Completion can remove the focused button without an activation event.
-    if (button.ownerDocument.activeElement === button) onFocusedRemoval(id)
-  }, [id, onFocusedRemoval])
+  const buttonRef = useCallback(button => {
+    revealButtonRef.current = button
+    return () => {
+      // Completion or live compaction can remove the focused button without a click.
+      if (button.ownerDocument.activeElement === button) onFocusedRemoval(id)
+      if (revealButtonRef.current === button) revealButtonRef.current = null
+    }
+  }, [id, onFocusedRemoval, revealButtonRef])
   return (
     <li className="sv-gap">
       <button ref={buttonRef} type="button" className="no-hover-fx sv-dlink sv-gap__btn" onClick={() => onExpand(id)}

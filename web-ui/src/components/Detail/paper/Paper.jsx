@@ -30,13 +30,20 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
   inProgress, phase, checkStatus, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = paperItems(rows, { selectedId, expandAll: !inProgress || filtered || expandAll })
+  const firstGap = items.find(item => item.type === 'gap')
   const hiddenCount = items.reduce((count, item) => count + (item.type === 'gap' ? item.rows.length : 0), 0)
   const revealFocusId = useRef(null)
+  const revealButtonRef = useRef(null)
   const rememberRevealFocus = useCallback(id => { revealFocusId.current = id }, [])
   useLayoutEffect(() => {
     const id = revealFocusId.current
     revealFocusId.current = null
-    if (id != null) entryRefs.current[id]?.querySelector('.sv-entry__text')?.focus()
+    if (id != null) {
+      const revealedEntry = entryRefs.current[id]?.querySelector('.sv-entry__text')
+      // A new earlier gap can take over the reveal action before this entry is visible.
+      const focusTarget = revealedEntry ?? revealButtonRef.current
+      focusTarget?.focus()
+    }
   })
 
   function revealReferences(id) {
@@ -58,8 +65,12 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
         {items.map(item => {
           if (item.type === 'gap') {
             const first = item.rows[0]
-            return <GapRow key={'gap-' + first.id} first={first} hiddenCount={hiddenCount}
-              onExpand={revealReferences} onFocusedRemoval={rememberRevealFocus} />
+            const gapKey = 'gap-' + first.id
+            if (item !== firstGap) {
+              return <li key={gapKey} className="sv-gap sv-gap--passive">{item.rows.length} references hidden</li>
+            }
+            return <GapRow key={gapKey} first={first} hiddenCount={hiddenCount}
+              revealButtonRef={revealButtonRef} onExpand={revealReferences} onFocusedRemoval={rememberRevealFocus} />
           }
           const { row } = item
           return [

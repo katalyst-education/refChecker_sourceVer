@@ -351,6 +351,7 @@
 .sv-entry__tool--danger { color: var(--sv-error); }
 
 .sv-gap__btn { min-block-size: 24px; padding-inline: 8px; }
+.sv-gap--passive { padding-inline: 8px; font-size: 12.5px; line-height: 24px; color: var(--sv-text-secondary); }
 
 .sv-stillchecking { padding: 8px 0 4px; }
 .sv-stillchecking > div { display: flex; align-items: center; gap: 6px; padding-block-start: 8px; border-block-start: 1px dashed var(--sv-border-strong-01); font-family: var(--sv-font); font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }

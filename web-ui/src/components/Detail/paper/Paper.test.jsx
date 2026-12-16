@@ -11,9 +11,9 @@ const references = Array.from({ length: 20 }, (_, i) => ({
   review_list: i % 2 === 0 ? 'chosen' : undefined,
 }))
 
-function PaperView({ inProgress = false, view = {} }) {
+function PaperView({ inProgress = false, view = {}, refs = references }) {
   const [expandAll, setExpandAll] = useState(false)
-  const allRows = buildDetailRows(references, { isComplete: !inProgress })
+  const allRows = buildDetailRows(refs, { isComplete: !inProgress })
   const rows = allRows.filter(row => matchesView(row, view))
   return <Paper rows={rows} allRows={allRows} view={view} format="ieee"
     entryRefs={useRef({})} selectedContextRef={useRef(null)} inProgress={inProgress}
@@ -65,6 +65,38 @@ describe('Paper bibliography', () => {
     expect(shownNumbers()).toEqual(allNumbers)
     expect(paper().getByRole('button', { name: /^\[2\] / })).toHaveFocus()
     expect(paper().queryByRole('button', { name: /more references/ })).not.toBeInTheDocument()
+  })
+
+  it('offers one global reveal across two gaps around a running reference', () => {
+    const refs = references.map((ref, i) => ({ ...ref, status: i === 9 ? 'pending' : 'verified' }))
+    render(<PaperView inProgress refs={refs} />)
+
+    const show = paper().getByRole('button', { name: /^Show 15 more references/ })
+    expect(paper().getAllByRole('button', { name: /more references/ })).toEqual([show])
+    expect(shownNumbers()).toEqual([1, 9, 10, 11, 20])
+    expect(paper().getByRole('status')).toHaveTextContent('Reference 10 is still being checked')
+    expect(paper().getByText('8 references hidden')).toBeVisible()
+
+    fireEvent.click(show)
+
+    expect(shownNumbers()).toEqual(allNumbers)
+    expect(paper().getByRole('button', { name: /^\[2\] / })).toHaveFocus()
+    expect(paper().queryByText('8 references hidden')).not.toBeInTheDocument()
+  })
+
+  it('moves focus with the reveal button when an earlier gap opens during scanning', () => {
+    const withPending = pending => references.map(ref => ({ ...ref,
+      status: pending.includes(ref.entry_number) ? 'pending' : 'verified',
+    }))
+    const { rerender } = render(<PaperView inProgress refs={withPending([4, 8, 12])} />)
+    const oldButton = paper().getByRole('button', { name: /more references; go to Reference 14$/ })
+    oldButton.focus()
+    expect(oldButton).toHaveFocus()
+
+    rerender(<PaperView inProgress refs={withPending([8, 12])} />)
+
+    const newButton = paper().getByRole('button', { name: /more references; go to Reference 2$/ })
+    expect(newButton).toHaveFocus()
   })
 
   it.each([
