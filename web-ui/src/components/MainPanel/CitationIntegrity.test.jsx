@@ -10,7 +10,7 @@ const clean = {
   abstained: false,
   scheme: 'bracket',
   issues: [],
-  badge: { label: 'consistent' },
+  badge: { label: 'consistent', color: '#22c55e' },
   counts: { total_markers: 5 },
 }
 
@@ -35,9 +35,29 @@ describe('Citation numbering results', () => {
     }} />)
 
     expect(screen.getByText('Scheme: alpha-key')).toBeVisible()
-    expect(screen.getByText('Order: alphabetical')).toBeVisible()
+    expect(screen.getByText('Order: by author surname')).toBeVisible()
     expect(screen.getByText('[Knu97]')).toBeVisible()
     expect(screen.getByText('No matching reference.')).toBeVisible()
+  })
+
+  it('labels consistent appearance order by its first occurrence', () => {
+    render(<CitationIntegrity report={{ ...clean, ordering: { convention: 'appearance', consistent: true } }} />)
+
+    expect(screen.getByText('Order: by first appearance')).toBeVisible()
+  })
+
+  it('keeps the warning when numbering differs from appearance order', () => {
+    render(<CitationIntegrity report={{ ...clean, ordering: { convention: 'appearance', consistent: false } }} />)
+
+    expect(screen.getByText('Numbering differs from order of appearance')).toBeVisible()
+  })
+
+  it('uses the themed success color instead of a stored badge color', () => {
+    render(<CitationIntegrity report={clean} />)
+
+    const badge = screen.getByText('consistent')
+    expect(badge.style.color).toBe('var(--citation-numbering-success)')
+    expect(screen.getByText(/No numbering issues/).style.color).toBe('var(--citation-numbering-success)')
   })
 
   it('explains why the numbering could not be checked', () => {

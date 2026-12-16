@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { getCitationIntegrity } from '../../utils/api'
 
+const SUCCESS_COLOR = 'var(--citation-numbering-success)'
+
 const SEVERITY_COLOR = {
   high: 'var(--color-error)',
   medium: 'var(--color-warning)',
@@ -22,9 +24,9 @@ const ABSTAIN_MESSAGES = {
 
 function orderingLabel(ordering) {
   if (!ordering || ordering.convention === 'ambiguous') return null
-  if (ordering.convention === 'alphabetical') return 'Order: alphabetical'
+  if (ordering.convention === 'alphabetical') return 'Order: by author surname'
   if (ordering.convention === 'reverse-appearance') return 'Order: reverse appearance'
-  return ordering.consistent ? 'Order: by appearance' : 'Numbering differs from order of appearance'
+  return ordering.consistent ? 'Order: by first appearance' : 'Numbering differs from order of appearance'
 }
 
 export default function CitationIntegrity({ checkId, report }) {
@@ -47,7 +49,7 @@ export default function CitationIntegrity({ checkId, report }) {
 
   const issues = result?.issues ?? []
   const badge = result?.badge
-  const color = badge?.color || 'var(--color-text-muted)'
+  const color = badge?.label === 'consistent' ? SUCCESS_COLOR : badge?.color || 'var(--color-text-muted)'
   const order = result?.abstained ? null : orderingLabel(result?.ordering)
 
   return (
@@ -80,7 +82,7 @@ export default function CitationIntegrity({ checkId, report }) {
               : ABSTAIN_MESSAGES[result.abstain_reason] || 'The check could not determine the citation scheme reliably.'}
         </p>
       ) : issues.length === 0 ? (
-        <p className="mt-1.5 text-xs" style={{ color: 'var(--color-success)' }}>
+        <p className="mt-1.5 text-xs" style={{ color: SUCCESS_COLOR }}>
           No numbering issues found across {result.counts?.total_markers ?? 0} inline citations.
         </p>
       ) : (
