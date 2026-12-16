@@ -102,13 +102,13 @@ test('OAuth can return to the requested check after redirecting to the app root'
   await expect(detail(page)).toBeVisible();
 });
 
-test('Back restores a batch summary and Forward opens its child with batch context', async ({ page }) => {
+test('browser traversal restores batch context only on the batch child', async ({ page }) => {
   const batchId = 'synthetic-batch';
   const batchLabel = 'Routing fixture batch';
   const child = { ...checks[0], batch_id: batchId, batch_label: batchLabel };
   await mockChecks(page, {
-    getHistory: route => route.fulfill({ json: [child] }),
-    getDetail: route => route.fulfill({ json: child }),
+    getHistory: route => route.fulfill({ json: [child, checks[1]] }),
+    getDetail: (route, check) => route.fulfill({ json: check.id === child.id ? child : check }),
   });
   await page.route('**/api/batch/' + batchId, route => route.fulfill({
     json: { batch_id: batchId, batch_label: batchLabel, checks: [child], total: 1 },
@@ -121,7 +121,60 @@ test('Back restores a batch summary and Forward opens its child with batch conte
   await expect(page.getByRole('button', { name: 'Open →', exact: true })).toBeVisible();
   await page.goForward();
   await expect(paper(page, 41)).toBeVisible();
-  await expect(page.getByRole('button', { name: '← Back to batch', exact: true })).toBeVisible();
+  const backToBatch = page.getByRole('button', { name: '← Back to batch', exact: true });
+  await expect(backToBatch).toBeVisible();
+
+  await page.getByRole('button', { name: 'Reference library', exact: true }).click();
+  await page.getByRole('table', { name: 'References' })
+    .getByRole('button', { name: checks[1].paper_title, exact: true }).click();
+  await expect(paper(page, 52)).toBeVisible();
+  await expect(backToBatch).toBeHidden();
+  await page.goBack();
+  await expect(paper(page, 41)).toBeVisible();
+  await expect(backToBatch).toBeVisible();
+  await page.goForward();
+  await expect(paper(page, 52)).toBeVisible();
+  await expect(backToBatch).toBeHidden();
+});
+
+test('Forward revalidates the batch context of an older Library check still loading on Back', async ({ page }) => {
+  const batchId = 'synthetic-batch';
+  const batchLabel = 'Routing fixture batch';
+  const child = { ...checks[0], batch_id: batchId, batch_label: batchLabel };
+  const olderChild = { ...checks[1], batch_id: batchId };
+  let releaseFirst;
+  let holdFirst = true;
+  const firstReady = new Promise(resolve => { releaseFirst = resolve; });
+  await mockChecks(page, {
+    getHistory: route => route.fulfill({ json: [child] }),
+    getDetail: async (route, check) => {
+      if (check.id === child.id) return route.fulfill({ json: child });
+      if (holdFirst) await firstReady;
+      return route.fulfill({ json: olderChild });
+    },
+  });
+  await page.route('**/api/batch/' + batchId, route => route.fulfill({
+    json: { batch_id: batchId, batch_label: batchLabel, checks: [child], total: 1 },
+  }));
+  try {
+    await page.goto('/');
+    await openRecentCheck(page, batchLabel);
+    await page.getByRole('button', { name: 'Open →', exact: true }).click();
+    await expect(paper(page, 41)).toBeVisible();
+    await page.getByRole('button', { name: 'Reference library', exact: true }).click();
+    const firstRequest = page.waitForRequest(/\/api\/history\/52$/);
+    await page.getByRole('table', { name: 'References' })
+      .getByRole('button', { name: checks[1].paper_title, exact: true }).click();
+    await firstRequest;
+    await page.goBack();
+    await expect(paper(page, 41)).toBeVisible();
+    holdFirst = false;
+    await page.goForward();
+    await expect(paper(page, 52)).toBeVisible();
+    await expect(page.getByRole('button', { name: '← Back to batch', exact: true })).toBeVisible();
+  } finally {
+    releaseFirst();
+  }
 });
 
 test('invalid IDs use the start view; unavailable checks do not expose a detail view', async ({ page }) => {

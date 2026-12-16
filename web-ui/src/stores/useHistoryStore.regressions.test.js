@@ -62,6 +62,71 @@ describe('URL-driven selection', () => {
 })
 
 describe('batch navigation', () => {
+  it.each(['cached', 'local', 'fetched', 'outside recent history'])('clears the batch atomically when opening an independent check (%s)', async source => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const child = check(41, { batch_id: 'batch' })
+    const independent = check(52)
+    store.setState({ selectedCheckId: 41, selectedCheck: child, selectedBatchId: 'batch',
+      selectedBatch: { batch_id: 'batch' }, history: source === 'outside recent history' ? [child] : [child, independent],
+      detailCache: source === 'cached' ? { 52: { check: independent, fetchedAt: Date.now() } } : {},
+    })
+    api.getCheckDetail.mockResolvedValueOnce({ data: independent })
+    const selections = []
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.selectedCheckId !== previous.selectedCheckId || state.selectedBatchId !== previous.selectedBatchId) {
+        selections.push([state.selectedCheckId, state.selectedBatchId])
+      }
+    })
+    try {
+      await store.getState().selectCheck(52, { force: source === 'fetched' || source === 'outside recent history' })
+      expect(selections).toEqual([[52, null]])
+      expect(store.getState().selectedBatch).toBeNull()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('restores batch context for an older child only after its detail confirms membership', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const child = check(41, { batch_id: 'batch' })
+    const olderChild = check(52, { batch_id: 'batch' })
+    store.setState({ selectedCheckId: 41, selectedCheck: child, selectedBatchId: 'batch', history: [child] })
+    const detail = deferred()
+    api.getCheckDetail.mockReturnValueOnce(detail.promise)
+    const opening = store.getState().selectCheck(52, { force: true })
+    expect(store.getState().selectedCheckId).toBe(52)
+    expect(store.getState().selectedBatchId).toBeNull()
+    detail.resolve({ data: olderChild })
+    await opening
+    expect(store.getState().selectedBatchId).toBe('batch')
+  })
+
+  it.each([false, true])('retains the hint when the same pending Library check is opened again (history hydrated: %s)', async hydrated => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const pending = deferred()
+    const olderChild = check(52, { batch_id: 'batch' })
+    store.setState({ selectedCheckId: 41, selectedBatchId: 'batch' })
+    api.getCheckDetail.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ data: olderChild })
+    const first = store.getState().selectCheck(52, { force: true })
+    if (hydrated) store.setState({ history: [{ ...olderChild, status: 'in_progress' }] })
+    await store.getState().selectCheck(52, { force: true })
+    expect(store.getState().selectedBatchId).toBe('batch')
+    pending.resolve({ data: olderChild })
+    await first
+  })
+
+  it.each([503, 403])('keeps only an unconfirmed hint after a transient error (%s)', async status => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    api.getCheckDetail.mockRejectedValueOnce({ response: { status }, message: 'Fixture detail error' })
+    await store.getState().selectCheck(52, { verifyAccess: true, batchId: 'batch' })
+    expect(store.getState().selectedBatchId).toBeNull()
+    expect(store.getState().detailBatchCandidate).toEqual(status === 503 ? { checkId: 52, batchId: 'batch' } : null)
+  })
+
   it.each(['success', 'failure'])('hides the previous batch and keeps loading after an outdated %s', async (outcome) => {
     const api = await import('../utils/api')
     const { useHistoryStore: store } = await import('./useHistoryStore')

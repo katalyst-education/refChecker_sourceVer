@@ -4,6 +4,10 @@ import { checkIdFromPath } from '../utils/checkRoute'
 
 const isCheckPath = path => path === '/check' || path.startsWith('/check/')
 const routeBatch = () => window.history.state?.refcheckerBatchId ?? null
+// Keep an unconfirmed candidate in this check's entry for Back/Forward;
+// the store exposes it to the UI only after verifying membership.
+const selectionBatch = ({ selectedBatchId, selectedCheckId, detailBatchCandidate }) =>
+  selectedBatchId ?? (detailBatchCandidate?.checkId === selectedCheckId ? detailBatchCandidate?.batchId : null)
 
 function writeRoute(pathname, batchId = null, { replace = false } = {}) {
   if (window.location.pathname === pathname && routeBatch() === batchId) return
@@ -39,8 +43,8 @@ export function useCheckRouting(enabled, showCheckWorkspace) {
 
     const unsubscribe = store.subscribe((state, previous) => {
       const id = state.selectedCheckId
-      const batchId = state.selectedBatchId
-      if (restoring || (id === previous.selectedCheckId && batchId === previous.selectedBatchId)) return
+      const batchId = selectionBatch(state)
+      if (restoring || (id === previous.selectedCheckId && batchId === selectionBatch(previous))) return
       if (Number.isSafeInteger(id) && id > 0) {
         writeRoute('/check/' + id, batchId, { replace: id === previous.selectedCheckId })
         if (id !== previous.selectedCheckId) showCheckWorkspace()

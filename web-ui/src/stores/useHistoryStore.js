@@ -42,6 +42,7 @@ export const useHistoryStore = create((set, get) => ({
   // "← Back to batch" link.
   selectedBatchId: null,
   selectedBatch: null, // { batch_id, batch_label?, total, checks: [...] }
+  detailBatchCandidate: null, // { checkId, batchId }; routing only, until detail confirms membership
   isLoadingBatch: false,
   batchError: null, // set when selectBatch fails/times out so the view can offer Retry
   isLoading: false,
@@ -438,7 +439,7 @@ export const useHistoryStore = create((set, get) => ({
     const force = opts?.force || verifyAccess
     // Special placeholder for starting a new check without hitting the API
     if (id === -1) {
-      set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null,
+      set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null,
         isLoadingDetail: false, batchError: null, error: null })
       return
     }
@@ -448,42 +449,38 @@ export const useHistoryStore = create((set, get) => ({
     const cachedDetail = stateSnapshot.detailCache[id]
     const cacheIsFresh = !!(cachedDetail && (Date.now() - cachedDetail.fetchedAt) < DETAIL_CACHE_TTL_MS)
 
-    // v0.7.54 (per full-stack review): clear selectedBatchId if the
-    // newly-selected check doesn't belong to the same batch. Without
-    // this the "← Back to batch" link from MainPanel leaked onto
-    // unrelated checks after the user navigated away from a batch
-    // child via the sidebar.
-    const stale = stateSnapshot.selectedBatchId
-    if (stale && !verifyAccess && !opts?.preserveBatch) {
-      // v0.7.56 (per full-stack review round 3): only clear when we
-      // KNOW the target's batch_id differs. If existingHistoryItem is
-      // undefined (cold-load, history still hydrating), don't clear —
-      // a fast click on a batch child during boot was wrongly nulling
-      // the batch context.
-      if (existingHistoryItem) {
-        const targetBatchId = existingHistoryItem.batch_id || null
-        if (targetBatchId !== stale) {
-          set({ selectedBatchId: null, selectedBatch: null })
-        }
-      }
-    }
+    // Publish the check and its batch context together so routing never
+    // replaces the outgoing child's history entry with a cleared batch.
+    // Explicit batch opens keep their context even before history loads.
+    const sameCheck = stateSnapshot.selectedCheckId === id
+    const localCheck = existingHistoryItem ?? cachedDetail?.check ?? (sameCheck ? stateSnapshot.selectedCheck : null)
+    const currentBatchId = stateSnapshot.selectedBatchId
+    const clearBatch = verifyAccess || (currentBatchId != null && !opts?.preserveBatch &&
+      (localCheck ? localCheck.batch_id !== currentBatchId : !sameCheck))
+    const batchPatch = { detailBatchCandidate: null, ...(clearBatch ? { selectedBatchId: null, selectedBatch: null } : {}) }
+    // Checks outside recent history may still belong to the current batch.
+    const pendingBatch = stateSnapshot.detailBatchCandidate?.checkId === id ? stateSnapshot.detailBatchCandidate.batchId : null
+    const batchToVerify = verifyAccess ? opts.batchId : pendingBatch ?? (clearBatch && !localCheck ? currentBatchId : null)
+    const allowLocalDetail = !verifyAccess && !batchToVerify
 
     // If user re-selects the currently shown check, avoid unnecessary work —
     // unless caller forces a refetch (e.g. after Apply Fix / Re-verify, where
     // the live results must update the badge + summary tiles).
-    if (!force && stateSnapshot.selectedCheckId === id && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail) {
+    if (allowLocalDetail && !force && sameCheck && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail) {
+      if (clearBatch) set(batchPatch)
       return
     }
 
     // Fast-path for recently loaded completed/cancelled/error checks.
-    if (!force && cacheIsFresh && cachedDetail?.check?.status !== 'in_progress') {
-      set({ selectedCheckId: id, selectedCheck: cachedDetail.check, isLoadingDetail: false, error: null })
+    if (allowLocalDetail && !force && cacheIsFresh && cachedDetail?.check?.status !== 'in_progress') {
+      set({ ...batchPatch, selectedCheckId: id, selectedCheck: cachedDetail.check, isLoadingDetail: false, error: null })
       return
     }
 
     // If we have an in-progress check with results in memory, use that directly without API call
-    if (!verifyAccess && existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
+    if (allowLocalDetail && existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
       set({
+        ...batchPatch,
         selectedCheckId: id,
         selectedCheck: existingHistoryItem,
         isLoadingDetail: false,
@@ -493,9 +490,10 @@ export const useHistoryStore = create((set, get) => ({
     }
 
     // Show whatever local data we have immediately to reduce perceived selection latency.
-    if (!verifyAccess && existingHistoryItem) {
+    if (allowLocalDetail && existingHistoryItem) {
       const hasLocalResults = Array.isArray(existingHistoryItem.results) && existingHistoryItem.results.length > 0
       set({
+        ...batchPatch,
         selectedCheckId: id,
         selectedCheck: existingHistoryItem,
         isLoadingDetail: !hasLocalResults,
@@ -513,11 +511,12 @@ export const useHistoryStore = create((set, get) => ({
       }
     }
 
-    // A URL selection must not show cached data before server access is verified.
+    // URL access and unconfirmed batch membership must be checked on the server.
     set(state => ({
       selectedCheckId: id,
-      selectedCheck: !verifyAccess && state.selectedCheck?.id === id ? state.selectedCheck : null,
-      ...(verifyAccess ? { selectedBatchId: null, selectedBatch: null } : {}),
+      selectedCheck: allowLocalDetail && state.selectedCheck?.id === id ? state.selectedCheck : null,
+      ...batchPatch,
+      detailBatchCandidate: batchToVerify ? { checkId: id, batchId: batchToVerify } : null,
       isLoadingDetail: true,
       error: null,
     }))
@@ -586,8 +585,9 @@ export const useHistoryStore = create((set, get) => ({
           selectedCheck: mergedSelectedCheck,
           isLoadingDetail: false,
           selectedCheckId: id,
-          // Browser history can restore a batch context only for its own child.
-          ...(verifyAccess && opts.batchId && check.batch_id === opts.batchId ? { selectedBatchId: opts.batchId } : {}),
+          detailBatchCandidate: null,
+          // Restore context only after confirming that the target belongs to that batch.
+          ...(batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },
@@ -630,7 +630,9 @@ export const useHistoryStore = create((set, get) => ({
     } catch (error) {
       if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
       logger.error('HistoryStore', 'Failed to load check details', error)
-      const inaccessible = [401, 403, 404].includes(error.response?.status)
+      const status = error.response?.status
+      const inaccessible = [401, 403, 404].includes(status)
+      const temporaryFailure = status == null || status === 408 || status === 429 || status >= 500
       set(state => {
         const detailCache = { ...state.detailCache }
         if (inaccessible) delete detailCache[id]
@@ -638,6 +640,7 @@ export const useHistoryStore = create((set, get) => ({
           error: error.message,
           detailError: inaccessible || !state.selectedCheck,
           isLoadingDetail: false,
+          ...(!temporaryFailure ? { detailBatchCandidate: null } : {}),
           selectedCheck: inaccessible ? null : state.selectedCheck,
           ...(inaccessible ? { detailCache, history: state.history.filter(item => item.id !== id) } : {}),
         }
@@ -648,7 +651,7 @@ export const useHistoryStore = create((set, get) => ({
   clearSelection: () => {
     ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, isLoadingDetail: false, detailError: false, isLoadingBatch: false })
+    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, isLoadingDetail: false, detailError: false, isLoadingBatch: false })
   },
 
   // Select a batch — opens the BatchSummaryView in MainPanel. Also
@@ -656,11 +659,11 @@ export const useHistoryStore = create((set, get) => ({
   selectBatch: async (batchId) => {
     const selectionVersion = ++batchSelectionVersion
     if (!batchId) {
-      set({ selectedBatchId: null, selectedBatch: null, batchError: null, isLoadingBatch: false })
+      set({ selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, batchError: null, isLoadingBatch: false })
       return
     }
     ++checkSelectionVersion
-    set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null,
+    set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null, detailBatchCandidate: null,
       selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, isLoadingBatch: true, batchError: null }))
     let timeoutId
     try {
