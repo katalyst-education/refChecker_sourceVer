@@ -117,10 +117,23 @@ for (const width of [1440, 390]) {
     await expect(row).toHaveAttribute('aria-pressed', 'false');
     await expect(fallback).toHaveCount(1);
     await expect(row).toBeFocused();
-    await expect.poll(async () => Math.abs((await row.boundingBox()).y - atClose)).toBeLessThan(3);
+    // [37] is near the end of the list. At 390px closing removes the inline passages and card below
+    // it, so the pane may run out of content and clamp at its bottom; the row can then only move
+    // down by that shortfall. Otherwise (and always at 1440px) it stays put.
+    const kept = () => row.evaluate((node, y) => {
+      const pane = node.closest('main');
+      const dy = node.getBoundingClientRect().top - y;
+      if (Math.abs(dy) < 3) return 'kept';
+      const atBottom = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+      return atBottom && dy > 0 ? 'clamped' : 'moved ' + Math.round(dy);
+    }, atClose);
+    const allowed = width === 1440 ? /^kept$/ : /^(kept|clamped)$/;
+    await expect.poll(kept).toMatch(allowed);
     // Neither the restore nor a late native anchoring correction moves it afterwards.
+    const settled = await kept();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(Math.abs((await row.boundingBox()).y - atClose)).toBeLessThan(3);
+    expect(await kept()).toBe(settled);
+    await expect(row).toBeInViewport();
   });
 
   test('reference provenance and context switching at ' + width + 'px', async ({ page }) => {
