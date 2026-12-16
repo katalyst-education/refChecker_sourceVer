@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { createFolder, exportFolderFile, getFolders, getFolderChecks, moveFolderChecks, renameFolder, unlinkFolderCheck } from '../../utils/api'
-import { downloadBlob, safeName, FORMATS } from '../../utils/reportDownload'
+import { downloadBlob, downloadName, FORMATS } from '../../utils/reportDownload'
 import EmptyPanel from '../Pages/EmptyPanel'
 import StartDialog from '../Start/StartDialog'
 import StatusStrip, { StatusLegend } from '../Start/StatusStrip'
@@ -139,7 +139,7 @@ export default function MyFolders({ onOpenCheck, onUpload, recentToFile }) {
       const format = FORMATS.find((item) => item.id === dialog.format)
       try {
         const { data } = await exportFolderFile(folderId, format.id)
-        downloadBlob(data, safeName(folder.name) + '.' + format.ext)
+        downloadBlob(data, downloadName(folder.name, format.ext))
       } catch (failure) {
         const data = failure?.response?.data
         if (typeof data?.text === 'function') {

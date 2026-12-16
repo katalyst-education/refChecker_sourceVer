@@ -7,7 +7,7 @@ import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary, getReviewList } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 
-import { downloadBlob, safeName, FORMATS } from '../../utils/reportDownload'
+import { downloadBlob, downloadName, FORMATS } from '../../utils/reportDownload'
 import { CloseIcon, DownloadIcon, CheckmarkIcon } from '../Detail/DetailIcons'
 import { metaParts } from '../Detail/detailModel'
 import '../Detail/DetailButton.scss'
@@ -132,7 +132,7 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
         : exportCheckFile(checkId, { ...opts, summary: selectedLists === null ? summary.canonical : undefined })
       const [res] = await Promise.all([req, minShow])
       const ext = FORMATS.find((f) => f.id === fmt)?.ext || 'html'
-      downloadBlob(res.data, `${safeName(title || (isBatch ? 'batch-report' : 'report'))}.${ext}`)
+      downloadBlob(res.data, downloadName(title || (isBatch ? 'batch-report' : 'report'), ext))
     } catch (e) {
       setError(e?.response?.data?.detail || e?.message || 'Export failed')
     } finally {
