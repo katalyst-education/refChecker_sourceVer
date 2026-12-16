@@ -1,5 +1,4 @@
 import { forwardRef, useRef, useState } from 'react'
-import { useDocViewerStore } from '../../../stores/useDocViewerStore'
 import { SuggestAltPanel } from '../../MainPanel/ReferenceActionsBar'
 import AboutRow from './AboutRow'
 import CardActions from './CardActions'
@@ -19,18 +18,7 @@ import Verification from './Verification'
 const DetailCard = forwardRef(function DetailCard({ row, format, actions, lists, canSaveToList, onClose, sheetOpen, onOpenSheet, style }, ref) {
   const [saveOpen, setSaveOpen] = useState(false)
   const saveRef = useRef(null)
-  const requestCitation = useDocViewerStore(s => s.requestCitation)
   const { ref: reference, status } = row
-  const viewInDocument = (ctx, i) => {
-    const sentence = (ctx?.sentence || ctx?.text || '').trim()
-    if (!sentence) return
-    requestCitation({
-      text: [ctx?.before, sentence, ctx?.after].filter(Boolean).join(' ').trim() || sentence,
-      citationContext: { sentence, before: ctx?.before, after: ctx?.after },
-      label: ctx?.marker || 'Excerpt ' + (i + 1), status,
-      refId: row.id, refTitle: reference.title || '',
-    })
-  }
   const hasSuggestion = ['warning', 'error', 'corrected'].includes(status) || (status === 'verified' && actions.canApply)
   return (
     <article ref={ref} className={'sv-card sv-card--' + status} style={style} aria-labelledby={'sv-card-title-' + row.position}>
@@ -46,7 +34,7 @@ const DetailCard = forwardRef(function DetailCard({ row, format, actions, lists,
       <DeepSearchBlock state={actions.searchState} format={format} on={actions.on} suggestBusy={actions.suggestBusy} />
       {actions.suggestFor && <div className="sv-card__legacy"><SuggestAltPanel suggestFor={actions.suggestFor} onClose={actions.on.closeSuggest} /></div>}
       {hasSuggestion && <SuggestionBox row={row} format={format} />}
-      <Verification row={row} onViewInDocument={viewInDocument} />
+      <Verification row={row} />
       {status !== 'unverified' && status !== 'not-checked' && <AboutRow open={sheetOpen} onOpen={onOpenSheet} />}
     </article>
   )

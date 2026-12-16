@@ -24,6 +24,7 @@ import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
 import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPhaseText } from './detailModel'
 import Paper from './paper/Paper'
+import { SelectedCitationContexts } from './paper/PaperBody'
 import { ListBar } from './paper/PaperBars'
 import useDetailActions from './useDetailActions'
 import useReferenceEditor from './useReferenceEditor'
@@ -43,6 +44,27 @@ function useNarrow() {
     return () => query.removeEventListener?.('change', onChange)
   }, [query])
   return narrow
+}
+
+const anchoringHolds = new WeakMap()
+/**
+ * Pause native scroll anchoring while a held row is restored by hand, so the
+ * browser does not correct the same shift a second time. Released after the
+ * next frames; overlapping holds keep it paused until the last one ends.
+ */
+function suspendScrollAnchoring(pane) {
+  const token = {}
+  if (!anchoringHolds.has(pane)) anchoringHolds.set(pane, { previous: pane.style.overflowAnchor })
+  anchoringHolds.get(pane).token = token
+  pane.style.overflowAnchor = 'none'
+  const release = () => {
+    const hold = anchoringHolds.get(pane)
+    if (hold?.token !== token) return
+    pane.style.overflowAnchor = hold.previous
+    anchoringHolds.delete(pane)
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(release))
+  else setTimeout(release, 32)
 }
 
 const ALT_VIEWS = { corrections: 'Corrections overview', document: 'Original document', classic: 'Classic reference list', details: 'Check details' }
@@ -87,8 +109,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
   const entryRefs = useRef({})
-  const selectedContextRef = useRef(null)
-  const previousVisibleId = useRef(null)
+  const removedContextRef = useRef(null)
+  const heldRow = useRef(null)
+  const heldSelection = useRef(null)
+  const focusFromExcerpt = useRef(false)
   const sheetTrigger = useRef(null)
   const moreButtonRef = useRef(null)
   const backButtonRef = useRef(null)
@@ -133,30 +157,52 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     setEntryPopover(null)
   }, [selectedId])
 
+  // Opening or closing details can show/hide the fallback excerpt above the
+  // bibliography (and, narrow, move an inline slot). Keep the reader's row put.
+  const holdRow = id => {
+    const button = entryRefs.current[id]?.querySelector('.sv-entry__text')
+    if (!button) return
+    heldRow.current = { id, top: button.getBoundingClientRect().top }
+    const pane = button.closest('main')
+    if (pane) suspendScrollAnchoring(pane)
+  }
+  const selectEntry = id => {
+    if (id !== selectedId) holdRow(id)
+    select(id)
+  }
+  const selectFromExcerpt = id => {
+    focusFromExcerpt.current = true
+    select(id)
+  }
+
+  // Runs after every commit, before the selection effect below.
+  useLayoutEffect(() => {
+    const held = heldRow.current
+    heldRow.current = null
+    if (!held) return
+    const button = entryRefs.current[held.id]?.querySelector('.sv-entry__text')
+    const pane = button?.closest('main')
+    if (pane) pane.scrollTop += button.getBoundingClientRect().top - held.top
+    heldSelection.current = held.id
+  })
+
   const visibleSelectedId = selectedRow?.id
   useLayoutEffect(() => {
-    const repeatedSelection = previousVisibleId.current === visibleSelectedId
-    // The automatic opening must not turn the reader's first click into a repeat.
-    previousVisibleId.current = visibleSelectedId === quietId ? null : visibleSelectedId
+    const held = heldSelection.current === visibleSelectedId
+    heldSelection.current = null
+    const shouldFocusEntry = focusFromExcerpt.current
+    focusFromExcerpt.current = false
     if (!visibleSelectedId || visibleSelectedId === quietId || altView || tab === 'chat') return
-    const excerpt = selectedContextRef.current
-    const entry = entryRefs.current[visibleSelectedId]
-    const pane = entry?.closest('main')
+    const button = entryRefs.current[visibleSelectedId]?.querySelector('.sv-entry__text')
+    if (!button) return
+    if (shouldFocusEntry) button.focus({ preventScroll: true })
+    const pane = button.closest('main')
+    const rect = button.getBoundingClientRect()
+    if (held) return
     const paneRect = pane?.getBoundingClientRect()
-    const excerptRect = excerpt?.getBoundingClientRect()
-    const entryRect = entry?.getBoundingClientRect()
     const top = Math.max(0, paneRect?.top ?? 0)
     const bottom = Math.min(window.innerHeight, paneRect?.bottom ?? window.innerHeight)
-    // On repeat, don't pull a visible bibliography entry back to an offscreen excerpt.
-    const keepEntry = repeatedSelection && excerptRect && excerptRect.bottom <= top &&
-      entryRect && entryRect.bottom > top && entryRect.top < bottom
-    // The excerpt is at the top of the paper. Keep it as the anchor only when
-    // the bibliography entry is nearby; deep entries should not jump to the
-    // condensed excerpt (and leave the selected entry and its card off-screen).
-    const viewportHeight = pane?.clientHeight || window.innerHeight
-    const nearby = excerptRect && (!entryRect || Math.abs(entryRect.top - excerptRect.top) < viewportHeight)
-    const target = nearby && !keepEntry ? excerpt : entry
-    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    if (rect.bottom <= top || rect.top >= bottom) button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [visibleSelectedId, quietId, altView, tab, focusRequest])
 
   // A citation highlight in the original document links back to its reference.
@@ -197,7 +243,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   }, [])
   const removedRowId = removedRow?.id
   useLayoutEffect(() => {
-    if (removedRowId && !altView && tab !== 'chat') selectedContextRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    if (removedRowId && !altView && tab !== 'chat') removedContextRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [removedRowId, altView, tab])
 
   // The check's summary can report more references than its returned results.
@@ -253,8 +299,19 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         sheetTrigger.current = event.currentTarget
         setSheetOpen(true)
       }}
-      onClose={() => { setSelectedId(null); setSheetOpen(false) }} />
+      onClose={() => {
+        entryRefs.current[selectedRow.id]?.querySelector('.sv-entry__text')?.focus({ preventScroll: true })
+        holdRow(selectedRow.id)
+        setSelectedId(null)
+        setSheetOpen(false)
+      }} />
   ))
+  const details = card && (
+    <div className="sv-detail-slot">
+      <SelectedCitationContexts row={selectedRow} />
+      {card}
+    </div>
+  )
 
   const listBar = activeList && (
     <>
@@ -277,11 +334,11 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
-      paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={select} format={format}
-        entryRefs={entryRefs} selectedContextRef={selectedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+      paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={selectFromExcerpt} onSelectEntry={selectEntry} format={format}
+        entryRefs={entryRefs} selectedContextRef={removedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
-        popover={<>{entryPopoverNode}{narrow && card}</>} />}
-      card={narrow ? null : card}
+        popover={entryPopoverNode} inlineDetails={narrow ? details : null} />}
+      card={narrow ? null : details}
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
       sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
         dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}

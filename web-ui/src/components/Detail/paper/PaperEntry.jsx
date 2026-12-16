@@ -13,7 +13,7 @@ const Segment = ({ kind, text }) => {
  * One bibliography entry of the paper (§4) with its state styling and, when
  * selected, the Edit / Remove tools in the right margin.
  */
-const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSelect, tools, popover }, ref) {
+const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSelect, tools, popover, inlineDetails }, ref) {
   const segments = useMemo(() => entrySegments(row, format), [row, format])
   const editRef = useRef(null)
   const removeRef = useRef(null)
@@ -44,6 +44,7 @@ const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSel
         </div>
       )}
       {selected && popover}
+      {selected && inlineDetails}
     </li>
   )
 })

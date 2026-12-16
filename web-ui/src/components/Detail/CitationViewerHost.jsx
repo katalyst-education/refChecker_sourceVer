@@ -3,7 +3,7 @@ import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import DocumentViewer from '../MainPanel/DocumentViewer'
 import { buildCitationViewerSpans } from '../../utils/citationViewer'
 
-/** Opens the native document viewer for "View in document" from a card. */
+/** Opens the native document viewer for "View in document" from a citation preview. */
 export default function CitationViewerHost({ checkId, sourceType, paperSource }) {
   const request = useDocViewerStore(s => s.citation)
   const clear = useDocViewerStore(s => s.clearCitation)

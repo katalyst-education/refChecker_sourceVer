@@ -176,6 +176,14 @@
   padding: 18px 24px 48px clamp(16px, 3.8vw, 55px);
 }
 .sv-canvas__aside { position: relative; min-inline-size: 0; }
+.sv-detail-slot { position: relative; display: grid; min-inline-size: 0; gap: 8px; }
+.sv-detail-slot > .sv-paper__body {
+  padding: 10px 14px;
+  background: var(--sv-layer-01);
+  color: var(--sv-paper-text);
+  font: 13px/21px var(--sv-font-serif);
+  overflow-wrap: anywhere;
+}
 .sv-connector { pointer-events: none; position: absolute; inset-inline-start: calc(-1 * var(--sv-canvas-gap)); inline-size: var(--sv-canvas-gap); block-size: 0; border-block-start: 1px dashed var(--sv-border-strong-01); }
 
 // Out-of-flow hit areas preserve the original gap and pane widths.
@@ -293,6 +301,8 @@
 .sv-chip.is-emphasized { border-width: 2px; }
 
 .sv-entry { position: relative; }
+// Match the maximum lead of the desktop slot when a deep link reveals a row above the viewport.
+@media (width >= 1100px) { .sv-entry__text { scroll-margin-block-start: min(230px, 30vh); } }
 .sv-entry__text {
   display: block;
   box-sizing: border-box;
@@ -504,11 +514,7 @@
 .sv-card__section-label { font-size: 11.5px; font-weight: 400; line-height: 16px; letter-spacing: 0.32px; text-transform: uppercase; color: var(--sv-text-helper); }
 .sv-card__verification > .sv-rows:first-of-type { margin-block-start: 6px !important; }
 .sv-rows--links { margin-block-start: 4px !important; }
-.sv-passages { display: flex; flex-direction: column; gap: 6px; margin-block-start: 6px !important; padding: 8px 0 2px 12px !important; border-inline-start: 2px solid var(--sv-border-strong-01); }
-.sv-passage { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; background: var(--sv-bg); }
-.sv-passage__quote { font-size: 12.5px; line-height: 19px; }
-.sv-passage__mark { padding: 0 1px; background: var(--sv-warning-bg); color: inherit; font-weight: 600; }
-.sv-passage__foot { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 17px; color: var(--sv-text-secondary); }
+.sv-passage__foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font: 12px/17px var(--sv-font); color: var(--sv-text-secondary); }
 .sv-passage__foot > span { flex: 1 1 auto; }
 .sv-passage__foot .sv-dlink { font-size: 12px; line-height: 17px; }
 .sv-links { margin-block-start: 6px !important; padding: 2px 0 2px 12px !important; border-inline-start: 2px solid var(--sv-border-strong-01); }
@@ -634,7 +640,14 @@
   .sv-paper { flex: none; inline-size: 100%; padding: 20px 16px 40px; }
   .sv-side { flex: none; inline-size: auto; border-inline-start: 0; border-block-start: 1px solid var(--sv-border-subtle-00); }
   .sv-side__inner { position: static; }
-  .sv-entry .sv-card { margin-block: 8px 12px; text-indent: 0; }
+  .sv-entry > .sv-detail-slot { margin-block: 8px 12px; }
+  // Inline on the paper: set the citing passages apart from the bibliography text.
+  .sv-entry > .sv-detail-slot > .sv-paper__body {
+    border: 1px solid var(--sv-border-subtle-01);
+    border-inline-start: 3px solid var(--sv-border-strong-01);
+    background: var(--sv-bg);
+    text-indent: 0;
+  }
   .sv-entry__tools { position: static; flex-direction: row; justify-content: flex-end; padding-block: 2px; }
   .sv-pop--remove { position: relative; inset: auto; inline-size: 100%; margin-block: 4px 8px; }
   .sv-tab-add { position: static; }

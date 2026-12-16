@@ -25,9 +25,9 @@ function useDocumentBudget(view, flow, narrow) {
 }
 
 /**
- * Canvas (paper + card beside the selected entry, joined by an 18px
- * connector) and the side panel (§3). On narrow screens the card follows the
- * paper and the side panel follows the canvas.
+ * Canvas (paper + details beside the selected entry, joined by an 18px
+ * connector) and the side panel (§3). On narrow screens the paper slots the
+ * details into the selected entry and the side panel follows the canvas.
  */
 export default function DocumentView({ paper, card, note, sidePanel, sheet, anchorId, entryRefs, cardKey, narrow }) {
   const view = useRef(null)
@@ -57,11 +57,16 @@ export default function DocumentView({ paper, card, note, sidePanel, sheet, anch
       const box = flow.current
       const element = slot.current?.firstElementChild
       if (!entry || !box || !element) { setLayout(null); return }
+      // Details = citing passages stacked above the card (or editor); a note is its own card.
+      const card = element.classList.contains('sv-detail-slot') ? element.lastElementChild : element
       const top = box.getBoundingClientRect().top
       const rect = entry.getBoundingClientRect()
       const center = rect.top - top + rect.height / 2
-      const height = element.offsetHeight
-      const cardTop = Math.max(16, center - Math.min(230, Math.max(24, height - 40)))
+      const lead = Math.min(230, Math.max(24, element.offsetHeight - 40))
+      // Long passages must not push the card below the row: the connector
+      // always meets the card at least 24px below its top edge.
+      const cardOffset = card === element ? 0 : card.offsetTop
+      const cardTop = Math.max(16, Math.min(center - lead + cardOffset, center - 24) - cardOffset)
       setLayout(previous => previous?.cardTop === cardTop && previous.lineY === center ? previous : { cardTop, lineY: center })
     }
     measure()

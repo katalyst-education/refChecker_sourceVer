@@ -6,7 +6,9 @@ const title = 'Synthetic study of shoreline measurement';
 const shared = 'The baseline and the high-resolution method agree [1], [36].';
 const later = [
   { sentence: 'A later comparison [37] finds no drift.', marker: '[37]', before: 'Drift was a concern in early surveys.', after: 'The trend therefore holds.' },
-  ...[2, 3, 4, 5, 6].map(n => ({ sentence: 'Survey ' + n + ' repeats the comparison [37].', marker: '[37]', before: '', after: '' })),
+  // Long enough that all six passages exceed the 230px card lead on desktop.
+  ...[2, 3, 4, 5, 6].map(n => ({ sentence: 'Survey ' + n + ' repeats the comparison [37].', marker: '[37]',
+    before: 'Survey ' + n + ' revisits every transect of the original campaign with the same instruments.', after: 'Its residuals stay within the stated tolerance.' })),
 ];
 const refs = [
   { title: 'Baseline method', label: 1, sentence: shared, marker: '[1]' },
@@ -26,6 +28,11 @@ const refs = [
   ...(sentence && { citation_contexts: [{ sentence, marker }] }),
   ...(contexts && { citation_contexts: contexts }),
 }));
+// Ensure reference [37] is well below the opening viewport even on desktop.
+refs.splice(7, 0, ...Array.from({ length: 24 }, (_, i) => ({
+  title: 'Additional coastal survey ' + (i + 1), status: 'verified',
+  ref_uid: 'filler-' + i, index: 100 + i, entry_number: 50 + i,
+})));
 
 async function expectUnclippedButtonLabel(button, text) {
   const geometry = await button.locator('.sv-dbtn__label').evaluate(label => {
@@ -49,40 +56,73 @@ async function expectUnclippedButtonLabel(button, text) {
   expect.soft(geometry.overlapsIcon, text + ' must not overlap the trash icon').toBe(false);
 }
 
-for (const width of [1440, 390]) {
-  test('reference provenance and context switching at ' + width + 'px', async ({ page }) => {
-    const height = width === 390 ? 844 : 1000;
-    await page.setViewportSize({ width, height });
-    let results = refs;
-    let removed = [];
+async function openSynthetic(page, width) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  const state = { results: refs, removed: [] };
+  const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
+    timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results: state.results, removed_references: state.removed });
+  await page.route('**/api/**', route => {
+    switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
+      case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
+      case '/api/history': return route.fulfill({ json: [check()] });
+      case '/api/history/481': return route.fulfill({ json: check() });
+      case '/api/history/481/references/uid:synthetic-1':
+        expect(route.request().method()).toBe('DELETE');
+        state.removed = [{ position: 1, reference: refs[1] }];
+        state.results = state.results.filter(ref => ref.ref_uid !== 'synthetic-1');
+        return route.fulfill({ json: { removed: true, removed_reference: state.removed[0] } });
+      case '/api/references/seen/remove': return route.fulfill({ json: { removed: false } });
+      case '/api/history/481/reextract-errors': return route.fulfill({ json: { operations: [] } });
+      case '/api/llm-configs': return route.fulfill({ json: [] });
+      case '/api/databases/health': return route.fulfill({ json: {
+        checked_at: new Date().toISOString(), providers: [{ provider: 'crossref', label: 'Crossref', status: 'ok', enabled: true }],
+      } });
+      default: return route.fulfill({ status: 404, json: { detail: 'Not in fixture: ' + new URL(route.request().url()).pathname } });
+    }
+  });
+  await page.goto('/');
+  if (width === 390) await page.getByRole('button', { name: 'Open menu' }).click();
+  await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
+  await page.getByRole('region', { name: 'Recent checks' }).getByRole('button', { name: title, exact: true }).click();
+}
 
-    const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
-      timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results, removed_references: removed });
-    await page.route('**/api/**', route => {
-      switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
-        case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
-        case '/api/history': return route.fulfill({ json: [check()] });
-        case '/api/history/481': return route.fulfill({ json: check() });
-        case '/api/history/481/references/uid:synthetic-1':
-          expect(route.request().method()).toBe('DELETE');
-          removed = [{ position: 1, reference: refs[1] }];
-          results = results.filter(ref => ref.ref_uid !== 'synthetic-1');
-          return route.fulfill({ json: { removed: true, removed_reference: removed[0] } });
-        case '/api/references/seen/remove': return route.fulfill({ json: { removed: false } });
-        case '/api/history/481/reextract-errors': return route.fulfill({ json: { operations: [] } });
-        case '/api/llm-configs': return route.fulfill({ json: [] });
-        case '/api/databases/health': return route.fulfill({ json: {
-          checked_at: new Date().toISOString(), providers: [{ provider: 'crossref', label: 'Crossref', status: 'ok', enabled: true }],
-        } });
-        default: return route.fulfill({ status: 404, json: { detail: 'Not in fixture: ' + new URL(route.request().url()).pathname } });
-      }
-    });
-    await page.goto('/');
-    if (width === 390) await page.getByRole('button', { name: 'Open menu' }).click();
-    await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
-    await page.getByRole('region', { name: 'Recent checks' }).getByRole('button', { name: title, exact: true }).click();
+// Scroll the pane so the button sits at `offset` px below the pane's top edge.
+const placeInPane = (button, offset) => button.evaluate((node, y) => {
+  const pane = node.closest('main');
+  pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top - y;
+}, offset);
+
+for (const width of [1440, 390]) {
+  test('first selection without a selection and closing keep the clicked row in place at ' + width + 'px', async ({ page }) => {
+    await openSynthetic(page, width);
     const paper = page.getByRole('region', { name: 'Document' });
-    const excerpt = paper.locator('.sv-paper__body');
+    const main = page.getByRole('main', { name: 'SourceVerifier check workspace' });
+    const fallback = paper.locator(':scope > .sv-paper__body');
+    await main.getByRole('article', { name: /^Baseline method/ }).getByRole('button', { name: 'Close reference card' }).click();
+    await expect(fallback).toHaveCount(1);
+    const row = paper.getByRole('button', { name: /^\[37\].*Longitudinal comparison/ });
+    await placeInPane(row, 300);
+    const before = (await row.boundingBox()).y;
+    await row.click();
+    await expect(row).toHaveAttribute('aria-pressed', 'true');
+    await expect(fallback).toHaveCount(0);
+    await expect.poll(async () => Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
+    await main.getByRole('article', { name: 'Longitudinal comparison' }).getByRole('button', { name: 'Close reference card' }).click();
+    await expect(row).toHaveAttribute('aria-pressed', 'false');
+    await expect(fallback).toHaveCount(1);
+    await expect(row).toBeFocused();
+    await expect.poll(async () => Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
+    // Neither the restore nor a late native anchoring correction moves it afterwards.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(Math.abs((await row.boundingBox()).y - before)).toBeLessThan(3);
+  });
+
+  test('reference provenance and context switching at ' + width + 'px', async ({ page }) => {
+    await openSynthetic(page, width);
+    const paper = page.getByRole('region', { name: 'Document' });
+    const main = page.getByRole('main', { name: 'SourceVerifier check workspace' });
+    const excerpt = main.locator('.sv-paper__body');
     const side = page.getByRole('complementary', { name: 'References overview' });
     const grid = side.getByRole('list', { name: 'References by status' });
     const baseline = grid.getByRole('button', { name: /^Reference 1: Baseline/ });
@@ -90,8 +130,8 @@ for (const width of [1440, 390]) {
     const later = grid.getByRole('button', { name: /^Reference 37: Longitudinal/ });
     const archival = grid.getByRole('button', { name: /^Reference 36: Archive/ });
 
-    // Without a selection the excerpt shows the first reference of the view.
-    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toBeVisible();
+    // The automatic opening shows the first reference in its details slot.
+    await expect(excerpt.getByRole('list', { name: 'In-text citations of reference 1' })).toBeVisible();
     await expect(excerpt.getByRole('listitem')).toHaveCount(1);
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(baseline).toBeDisabled();
@@ -100,9 +140,9 @@ for (const width of [1440, 390]) {
     await side.getByRole('button', { name: 'Show all' }).click();
 
     await baseline.click();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toBeInViewport();
+    await expect(excerpt.getByRole('list', { name: 'In-text citations of reference 1' })).toBeInViewport();
     await high.click();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 36' })).toBeInViewport();
+    await expect(excerpt.getByRole('list', { name: 'In-text citations of reference 36' })).toBeInViewport();
     await expect(excerpt.getByText('The baseline and the high-resolution method agree', { exact: false })).toHaveCount(1);
     await high.focus();
     await high.press('Enter');
@@ -112,20 +152,61 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('article', { name: /^High-resolution method/ })).toBeVisible();
 
     // Six occurrences: four first, the rest on demand, back to four after a switch.
-    await later.click();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 37' }).first()).toBeInViewport();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 36' })).toHaveCount(0);
+    const deepEntry = paper.getByRole('button', { name: /^\[37\].*Longitudinal comparison/ });
+    await expect(deepEntry).not.toBeInViewport();
+    // Desktop: room above the row for the passages stacked over the card.
+    await placeInPane(deepEntry, width === 390 ? 300 : 600);
+    await deepEntry.focus();
+    const before = (await deepEntry.boundingBox()).y;
+    await deepEntry.press('Enter');
+    await expect(deepEntry).toBeFocused();
+    await expect(deepEntry).toHaveAttribute('aria-pressed', 'true');
+    await expect(deepEntry).toBeInViewport();
+    await expect.poll(async () => Math.abs((await deepEntry.boundingBox()).y - before)).toBeLessThan(3);
+    const deepCard = main.getByRole('article', { name: 'Longitudinal comparison' });
+    const deepContext = main.getByRole('list', { name: 'In-text citations of reference 37' });
+    const slot = width === 390 ? paper.locator('.sv-entry.is-selected > .sv-detail-slot') : main.locator('.sv-canvas__aside > .sv-detail-slot');
+    await expect(slot.locator('.sv-paper__body + article')).toHaveCount(1);
+    await expect(deepContext.getByRole('listitem').first()).toBeInViewport();
+    const [contextBox, cardBox] = await Promise.all([deepContext.boundingBox(), deepCard.boundingBox()]);
+    expect(contextBox.y + contextBox.height).toBeLessThan(cardBox.y);
+    if (width === 390) {
+      expect(contextBox.y).toBeGreaterThan(before);
+      await expect(main.getByRole('dialog')).toHaveCount(0);
+    } else {
+      await expect(main.getByRole('separator', { name: 'Resize document and change card' })).toBeVisible();
+      await expect(paper.locator('.sv-paper__body')).toHaveCount(0);
+    }
+    await expect(excerpt).toHaveCount(1);
+    await expect(deepCard.getByRole('button', { name: /citing passage/ })).toHaveCount(0);
     await expect(excerpt.getByRole('listitem')).toHaveCount(4);
-    await expect(excerpt.getByRole('listitem').first()).toHaveText('Drift was a concern in early surveys. A later comparison [37] finds no drift. The trend therefore holds.');
+    await expect(excerpt.getByRole('listitem').first()).toContainText('Drift was a concern in early surveys. A later comparison [37] finds no drift. The trend therefore holds.');
     await excerpt.getByRole('button', { name: 'Show more (2)' }).click();
     await expect(excerpt.getByRole('listitem')).toHaveCount(6);
+    await expect(excerpt.getByRole('listitem').nth(4)).toBeFocused();
+    if (width === 1440) {
+      // Long passages (> 230px) sit above the card; the connector still meets the card at the row.
+      const connector = main.locator('.sv-canvas__aside > .sv-connector');
+      await expect.poll(async () => (await deepContext.boundingBox()).height).toBeGreaterThan(230);
+      await expect.poll(async () => {
+        const [line, cardBox, rowBox] = await Promise.all([connector.boundingBox(), deepCard.boundingBox(), deepEntry.boundingBox()]);
+        return line.y >= cardBox.y + 20 && line.y <= cardBox.y + cardBox.height && Math.abs(line.y - (rowBox.y + rowBox.height / 2)) < 2;
+      }).toBe(true);
+      await expect(deepEntry).toBeInViewport();
+      await expect(deepCard).toBeInViewport();
+    }
     await high.click();
     await expect(excerpt.getByRole('listitem')).toHaveCount(1);
     await later.click();
     await expect(excerpt.getByRole('listitem')).toHaveCount(4);
-    const { violations } = await new AxeBuilder({ page }).include('.sv-detail')
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
-    expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      if (colorScheme === 'dark') await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      else await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+      const { violations } = await new AxeBuilder({ page }).include('.sv-detail')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical'), colorScheme).toEqual([]);
+    }
     if (process.env.SHOT_DIR) {
       await mkdir(process.env.SHOT_DIR, { recursive: true });
       await page.screenshot({ path: process.env.SHOT_DIR + '/bugcheck-' + width + '-context.png' });
@@ -152,7 +233,7 @@ for (const width of [1440, 390]) {
     await expect(excerpt.getByRole('button', { name: 'Open position 2' })).toHaveCount(0);
     await expect(excerpt.getByText('An independent check confirms the measured trend.')).toBeInViewport();
     await side.getByRole('button', { name: /^Warning/ }).click();
-    await expect(paper.getByText('Showing 7 of 9 references')).toBeVisible();
+    await expect(paper.getByText('Showing 7 of 33 references')).toBeVisible();
     await paper.getByRole('button', { name: 'Remove reference' }).click();
     const removeDialog = page.getByRole('dialog', { name: 'Remove reference [2]?' });
     const remove = removeDialog.getByRole('button', { name: 'Remove', exact: true });
@@ -160,7 +241,7 @@ for (const width of [1440, 390]) {
     await expectUnclippedButtonLabel(remove, 'Remove');
     // Optimistic removal immediately unmounts the selected reference's dialog.
     await remove.click();
-    await expect(side.getByRole('heading', { name: '8 references · 1 removed' })).toBeVisible();
+    await expect(side.getByRole('heading', { name: '32 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
     // The removed reference never becomes the default; the first warning entry has no
