@@ -1,5 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
+import { useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
+import * as api from '../../utils/api'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
 const actions = vi.hoisted(() => ({ current: null }))
@@ -209,6 +212,188 @@ function detailProps({ all = detailReferences(), inProgress = false, loading = f
 const R1_TITLE = 'Reference title number 1 about citation verification'
 const cards = () => screen.queryAllByRole('article')
 const entry = number => within(paper()).getByRole('button', { name: new RegExp('^\\[' + number + '\\] ') })
+
+describe('CheckDetail: editing a reference in its card slot', () => {
+  const edit = () => within(paper()).getByRole('button', { name: 'Edit original text' })
+  const editor = number => screen.getByRole('form', { name: 'Edit reference [' + number + ']' })
+  const titleField = () => screen.getByRole('textbox', { name: 'Title' })
+  const accepted = { operation_id: 'our-edit', check_id: 40, reference_key: 'uid:r1', status: 'queued', created: true }
+  const register = operation => useReferenceSearchStore.getState().register(operation)
+  const terminal = (operation, type, extra = {}) => act(() => useReferenceSearchStore.getState().handleMessage({
+    ...operation, sequence: 2, type: 'reference_search_' + type, ...extra,
+  }))
+
+  beforeEach(() => useReferenceSearchStore.setState({ operations: {} }))
+
+  function renderEditor(handleEditMetadata = vi.fn()) {
+    const props = detailProps()
+    actions.current.refs.handleEditMetadata = handleEditMetadata
+    actions.current.refs.isReverifying = () => false
+    const screen = render(<CheckDetail {...props} />)
+    fireEvent.click(edit())
+    return { ...screen, props }
+  }
+
+  it('replaces the desktop card and returns focus to the edit button on cancel', () => {
+    renderEditor()
+    expect(editor(1).parentElement).toHaveClass('sv-canvas__aside')
+    expect(cards()).toHaveLength(0)
+    expect(titleField()).toHaveFocus()
+    fireEvent.change(titleField(), { target: { value: 'Unsaved title' } })
+    fireEvent.click(within(editor(1)).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+    expect(edit()).toHaveFocus()
+    fireEvent.click(edit())
+    expect(titleField()).toHaveValue(R1_TITLE)
+  })
+
+  it('uses the selected entry as the narrow slot and supports Escape', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    try {
+      renderEditor()
+      expect(editor(1).parentElement).toBe(entry(1).closest('li'))
+      expect(screen.queryByRole('separator', { name: /^Resize/ })).not.toBeInTheDocument()
+      fireEvent.keyDown(titleField(), { key: 'Escape' })
+      expect(within(entry(1).closest('li')).getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+      expect(edit()).toHaveFocus()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves the draft, error and pending save across layout changes, closing only after its own success', async () => {
+    const media = new EventTarget()
+    media.matches = false
+    vi.stubGlobal('matchMedia', () => media)
+    const resize = narrow => act(() => { media.matches = narrow; media.dispatchEvent(new Event('change')) })
+    const retry = { ...accepted, operation_id: 'retry' }
+    const save = vi.fn().mockRejectedValueOnce({ response: { data: { detail: 'Cannot verify right now' } } })
+      .mockImplementationOnce(async () => { register(accepted); return accepted })
+      .mockImplementationOnce(async () => { register(retry); return retry })
+    try {
+      renderEditor(save)
+      fireEvent.change(titleField(), { target: { value: 'Edited title' } })
+      resize(true)
+      expect(editor(1).parentElement).toBe(entry(1).closest('li'))
+      expect(titleField()).toHaveValue('Edited title')
+      fireEvent.submit(editor(1))
+      expect(await screen.findByText('Cannot verify right now')).toHaveAttribute('role', 'alert')
+      resize(false)
+      expect(screen.getByRole('alert')).toHaveTextContent('Cannot verify right now')
+      await act(async () => fireEvent.submit(editor(1)))
+      expect(editor(1)).toHaveAttribute('aria-busy', 'true')
+      terminal({ ...accepted, operation_id: 'wrong-job' }, 'completed', { reference: detailReferences()[0] })
+      fireEvent.click(screen.getByRole('tab', { name: 'References' }))
+      expect(editor(1)).toHaveAttribute('aria-busy', 'true')
+      resize(true)
+      expect(editor(1)).toHaveAttribute('aria-busy', 'true')
+      expect(titleField()).toHaveValue('Edited title')
+      terminal(accepted, 'error', { message: 'Worker failed' })
+      expect(screen.getByRole('alert')).toHaveTextContent('Worker failed')
+      expect(titleField()).toHaveValue('Edited title')
+      await act(async () => fireEvent.submit(editor(1)))
+      resize(false)
+      expect(editor(1)).toHaveAttribute('aria-busy', 'true')
+      terminal(retry, 'completed', { reference: detailReferences()[0] })
+      expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ title: R1_TITLE }), 0,
+        expect.objectContaining({ title: 'Edited title' }), expect.anything())
+      expect(edit()).toHaveFocus()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not treat a deduplicated verification as saving this draft', async () => {
+    const foreign = { ...accepted, created: false }
+    renderEditor(async () => { register(foreign); return foreign })
+    fireEvent.change(titleField(), { target: { value: 'Not submitted' } })
+    await act(async () => fireEvent.submit(editor(1)))
+    expect(screen.getByRole('alert')).toHaveTextContent(/already being checked/i)
+    terminal(foreign, 'completed', { reference: detailReferences()[0] })
+    expect(titleField()).toHaveValue('Not submitted')
+    expect(editor(1)).toHaveAttribute('aria-busy', 'false')
+  })
+
+  it('keeps a rejected draft visible even when the foreign job changes its filtered status', async () => {
+    const foreign = { ...accepted, created: false }
+    const { props, rerender } = renderEditor(async () => { register(foreign); return foreign })
+    fireEvent.click(within(side()).getByRole('button', { name: /^Verified/ }))
+    fireEvent.change(titleField(), { target: { value: 'Not submitted' } })
+    await act(async () => fireEvent.submit(editor(1)))
+    const updated = { ...props.references[0], status: 'unverified' }
+    terminal(foreign, 'completed', { reference: updated })
+    rerender(<CheckDetail {...props} references={[updated, ...props.references.slice(1)]} />)
+    expect(titleField()).toHaveValue('Not submitted')
+    expect(screen.getByRole('alert')).toHaveTextContent(/already being checked/i)
+  })
+
+  it('checks the accepted job by ID if another job has displaced it in the row store', async () => {
+    const snapshot = vi.spyOn(api, 'getReferenceSearch').mockResolvedValue({ data: {
+      ...accepted, status: 'error', error_message: 'Original job failed',
+    } })
+    try {
+      renderEditor(async () => { register(accepted); return accepted })
+      fireEvent.change(titleField(), { target: { value: 'Still our draft' } })
+      await act(async () => fireEvent.submit(editor(1)))
+      await act(async () => register({ ...accepted, operation_id: 'next-job', status: 'completed' }))
+      expect(snapshot).toHaveBeenCalledWith(accepted.operation_id)
+      expect(screen.getByRole('alert')).toHaveTextContent('Original job failed')
+      expect(titleField()).toHaveValue('Still our draft')
+    } finally {
+      snapshot.mockRestore()
+    }
+  })
+
+  it('refreshes the saved card instead of applying an older snapshot over a newer job', async () => {
+    const snapshot = vi.spyOn(api, 'getReferenceSearch').mockResolvedValue({ data: {
+      ...accepted, status: 'completed', reference: detailReferences()[0],
+    } })
+    const { selectCheck, selectedCheckId } = useHistoryStore.getState()
+    const refresh = vi.fn(async () => {})
+    useHistoryStore.setState({ selectedCheckId: 40, selectCheck: refresh })
+    try {
+      renderEditor(async () => { register(accepted); return accepted })
+      await act(async () => fireEvent.submit(editor(1)))
+      await act(async () => register({ ...accepted, operation_id: 'next-job', status: 'running' }))
+      expect(refresh).toHaveBeenCalledWith(40, { force: true })
+      expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
+    } finally {
+      useHistoryStore.setState({ selectCheck, selectedCheckId })
+      snapshot.mockRestore()
+    }
+  })
+
+  it('does not close a different editor when an earlier removal succeeds', async () => {
+    let finishRemove
+    render(<CheckDetail {...detailProps()} />)
+    actions.current.remove.mockImplementation(() => new Promise(resolve => { finishRemove = resolve }))
+    actions.current.refs.isReverifying = () => false
+    fireEvent.click(screen.getByRole('button', { name: 'Remove reference' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    fireEvent.click(entry(2))
+    fireEvent.click(edit())
+    fireEvent.change(titleField(), { target: { value: 'Second draft' } })
+    await act(async () => finishRemove({ snapshot: { _stashKey: 'r1', title: R1_TITLE } }))
+    expect(editor(2)).toBeInTheDocument()
+    expect(titleField()).toHaveValue('Second draft')
+  })
+
+  it('does not close or refocus a new selection when the old request completes', async () => {
+    let finishSave
+    renderEditor(() => new Promise(resolve => { finishSave = resolve }))
+    fireEvent.submit(editor(1))
+    expect(within(editor(1)).getByRole('button', { name: 'Checking…' })).toBeDisabled()
+    fireEvent.click(entry(2))
+    fireEvent.click(edit())
+    expect(titleField()).toHaveValue('Reference title number 2 about citation verification')
+    expect(within(editor(2)).getByRole('button', { name: 'Save and check' })).toBeEnabled()
+    await act(async () => { register(accepted); finishSave(accepted) })
+    terminal(accepted, 'completed', { reference: detailReferences()[0] })
+    expect(editor(2)).toBeInTheDocument()
+    expect(titleField()).toHaveFocus()
+  })
+})
 
 describe('CheckDetail: initial reference when a saved check opens (variant B)', () => {
   it('opens [1] with its card and highlights its context without moving focus', () => {

@@ -254,7 +254,7 @@ export default function useReferenceActions() {
     }
   }
 
-  const handleReverify = async (ref, i, opts = {}) => {
+  const handleReverify = async (ref, i, opts = {}, { throwOnError = false } = {}) => {
     if (!selectedCheckId) return
     const ident = referenceRowIdentity(ref, i)
     const apiRefId = toApiReferenceId(ref, i)
@@ -282,6 +282,7 @@ export default function useReferenceActions() {
       registerReferenceSearch(response.data)
       return response.data
     } catch (e) {
+      if (throwOnError) throw e
       alert(e?.response?.data?.detail || e?.message || 'Re-verify failed')
       return null
     } finally {
@@ -365,12 +366,12 @@ export default function useReferenceActions() {
     }
   }
 
-  const handleEditMetadata = async (ref, i, overrides) =>
+  const handleEditMetadata = async (ref, i, overrides, options) =>
       handleReverify(ref, i, {
         overrides,
         manual_edit: true,
         force_all_databases: true,
-      })
+      }, options)
 
   const handleRestoreExtractedMetadata = async (ref, i) =>
       handleReverify(ref, i, {

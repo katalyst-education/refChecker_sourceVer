@@ -54,6 +54,44 @@ def test_reference_search_operations_are_owner_scoped(tmp_path):
     assert run(database.get_reference_search_operation("operation-1", 5)) is None
 
 
+def test_async_verification_reports_whether_this_request_created_the_job(monkeypatch):
+    from backend import main
+
+    pending = {}
+    worker = AsyncMock()
+    fake_db = AsyncMock()
+    fake_db.get_check_references.return_value = [{"ref_uid": "ref-1", "title": "Paper"}]
+    fake_db.list_active_reference_search_operations.return_value = []
+    monkeypatch.setattr(main, "db", fake_db)
+    monkeypatch.setattr(main, "get_user_id_filter", lambda user: None)
+    monkeypatch.setattr(main, "active_reference_searches", pending)
+    monkeypatch.setattr(main, "_run_single_reference_verify_job", worker)
+
+    async def verify():
+        def create(operation_id, session_id, check_id, reference_key, **kwargs):
+            return {"operation_id": operation_id, "session_id": session_id}, True
+
+        fake_db.create_reference_search_operation.side_effect = create
+        start = main.start_single_reference_verification
+        body = main._VerifySingleRequest(manual_edit=True, overrides={"title": "Edited"})
+        accepted = await start(17, "pos:0", body, None)
+        await pending[accepted["session_id"]]["task"]
+        assert accepted["created"] is True
+        existing = {**accepted, "status": "running"}
+
+        # Both deduplication paths must say that they did not queue our body.
+        fake_db.list_active_reference_search_operations.return_value = [existing]
+        assert await start(17, "uid:ref-1", body, None) == {**existing, "created": False}
+        fake_db.list_active_reference_search_operations.return_value = []
+        fake_db.create_reference_search_operation.side_effect = None
+        fake_db.create_reference_search_operation.return_value = existing, False
+        assert await start(17, "uid:ref-1", body, None) == {**existing, "created": False}
+        worker.assert_awaited_once()
+        assert worker.await_args.kwargs["ref_id"] == "uid:ref-1"
+
+    run(verify())
+
+
 def test_reference_search_limit_is_atomic_per_user(tmp_path):
     database = Database(str(tmp_path / "history.db"))
     run(database.init_db())

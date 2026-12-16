@@ -457,6 +457,10 @@
 .sv-card__icon-btn:hover { background: var(--sv-layer-hover-01); }
 .sv-card__icon-btn.is-saved { background: var(--sv-primary-tint); color: var(--sv-primary); }
 .sv-card__title { margin-block-start: 6px !important; font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.sv-edit__title { flex: 1 1 auto; margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
+.sv-edit__text { margin-block-start: 4px !important; font-size: 13px; line-height: 19px; }
+.sv-edit .sv-dfield__input { min-inline-size: 0; }
+.sv-edit__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 12px; }
 
 .sv-tag { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; box-sizing: border-box; block-size: 24px; padding: 0 8px; border-radius: 12px; font-size: 12px; line-height: 16px; }
 .sv-tag--warning { background: var(--sv-warning-bg); color: var(--sv-tag-yellow); }
@@ -585,7 +589,6 @@
 .sv-pop__option:hover { background: var(--sv-layer-hover-01); }
 .sv-pop__option[aria-pressed='true'] { font-weight: 600; box-shadow: inset 3px 0 0 var(--sv-primary); }
 .sv-pop--remove { inset-inline-start: calc(100% + 24px); inset-block-start: 38px; }
-.sv-pop--edit { inset-inline-start: calc(100% + 24px); inset-block-start: 16px; inline-size: 320px; }
 .sv-tab-add { position: relative; }
 .sv-pop--new-list { inset-inline-start: 0; inset-block-start: calc(100% + 4px); inline-size: 320px; }
 .sv-pop--listbar { position: relative; inset: auto; inline-size: 320px; margin-block-end: 10px; }
@@ -633,7 +636,7 @@
   .sv-side__inner { position: static; }
   .sv-entry .sv-card { margin-block: 8px 12px; text-indent: 0; }
   .sv-entry__tools { position: static; flex-direction: row; justify-content: flex-end; padding-block: 2px; }
-  .sv-pop--remove, .sv-pop--edit { position: relative; inset: auto; inline-size: 100%; margin-block: 4px 8px; }
+  .sv-pop--remove { position: relative; inset: auto; inline-size: 100%; margin-block: 4px 8px; }
   .sv-tab-add { position: static; }
   .sv-pop--new-list { inline-size: 100%; }
   .sv-sheet { position: fixed; inset-block-start: 48px; inline-size: min(100vw, 360px); }

@@ -222,6 +222,23 @@ describe('useReferenceActions re-verification', () => {
     }))
   })
 
+  it('lets an inline edit present the request error and clears its per-row busy state', async () => {
+    const failure = new Error('Verification unavailable')
+    startReferenceVerification.mockRejectedValueOnce(failure)
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    try {
+      const { result } = renderHook(() => useReferenceActions())
+      await act(async () => {
+        const save = result.current.handleEditMetadata(reference, 0, { title: 'Edited title' }, { throwOnError: true })
+        await expect(save).rejects.toBe(failure)
+      })
+      expect(alertSpy).not.toHaveBeenCalled()
+      expect(result.current.isReverifying('uid:row-ref-1')).toBe(false)
+    } finally {
+      alertSpy.mockRestore()
+    }
+  })
+
   it('restores the server-side extracted metadata snapshot', async () => {
     startReferenceVerification.mockResolvedValue({ data: {
       operation_id: 'op-restore', session_id: 'reference-verify-restore', check_id: 17,

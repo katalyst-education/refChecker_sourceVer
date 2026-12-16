@@ -8902,7 +8902,7 @@ async def start_single_reference_verification(
     check_id: int, ref_id: str, body: _VerifySingleRequest,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Queue ordinary re-verification and return before expensive work starts."""
+    """Accept verification; created is false if this request's body was not queued."""
     owner_id = get_user_id_filter(current_user)
     refs = await db.get_check_references(check_id, user_id=owner_id)
     if refs is None:
@@ -8924,7 +8924,7 @@ async def start_single_reference_verification(
         return {
             "operation_id": existing["operation_id"], "session_id": existing["session_id"],
             "operation_type": existing.get("progress", {}).get("operation_type", "verify"),
-            "check_id": check_id, "reference_key": reference_key, "status": existing["status"],
+            "check_id": check_id, "reference_key": reference_key, "status": existing["status"], "created": False,
         }
     if existing:
         await db.update_reference_search_operation(
@@ -8945,13 +8945,14 @@ async def start_single_reference_verification(
         return {
             "operation_id": operation["operation_id"], "session_id": operation["session_id"],
             "operation_type": operation.get("progress", {}).get("operation_type", "verify"),
-            "check_id": check_id, "reference_key": reference_key, "status": operation["status"],
+            "check_id": check_id, "reference_key": reference_key, "status": operation["status"], "created": False,
         }
 
     cancel_event = threading.Event()
     task = asyncio.create_task(_run_single_reference_verify_job(
         operation_id=operation_id, session_id=session_id, check_id=check_id,
-        ref_id=ref_id, reference_key=reference_key, owner_id=owner_id,
+        # A legacy position may have shifted by the time the worker starts.
+        ref_id=reference_key, reference_key=reference_key, owner_id=owner_id,
         body=body, current_user=current_user, cancel_event=cancel_event,
     ))
     active_reference_searches[session_id] = {
@@ -8960,7 +8961,7 @@ async def start_single_reference_verification(
     }
     return {
         "operation_id": operation_id, "session_id": session_id, "operation_type": "verify",
-        "check_id": check_id, "reference_key": reference_key, "status": "queued",
+        "check_id": check_id, "reference_key": reference_key, "status": "queued", "created": True,
     }
 
 

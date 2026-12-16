@@ -11,7 +11,7 @@ import CheckTabs from './CheckTabs'
 import ChatSummarize from './ChatSummarize'
 import CitationViewerHost from './CitationViewerHost'
 import DocumentView from './DocumentView'
-import EditEntryPopover from './EditEntryPopover'
+import EditReferenceForm from './EditReferenceForm'
 import InfoSheet from './InfoSheet'
 import ListNamePopover from './ListNamePopover'
 import MarginNote from './MarginNote'
@@ -26,6 +26,7 @@ import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPh
 import Paper from './paper/Paper'
 import { ListBar } from './paper/PaperBars'
 import useDetailActions from './useDetailActions'
+import useReferenceEditor from './useReferenceEditor'
 import { ArrowLeftIcon } from './DetailIcons'
 import LegacyReferenceDetails from './LegacyReferenceDetails'
 import './Detail.scss'
@@ -103,6 +104,14 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const listId = tab.startsWith('list:') ? tab.slice(5) : null
   const activeList = listId ? lists.find(list => list.id === listId) : null
   const view = { listId: activeList ? listId : null, status: filter }
+  const editorRow = rows.find(row => row.id === selectedId)
+  const editor = useReferenceEditor({ checkId, row: altView || tab === 'chat' || inProgress ? null : editorRow, refs })
+  // A fresh worker result can change status/list without the reader changing
+  // selection. Keep the editor (and its eventual card) visible in that case.
+  if (editor.editing && editorRow) {
+    if (filter && filter !== editorRow.status) setFilter(null)
+    if (activeList && listId !== editorRow.listId) setTab('references')
+  }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
   if (initialPending && (inProgress || rows.length > 0)) {
@@ -209,8 +218,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (!result) return
     const { snapshot, libraryRemoved } = result
     setToast({ snapshot, label: row.label, libraryRemoved })
-    setEntryPopover(null)
-    setSelectedId(null)
+    setEntryPopover(current => current?.id === row.id ? null : current)
+    setSelectedId(current => current === row.id ? null : current)
   }
   const restoreRemoved = async snapshot => {
     if (await refs.handleRestoreRef(snapshot)) {
@@ -220,22 +229,32 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   }
 
   const tools = checkId > 0 ? {
-    onEdit: (row, anchor) => setEntryPopover({ kind: 'edit', id: row.id, anchor }),
-    onRemove: refs.canRemoveOrRestore ? (row, anchor) => setEntryPopover({ kind: 'remove', id: row.id, anchor }) : undefined,
+    onEdit: (row, anchor) => {
+      setEntryPopover(null)
+      setSheetOpen(false)
+      editor.open(row, anchor)
+    },
+    onRemove: refs.canRemoveOrRestore && !editor.editing?.busy ? (row, anchor) => {
+      editor.clear()
+      setEntryPopover({ id: row.id, anchor })
+    } : undefined,
   } : null
-  const entryPopoverNode = selectedRow && entryPopover?.id === selectedRow.id && (entryPopover.kind === 'remove'
-    ? refs.canRemoveOrRestore && <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
-    : <EditEntryPopover row={selectedRow} onSave={(row, overrides) => refs.handleEditMetadata(row.raw, row.position, overrides)}
-      onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />)
+  const entryPopoverNode = selectedRow && entryPopover?.id === selectedRow.id && refs.canRemoveOrRestore && (
+    <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
+  )
 
-  const card = selectedRow && (
+  const card = selectedRow && (editor.editing ? (
+    <EditReferenceForm key={selectedRow.id} row={selectedRow} verifying={editor.verifying}
+      draft={editor.editing.draft} error={editor.editing.error} busy={editor.editing.busy} formRef={editor.formRef}
+      onChange={editor.update} onSave={editor.save} onClose={editor.close} />
+  ) : (
     <DetailCard key={selectedRow.id} row={selectedRow} format={format} actions={forRow(selectedRow)} lists={lists}
       canSaveToList={canMove} sheetOpen={sheetOpen} onOpenSheet={event => {
         sheetTrigger.current = event.currentTarget
         setSheetOpen(true)
       }}
       onClose={() => { setSelectedId(null); setSheetOpen(false) }} />
-  )
+  ))
 
   const listBar = activeList && (
     <>
@@ -266,7 +285,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
       sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
         dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
-        onFilter={status => { setFilter(status) }} showNotChecked={inProgress || counts['not-checked'] > 0}
+        onFilter={status => {
+          if (status && status !== selectedRow?.status) editor.clear()
+          setFilter(status)
+        }} showNotChecked={inProgress || counts['not-checked'] > 0}
         removed={squares.filter(square => square.removed)} shownRemovedKey={removedRow ? removedKey : null} onShowRemoved={showRemoved}
         restoreBusy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
       sheet={sheetOpen && selectedRow && (
@@ -302,9 +324,12 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}
         tabs={<CheckTabs tab={altView ? null : tab} lists={checkId > 0 ? lists : []}
           countFor={id => rows.filter(row => row.listId === id).length}
-          onTab={key => { setAltView(null); setTab(key); setEntryPopover(null); setListAction(null) }}
+          onTab={key => {
+            if (key === tab && !altView) return
+            setAltView(null); setTab(key); editor.clear(); setEntryPopover(null); setListAction(null)
+          }}
           canCreateList={checkId > 0 && isComplete} listMutations={listMutations}
-          onListCreated={list => list && setTab('list:' + list.id)} />} />
+          onListCreated={list => { if (list) { editor.clear(); setTab('list:' + list.id) } }} />} />
       <div className="sv-detail__notices">
         {notices}
         {checkId > 0 && <ReextractionFeedback state={reextraction} />}
