@@ -158,8 +158,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     setEntryPopover(null)
   }, [selectedId])
 
-  // Opening or closing details can show/hide the fallback excerpt above the
-  // bibliography (and, narrow, move an inline slot). Keep the reader's row put.
+  // Opening or closing details can change the layout (e.g. the narrow inline slot).
+  // Keep the reader's bibliography row in place.
   const holdRow = id => {
     const button = entryRefs.current[id]?.querySelector('.sv-entry__text')
     if (!button) return

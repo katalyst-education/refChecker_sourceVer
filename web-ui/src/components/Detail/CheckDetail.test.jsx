@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
 import { useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -68,7 +68,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
     expect(handleRestoreRef).not.toHaveBeenCalled()
     fireEvent.click(within(side()).getByRole('button', { name: 'Restore reference [4]' }))
     expect(handleRestoreRef).toHaveBeenCalledWith(snapshots[0])
-    expect(await within(paper()).findByRole('list', { name: 'In-text citations of reference 1' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('list', { name: /In-text citations/ })).not.toBeInTheDocument())
   })
 
   it('selecting another reference replaces the removed display', () => {
@@ -189,10 +189,15 @@ describe('CheckDetail while a check runs', () => {
     expect(checkingText()).toBe('References 22 to 36 are still being checked')
   })
 
-  it('shows the margin-note reference in the body excerpt by default', () => {
+  it('shows no automatic excerpt while running and puts the selected context by its card', () => {
     setup({ inProgress: true, canApply: row => row.label.sourceNumber === 17 })
-    expect(within(paper()).getByRole('list', { name: 'In-text citations of reference 17' })).toBeInTheDocument()
-    expect(within(paper()).getByRole('button', { name: 'Open reference 17' })).toHaveClass('is-emphasized')
+    expect(screen.queryByRole('list', { name: /In-text citations/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+
+    fireEvent.click(entry(17))
+    const context = screen.getByRole('list', { name: 'In-text citations of reference 17' })
+    expect(context.closest('.sv-paper')).toBeNull()
+    expect(context.parentElement.nextElementSibling).toBe(screen.getByRole('article'))
   })
 })
 
@@ -268,10 +273,9 @@ describe('CheckDetail: keeping the clicked bibliography row in place', () => {
       Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => scrollTop, set: value => { scrollTop = Math.max(0, value) } })
       fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
       const fallback = () => paper().querySelector(':scope > .sv-paper__body')
-      expect(fallback()).not.toBeNull()
-      // Layout model: the fallback context above the bibliography is 60 px tall.
+      expect(fallback()).toBeNull()
       const row = entry(17)
-      row.getBoundingClientRect = () => new DOMRect(0, (fallback() ? 500 : 440) + 1000 - scrollTop, 320, 40)
+      row.getBoundingClientRect = () => new DOMRect(0, 500 + 1000 - scrollTop, 320, 40)
 
       fireEvent.click(row)
       expect(row).toHaveAttribute('aria-pressed', 'true')
@@ -282,7 +286,7 @@ describe('CheckDetail: keeping the clicked bibliography row in place', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
       expect(row).toHaveAttribute('aria-pressed', 'false')
-      expect(fallback()).not.toBeNull()
+      expect(fallback()).toBeNull()
       expect(row.getBoundingClientRect().top).toBe(500)
       expect(row).toHaveFocus()
       await act(() => new Promise(resolve => setTimeout(resolve, 100)))
@@ -566,7 +570,7 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
   })
 
-  it('keeps the running check without a card: progress, margin-note excerpt and empty state stay as before', () => {
+  it('keeps the running check without a card: progress and empty state stay as before', () => {
     const { rerender } = render(<CheckDetail {...detailProps({ all: [], inProgress: true })} />)
     expect(within(paper()).getByText('Starting the check… References will appear here shortly.')).toBeInTheDocument()
     rerender(<CheckDetail {...detailProps({ all: runningCheck().results, inProgress: true })} />)

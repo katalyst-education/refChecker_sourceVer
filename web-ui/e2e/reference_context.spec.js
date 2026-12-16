@@ -100,7 +100,7 @@ for (const width of [1440, 390]) {
     const main = page.getByRole('main', { name: 'SourceVerifier check workspace' });
     const fallback = paper.locator(':scope > .sv-paper__body');
     await main.getByRole('article', { name: /^Baseline method/ }).getByRole('button', { name: 'Close reference card' }).click();
-    await expect(fallback).toHaveCount(1);
+    await expect(fallback).toHaveCount(0);
     const row = paper.getByRole('button', { name: /^\[37\].*Longitudinal comparison/ });
     await placeInPane(row, 300);
     const before = (await row.boundingBox()).y;
@@ -115,7 +115,7 @@ for (const width of [1440, 390]) {
     const atClose = (await row.boundingBox()).y;
     await close.click();
     await expect(row).toHaveAttribute('aria-pressed', 'false');
-    await expect(fallback).toHaveCount(1);
+    await expect(fallback).toHaveCount(0);
     await expect(row).toBeFocused();
     // [37] is near the end of the list. At 390px closing removes the inline passages and card below
     // it, so the pane may run out of content and clamp at its bottom; the row can then only move
@@ -153,8 +153,7 @@ for (const width of [1440, 390]) {
     await expect(excerpt.getByRole('listitem')).toHaveCount(1);
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(baseline).toBeDisabled();
-    await expect(excerpt).toContainText('An independent check confirms the measured trend.');
-    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toHaveCount(0);
+    await expect(excerpt).toHaveCount(0);
     await side.getByRole('button', { name: 'Show all' }).click();
 
     await baseline.click();
@@ -245,8 +244,7 @@ for (const width of [1440, 390]) {
     await expect(unnumbered).toHaveText('[2]');
     await expect(unnumbered).toHaveAttribute('title', 'List position, not a citation number');
     await expect(paper.getByRole('button', { name: /^\[2\] .*Independent check/ })).toBeVisible();
-    await expect(excerpt.getByRole('button', { name: 'Open reference 1' })).toBeVisible();
-    await expect(excerpt).not.toContainText('An independent check');
+    await expect(excerpt).toHaveCount(0);
     await unnumbered.click();
     await expect(excerpt.getByRole('button', { name: 'Open position 2' })).toHaveCount(0);
     await expect(excerpt.getByText('An independent check confirms the measured trend.')).toBeInViewport();
@@ -262,10 +260,8 @@ for (const width of [1440, 390]) {
     await expect(side.getByRole('heading', { name: '32 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
-    // The removed reference never becomes the default; the first warning entry has no
-    // citations, so the first one with citations is shown.
-    await expect(excerpt).toContainText('The calibration study [2] covers tidal effects.');
-    await expect(excerpt).not.toContainText('An independent check');
+    // Removing the selected reference closes its context without picking another one.
+    await expect(excerpt).toHaveCount(0);
     await expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }

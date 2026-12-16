@@ -216,11 +216,10 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(toast).toBeVisible()
   await expect(side.getByText('35 references · 1 removed')).toBeVisible()
   await expect(side.getByRole('img', { name: `Reference 4: ${removed.get('r4').reference.title} — removed`, exact: true })).toBeVisible()
-  // A removed reference is never the default excerpt: it moves to the first located reference.
+  // Removal closes the context without opening a different reference.
   const removedSentence = 'The retrieved and included papers are published as a dataset'
   await expect(paper.getByText(removedSentence, { exact: false })).toHaveCount(0)
-  await expect(paper.getByRole('list', { name: 'In-text citations of reference 1' })).toBeVisible()
-  await expect(paper.getByRole('button', { name: 'Open reference 4' })).toHaveCount(0)
+  await expect(main.locator('.sv-paper__body')).toHaveCount(0)
   await expect(main.getByText(/35 references: .* · 1 removed/)).toBeVisible()
   await checkA11y(page, 'Removed + undo toast', '.sv-detail')
   await shot(page, 'detail-1440-remove-undo')
@@ -341,15 +340,13 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(main.getByRole('button', { name: 'Share results' })).toBeDisabled()
   await expect(main.getByText('References 22 to 36 are still being checked')).toBeVisible()
   await expect(main.locator('.sv-card')).toHaveCount(0)
-  // Without a selection the excerpt shows the margin-note reference ([4]) with its chip emphasized.
-  await expect(paper.getByRole('list', { name: 'In-text citations of reference 4' })).toBeVisible()
-  await expect(paper.getByRole('button', { name: 'Open reference 4' }).first()).toHaveCSS('border-top-width', '2px')
-  await expect(paper.getByRole('button', { name: 'Open reference 17' })).toHaveCount(0)
+  // Without a selection the running check does not show a citation excerpt.
+  await expect(main.locator('.sv-paper__body')).toHaveCount(0)
   await expect(main.locator('.sv-canvas')).toHaveCSS('background-color', 'rgb(232, 232, 232)')
   await expect(side.getByRole('button', { name: /^Not checked yet/ })).toBeVisible()
   await checkA11y(page, 'Running check', '.sv-detail')
   await shot(page, 'detail-1440-running')
-  // Selecting another reference replaces the margin-note default; its citing passages move above its card.
+  // Selecting a reference shows its citing passages above its card.
   await side.getByRole('button', { name: /^Reference 17:/ }).click()
   await expect(main.locator('.sv-canvas__aside').getByRole('list', { name: 'In-text citations of reference 17' })).toBeVisible()
   await expect(paper.locator('.sv-paper__body')).toHaveCount(0)

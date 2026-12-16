@@ -24,7 +24,7 @@ function EmptyListHint() {
 }
 
 /**
- * The paper sheet (§4, §6, §14, §16): fallback excerpt and bibliography.
+ * The paper sheet (§4, §6, §14, §16): bibliography and on-demand removed-reference excerpt.
  */
 export default function Paper({ rows, allRows, view, selectedId, onSelect, onSelectEntry = onSelect, format, entryRefs, selectedContextRef, tools, popover, inlineDetails,
   inProgress, phase, checkStatus, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
@@ -55,7 +55,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
   const firstUnchecked = uncheckedRows[0]
   return (
     <section className="sv-paper" aria-label="Document">
-      {selectedId == null && <PaperBody rows={allRows} selectedContextRef={selectedContextRef}
+      {selectedId == null && removedRow && <PaperBody rows={allRows} selectedContextRef={selectedContextRef}
         view={view} emphasizedCitationId={emphasizedCitationId} removedRow={removedRow} onSelect={onSelect} />}
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
