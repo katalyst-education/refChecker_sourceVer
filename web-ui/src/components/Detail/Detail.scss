@@ -308,7 +308,7 @@
   cursor: pointer;
 }
 .sv-entry__number { margin-inline-end: 0.5em; }
-.sv-entry--warning .sv-entry__text, .sv-entry--error .sv-entry__text, .sv-entry--unverified .sv-entry__text,
+.sv-entry--warning .sv-entry__text, .sv-entry--error .sv-entry__text,
 .sv-entry--corrected .sv-entry__text, .sv-entry--verified .sv-entry__text, .sv-entry.is-selected .sv-entry__text { color: var(--sv-paper-text); }
 .sv-entry--verified .sv-entry__text { border-inline-start-color: var(--sv-success); }
 .sv-entry--warning .sv-entry__text { border-inline-start-color: var(--sv-warning); }

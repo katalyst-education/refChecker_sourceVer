@@ -154,6 +154,12 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   if (calls.search !== 1) throw new Error('Expected one deep search request, got ' + calls.search)
   await checkA11y(page, 'Card deep search', '.sv-card')
   await shot(page, 'detail-1440-card-deep-search')
+  const unverifiedEntry = paper.getByRole('button', { name: /^\[21\] / })
+  await expect(unverifiedEntry).toHaveAttribute('aria-pressed', 'false')
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
+  await unverifiedEntry.hover()
+  await expect(unverifiedEntry.locator('.sv-entry__body')).toHaveCSS('text-decoration-line', 'underline')
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
   for (const [number, name, text] of [[12, 'error', 'Year doesn’t match the published record.'], [21, 'unverified', 'Could not verify.'],
     [18, 'verified', 'Matches the published record.'], [34, 'corrected', 'Corrected by you.']]) {
     await side.getByRole('button', { name: new RegExp('^Reference ' + number + ':') }).click()
@@ -161,6 +167,8 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
     await expect(stateCard).toHaveClass(new RegExp('sv-card--' + name))
     await expect(stateCard.getByText(text)).toBeVisible()
     if (name === 'unverified') {
+      await expect(unverifiedEntry).toHaveAttribute('aria-pressed', 'true')
+      await expect(unverifiedEntry).toHaveCSS('color', 'rgb(38, 38, 38)')
       await expect(stateCard.getByRole('button', { name: 'Apply' })).toHaveCount(0)
       await expect(stateCard.getByRole('button', { name: 'About this paper' })).toHaveCount(0)
     }
@@ -360,6 +368,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(main.getByRole('heading', { level: 2, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
   // Opened at 390 px, the check shows [1] with its inline card and no horizontal overflow.
   await expect(paper.getByRole('article', { name: firstTitle })).toBeVisible()
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
   await expect(paper.locator('.sv-paper__context-selected')).toHaveCSS('background-color', 'rgb(253, 220, 105)')
   const openOverflowX = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth,
     ...[...document.querySelectorAll('main, .sv-detail, .sv-title, .sv-paper, .sv-card, .sv-side')].map((el) => el.scrollWidth - el.clientWidth)])
