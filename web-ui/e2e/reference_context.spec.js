@@ -27,21 +27,46 @@ const refs = [
   ...(contexts && { citation_contexts: contexts }),
 }));
 
+async function expectUnclippedButtonLabel(button, text) {
+  const geometry = await button.locator('.sv-dbtn__label').evaluate(label => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const textRect = range.getBoundingClientRect();
+    const owner = label.closest('button');
+    const buttonRect = owner.getBoundingClientRect();
+    const iconRect = owner.querySelector('.sv-dbtn__icon').getBoundingClientRect();
+    const dialogRect = owner.closest('[role="dialog"]').getBoundingClientRect();
+    return {
+      scrollWidth: label.scrollWidth,
+      clientWidth: label.clientWidth,
+      inside: textRect.left >= Math.max(0, buttonRect.left, dialogRect.left) &&
+        textRect.right <= Math.min(document.documentElement.clientWidth, buttonRect.right, dialogRect.right),
+      overlapsIcon: textRect.left < iconRect.right && textRect.right > iconRect.left,
+    };
+  });
+  expect.soft(geometry.scrollWidth, text + ' must fit without ellipsis').toBeLessThanOrEqual(geometry.clientWidth);
+  expect.soft(geometry.inside, text + ' must fit inside the visible dialog').toBe(true);
+  expect.soft(geometry.overlapsIcon, text + ' must not overlap the trash icon').toBe(false);
+}
+
 for (const width of [1440, 390]) {
   test('reference provenance and context switching at ' + width + 'px', async ({ page }) => {
     const height = width === 390 ? 844 : 1000;
     await page.setViewportSize({ width, height });
     let results = refs;
     let removed = [];
+    let releaseRemoval;
+    const pendingRemoval = new Promise(resolve => { releaseRemoval = resolve; });
     const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
       timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results, removed_references: removed });
-    await page.route('**/api/**', route => {
+    await page.route('**/api/**', async route => {
       switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
         case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
         case '/api/history': return route.fulfill({ json: [check()] });
         case '/api/history/481': return route.fulfill({ json: check() });
         case '/api/history/481/references/uid:synthetic-1':
           expect(route.request().method()).toBe('DELETE');
+          await pendingRemoval;
           removed = [{ position: 1, reference: refs[1] }];
           results = results.filter(ref => ref.ref_uid !== 'synthetic-1');
           return route.fulfill({ json: { removed: true, removed_reference: removed[0] } });
@@ -131,7 +156,18 @@ for (const width of [1440, 390]) {
     await side.getByRole('button', { name: /^Warning/ }).click();
     await expect(paper.getByText('Showing 7 of 9 references')).toBeVisible();
     await paper.getByRole('button', { name: 'Remove reference' }).click();
-    await page.getByRole('dialog', { name: 'Remove reference [2]?' }).getByRole('button', { name: 'Remove' }).click();
+    const removeDialog = page.getByRole('dialog', { name: 'Remove reference [2]?' });
+    const remove = removeDialog.getByRole('button', { name: 'Remove', exact: true });
+    await page.evaluate(() => document.fonts.ready);
+    await expectUnclippedButtonLabel(remove, 'Remove');
+    try {
+      await remove.click();
+      const removing = removeDialog.getByRole('button', { name: 'Removing…', exact: true });
+      await expect(removing).toBeDisabled();
+      await expectUnclippedButtonLabel(removing, 'Removing…');
+    } finally {
+      releaseRemoval();
+    }
     await expect(side.getByRole('heading', { name: '8 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');

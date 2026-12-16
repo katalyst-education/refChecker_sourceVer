@@ -17,7 +17,7 @@ export default function RemovePopover({ row, onRemove, onClose, returnFocus }) {
       <p className="sv-pop__text">This removes the reference from this check and, if found, from your reference library. The text of your document is not changed.</p>
       <div className="sv-pop__actions">
         <DetailButton kind="tertiary" width={76} onClick={() => { onClose(); returnFocus?.current?.focus() }} disabled={busy}>Cancel</DetailButton>
-        <DetailButton kind="danger" icon={TrashCanIcon} width={106} onClick={remove} disabled={busy}>{busy ? 'Removing…' : 'Remove'}</DetailButton>
+        <DetailButton kind="danger" icon={TrashCanIcon} width="max-content" onClick={remove} disabled={busy}>{busy ? 'Removing…' : 'Remove'}</DetailButton>
       </div>
     </Popover>
   )
