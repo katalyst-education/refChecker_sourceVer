@@ -56,7 +56,7 @@ test('isolates duplicate labels, restores live counts on reconnect, and loads ol
   persisted = [checked];
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await page.reload();
-  await openRecentCheck(page, title);
+  await expect(page).toHaveURL('/check/40');
   await expect.poll(() => sockets.length).toBe(3);
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await expect(first).toHaveCount(0);
@@ -71,7 +71,7 @@ test('isolates duplicate labels, restores live counts on reconnect, and loads ol
   persisted = [checkedFirst, checked];
   frame('completed', { total_refs: 2, processed_refs: 2, refs_verified: 2 });
   await page.reload();
-  await openRecentCheck(page, title);
+  await expect(page).toHaveURL('/check/40');
   await expect(second.getByRole('button')).toHaveAccessibleDescription(/Verified/);
   await expect(paper.getByText('Checking databases', { exact: false })).toHaveCount(0);
 });

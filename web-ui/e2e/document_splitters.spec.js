@@ -19,6 +19,12 @@ async function mockCheck(page) {
   await openRecentCheck(page, TITLE);
 }
 
+async function reloadCheck(page) {
+  // Reload restores the selected check directly, not the Recent checks list.
+  await page.reload();
+  await expect(page).toHaveURL('/check/40');
+}
+
 const width = async locator => (await locator.boundingBox()).width;
 const expectWidth = (locator, target) => expect.poll(async () => Math.abs(await width(locator) - target)).toBeLessThan(0.06);
 const scrollTop = main => main.evaluate(element => element.scrollTop);
@@ -174,8 +180,7 @@ test('document splitters resize independently and persist only the intended widt
   await expectWidth(slot, 1000);
   await expectWidth(legend, 1000);
   await expectConnector(main, paper, slot);
-  await page.reload();
-  await openRecentCheck(page, TITLE);
+  await reloadCheck(page);
   await selectReference();
   await expectWidth(slot, 1000);
   await expectWidth(legend, 1000);
@@ -209,10 +214,6 @@ test('focused document separators advertise Enter to reset only their own width'
   const card = page.getByRole('separator', { name: 'Resize document and change card' });
   const legend = page.getByRole('separator', { name: 'Resize canvas and references overview' });
   const preferences = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE);
-  const reload = async () => {
-    await page.reload();
-    await openRecentCheck(page, TITLE);
-  };
   const resetWithKeyboard = async handle => {
     await handle.press('Shift+Tab');
     await page.keyboard.press('Tab');
@@ -224,7 +225,7 @@ test('focused document separators advertise Enter to reset only their own width'
   await card.press('End');
   await legend.press('End');
   expect(await preferences()).toEqual({ card: 1000, legend: 1000 });
-  await reload();
+  await reloadCheck(page);
 
   await resetWithKeyboard(legend);
   await expect(legend).toHaveAttribute('aria-valuenow', '272');
@@ -233,7 +234,7 @@ test('focused document separators advertise Enter to reset only their own width'
   await expect(legend).toHaveAttribute('aria-keyshortcuts', 'Enter');
   await expect(legend).toHaveAccessibleDescription(/press enter to reset width/i);
   await expect(legend.getByText(/press enter to reset width/i)).toBeVisible();
-  await reload();
+  await reloadCheck(page);
   await expect(legend).toHaveAttribute('aria-valuenow', '272');
   await expect(card).toHaveAttribute('aria-valuenow', '1000');
 
@@ -242,7 +243,7 @@ test('focused document separators advertise Enter to reset only their own width'
   await expect(card).toHaveAttribute('aria-valuenow', '372');
   await expect(legend).toHaveAttribute('aria-valuenow', '1000');
   expect(await preferences()).toEqual({ legend: 1000 });
-  await reload();
+  await reloadCheck(page);
   await expect(card).toHaveAttribute('aria-valuenow', '372');
   await expect(legend).toHaveAttribute('aria-valuenow', '1000');
 });
