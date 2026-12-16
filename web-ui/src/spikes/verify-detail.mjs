@@ -155,10 +155,14 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await shot(page, 'detail-1440-card-deep-search')
   const unverifiedEntry = paper.getByRole('button', { name: /^\[21\] / })
   await expect(unverifiedEntry).toHaveAttribute('aria-pressed', 'false')
-  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
+  // Light theme: --sv-text-secondary #525252 on --sv-bg #f4f4f4 behind a 4px dashed edge.
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(82, 82, 82)')
+  await expect(unverifiedEntry).toHaveCSS('background-color', 'rgb(244, 244, 244)')
+  await expect(unverifiedEntry).toHaveCSS('border-left-style', 'dashed')
+  await expect(unverifiedEntry).toHaveCSS('border-left-width', '4px')
   await unverifiedEntry.hover()
   await expect(unverifiedEntry.locator('.sv-entry__body')).toHaveCSS('text-decoration-line', 'underline')
-  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(82, 82, 82)')
   for (const [number, name, text] of [[12, 'error', 'Year doesn’t match the published record.'], [21, 'unverified', 'Could not verify.'],
     [18, 'verified', 'Matches the published record.'], [34, 'corrected', 'Corrected by you.']]) {
     await side.getByRole('button', { name: new RegExp('^Reference ' + number + ':') }).click()
@@ -367,7 +371,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await expect(main.getByRole('heading', { level: 2, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
   // Opened at 390 px, the check shows [1] with its inline card and no horizontal overflow.
   await expect(paper.getByRole('article', { name: firstTitle })).toBeVisible()
-  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(111, 111, 111)')
+  await expect(unverifiedEntry).toHaveCSS('color', 'rgb(82, 82, 82)')
   await expect(paper.locator('.sv-paper__context-selected')).toHaveCSS('background-color', 'rgb(253, 220, 105)')
   const openOverflowX = await page.evaluate(() => [document.documentElement.scrollWidth - document.documentElement.clientWidth,
     ...[...document.querySelectorAll('main, .sv-detail, .sv-title, .sv-paper, .sv-card, .sv-side')].map((el) => el.scrollWidth - el.clientWidth)])
