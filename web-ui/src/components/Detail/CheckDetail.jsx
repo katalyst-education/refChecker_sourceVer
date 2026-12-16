@@ -113,6 +113,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const heldRow = useRef(null)
   const heldSelection = useRef(null)
   const focusFromExcerpt = useRef(false)
+  const revealedId = useRef(null)
   const sheetTrigger = useRef(null)
   const moreButtonRef = useRef(null)
   const backButtonRef = useRef(null)
@@ -198,12 +199,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (shouldFocusEntry) button.focus({ preventScroll: true })
     const pane = button.closest('main')
     const rect = button.getBoundingClientRect()
+    const repeated = revealedId.current === visibleSelectedId
+    revealedId.current = visibleSelectedId
     if (held) return
     const paneRect = pane?.getBoundingClientRect()
     const top = Math.max(0, paneRect?.top ?? 0)
     const bottom = Math.min(window.innerHeight, paneRect?.bottom ?? window.innerHeight)
-    if (rect.bottom <= top || rect.top >= bottom) button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [visibleSelectedId, quietId, altView, tab, focusRequest])
+    // Desktop stacks the citing passages above the card, which starts up to
+    // min(230px, 30vh) above the row (DocumentView lead, .sv-entry__text scroll-margin).
+    // A newly picked row needs that room above it, not just a visible edge.
+    const lead = narrow || repeated ? 0 : Math.min(230, 0.3 * window.innerHeight)
+    if (rect.bottom <= top || rect.top >= bottom || rect.top < top + lead) button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [visibleSelectedId, quietId, altView, tab, focusRequest, narrow])
 
   // A citation highlight in the original document links back to its reference.
   useEffect(() => {
