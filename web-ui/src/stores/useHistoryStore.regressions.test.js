@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../utils/api', () => ({
-  getBatch: vi.fn(), getCheckDetail: vi.fn(), deleteCheck: vi.fn(), updateCheckLabel: vi.fn(),
+  getBatch: vi.fn(), getCheckDetail: vi.fn(), getHistory: vi.fn(), deleteCheck: vi.fn(), updateCheckLabel: vi.fn(),
 }))
 const deferred = () => {
   let resolve, reject
@@ -12,6 +12,54 @@ const check = (id, extra = {}) => ({ id, status: 'completed', results: [{ title:
 
 beforeEach(() => { vi.resetModules(); vi.resetAllMocks() })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+
+describe('URL-driven selection', () => {
+  it('does not replace a deep link when initial history finishes later', async () => {
+    vi.useFakeTimers()
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const history = deferred()
+    api.getHistory.mockReturnValueOnce(history.promise)
+    api.getCheckDetail.mockResolvedValueOnce({ data: check(52) })
+    const initializing = store.getState().initializeWithPlaceholder()
+    await store.getState().selectCheck(52, { verifyAccess: true })
+    history.resolve({ data: [check(41)] })
+    await initializing
+    expect(store.getState().selectedCheckId).toBe(52)
+    expect(store.getState().selectedCheck).toEqual(check(52))
+  })
+
+  it.each([null, 'unrelated', 'own'])('only restores an explicit matching batch (%s)', async batchId => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const child = check(52, { batch_id: 'own' })
+    store.setState({ selectedBatchId: 'stale', selectedBatch: { batch_id: 'stale' } })
+    api.getCheckDetail.mockResolvedValueOnce({ data: child })
+    const opening = store.getState().selectCheck(52, { verifyAccess: true, batchId })
+    expect(store.getState().selectedBatchId).toBeNull()
+    await opening
+    expect(store.getState().selectedBatchId).toBe(batchId === 'own' ? 'own' : null)
+    expect(store.getState().selectedBatch).toBeNull()
+  })
+
+  it('does not display cached details while revalidating a route that now denies access', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const cached = check(52)
+    store.setState({ history: [cached], selectedCheckId: 41, selectedCheck: check(41),
+      detailCache: { 52: { check: cached, fetchedAt: Date.now() } } })
+    const detail = deferred()
+    api.getCheckDetail.mockReturnValueOnce(detail.promise)
+    const opening = store.getState().selectCheck(52, { verifyAccess: true })
+    expect(store.getState().selectedCheck).toBeNull()
+    expect(store.getState().isLoadingDetail).toBe(true)
+    expect(api.getCheckDetail).toHaveBeenCalledWith(52)
+    detail.reject({ response: { status: 403 }, message: 'Forbidden' })
+    await opening
+    expect(store.getState().selectedCheck).toBeNull()
+    expect(store.getState().detailError).toBe(true)
+  })
+})
 
 describe('batch navigation', () => {
   it.each(['success', 'failure'])('hides the previous batch and keeps loading after an outdated %s', async (outcome) => {

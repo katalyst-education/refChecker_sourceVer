@@ -3,7 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 
 // Mock window.location for redirect tests
 Object.defineProperty(window, 'location', {
-  value: { href: '', search: '' },
+  value: { href: '', pathname: '/', search: '', hash: '' },
   writable: true,
 })
 
@@ -23,7 +23,9 @@ describe('useAuthStore', () => {
     vi.resetModules()
     vi.clearAllMocks()
     window.location.href = ''
+    window.location.pathname = '/'
     window.location.search = ''
+    window.location.hash = ''
   })
 
   it('should initialize with isLoading true', async () => {
@@ -85,7 +87,9 @@ describe('useAuthStore', () => {
   })
 
   it('should handle auth_error in URL', async () => {
-    window.location.search = '?auth_error=access_denied'
+    window.location.pathname = '/check/52'
+    window.location.search = '?auth_error=access_denied&keep=yes'
+    window.location.hash = '#anchor'
     const { getAuthProviders, getAuthMe } = await import('../utils/api')
     getAuthProviders.mockResolvedValueOnce({ data: { providers: ['github'], multiuser: true } })
     getAuthMe.mockRejectedValueOnce({ response: { status: 401 } })
@@ -99,7 +103,7 @@ describe('useAuthStore', () => {
 
     expect(result.current.error).toContain('access_denied')
     expect(result.current.isLoading).toBe(false)
-    expect(window.history.replaceState).toHaveBeenCalled()
+    expect(window.history.replaceState).toHaveBeenCalledWith(window.history.state, '', '/check/52?keep=yes#anchor')
     // The error is shown on the login page, so the login must still be required.
     expect(result.current.authRequired).toBe(true)
     expect(result.current.providers).toEqual(['github'])

@@ -86,7 +86,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     statusMessage: s.statusMessage,
     clearStatusFilter: s.clearStatusFilter,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, detailError, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
   // Track scroll position to show/hide scroll-to-top button
   useEffect(() => {
     const mainElement = mainRef.current
@@ -293,6 +293,10 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           input={<InputSection key={uploadFolder?.id ?? 'regular'} uploadFolder={uploadFolder}
             onCancelFolderUpload={onCancelFolderUpload} onFolderUploadStarted={onFolderUploadStarted} />}
         />
+      ) : showDetail && detailError ? (
+        <p className="mx-auto max-w-4xl p-4" role="alert">This check could not be opened.</p>
+      ) : showDetail && isLoadingDetail && !hasSelectedCheckData ? (
+        <p className="sv-detail__loading" role="status"><span className="sv-dspinner" aria-hidden="true" /> Loading check…</p>
       ) : showDetail ? (
         <CheckDetail
           key={selectedCheckId}

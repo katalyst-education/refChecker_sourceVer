@@ -46,6 +46,7 @@ export const useHistoryStore = create((set, get) => ({
   batchError: null, // set when selectBatch fails/times out so the view can offer Retry
   isLoading: false,
   isLoadingDetail: false,
+  detailError: false,
   detailCache: {}, // checkId -> { check, fetchedAt }
   error: null,
   placeholderAdded: false, // tracks whether we've already injected the placeholder automatically
@@ -233,10 +234,10 @@ export const useHistoryStore = create((set, get) => ({
       logger.info('HistoryStore', `Set ${mergedHistory.length} history items (merged)`)
 
       // Keep selected check detail in sync with updated history status
-      const { selectedCheckId, selectedCheck } = get()
+      const { selectedCheckId, selectedCheck, isLoadingDetail, detailError } = get()
       const selectedFromList = historyWithActive.find(h => h.id === selectedCheckId)
       const statusChanged = selectedFromList && selectedCheck && selectedFromList.status !== selectedCheck.status
-      const needsDetailRefresh = selectedCheckId !== null && selectedCheckId !== -1 && (statusChanged || !selectedCheck)
+      const needsDetailRefresh = !isLoadingDetail && !detailError && selectedCheckId > 0 && (statusChanged || !selectedCheck)
 
       if (needsDetailRefresh) {
         const selectionVersion = checkSelectionVersion
@@ -371,13 +372,13 @@ export const useHistoryStore = create((set, get) => ({
           placeholder: true,
         }
 
-        set({
+        set(state => ({
           history: [placeholder, ...historyWorking],
           isLoading: false,
           error: null,
-          selectedCheckId: -1,
-          selectedCheck: null,
-        })
+          // Bootstrap populates the list, but a check may already be open.
+          ...(state.selectedCheckId == null && state.selectedBatchId == null ? { selectedCheckId: -1 } : {}),
+        }))
         logger.info('HistoryStore', `Initialized with placeholder and ${historyWorking.length} history items`)
         return // Success - exit the function
 
@@ -415,13 +416,12 @@ export const useHistoryStore = create((set, get) => ({
       placeholder: true,
     }
 
-    set({
+    set(state => ({
       history: [placeholder],
       error: `Failed to connect to server after ${maxRetries} attempts. History will load when server is available.`,
       isLoading: false,
-      selectedCheckId: -1,
-      selectedCheck: null,
-    })
+      ...(state.selectedCheckId == null && state.selectedBatchId == null ? { selectedCheckId: -1 } : {}),
+    }))
 
     // Schedule a background retry to fetch history once server is up
     setTimeout(() => {
@@ -433,8 +433,9 @@ export const useHistoryStore = create((set, get) => ({
   selectCheck: async (id, opts) => {
     const selectionVersion = ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ isLoadingBatch: false })
-    const force = !!(opts && opts.force)
+    set({ isLoadingBatch: false, detailError: false })
+    const verifyAccess = opts?.verifyAccess
+    const force = opts?.force || verifyAccess
     // Special placeholder for starting a new check without hitting the API
     if (id === -1) {
       set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null,
@@ -453,7 +454,7 @@ export const useHistoryStore = create((set, get) => ({
     // unrelated checks after the user navigated away from a batch
     // child via the sidebar.
     const stale = stateSnapshot.selectedBatchId
-    if (stale && !opts?.preserveBatch) {
+    if (stale && !verifyAccess && !opts?.preserveBatch) {
       // v0.7.56 (per full-stack review round 3): only clear when we
       // KNOW the target's batch_id differs. If existingHistoryItem is
       // undefined (cold-load, history still hydrating), don't clear —
@@ -481,7 +482,7 @@ export const useHistoryStore = create((set, get) => ({
     }
 
     // If we have an in-progress check with results in memory, use that directly without API call
-    if (existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
+    if (!verifyAccess && existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
       set({
         selectedCheckId: id,
         selectedCheck: existingHistoryItem,
@@ -492,7 +493,7 @@ export const useHistoryStore = create((set, get) => ({
     }
 
     // Show whatever local data we have immediately to reduce perceived selection latency.
-    if (existingHistoryItem) {
+    if (!verifyAccess && existingHistoryItem) {
       const hasLocalResults = Array.isArray(existingHistoryItem.results) && existingHistoryItem.results.length > 0
       set({
         selectedCheckId: id,
@@ -512,8 +513,14 @@ export const useHistoryStore = create((set, get) => ({
       }
     }
 
-    // Set selectedCheckId immediately so UI can react
-    set({ selectedCheckId: id, isLoadingDetail: true, error: null })
+    // A URL selection must not show cached data before server access is verified.
+    set(state => ({
+      selectedCheckId: id,
+      selectedCheck: !verifyAccess && state.selectedCheck?.id === id ? state.selectedCheck : null,
+      ...(verifyAccess ? { selectedBatchId: null, selectedBatch: null } : {}),
+      isLoadingDetail: true,
+      error: null,
+    }))
     try {
       logger.info('HistoryStore', `Loading check details for ${id}`)
       const response = await api.getCheckDetail(id)
@@ -579,6 +586,8 @@ export const useHistoryStore = create((set, get) => ({
           selectedCheck: mergedSelectedCheck,
           isLoadingDetail: false,
           selectedCheckId: id,
+          // Browser history can restore a batch context only for its own child.
+          ...(verifyAccess && opts.batchId && check.batch_id === opts.batchId ? { selectedBatchId: opts.batchId } : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },
@@ -621,14 +630,25 @@ export const useHistoryStore = create((set, get) => ({
     } catch (error) {
       if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
       logger.error('HistoryStore', 'Failed to load check details', error)
-      set({ error: error.message, isLoadingDetail: false })
+      const inaccessible = [401, 403, 404].includes(error.response?.status)
+      set(state => {
+        const detailCache = { ...state.detailCache }
+        if (inaccessible) delete detailCache[id]
+        return {
+          error: error.message,
+          detailError: inaccessible || !state.selectedCheck,
+          isLoadingDetail: false,
+          selectedCheck: inaccessible ? null : state.selectedCheck,
+          ...(inaccessible ? { detailCache, history: state.history.filter(item => item.id !== id) } : {}),
+        }
+      })
     }
   },
 
   clearSelection: () => {
     ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, isLoadingDetail: false, isLoadingBatch: false })
+    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, isLoadingDetail: false, detailError: false, isLoadingBatch: false })
   },
 
   // Select a batch — opens the BatchSummaryView in MainPanel. Also
@@ -641,7 +661,7 @@ export const useHistoryStore = create((set, get) => ({
     }
     ++checkSelectionVersion
     set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null,
-      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, isLoadingBatch: true, batchError: null }))
+      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, isLoadingBatch: true, batchError: null }))
     let timeoutId
     try {
       // Hard ceiling so a slow/hung backend can never strand the panel on

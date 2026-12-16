@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { useHistoryStore } from '../../stores/useHistoryStore'
 import { getTeams, createTeam, getTeamMembers, addTeamMember, removeTeamMember, leaveTeam, getTeamActivity, getTeamChecks } from '../../utils/api'
 import { logger } from '../../utils/logger'
 
@@ -12,9 +11,8 @@ import { logger } from '../../utils/logger'
  * Only rendered when auth is enabled (teams require real OAuth users); mirrors
  * UserMenu's outside-click-close pattern and uses theme CSS vars.
  */
-export default function TeamMenu() {
+export default function TeamMenu({ onOpenCheck }) {
   const { user, authRequired } = useAuthStore()
-  const selectCheck = useHistoryStore((s) => s.selectCheck)
   const [open, setOpen] = useState(false)
   const [teams, setTeams] = useState([])
   const [selectedId, setSelectedId] = useState(null)
@@ -321,7 +319,7 @@ export default function TeamMenu() {
                       <li key={c.id}>
                         <button
                           type="button"
-                          onClick={() => { setOpen(false); selectCheck?.(c.id) }}
+                          onClick={() => { setOpen(false); onOpenCheck(c.id) }}
                           className="w-full text-left text-xs truncate hover:opacity-80"
                           style={{ color: 'var(--color-text-primary)' }}
                           title={c.paper_title || c.paper_source || `Check #${c.id}`}

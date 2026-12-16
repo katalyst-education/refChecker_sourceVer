@@ -23,6 +23,7 @@ import { useStyleStore } from './stores/useStyleStore'
 import { useHistoryStore } from './stores/useHistoryStore'
 import { useCheckStore } from './stores/useCheckStore'
 import { useHistoryBootstrap } from './hooks/useHistoryBootstrap'
+import { useCheckRouting } from './hooks/useCheckRouting'
 
 function App() {
   const [theme, setTheme] = useState(() => {
@@ -84,7 +85,6 @@ function App() {
   const [uploadFolder, setUploadFolder] = useState(null)
   const [checkNavigation, requestCheckNavigation] = useState(0)
   const selectCheck = useHistoryStore((state) => state.selectCheck)
-  const clearCheckSelection = useHistoryStore((state) => state.clearSelection)
   const ensureNewCheck = useHistoryStore((state) => state.ensureNewRefcheckItem)
   // Settings and Statistics are pages outside the three sections: while one is
   // open no header tab is current. Settings wins when both flags are set, so a
@@ -95,6 +95,19 @@ function App() {
   // Closing a page returns to the view below it (an open check, an open
   // folder) and to the control that opened the page.
   const pageOpener = useRef(null)
+  const showCheckWorkspace = useCallback(() => {
+    pageOpener.current = null
+    closeSettings()
+    setStatisticsOpen(false)
+    setUploadFolder(null)
+    setSection('checks')
+    setSidebarOpen(false)
+  }, [closeSettings])
+  useCheckRouting(!authLoading && (!authRequired || !!user), showCheckWorkspace)
+  const openExternalCheck = (id) => {
+    showCheckWorkspace()
+    void selectCheck(id, { verifyAccess: true })
+  }
   const pageOpen = page === 'settings' || page === 'statistics'
   useEffect(() => {
     if (pageOpen) return
@@ -223,7 +236,7 @@ function App() {
           {/* Teams switcher and user menu (only rendered when auth is enabled + signed in) */}
           {authRequired && user && (
             <div className="sv-header__account">
-              <TeamMenu />
+              <TeamMenu onOpenCheck={openExternalCheck} />
               <UserMenu onOpenAdmin={openStatisticsPage} />
             </div>
           )}
@@ -240,7 +253,7 @@ function App() {
         {/* The views below stay mounted (hidden) under an open page, so an open
             folder, a statistics drill-down or unsaved settings input survive. */}
         {foldersOpen && <div className={page === 'folders' ? 'min-h-0 flex flex-1' : 'hidden'}>
-          <MyFolders onUpload={uploadToFolder} onOpenCheck={(id) => { showChecks(); clearCheckSelection(); selectCheck(id) }} />
+          <MyFolders onUpload={uploadToFolder} onOpenCheck={openExternalCheck} />
         </div>}
         {/* Settings page (rail / menu / deep links through useSettingsStore); renders nothing while closed */}
         <div className={page === 'settings' ? 'min-h-0 flex flex-1' : 'hidden'}>

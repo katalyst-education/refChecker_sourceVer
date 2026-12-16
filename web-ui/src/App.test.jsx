@@ -22,7 +22,9 @@ vi.mock('./components/DebugPanel', () => ({ default: () => null }))
 vi.mock('./components/LiveWebSocketManager', () => ({ default: () => null }))
 vi.mock('./components/ReferenceSearchManager', () => ({ default: () => null }))
 vi.mock('./components/Auth/LoginPage', () => ({ default: () => <p>Login page</p> }))
-vi.mock('./components/Auth/TeamMenu', () => ({ default: () => null }))
+vi.mock('./components/Auth/TeamMenu', () => ({
+  default: ({ onOpenCheck }) => <button type="button" onClick={() => onOpenCheck?.(52)}>Open shared fixture check</button>,
+}))
 vi.mock('./components/Auth/UserMenu', () => ({
   default: ({ onOpenAdmin }) => (auth.state.user?.is_admin ? <button type="button" onClick={onOpenAdmin}>Open statistics from the user menu</button> : null),
 }))
@@ -31,7 +33,12 @@ vi.mock('./components/DatabaseAvailability/DatabaseAvailability', () => ({ Datab
 vi.mock('./hooks/useHistoryBootstrap', () => ({ useHistoryBootstrap: () => {} }))
 vi.mock('./stores/useAuthStore', () => ({ useAuthStore: (select) => (select ? select(auth.state) : auth.state) }))
 vi.mock('./stores/useStyleStore', () => ({ useStyleStore: (select) => select({ loadPreferences: () => {} }) }))
-vi.mock('./stores/useHistoryStore', () => ({ useHistoryStore: (select) => select(history) }))
+vi.mock('./stores/useHistoryStore', () => ({
+  useHistoryStore: Object.assign((select) => select(history), {
+    getState: () => history,
+    subscribe: () => () => {},
+  }),
+}))
 vi.mock('./stores/useCheckStore', () => ({ useCheckStore: { getState: () => ({ status: 'idle', reset: () => {} }) } }))
 vi.mock('./utils/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
 
@@ -127,6 +134,20 @@ describe('App shell pages', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
     expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
     expect(shown('check workspace')).toBe(true)
+  })
+
+  it('returns from Library when a shared check is selected again', () => {
+    auth.state = { ...auth.state, authRequired: true, user: { name: 'Bob' } }
+    history.selectedCheckId = 52
+    try {
+      render(<App />)
+      fireEvent.click(tab('Reference library'))
+      fireEvent.click(screen.getByRole('button', { name: 'Open shared fixture check' }))
+      expect(currentTabs()).toEqual(['Recent checks'])
+      expect(history.selectCheck).toHaveBeenLastCalledWith(52, { verifyAccess: true })
+    } finally {
+      history.selectedCheckId = -1
+    }
   })
 
   it('gives other signed-in users no way to Statistics', () => {
