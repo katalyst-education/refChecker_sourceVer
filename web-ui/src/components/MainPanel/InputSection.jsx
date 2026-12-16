@@ -54,7 +54,6 @@ function startErrorMessage(error) {
  */
 export default function InputSection({ uploadFolder, onCancelFolderUpload, onFolderUploadStarted }) {
   const [inputMode, setInputMode] = useState('file') // file, text, bulk
-  const [pendingAutoSubmit, setPendingAutoSubmit] = useState(false)
   const [targetFolderId, setTargetFolderId] = useState(null)
   const tabIds = useId()
   const tabRefs = useRef({})
@@ -74,8 +73,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const fileUpload = useFileUpload({ disabled: isSubmitting })
 
   // Drag-drop on the whole window + "Open With → SourceVerifier" from the OS
-  // both push the file in via this DOM event so we don't duplicate the
-  // submit pipeline.
+  // both stage a file via this event. Only the Check button starts a check.
   useEffect(() => {
     const onOpenFile = (e) => {
       // Do not change the draft or queue a second POST during a pending start.
@@ -83,11 +81,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       const f = e.detail?.file
       if (!f) return
       setInputMode('file')
-      const ok = fileUpload.handleFile(f)
-      // Flag for auto-submit once the file lands in state. We don't call
-      // handleSubmit synchronously because the new file isn't yet
-      // visible in the closure.
-      if (ok && !uploadFolder) setPendingAutoSubmit(true)
+      fileUpload.handleFile(f)
     }
     window.addEventListener('refchecker:open-file', onOpenFile)
 
@@ -101,7 +95,6 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     if (submittingRef.current) return
     submittingRef.current = true
     setIsSubmitting(true)
-    setPendingAutoSubmit(false)
     setStartError(null)
     const { selectedCheckId, selectedBatchId } = useHistoryStore.getState()
 
@@ -237,17 +230,6 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       if (ownsView) selectCheck(check_id)
     })
   }
-
-  // Auto-submit hooks live AFTER handleSubmit is declared so the effect
-  // closures don't reference it before its declaration (React Compiler flags
-  // use-before-declare even though the effect only fires post-mount).
-  useEffect(() => {
-    if (pendingAutoSubmit && fileUpload.file && !isSubmitting) {
-      setPendingAutoSubmit(false)
-      handleSubmit()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAutoSubmit, fileUpload.file, isSubmitting])
 
   const handleBulkSubmit = async () => {
     // Validate input

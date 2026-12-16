@@ -15,8 +15,7 @@ import { hasSingleUploadExtension, preferredDroppedFile } from '../../utils/uplo
  *     turn it into a real File so the rest of the pipeline doesn't
  *     care which path it came in on.
  *   - Once a File is in hand, dispatches `refchecker:open-file` as a
- *     custom DOM event. InputSection listens for that and pushes it
- *     into the existing check-submit flow.
+ *     custom DOM event. InputSection stages the file for explicit submission.
  *
  * Designed so the web-ui still works outside Tauri (Docker / pip):
  * the HTML5 drop handlers run unconditionally; the Tauri event listener

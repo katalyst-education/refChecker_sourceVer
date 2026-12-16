@@ -1,13 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
+import GlobalDropZone from './GlobalDropZone'
 
 
 const mocks = vi.hoisted(() => ({
   startBatchCheck: vi.fn(),
   startBatchFileCheck: vi.fn(),
   startCheckApi: vi.fn(),
-  selectedFile: null,
   startCheck: vi.fn(),
   cancelCheckStore: vi.fn(),
   reset: vi.fn(),
@@ -89,24 +89,9 @@ vi.mock('../../stores/useKeyStore', () => {
   return { useKeyStore }
 })
 
-vi.mock('../../hooks/useFileUpload', () => ({
-  useFileUpload: () => ({
-    file: mocks.selectedFile,
-    isDragging: false,
-    error: null,
-    handleDragEnter: vi.fn(),
-    handleDragLeave: vi.fn(),
-    handleDragOver: vi.fn(),
-    handleDrop: vi.fn(),
-    handleInputChange: vi.fn(),
-    clearFile: vi.fn(),
-  }),
-}))
-
 describe('InputSection bulk mode', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.selectedFile = null
 
     mocks.getSelectedConfig.mockReturnValue({
       id: 7,
@@ -142,10 +127,11 @@ describe('InputSection bulk mode', () => {
   })
 
   it.each([true, false])('sets a multipart destination only for a targeted single file (%s)', async (targeted) => {
-    mocks.selectedFile = new File(['paper'], 'paper.txt', { type: 'text/plain' })
+    const file = new File(['paper'], 'paper.txt', { type: 'text/plain' })
     mocks.startCheckApi.mockResolvedValue({ data: { session_id: 'session', check_id: 42 } })
     const onStarted = vi.fn()
-    render(<InputSection uploadFolder={targeted ? { id: 8, name: 'Course' } : null} onFolderUploadStarted={onStarted} />)
+    const { container } = render(<InputSection uploadFolder={targeted ? { id: 8, name: 'Course' } : null} onFolderUploadStarted={onStarted} />)
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } })
     if (targeted) {
       expect(screen.getByText('Course', { selector: 'strong' })).toBeVisible()
       expect(screen.queryByRole('tab', { name: 'Paste text' })).not.toBeInTheDocument()
@@ -157,6 +143,30 @@ describe('InputSection bulk mode', () => {
     const submitted = mocks.startCheckApi.mock.calls[0][0]
     expect(submitted.get('target_folder_id')).toBe(targeted ? '8' : null)
     expect(submitted.get('file').name).toBe('paper.txt')
+  })
+
+  it.each(['window drop', 'desktop file event', 'local drop', 'file picker'])('only submits after explicit confirmation: %s', async (source) => {
+    mocks.startCheckApi.mockResolvedValue({ data: { session_id: 'session', check_id: 42 } })
+    const { container } = render(<><GlobalDropZone /><InputSection /></>)
+    const file = new File(['paper'], 'paper.txt', { type: 'text/plain' })
+    const files = [file]
+    if (source === 'window drop') {
+      fireEvent.click(screen.getByRole('tab', { name: 'Paste text' }))
+      fireEvent.drop(document.body, { dataTransfer: { files } })
+    } else if (source === 'desktop file event') {
+      fireEvent(window, new CustomEvent('refchecker:open-file', { detail: { file } }))
+    } else if (source === 'local drop') {
+      fireEvent.drop(screen.getByText('Drag files here'), { dataTransfer: { files } })
+    } else {
+      fireEvent.change(container.querySelector('input[type="file"]'), { target: { files } })
+    }
+
+    expect(mocks.startCheckApi).not.toHaveBeenCalled()
+    expect(screen.getByText(file.name)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Check references' }))
+    await waitFor(() => expect(mocks.startCheck).toHaveBeenCalledTimes(1))
+    expect(mocks.startCheckApi).toHaveBeenCalledTimes(1)
+    expect(mocks.startCheckApi.mock.calls[0][0].get('file').name).toBe(file.name)
   })
 
   it('uses the existing batch file path with a folder destination', async () => {
