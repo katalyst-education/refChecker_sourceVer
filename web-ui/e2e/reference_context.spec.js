@@ -55,18 +55,16 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height });
     let results = refs;
     let removed = [];
-    let releaseRemoval;
-    const pendingRemoval = new Promise(resolve => { releaseRemoval = resolve; });
+
     const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
       timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results, removed_references: removed });
-    await page.route('**/api/**', async route => {
+    await page.route('**/api/**', route => {
       switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
         case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
         case '/api/history': return route.fulfill({ json: [check()] });
         case '/api/history/481': return route.fulfill({ json: check() });
         case '/api/history/481/references/uid:synthetic-1':
           expect(route.request().method()).toBe('DELETE');
-          await pendingRemoval;
           removed = [{ position: 1, reference: refs[1] }];
           results = results.filter(ref => ref.ref_uid !== 'synthetic-1');
           return route.fulfill({ json: { removed: true, removed_reference: removed[0] } });
@@ -160,14 +158,8 @@ for (const width of [1440, 390]) {
     const remove = removeDialog.getByRole('button', { name: 'Remove', exact: true });
     await page.evaluate(() => document.fonts.ready);
     await expectUnclippedButtonLabel(remove, 'Remove');
-    try {
-      await remove.click();
-      const removing = removeDialog.getByRole('button', { name: 'Removing…', exact: true });
-      await expect(removing).toBeDisabled();
-      await expectUnclippedButtonLabel(removing, 'Removing…');
-    } finally {
-      releaseRemoval();
-    }
+    // Optimistic removal immediately unmounts the selected reference's dialog.
+    await remove.click();
     await expect(side.getByRole('heading', { name: '8 references · 1 removed' })).toBeVisible();
     await expect(grid.getByRole('img', { name: 'Reference 2 (list position): Independent check — removed' })).toHaveText('[2]');
     await expect(grid.getByRole('button', { name: /^Reference 2 \(list position\): Supplementary record/ })).toHaveText('[2]');
