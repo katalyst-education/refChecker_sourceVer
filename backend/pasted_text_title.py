@@ -58,6 +58,12 @@ _LATEX_FORMAT_DECL_RE = re.compile(
     r"(?<!\\)\{\s*\\(?:em|it|bf|sc|tt|rm|sf|sl|itshape|bfseries|scshape)(?![A-Za-z])\s*([^{}]*)\}"
 )
 _LATEX_ESCAPE_RE = re.compile(r"(?<!\\)\\([&%$#_])")
+# Case-protection braces ({VerifAI}, {{BERT}}, Deep{N}ets, {Open-Source Search}):
+# only plain word content (letters, digits, spaces, - ' . +) is unwrapped. Command
+# arguments (\foo{Bar}), escaped braces (\{), math sub/superscripts (x_{i}) and
+# symbolic content ({x | x>0}) are left as typed.
+_PROTECTED_GROUP_RE = re.compile(r"\{([^\W_](?:[^\W_]|[\-'.+ ])*)\}")
+_COMMAND_TAIL_RE = re.compile(r"\\[A-Za-z]*$")
 _WORD_REST_RE = re.compile(r"\S*")
 
 
@@ -85,6 +91,21 @@ def _unwrap_formatting(text: str) -> str:
     return text
 
 
+def _strip_protection_braces(text: str) -> str:
+    def unwrap(m: "re.Match[str]") -> str:
+        before = m.string[max(0, m.start() - 64):m.start()]
+        if before.endswith(("_", "^")) or _COMMAND_TAIL_RE.search(before):
+            return m.group(0)
+        return m.group(1)
+
+    for _ in range(5):  # {{X}} -> {X} -> X
+        stripped = _PROTECTED_GROUP_RE.sub(unwrap, text)
+        if stripped == text:
+            break
+        text = stripped
+    return text
+
+
 def _normalize_latex(text: str) -> str:
     """Resolve clear-cut LaTeX accents, formatting commands and escapes."""
     # Formatting first (\emph{\'E}tude), then accents, then formatting again (\emph{Caf\'{e}}).
@@ -97,6 +118,8 @@ def _normalize_latex(text: str) -> str:
         return m.group(0) if m.group(1) in rest else _accent(m.group(1), m.group(2))
 
     text = _unwrap_formatting(_LATEX_BARE_ACCENT_RE.sub(bare, text))
+    # Case-protection last; formatting once more for \textit{{VerifAI} Search}.
+    text = _unwrap_formatting(_strip_protection_braces(text))
     return _LATEX_ESCAPE_RE.sub(r"\1", text)
 
 

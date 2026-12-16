@@ -635,3 +635,35 @@ def test_corrections_pdf_filename_uses_display_title_for_legacy_paste(api_env, t
     resp = _run(api_main.get_corrections_annotated_pdf(8, current_user=SimpleNamespace(id=1)))
     assert resp.headers["content-disposition"] == (
         'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-corrections.pdf"')
+
+
+# --------------------------------------------------------------------------
+# N2: case-protection braces are dropped from free-text titles as well
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,expected", [
+    ("{VerifAI}: A Verifiable Open-Source Search Engine", "VerifAI: A Verifiable Open-Source Search Engine"),
+    ("Doe, J. {{BERT}} and {GPT-4} Models", "Doe, J. BERT and GPT-4 Models"),
+    ("Deep{N}ets for {Open-Source Search}", "DeepNets for Open-Source Search"),
+    ("\\bibitem{k} Doe. \\newblock {VerifAI}: Search", "Doe. \\newblock VerifAI: Search"),
+    ('M{\\"u}ller {Caf\\\'e} 2020', "Müller Café 2020"),  # accents still resolved first
+    ("Doe, \\textit{{VerifAI} Search}", "Doe, VerifAI Search"),
+])
+def test_case_protection_braces_are_removed(text, expected):
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Set {x | x>0} notes",
+    "Doe, J. \\foo{Bar} 2020",
+    "Doe, J. \\cite{key} here",
+    "Escaped \\{Brace\\} kept",
+    "Sum x_{i} and y^{2} terms",
+    "Empty {} and { spaced } groups",
+])
+def test_non_protection_braces_are_kept(text):
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(text) == text
