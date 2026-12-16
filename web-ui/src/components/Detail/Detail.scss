@@ -314,20 +314,28 @@
   color: var(--sv-text-helper);
   font: inherit;
   text-align: start;
-  text-indent: -31px;
+  text-indent: -30px;
   cursor: pointer;
 }
 .sv-entry__number { margin-inline-end: 0.5em; }
 .sv-entry--warning .sv-entry__text, .sv-entry--error .sv-entry__text,
 .sv-entry--corrected .sv-entry__text, .sv-entry--verified .sv-entry__text, .sv-entry.is-selected .sv-entry__text { color: var(--sv-paper-text); }
 .sv-entry--verified .sv-entry__text { border-inline-start-color: var(--sv-success); }
-.sv-entry--warning .sv-entry__text { border-inline-start-color: var(--sv-warning); }
-.sv-entry--error .sv-entry__text { border-inline-start-color: var(--sv-error); }
-.sv-entry--unverified .sv-entry__text { border-inline-start-color: var(--sv-border-strong-01); }
 .sv-entry--corrected .sv-entry__text { border-inline-start-color: var(--sv-corrected); background: var(--sv-corrected-bg); }
-.sv-entry.is-selected .sv-entry__text { border: 2px solid var(--sv-border-strong-01); padding-inline-start: 30px; padding-block: 2px; text-indent: -30px; }
-.sv-entry--warning.is-selected .sv-entry__text { border-color: var(--sv-warning); background: var(--sv-warning-bg); }
-.sv-entry--error.is-selected .sv-entry__text { border-color: var(--sv-error); background: var(--sv-error-banner-bg); }
+// Rows that need attention keep a tint and a 4px edge; the padding gives back the extra
+// pixel so the [n] label stays 4px and the hanging lines 34px in, as on 3px and selected rows.
+.sv-entry--warning .sv-entry__text { border-inline-start: 4px solid var(--sv-warning); padding-inline-start: 30px; background: var(--sv-warning-bg); }
+.sv-entry--error .sv-entry__text { border-inline-start: 4px solid var(--sv-error); padding-inline-start: 30px; background: var(--sv-error-banner-bg); }
+.sv-entry--unverified .sv-entry__text {
+  border-inline-start: 4px dashed var(--sv-text-secondary);
+  padding-inline-start: 30px;
+  background: var(--sv-bg);
+  color: var(--sv-text-secondary);
+}
+// Selection swaps the edge for a solid 2px frame on the row's own fill.
+.sv-entry.is-selected .sv-entry__text { border: 2px solid var(--sv-border-strong-01); padding-inline-start: 32px; padding-block: 2px; }
+.sv-entry--warning.is-selected .sv-entry__text { border-color: var(--sv-warning); }
+.sv-entry--error.is-selected .sv-entry__text { border-color: var(--sv-error); }
 .sv-entry--corrected.is-selected .sv-entry__text { border-color: var(--sv-corrected); }
 .sv-entry--verified.is-selected .sv-entry__text { border-color: var(--sv-success); }
 .sv-entry__text:hover .sv-entry__body { text-decoration: underline; text-decoration-color: var(--sv-border-subtle-01); }
