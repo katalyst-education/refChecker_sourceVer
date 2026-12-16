@@ -109,12 +109,12 @@ test('dropping over the bulk zone keeps every file and waits for batch confirmat
   expect(form.get('target_folder_id')).toBe(String(folder.id));
 });
 
-test('a drop outside the input card still uses the global start shortcut', async ({ page }) => {
-  const { starts } = await openUpload(page);
+test('a drop outside the input card stages the file and waits for confirmation', async ({ page }) => {
+  const { starts, submit } = await openUpload(page);
   await dropAt(page, page.getByRole('button', { name: 'Settings', exact: true }), [paper]);
-  await expect(page.getByRole('alert')).toContainText('Could not start the check');
-  expect(starts.map(request => new URL(request.url()).pathname)).toEqual(['/api/check']);
-  const form = await readMultipart(starts[0]);
+  const panel = page.getByRole('tabpanel', { name: 'Upload file' });
+  await expect(panel.getByText(paper.name, { exact: true })).toBeVisible();
+  const form = await submitAndReadMultipart(page, submit, starts, '/api/check');
   expect(form.get('file').name).toBe(paper.name);
   expect(form.has('target_folder_id')).toBe(false);
 });
