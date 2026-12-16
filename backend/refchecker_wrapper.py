@@ -606,10 +606,12 @@ def _extract_clause_containing_marker(sentence, marker):
     return clause
 
 
-# Each side of a citing sentence shows up to this many neighbouring sentences ...
 NEIGHBOUR_SENTENCES = 2
-# ... capped at this many characters per side (160 per sentence).
-NEIGHBOUR_CHARS = 160 * NEIGHBOUR_SENTENCES
+# Two neighbours over 450 chars each would add >900 chars on one side alone;
+# keep only the closer sentence in that case. The higher cap is a last-resort
+# guard for unusually long sentences (e.g. extracted text without punctuation).
+LONG_NEIGHBOUR_CHARS = 450
+NEIGHBOUR_CHARS = 1200
 
 
 # Citing-sentence caps: marker/LLM contexts and title-mention contexts.
@@ -762,19 +764,35 @@ def _legacy_citation_context(contexts):
 
 def _context_window(sentences, i, neighbour_text):
     """``(before, after)`` for sentence ``i``: up to NEIGHBOUR_SENTENCES
-    sentences on each side, joined in reading order and clipped.
+    whole sentences on each side in reading order. Prefer the closer sentence
+    if both are very long; clip at a word boundary only as a last resort.
 
     ``neighbour_text(j)`` returns the usable text of sentence j or "" (out of
     range or page-header / table noise). A noisy or missing neighbour is
     skipped, never replaced by one further away, so the window stays at most
     NEIGHBOUR_SENTENCES positions wide and is simply shorter at the document
     start/end."""
-    def side(indices):
-        return _normalize_context_text(" ".join(t for t in (neighbour_text(j) for j in indices) if t))
+    def side(direction, clip):
+        # Collect closest first, so dropping the farthest never leaves a gap.
+        neighbours = [
+            _normalize_context_text(neighbour_text(i + direction * offset))
+            for offset in range(1, NEIGHBOUR_SENTENCES + 1)
+        ]
+        neighbours = [text for text in neighbours if text]
+        if not neighbours:
+            return ""
+        if len(neighbours[0]) > NEIGHBOUR_CHARS:
+            # Clipping the nearest sentence makes the farther one non-contiguous.
+            return clip(neighbours[0])
+        if len(neighbours) == 2 and all(len(text) > LONG_NEIGHBOUR_CHARS for text in neighbours):
+            neighbours.pop()
+        # Keep the original reading order, with clipping only on the outer edge.
+        neighbours[-1] = clip(neighbours[-1])
+        if direction < 0:
+            neighbours.reverse()
+        return " ".join(neighbours)
 
-    before = side(range(i - NEIGHBOUR_SENTENCES, i))
-    after = side(range(i + 1, i + 1 + NEIGHBOUR_SENTENCES))
-    return _clip_before(before), _clip_after(after)
+    return side(-1, _clip_before), side(1, _clip_after)
 
 
 def _normalize_ws(text):

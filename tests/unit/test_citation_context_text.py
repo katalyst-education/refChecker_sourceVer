@@ -94,6 +94,49 @@ def test_over_budget_marker_is_not_a_partial_marker():
     assert shown == ""
 
 
+# ---- sentence-boundary neighbour windows -----------------------------------
+def _window(before, after):
+    sentences = [*before, "Cites [1].", *after]
+    return w._context_window(
+        sentences, len(before), lambda j: sentences[j] if 0 <= j < len(sentences) else ""
+    )
+
+
+def test_neighbours_keep_two_complete_sentences_per_side_beyond_old_limit():
+    before = ["Earlier " + "detail " * 48 + "ends here.", "The closest sentence leads in."]
+    after = ["The closest sentence follows.", "Later " + "detail " * 48 + "also ends here."]
+    # Exercise the former 320-character limit on both sides, with the longer
+    # sentence on the far edge where the old window used to cut it.
+    assert _window(before, after) == (" ".join(before), " ".join(after))
+
+
+def test_neighbours_drop_only_the_farther_of_two_very_long_sentences():
+    far = "Earlier " + "detail " * 75 + "ends here."
+    near = "Closest " + "context " * 69 + "ends here."
+    assert _window([far, near], [near, far]) == (near, near)
+    short = "Short neighbour."
+    assert _window([near, short], [short, near]) == (near + " " + short, short + " " + near)
+
+
+def test_neighbours_keep_two_complete_sentences_when_only_one_is_very_long():
+    short = "Short " + "detail " * 40 + "ends here."
+    long = "Long " + "context " * 132 + "ends here."
+    assert _window([long, short], [short, long]) == (long + " " + short, short + " " + long)
+
+
+def test_neighbours_clip_only_an_overlong_sentence_on_the_outer_edge():
+    huge = "Opening " + LONG + " and the ending."
+    before, after = _window([huge], [huge])
+    assert before.startswith("…") and before.endswith("and the ending.")
+    assert after.startswith("Opening ") and after.endswith("…")
+    assert _whole_words(before, huge) and _whole_words(after, huge)
+    assert len(before) > 320 and len(after) > 320
+    assert _window(["Far before.", huge], [huge, "Far after."]) == (before, after)
+    assert _window([huge, "Near before."], ["Near after.", huge]) == (
+        before + " Near before.", "Near after. " + after
+    )
+
+
 # ---- sentence clips --------------------------------------------------------
 
 def test_clip_sentence_short_text_is_unchanged():

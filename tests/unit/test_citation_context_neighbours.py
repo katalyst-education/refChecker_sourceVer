@@ -13,7 +13,8 @@ from backend.refchecker_wrapper import (
     _title_phrase_contexts,
 )
 
-LONG_PREV = "Opening words that should be cut away from the snippet " + "filler " * 30 + "and these closing words lead straight into the citation."
+LONG_PREV = "Opening words introduce the example " + "filler " * 45 + "and these closing words lead straight into the citation."
+OVERLONG_PREV = "Opening words " + "filler " * NEIGHBOUR_CHARS + "lead straight into the citation."
 TABLE_ROW = "Table 2 Age 75 [69, 82] (50-99) Female 1125 (64.9) Male 608 (35.1) Total 1733 (100)."
 HEADER = "Page 3 of 9 Smith et al. BMC Medicine (2024) 22:118"
 
@@ -23,7 +24,7 @@ def _refs(count=3):
 
 
 def test_clip_before_keeps_the_end_with_a_leading_ellipsis():
-    clipped = _clip_before(LONG_PREV)
+    clipped = _clip_before(OVERLONG_PREV)
     assert clipped.startswith("…")
     assert clipped.endswith("lead straight into the citation.")
     assert "Opening words" not in clipped
@@ -34,8 +35,7 @@ def test_clip_before_keeps_the_end_with_a_leading_ellipsis():
 
 
 def test_clip_after_keeps_the_start_with_a_trailing_ellipsis():
-    long_next = LONG_PREV + " " + LONG_PREV
-    clipped = _clip_after(long_next)
+    clipped = _clip_after(OVERLONG_PREV)
     assert clipped.startswith("Opening words") and clipped.endswith("…")
     assert len(clipped) <= NEIGHBOUR_CHARS + 1
     assert _clip_after("  Short sentence.  ") == "Short sentence."
@@ -90,17 +90,17 @@ def test_numeric_pass_lists_a_sentence_once_per_reference():
     assert [ctx["sentence"] for ctx in references[1]["citation_contexts"]] == [first[0]]
 
 
-def test_numeric_pass_keeps_the_end_of_a_long_previous_sentence():
+def test_numeric_pass_keeps_a_complete_long_previous_sentence():
     references = _refs()
     paper_text = LONG_PREV + " The method follows the original design [1]."
 
     _attach_citation_contexts(references, paper_text)
 
     before = references[0]["citation_contexts"][0]["before"]
-    assert before.startswith("…") and before.endswith("lead straight into the citation.")
+    assert before == LONG_PREV
 
 
-def test_author_year_neighbours_use_the_numeric_noise_filter_and_clipping():
+def test_author_year_neighbours_use_the_numeric_noise_filter_and_keep_full_sentences():
     references = [{"index": 1, "title": "First paper", "authors": ["Smith"], "year": 2020}, *_refs(3)[1:]]
     paper_text = " ".join([
         TABLE_ROW, "Smith (2020) introduced the cohort design.", HEADER,
@@ -111,18 +111,18 @@ def test_author_year_neighbours_use_the_numeric_noise_filter_and_clipping():
 
     first, second = references[0]["citation_contexts"]
     # Table row before, page header after: both skipped; the window still reaches
-    # the second sentence after (LONG_PREV), clipped at its start.
+    # the second sentence after (LONG_PREV).
     assert first["before"] == ""
-    assert first["after"] == _clip_after(LONG_PREV)
+    assert first["after"] == LONG_PREV
     assert "Page 3 of 9" not in first["after"] and "Table 2" not in first["after"]
-    assert second["before"].startswith("…") and second["before"].endswith("lead straight into the citation.")
+    assert second["before"] == LONG_PREV
     assert "Page 3 of 9" not in second["before"]
 
 
-def test_title_mention_before_is_clipped_the_same_way():
+def test_title_mention_keeps_a_complete_long_previous_sentence():
     ref = {"index": 1, "title": "Deep residual learning for image recognition"}
     contexts = _title_phrase_contexts(ref, [LONG_PREV, "Our variant builds on deep residual learning for image recognition."])
-    assert contexts[0]["before"].startswith("…")
+    assert contexts[0]["before"] == LONG_PREV
 
 
 def test_title_mention_uses_two_neighbours_and_skips_table_rows():
@@ -169,7 +169,7 @@ def _checker_with(llm):
     return checker
 
 
-def test_llm_sentences_are_deduplicated_and_neighbours_clipped():
+def test_llm_sentences_are_deduplicated_and_neighbours_kept_complete():
     quote = "The cohort was followed for ten years overall."
     paper_text = LONG_PREV + " " + quote + " A closing sentence follows the quote."
     sentences = [quote, "  The cohort   was followed for ten years overall.  ", quote]
@@ -180,7 +180,7 @@ def test_llm_sentences_are_deduplicated_and_neighbours_clipped():
 
     contexts = references[0]["citation_contexts"]
     assert len(contexts) == references[0]["citation_count"] == 1
-    assert contexts[0]["before"].startswith("…") and contexts[0]["before"].endswith("lead straight into the citation.")
+    assert contexts[0]["before"] == LONG_PREV
     assert contexts[0]["after"] == "A closing sentence follows the quote."
 
 
