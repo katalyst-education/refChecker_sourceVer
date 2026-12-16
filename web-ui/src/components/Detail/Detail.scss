@@ -334,7 +334,8 @@
 }
 // Selection swaps the edge for a solid 2px frame on the row's own fill.
 .sv-entry.is-selected .sv-entry__text { border: 2px solid var(--sv-border-strong-01); padding-inline-start: 32px; padding-block: 2px; }
-.sv-entry--warning.is-selected .sv-entry__text { border-color: var(--sv-warning); }
+// Ochre in light (7.1:1 on the warning tint), the same yellow as before in dark.
+.sv-entry--warning.is-selected .sv-entry__text { border-color: var(--sv-tag-yellow); }
 .sv-entry--error.is-selected .sv-entry__text { border-color: var(--sv-error); }
 .sv-entry--corrected.is-selected .sv-entry__text { border-color: var(--sv-corrected); }
 .sv-entry--verified.is-selected .sv-entry__text { border-color: var(--sv-success); }

@@ -108,7 +108,7 @@ describe('paper entry styles', () => {
 
   it.each([
     ['not-checked', 'var(--sv-border-strong-01)'], ['verified', 'var(--sv-success)'], ['corrected', 'var(--sv-corrected)'],
-    ['warning', 'var(--sv-warning)'], ['error', 'var(--sv-error)'], ['unverified', 'var(--sv-border-strong-01)'],
+    ['warning', 'var(--sv-tag-yellow)'], ['error', 'var(--sv-error)'], ['unverified', 'var(--sv-border-strong-01)'],
   ])('frames a selected %s entry with a solid 2px rule on its unselected fill', (status, frame) => {
     const unselected = resolved(`sv-entry sv-entry--${status}`)
     const selected = resolved(`sv-entry sv-entry--${status} is-selected`)
@@ -142,6 +142,12 @@ describe('paper entry styles', () => {
     it.each(['warning', 'error'])('keeps %s text readable on its tint', status => {
       const { background } = resolved(`sv-entry sv-entry--${status}`)
       expect(contrast(getComputedStyle(entry(`sv-entry sv-entry--${status}`)).color, background)).toBeGreaterThanOrEqual(4.5)
+    })
+
+    // The always-on tint no longer marks a selected warning, so its frame must carry the selection.
+    it('keeps the selected warning frame visible on its tint', () => {
+      const selected = resolved('sv-entry sv-entry--warning is-selected')
+      expect(contrast(selected.edge.color, selected.background)).toBeGreaterThanOrEqual(3)
     })
 
     it('keeps the error edge visible on paper and on its tint', () => {
