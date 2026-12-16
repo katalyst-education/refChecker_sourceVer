@@ -30,6 +30,7 @@ if _src_path not in sys.path and os.path.exists(_src_path):
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
+from backend.docx_text import extract_docx_citation_text
 from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
 from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
@@ -51,7 +52,7 @@ from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
-from refchecker.core.inline_citation_checker import audit_citation_numbering
+from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
 from refchecker.core.issue_policy import count_raw_errors
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
 from refchecker.utils.cache_utils import (
@@ -65,6 +66,17 @@ import arxiv
 
 logger = logging.getLogger(__name__)
 
+
+
+def _audit_docx_citations(source: Path, references: list) -> dict:
+    # Re-read Word run formatting only for the fresh audit. Keep the converted
+    # plain text unchanged for reference extraction, summary and citation contexts.
+    try:
+        text, styles_may_superscript = extract_docx_citation_text(source)
+    except Exception as exc:  # An unreadable original must not abort reference checking.
+        logger.debug("Could not read DOCX run formatting: %s", exc)
+        return audit_converted_document_citations("", references)
+    return audit_converted_document_citations(text, references, styles_may_superscript=styles_may_superscript)
 
 
 def download_pdf(url: str, dest_path: str) -> None:
@@ -2392,13 +2404,20 @@ class ProgressRefChecker:
                     # No body text anywhere → citation contexts can't run.
                     # Make it visible instead of silently dropping every context.
                     logger.warning("No body text available for citation contexts (source=%s, refs=%d) — inline 'cited in' contexts will be empty for this article", extraction_method, len(references or []))
-            citation_text = paper_text
-            if (
+            # The converter keeps the original next to its generated text.
+            docx_source = (
+                Path(paper_source).with_suffix("")
+                if source_type == "file" and paper_source.lower().endswith(".docx.txt") else None
+            )
+            if docx_source is not None and docx_source.is_file():
+                citation_order = await asyncio.to_thread(_audit_docx_citations, docx_source, references)
+            elif (
                 source_type == "file" and paper_source.lower().endswith((".bib", ".txt"))
                 or source_type == "text" and bibliography_source_kind in {"bib", "bbl"}
             ):
-                citation_text = ""
-            citation_order = await asyncio.to_thread(audit_citation_numbering, citation_text, references)
+                citation_order = await asyncio.to_thread(audit_citation_numbering, "", references)
+            else:
+                citation_order = await asyncio.to_thread(audit_citation_numbering, paper_text, references)
             _attach_citation_contexts(references, paper_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(

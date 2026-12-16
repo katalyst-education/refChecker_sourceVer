@@ -37,6 +37,7 @@ import re
 
 __all__ = [
     "audit_citation_numbering",
+    "audit_converted_document_citations",
     "citation_numbering_summary",
     "inline_citation_report",
     "renumber_preview",
@@ -85,6 +86,7 @@ _BRACKET_PAT = re.compile(r"\[\s*\d{1,3}(?:\s*[\-–,;]\s*\d{1,3})*\s*\]")
 _PAREN_PAT = re.compile(r"(?<![\w.])\(\s*\d{1,3}(?:\s*[\-–,;]\s*\d{1,3})*\s*\)(?!:)")
 # Superscript: must follow a word char (the existing guard); covers runs and
 # comma/dash-joined superscript groups.
+_SUPERSCRIPT_DIGIT_RE = re.compile(r"[⁰-⁹¹²³]")
 _SUPER_PAT = re.compile(r"(?<=\w)[⁰-⁹¹²³]+(?:[·,‐‑‒–—][⁰-⁹¹²³]+)*")
 
 # Author-year families (mirrors refchecker_wrapper.au_yr_patterns). Surname
@@ -121,15 +123,21 @@ _ALPHA_LETTER_PAT = re.compile(r"\[\s*[A-Za-z]\s*\]")
 
 # Bibliography heading -> truncate the body here so reference-list digits
 # ('276(2):553', '9. Smith...') never count as in-body citations.
-_BIB_HEADER_RE = re.compile(
-    r"(?im)^\s*("
-    r"references"
+_BIB_HEADINGS = (
+    r"(references"
     r"|bibliography"
     r"|literature\s+cited"
     r"|cited\s+literature"
     r"|works\s+cited"
-    r"|reference\s+list"
-    r")\s*[:.]?\s*$"
+    r"|reference\s+list)"
+)
+_BIB_HEADER_RE = re.compile(r"(?im)^\s*" + _BIB_HEADINGS + r"\s*[:.]?\s*$")
+_CONVERTED_BIB_HEADER_RE = re.compile(
+    r"(?im)^[^\S\r\n]*(?:[0-9]+\.[^\S\r\n]+)?" + _BIB_HEADINGS + r"[^\S\r\n]*[:.]?[^\S\n]*$"
+)
+_CONVERTED_LIST_MARKER_RE = re.compile(
+    r"(?m)^[^\S\r\n]*(?:[-–—*+•‣◦▪●○◉■□·∙\uf0b7][^\S\r\n]*)?"
+    r"(?:" + _BRACKET_PAT.pattern + "|" + _PAREN_PAT.pattern + ")"
 )
 
 _TABLE_NOISE_RE = re.compile(r"(?i)\b(?:table|fig(?:ure)?|appendix|supplementary)\s*\d")
@@ -1086,6 +1094,38 @@ def audit_citation_numbering(paper_text, references):
         **inline_citation_report(text, references),
         "has_text": bool(text.strip()),
     }
+
+
+def audit_converted_document_citations(paper_text, references, *, styles_may_superscript=False):
+    """Audit office text only if we can separate a body from its bibliography."""
+    text = _coerce_text(paper_text)
+    heading = _CONVERTED_BIB_HEADER_RE.search(text)
+    body = text[:heading.start()] if heading else ""
+    # An isolated heading is not enough: a bibliography can have numbered
+    # entries in subsections before that heading. Flat DOCX text cannot tell
+    # line-leading citation-like labels apart from reference-list numbers.
+    if len(body.strip()) < _MIN_BODY_CHARS:
+        reason = "no document body"
+    elif _CONVERTED_LIST_MARKER_RE.search(body):
+        reason = "ambiguous numbered list before bibliography"
+    else:
+        report = audit_citation_numbering(body, references)
+        if report["abstained"]:
+            return report
+        # Even a superscript verdict may omit markers after punctuation or
+        # space. A competing scheme, in turn, did not validate any of them.
+        unscanned = _SUPER_PAT.sub("", body) if report["scheme"] == "superscript" else body
+        if styles_may_superscript and re.search(r"\d", body):
+            reason = "ambiguous Word superscript styles"
+        elif _SUPERSCRIPT_DIGIT_RE.search(unscanned):
+            reason = "ambiguous superscript digits"
+        else:
+            return report
+        return {
+            **_abstain_report(None, 0.0, report["counts"]["references"], reason),
+            "has_text": True,
+        }
+    return {**audit_citation_numbering("", references), "abstain_reason": reason}
 
 
 def citation_numbering_summary(report):

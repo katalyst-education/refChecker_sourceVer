@@ -72,6 +72,7 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
+from .docx_text import extract_docx_text
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -1234,17 +1235,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         text: Optional[str] = None
         if suffix == ".docx":
             try:
-                import zipfile
-                import xml.etree.ElementTree as ET
-                with zipfile.ZipFile(source_path) as zf:
-                    with zf.open("word/document.xml") as f:
-                        tree = ET.parse(f)
-                ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-                paras = []
-                for p in tree.getroot().iter(f"{{{ns['w']}}}p"):
-                    chunks = [t.text or "" for t in p.iter(f"{{{ns['w']}}}t")]
-                    paras.append("".join(chunks))
-                text = "\n".join(paras)
+                text = extract_docx_text(source_path)
             except Exception as e:
                 logger.warning("DOCX extraction failed for %s: %s", source_path.name, e)
         elif suffix == ".rtf":

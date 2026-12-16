@@ -1,0 +1,98 @@
+"""Text extraction for uploaded Word documents."""
+
+import re
+from pathlib import Path
+from posixpath import join, normpath
+from urllib.parse import unquote
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_DOCUMENT = "word/document.xml"
+_RAISED_POSITION = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?)(?:mm|cm|in|pt|pc|pi)?")
+
+
+def extract_docx_text(path: Path) -> str:
+    """Keep the plain-text view used for reference extraction and contexts."""
+    with ZipFile(path) as archive:
+        return _paragraph_text(_read_xml(archive, _DOCUMENT))
+
+
+def extract_docx_citation_text(path: Path) -> tuple[str, bool]:
+    """Return audit text and whether Word styles could hide raised digits."""
+    with ZipFile(path) as archive:
+        root = _read_xml(archive, _DOCUMENT)
+        styles_may_superscript = _styles_may_superscript(archive, root)
+    for run in root.iter(f"{_W}r"):
+        align = run.find(f"{_W}rPr/{_W}vertAlign")
+        if align is not None and align.get(f"{_W}val") == "superscript":
+            for node in run.findall(f"{_W}t"):
+                if node.text:
+                    node.text = node.text.translate(_SUPERSCRIPT_DIGITS)
+    return _paragraph_text(root), styles_may_superscript
+
+
+def _read_xml(archive: ZipFile, part: str) -> ET.Element:
+    with archive.open(part) as xml:
+        return ET.parse(xml).getroot()
+
+
+def _styles_may_superscript(archive: ZipFile, document: ET.Element) -> bool:
+    names = set(archive.namelist())
+    parts = {"word/styles.xml"} & names
+    relationships = "word/_rels/document.xml.rels"
+    if relationships in names:
+        for relation in _read_xml(archive, relationships).iter(f"{_REL}Relationship"):
+            if relation.get("Type", "").rsplit("/", 1)[-1] in {"styles", "stylesWithEffects"}:
+                target = relation.get("Target")
+                if relation.get("TargetMode") == "External" or not target:
+                    return True
+                parts.add(normpath(join("word", unquote(target))).lstrip("/"))
+    # Check reachable rules, not Word's effective cascade: a possible raise
+    # suffices to abstain even if another rule might override it.
+    pending = {ref.get(f"{_W}val") for tag in ("rStyle", "pStyle", "tblStyle")
+               for ref in document.iter(f"{_W}{tag}")}
+    styles = {}
+    for part in sorted(parts):
+        root = _read_xml(archive, part)
+        if any(_has_superscript_rule(default) for default in root.iter(f"{_W}docDefaults")):
+            return True
+        for style in root.iter(f"{_W}style"):
+            style_id = style.get(f"{_W}styleId")
+            styles.setdefault(style_id, []).append(style)
+            if style.get(f"{_W}default") in {"1", "true", "on"}:
+                pending.add(style_id)
+
+    seen = set()
+    while pending:
+        style_id = pending.pop()
+        if style_id in seen:
+            continue
+        if style_id is None or style_id not in styles:
+            return True
+        seen.add(style_id)
+        for style in styles[style_id]:
+            if _has_superscript_rule(style):
+                return True
+            pending.update(ref.get(f"{_W}val") for ref in style.findall(f"{_W}basedOn"))
+    return False
+
+
+def _has_superscript_rule(root: ET.Element) -> bool:
+    if any(align.get(f"{_W}val") == "superscript" for align in root.iter(f"{_W}vertAlign")):
+        return True
+    # Positive half-point offsets (or explicit units) also raise a glyph.
+    for node in root.iter(f"{_W}position"):
+        match = _RAISED_POSITION.fullmatch(node.get(f"{_W}val", ""))
+        if match and float(match[1]) > 0:
+            return True
+    return False
+
+
+def _paragraph_text(root: ET.Element) -> str:
+    return "\n".join(
+        "".join(node.text or "" for node in paragraph.iter(f"{_W}t"))
+        for paragraph in root.iter(f"{_W}p")
+    )
