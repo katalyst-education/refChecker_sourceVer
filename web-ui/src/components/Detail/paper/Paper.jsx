@@ -24,10 +24,9 @@ function EmptyListHint() {
 }
 
 /**
- * The paper sheet (§4, §6, §14, §16): body excerpt, "References" heading and
- * the bibliography entries of the current view.
+ * The paper sheet (§4, §6, §14, §16): fallback excerpt and bibliography.
  */
-export default function Paper({ rows, allRows, view, selectedId, onSelect, format, entryRefs, selectedContextRef, tools, popover,
+export default function Paper({ rows, allRows, view, selectedId, onSelect, onSelectEntry = onSelect, format, entryRefs, selectedContextRef, tools, popover, inlineDetails,
   inProgress, phase, checkStatus, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = paperItems(rows, { selectedId, expandAll: !inProgress || filtered || expandAll })
@@ -49,8 +48,8 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
   const firstUnchecked = uncheckedRows[0]
   return (
     <section className="sv-paper" aria-label="Document">
-      <PaperBody rows={allRows} selectedId={selectedId} selectedContextRef={selectedContextRef}
-        view={view} emphasizedCitationId={emphasizedCitationId} removedRow={removedRow} onSelect={onSelect} />
+      {selectedId == null && <PaperBody rows={allRows} selectedContextRef={selectedContextRef}
+        view={view} emphasizedCitationId={emphasizedCitationId} removedRow={removedRow} onSelect={onSelect} />}
       <h3 className="sv-paper__heading">References</h3>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
@@ -66,8 +65,8 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, forma
           return [
             row === firstUnchecked && <StillChecking key="still" uncheckedRows={uncheckedRows} />,
             <PaperEntry key={row.id} ref={node => { entryRefs.current[row.id] = node }} row={row} format={format}
-              selected={row.id === selectedId} onSelect={onSelect} tools={inProgress ? null : tools}
-              popover={row.id === selectedId ? popover : null} />,
+              selected={row.id === selectedId} onSelect={onSelectEntry} tools={inProgress ? null : tools}
+              popover={popover} inlineDetails={inlineDetails} />,
           ]
         })}
       </ol>

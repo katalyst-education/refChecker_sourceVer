@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
 import { useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import * as api from '../../utils/api'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
@@ -50,7 +51,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
   it('never shows a removed reference by default, but on request from the disclosure', () => {
     setup({ removed: [4] })
     expect(within(paper()).queryByText(R4_FIRST, { exact: false })).not.toBeInTheDocument()
-    expect(within(paper()).getByRole('list', { name: 'In-text citations of reference 1' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'In-text citations of reference 1' })).toBeInTheDocument()
 
     fireEvent.click(within(side()).getByRole('button', { name: 'Show reference [4] in document' }))
     const list = within(paper()).getByRole('list', { name: 'In-text citations of removed reference 4' })
@@ -75,7 +76,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
     fireEvent.click(within(side()).getByRole('button', { name: 'Show reference [4] in document' }))
     fireEvent.click(within(side()).getByRole('button', { name: /^Reference 17:/ }))
     expect(within(paper()).queryByText(R4_FIRST, { exact: false })).not.toBeInTheDocument()
-    expect(within(paper()).getByRole('list', { name: 'In-text citations of reference 17' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'In-text citations of reference 17' })).toBeInTheDocument()
     expect(within(side()).getByRole('button', { name: 'Show reference [4] in document' })).toHaveAttribute('aria-pressed', 'false')
   })
 
@@ -213,6 +214,85 @@ const R1_TITLE = 'Reference title number 1 about citation verification'
 const cards = () => screen.queryAllByRole('article')
 const entry = number => within(paper()).getByRole('button', { name: new RegExp('^\\[' + number + '\\] ') })
 
+describe('CheckDetail: context in the reference details slot', () => {
+  it('moves the selected context directly above its card without a second passage disclosure', () => {
+    render(<CheckDetail {...detailProps()} />)
+    fireEvent.click(entry(17))
+    const context = screen.getByRole('list', { name: 'In-text citations of reference 17' })
+    const card = screen.getByRole('article')
+    expect(context.closest('.sv-paper')).toBeNull()
+    expect(context.parentElement.nextElementSibling).toBe(card)
+    expect(screen.queryByRole('button', { name: /^Show .*citing passage/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'In-text citations of reference 1' })).not.toBeInTheDocument()
+  })
+
+  it('puts context and editor within the selected mobile entry without jumping or clearing the draft', () => {
+    const scroll = vi.fn()
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    Element.prototype.scrollIntoView = scroll
+    try {
+      render(<CheckDetail {...detailProps()} />)
+      const target = entry(17)
+      actions.current.refs.isReverifying = () => false
+      target.focus()
+      fireEvent.click(target)
+      const context = within(target.closest('li')).getByRole('list', { name: 'In-text citations of reference 17' })
+      expect(context.parentElement.nextElementSibling).toBe(screen.getByRole('article'))
+      expect(target).toHaveFocus()
+      expect(scroll).not.toHaveBeenCalled()
+      fireEvent.click(within(target.closest('li')).getByRole('button', { name: 'Edit original text' }))
+      const title = screen.getByRole('textbox', { name: 'Title' })
+      fireEvent.change(title, { target: { value: 'Unsubmitted draft' } })
+      expect(context.parentElement.nextElementSibling).toBe(screen.getByRole('form', { name: 'Edit reference [17]' }))
+      const view = within(context).getAllByRole('button', { name: 'View in document' })[0]
+      expect(view).toHaveAccessibleDescription(view.previousElementSibling.textContent)
+      expect(view.previousElementSibling.textContent).not.toBe('')
+      fireEvent.click(view)
+      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', text: expect.any(String) })
+      expect(title).toHaveValue('Unsubmitted draft')
+    } finally {
+      useDocViewerStore.getState().clearCitation()
+      vi.unstubAllGlobals()
+      delete Element.prototype.scrollIntoView
+    }
+  })
+})
+
+describe('CheckDetail: keeping the clicked bibliography row in place', () => {
+  it.each([['desktop', false], ['narrow', true]])('on first selection without a selection and on close (%s)', async (_, narrow) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: narrow }))
+    try {
+      render(<main><CheckDetail {...detailProps()} /></main>)
+      const pane = screen.getByRole('main')
+      let scrollTop = 1000
+      Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => scrollTop, set: value => { scrollTop = Math.max(0, value) } })
+      fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
+      const fallback = () => paper().querySelector(':scope > .sv-paper__body')
+      expect(fallback()).not.toBeNull()
+      // Layout model: the fallback context above the bibliography is 60 px tall.
+      const row = entry(17)
+      row.getBoundingClientRect = () => new DOMRect(0, (fallback() ? 500 : 440) + 1000 - scrollTop, 320, 40)
+
+      fireEvent.click(row)
+      expect(row).toHaveAttribute('aria-pressed', 'true')
+      expect(fallback()).toBeNull()
+      expect(row.getBoundingClientRect().top).toBe(500)
+      // Native scroll anchoring must not add a second correction in this frame.
+      expect(pane.style.overflowAnchor).toBe('none')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close reference card' }))
+      expect(row).toHaveAttribute('aria-pressed', 'false')
+      expect(fallback()).not.toBeNull()
+      expect(row.getBoundingClientRect().top).toBe(500)
+      expect(row).toHaveFocus()
+      await act(() => new Promise(resolve => setTimeout(resolve, 100)))
+      expect(pane.style.overflowAnchor).toBe('')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('CheckDetail: editing a reference in its card slot', () => {
   const edit = () => within(paper()).getByRole('button', { name: 'Edit original text' })
   const editor = number => screen.getByRole('form', { name: 'Edit reference [' + number + ']' })
@@ -236,7 +316,7 @@ describe('CheckDetail: editing a reference in its card slot', () => {
 
   it('replaces the desktop card and returns focus to the edit button on cancel', () => {
     renderEditor()
-    expect(editor(1).parentElement).toHaveClass('sv-canvas__aside')
+    expect(editor(1).closest('.sv-detail-slot').parentElement).toHaveClass('sv-canvas__aside')
     expect(cards()).toHaveLength(0)
     expect(titleField()).toHaveFocus()
     fireEvent.change(titleField(), { target: { value: 'Unsaved title' } })
@@ -251,7 +331,7 @@ describe('CheckDetail: editing a reference in its card slot', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }))
     try {
       renderEditor()
-      expect(editor(1).parentElement).toBe(entry(1).closest('li'))
+      expect(editor(1).closest('li')).toBe(entry(1).closest('li'))
       expect(screen.queryByRole('separator', { name: /^Resize/ })).not.toBeInTheDocument()
       fireEvent.keyDown(titleField(), { key: 'Escape' })
       expect(within(entry(1).closest('li')).getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
@@ -274,7 +354,7 @@ describe('CheckDetail: editing a reference in its card slot', () => {
       renderEditor(save)
       fireEvent.change(titleField(), { target: { value: 'Edited title' } })
       resize(true)
-      expect(editor(1).parentElement).toBe(entry(1).closest('li'))
+      expect(editor(1).closest('li')).toBe(entry(1).closest('li'))
       expect(titleField()).toHaveValue('Edited title')
       fireEvent.submit(editor(1))
       expect(await screen.findByText('Cannot verify right now')).toHaveAttribute('role', 'alert')
@@ -402,7 +482,7 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     expect(cards()).toHaveLength(1)
     expect(screen.getByRole('article', { name: R1_TITLE })).toBeInTheDocument()
     expect(entry(1)).toHaveAttribute('aria-pressed', 'true')
-    const excerpt = within(paper()).getByRole('list', { name: 'In-text citations of reference 1' })
+    const excerpt = screen.getByRole('list', { name: 'In-text citations of reference 1' })
     expect(excerpt.querySelector('.sv-paper__context-selected')).toHaveTextContent('Earlier work is summarised in [1].')
     expect(within(side()).getByRole('button', { name: /^Reference 1:/ })).toHaveAttribute('aria-pressed', 'true')
     expect(document.activeElement).toBe(before)
@@ -422,7 +502,7 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     }
   })
 
-  it('treats the first click on the opening reference as a new scroll selection', () => {
+  it('reveals an off-screen opening reference on request but does not move a visible row on repeat', () => {
     const scrollIntoView = vi.fn()
     Element.prototype.scrollIntoView = scrollIntoView
     try {
@@ -432,18 +512,15 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
       fireEvent.click(overview.getByRole('button', { name: 'Show all' }))
       expect(scrollIntoView).not.toHaveBeenCalled()
 
-      // The excerpt is just above the viewport while its entry (with card) is visible.
-      const excerpt = within(paper()).getByRole('list', { name: 'In-text citations of reference 1' }).parentElement
-      const bibliographyEntry = entry(1).closest('li')
-      excerpt.getBoundingClientRect = () => new DOMRect(0, -60, 320, 40)
-      bibliographyEntry.getBoundingClientRect = () => new DOMRect(0, 30, 320, 170)
+      const bibliographyEntry = entry(1)
+      bibliographyEntry.getBoundingClientRect = () => new DOMRect(0, -60, 320, 40)
       const square = overview.getByRole('button', { name: /^Reference 1:/ })
       fireEvent.click(square)
-      expect(scrollIntoView.mock.contexts[0]).toBe(excerpt)
+      expect(scrollIntoView.mock.contexts[0]).toBe(bibliographyEntry)
 
-      // With the excerpt off-screen again, a true repeat still keeps the entry.
+      bibliographyEntry.getBoundingClientRect = () => new DOMRect(0, 30, 320, 40)
       fireEvent.click(square)
-      expect(scrollIntoView.mock.contexts[1]).toBe(bibliographyEntry)
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
     } finally {
       delete Element.prototype.scrollIntoView
     }

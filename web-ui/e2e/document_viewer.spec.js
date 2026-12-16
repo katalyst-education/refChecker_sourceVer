@@ -229,7 +229,7 @@ test('new PDF focus events land after delayed rendering, with A to B to B focus'
   }
 });
 
-test('reselecting a visible bibliography entry does not scroll to a nearby offscreen excerpt', async ({ page }) => {
+test('reselecting a visible bibliography entry keeps its context slot and does not scroll', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const results = Array.from({ length: 40 }, (_, i) => ({ ref_uid: 'near-' + i, entry_number: i + 1,
     title: 'Nearby synthetic reference ' + (i + 1), status: 'warning', warnings: [{ warning_type: 'year' }],
@@ -240,26 +240,18 @@ test('reselecting a visible bibliography entry does not scroll to a nearby offsc
   await page.goto('/');
   await openCheck(page, check.paper_title);
   const paper = page.getByRole('region', { name: 'Document' });
+  const main = page.locator('main');
   const cell = page.getByRole('list', { name: 'References by status' }).getByRole('button', { name: /^Reference 7:/ });
-  const excerpt = paper.getByRole('button', { name: 'Open reference 7', exact: true });
+  const context = main.getByRole('list', { name: 'In-text citations of reference 7' });
   const entry = paper.getByRole('button', { name: /^\[7\].*Nearby synthetic reference 7/ });
   await cell.click();
-  await expect(excerpt).toBeInViewport();
-  const main = page.locator('main');
-  await main.evaluate(el => {
-    const excerpt = el.querySelector('.sv-paper__body [aria-label="Open reference 7"]').parentElement;
-    el.scrollTop += excerpt.getBoundingClientRect().bottom - el.getBoundingClientRect().top + 8;
-  });
-  await expect(excerpt).not.toBeInViewport();
   await expect(entry).toBeInViewport();
-  expect(await entry.evaluate(el => {
-    const excerpt = document.querySelector('.sv-paper__body [aria-label="Open reference 7"]').parentElement;
-    return Math.abs(el.getBoundingClientRect().top - excerpt.getBoundingClientRect().top) < el.closest('main').clientHeight;
-  })).toBe(true);
+  await expect(context).toBeInViewport();
+  await expect(paper.locator('.sv-paper__body')).toHaveCount(0);
   const scrollTop = await main.evaluate(el => el.scrollTop);
   await cell.click();
   await expect(entry).toBeInViewport();
-  await expect(excerpt).not.toBeInViewport();
+  await expect(context).toHaveCount(1);
   expect(await main.evaluate(el => el.scrollTop)).toBe(scrollTop);
 });
 
@@ -346,5 +338,8 @@ test('reference map distinguishes returned results, list filters and reported to
   await map.getByRole('button', { name: 'Restore reference [36]' }).click();
   await expect(map.getByRole('heading', { name: '196 of 262 references available' })).toBeVisible();
   await original.click();
-  await expect(paper.getByText('The extracted example', { exact: false })).toBeVisible();
+  // The selected reference's citing passage sits in the details slot above its card, not in the paper.
+  await expect(page.locator('main').getByRole('list', { name: 'In-text citations of reference 36' })
+    .getByText('The extracted example', { exact: false })).toBeVisible();
+  await expect(paper.locator('.sv-paper__body')).toHaveCount(0);
 });

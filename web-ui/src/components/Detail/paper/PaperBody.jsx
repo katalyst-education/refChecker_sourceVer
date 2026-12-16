@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { useDocViewerStore } from '../../../stores/useDocViewerStore'
 import { INITIAL_CONTEXTS, citingPassages, contextMarker, contextReference } from '../detailModel'
 
 function CitationSentence({ row, context, selected, emphasized, onSelect }) {
@@ -6,6 +7,7 @@ function CitationSentence({ row, context, selected, emphasized, onSelect }) {
   const marker = contextMarker(row, context)
   const at = marker ? sentence.indexOf(marker) : -1
   if (at < 0) return <span className={selected ? 'sv-paper__context-selected' : undefined}>{sentence}</span>
+  if (!row.removed && !onSelect) return <span className="sv-paper__context-selected">{sentence}</span>
   return (
     <span className={selected && !row.removed ? 'sv-paper__context-selected' : undefined}>
       {sentence.slice(0, at)}
@@ -29,11 +31,14 @@ function neighbour(text, key) {
 }
 
 const spaced = parts => parts.filter(Boolean).flatMap((part, index) => (index ? [' ', part] : [part]))
+const passageLocation = (context, index) => [context.section && 'Section ' + context.section, context.page && 'page ' + context.page]
+  .filter(Boolean).join(' · ') || 'Passage ' + (index + 1)
 
 /** Remounted per reference (keyed by id), which resets "Show more". */
-function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect }) {
+function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect, onViewInDocument }) {
   const [expanded, setExpanded] = useState(false)
   const firstRevealed = useRef(null)
+  const locationId = useId()
   const contexts = citingPassages(row.ref)
   const shown = expanded ? contexts : contexts.slice(0, INITIAL_CONTEXTS)
   const hidden = contexts.length - shown.length
@@ -42,6 +47,7 @@ function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect }) 
     if (expanded) firstRevealed.current?.focus()
   }, [expanded])
   const name = row.label.gridName.toLowerCase()
+  if (!contexts.length) return null
   return (
     <div className={'sv-paper__body' + (row.removed ? ' sv-paper__body--removed' : '')} ref={selected ? contextRef : null}>
       <ol className="sv-paper__contexts" aria-label={'In-text citations of ' + (row.removed ? 'removed ' : '') + name}>
@@ -53,6 +59,12 @@ function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect }) 
               <CitationSentence key="sentence" row={row} context={context} selected={selected} emphasized={emphasized} onSelect={onSelect} />,
               neighbour(context.after, 'after'),
             ])}
+            {onViewInDocument && (
+              <div className="sv-passage__foot">
+                <span id={locationId + index}>{passageLocation(context, index)}</span>
+                <button type="button" className="no-hover-fx sv-dlink" aria-describedby={locationId + index} onClick={() => onViewInDocument(context, index)}>View in document</button>
+              </div>
+            )}
           </li>
         ))}
       </ol>
@@ -63,6 +75,22 @@ function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect }) 
       )}
     </div>
   )
+}
+
+/** The sole context preview for an open card (or its inline editor). */
+export function SelectedCitationContexts({ row }) {
+  const requestCitation = useDocViewerStore(store => store.requestCitation)
+  const viewInDocument = (context, index) => {
+    const { before, after, marker } = context
+    const sentence = (context.sentence || context.text).trim()
+    requestCitation({
+      text: [before, sentence, after].filter(Boolean).join(' ').trim(),
+      citationContext: { sentence, before, after },
+      label: marker || 'Excerpt ' + (index + 1), status: row.status,
+      refId: row.id, refTitle: row.ref.title || '',
+    })
+  }
+  return <ReferenceContexts key={row.id} row={row} selected onViewInDocument={viewInDocument} />
 }
 
 /**
