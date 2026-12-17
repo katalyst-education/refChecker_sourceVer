@@ -156,6 +156,22 @@ def test_export_of_legacy_checks_has_no_decision():
     assert "by you" not in serialize_check_to_markdown(check)
 
 
+@pytest.mark.parametrize("fmt", ["html", "md", "docx", "pdf"])
+def test_each_report_format_labels_the_verdict(fmt, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from backend import export
+
+    # Check PDF's renderer input as well, even without the optional PDF engine.
+    if fmt == "pdf":
+        monkeypatch.setattr(export, "_render_pdf_from_html", lambda source: source)
+    source, _, _ = export.render_export({"results": [apply_user_verdict(_error_ref(), "verified")]}, fmt)
+    if fmt == "docx":
+        with ZipFile(BytesIO(source)) as archive:
+            source = archive.read("word/document.xml").decode()
+    assert "Verified by you (checker result: error)" in source
+
+
 # ---- endpoint ----------------------------------------------------------------
 
 @pytest.fixture
@@ -173,15 +189,14 @@ def verdict_client(monkeypatch):
             return None
         return copy.deepcopy(state["refs"])
 
-    async def replace_refs(check_id, refs, user_id=None, expected_uids=None, **_):
-        if expected_uids != [ref.get("ref_uid") for ref in state["refs"]]:
-            return False
-        state["refs"] = copy.deepcopy(refs)
+    async def replace_ref(check_id, expected, updated, user_id=None):
+        assert user_id == state["user_ids"][-1]
+        state["refs"][state["refs"].index(expected)] = copy.deepcopy(updated)
         state["saved"] += 1
-        return True
+        return "saved"
 
     monkeypatch.setattr(backend_main.db, "get_check_references", get_refs)
-    monkeypatch.setattr(backend_main.db, "replace_check_references", replace_refs)
+    monkeypatch.setattr(backend_main.db, "replace_check_reference_if_unchanged", replace_ref)
     client = TestClient(backend_main.app)
     try:
         yield client, state, backend_main
@@ -215,9 +230,39 @@ def test_endpoint_marks_unverified(verdict_client):
     assert state["refs"][0]["status"] == "unverified"
 
 
+def test_endpoint_does_not_overwrite_a_concurrently_edited_reference(verdict_client, monkeypatch):
+    client, state, backend_main = verdict_client
+    original_get = backend_main.db.get_check_references
+
+    async def get_then_edit(*args, **kwargs):
+        refs = await original_get(*args, **kwargs)
+        state["refs"][0]["year"] = 2025  # same UID, newer content
+        return refs
+
+    async def compare_and_swap(check_id, expected, updated, user_id=None):
+        assert expected != state["refs"][0]
+        return "changed"
+
+    monkeypatch.setattr(backend_main.db, "get_check_references", get_then_edit)
+    monkeypatch.setattr(backend_main.db, "replace_check_reference_if_unchanged", compare_and_swap)
+    response = client.post(URL.format(42, "uid:r1"), json={"decision": "kept_verified"})
+
+    assert response.status_code == 409
+    assert state["refs"][0] == _error_ref(year=2025)
+
+
 def test_endpoint_undo_without_verdict_conflicts(verdict_client):
     client, state, _ = verdict_client
     response = client.post(URL.format(42, "uid:r1"), json={"decision": "undo_kept"})
+
+    assert response.status_code == 409
+    assert state["saved"] == 0
+
+
+def test_endpoint_cannot_record_a_verdict_before_the_checker_result(verdict_client):
+    client, state, _ = verdict_client
+    state["refs"][0]["status"] = "pending"
+    response = client.post(URL.format(42, "uid:r1"), json={"decision": "kept_verified"})
 
     assert response.status_code == 409
     assert state["saved"] == 0
@@ -269,6 +314,13 @@ def test_verdict_survives_reload_and_updates_history_counters(tmp_path, monkeypa
             ).fetchone()
 
     assert counters() == (1, 1, 0)
+    foreign_check = asyncio.run(database.create_pending_check(
+        paper_title="Other owner", paper_source="fixture.pdf", source_type="file", user_id=8,
+    ))
+    asyncio.run(database.replace_check_references(foreign_check, [_error_ref()], user_id=8))
+    assert client.post(URL.format(foreign_check, "uid:r1"), json={"decision": "kept_verified"}).status_code == 404
+    assert asyncio.run(database.get_check_references(foreign_check, user_id=8)) == [_error_ref()]
+
     assert client.post(URL.format(check_id, "uid:r1"), json={"decision": "kept_verified"}).status_code == 200
     reloaded = asyncio.run(database.get_check_references(check_id, user_id=7))
     assert reloaded[0]["status"] == "verified"

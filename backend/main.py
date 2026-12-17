@@ -9183,14 +9183,18 @@ async def _decide_user_verdict(check_id, ref_id, body, current_user):
     if idx is None:
         raise HTTPException(status_code=404, detail='Reference not found in check')
     verdict = _USER_VERDICT_DECISIONS[body.decision]
+    original = refs[idx]
+    if verdict and original.get('status') in {'pending', 'checking', 'unchecked', 'in_progress', 'queued', 'processing', 'started'}:
+        raise HTTPException(status_code=409, detail='Wait for the reference check to finish, then try again.')
     try:
-        updated = apply_user_verdict(refs[idx], verdict) if verdict else revert_user_verdict(refs[idx])
+        updated = apply_user_verdict(original, verdict) if verdict else revert_user_verdict(original)
     except LookupError:
         raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
-    expected_uids = [r.get('ref_uid') for r in refs]
-    refs[idx] = updated
-    if not await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=expected_uids):
-        raise HTTPException(status_code=409, detail='The reference list changed. Refresh and try again.')
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, updated, user_id=user_id)
+    if outcome == 'not_found':
+        raise HTTPException(status_code=404, detail='Check not found')
+    if outcome != 'saved':
+        raise HTTPException(status_code=409, detail='The reference changed. Refresh and try again.')
     return {'decision': body.decision, 'reference': updated}
 
 
