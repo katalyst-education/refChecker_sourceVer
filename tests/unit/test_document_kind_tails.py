@@ -648,3 +648,27 @@ def test_llm_issue_beside_a_report_number_is_kept():
     article = _llm_row(20, content, title='Tables of zorp constants', venue='Zorp Letters', year=1970, issue='31',
                        type='article')
     assert article['issue'] == '31' and not _repaired(article, 'issue')
+
+
+@pytest.mark.parametrize('tail, paper_text, institution', [
+    # The document prints the compound with its hyphen, so the hyphen is real.
+    ('Ph.D. dissertation, Institute of Cost-\nbenefit Studies, Nordstadt, 2003.', 'The cost-benefit ratio.',
+     'Institute of Cost-benefit Studies'),
+    ('Institute of Cost-\nbenefit Studies, Tech. Rep. 31, 2003.', 'The cost-benefit ratio.',
+     'Institute of Cost-benefit Studies'),
+    # The document prints the word unbroken, so the wrap is a syllable break.
+    ('Ph.D. dissertation, Hochschule für Daten-\nverarbeitung, Nordstadt, 2003.', 'Die Datenverarbeitung.',
+     'Hochschule für Datenverarbeitung'),
+])
+def test_wrapped_institution_follows_the_document_vocabulary(tail, paper_text, institution):
+    content = f'A. Bexter, “Quiet flows in lunar dust,” {tail}'
+    regex = parse_biblatex_entry_content('21', content)
+    ground_pdf_references([regex], paper_text, bibliography_text=f'[21] {content}')
+    llm = {'entry_number': 21, 'authors': ['A. Bexter'], 'title': 'Quiet flows in lunar dust', 'year': 2003,
+           'type': 'other'}
+    ground_pdf_references([llm], paper_text, bibliography_text=f'[21] {content}', extraction_mode='llm-only')
+
+    for row in (regex, llm):
+        assert row['institution'] == institution
+        assert _repaired(row, 'institution')[-1]['reason'] == 'pdf_layout'
+        assert row['extraction_provenance']['source_text'] == f'[21] {content}'

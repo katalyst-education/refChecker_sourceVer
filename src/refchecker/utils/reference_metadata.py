@@ -906,7 +906,7 @@ def repair_pdf_citation_wraps(references, paper_text):
                 hyphenated | joined_compounds, tight_hyphens=tight_hyphens | split_compounds,
             )
 
-        for field in ('title', 'journal', 'venue', 'booktitle', 'publisher'):
+        for field in ('title', 'journal', 'venue', 'booktitle', 'publisher', 'institution'):
             value = reference.get(field)
             if isinstance(value, str) and value:
                 _set_extracted_field(reference, field, align(value), 'pdf_layout')
