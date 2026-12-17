@@ -3538,6 +3538,11 @@ async def get_check_detail(
                 except Exception as e:  # noqa: BLE001 — read must still return
                     logger.warning("On-demand reconcile failed for check %s: %s", check_id, e)
         check.pop("retraction_lookup", None)
+        owner_filter = get_user_id_filter(current_user)
+        if owner_filter is not None and check.get("user_id") != owner_filter:
+            # Undo snapshots serve Restore, which is owner-only; team readers
+            # get the same counters but not the removed rows.
+            check.pop("removed_references", None)
         check["paper_title"] = display_pasted_text_title(check)
         return check
     except HTTPException:
