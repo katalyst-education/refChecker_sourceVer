@@ -13,6 +13,13 @@ const check = {
   id: 401, paper_title: 'Synthetic contrast check', timestamp: '2026-01-01T10:00:00Z',
   status: 'completed', total_refs: 1, results: [reference],
 };
+const batch = {
+  batch_id: 'contrast-batch', batch_label: 'Synthetic contrast batch', total: 2,
+  checks: [
+    { ...check, id: 402, batch_id: 'contrast-batch', errors_count: 1, warnings_count: 1, unverified_count: 1, total_refs: 4 },
+    { ...check, id: 403, batch_id: 'contrast-batch', status: 'error', total_refs: 0, results: [] },
+  ],
+};
 const responses = {
   '/api/auth/providers': { providers: [], multiuser: false },
   '/api/history': [check],
@@ -33,6 +40,7 @@ const responses = {
   '/api/user/preferences': {},
   '/api/reference-searches/active': { operations: [] },
   '/api/version': { version: 'test' },
+  '/api/batch/contrast-batch': batch,
   '/api/databases/download/status': { tasks: {} },
 };
 
@@ -100,5 +108,11 @@ for (const colorScheme of ['light', 'dark']) {
       await expect(settings.getByRole('region', { name: section, exact: true })).toBeVisible();
       await checkContrast(page, `Settings: ${section}`);
     }
+
+    await page.goto('/batch/' + batch.batch_id);
+    await expect(page.getByRole('button', { name: 'Delete all', exact: true })).toBeVisible();
+    await checkContrast(page, 'Batch summary');
+    await page.getByTitle('Click to filter to papers with verification errors').click();
+    await checkContrast(page, 'Batch summary: error filter');
   });
 }
