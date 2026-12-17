@@ -108,3 +108,16 @@ def test_specific_report_type_exports_its_number_once():
 
     assert export.serialize_reference_as_style(row, 'bibtex').count('number = {31}') == 1
     assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')
+
+
+@pytest.mark.parametrize('row, field', [
+    ({**THESIS, 'institution': 'Institute of Zorps & Blips'}, r'school = {Institute of Zorps \& Blips}'),
+    ({**REPORT, 'institution': 'Office of Zorps & Blips (50% U.S.)'},
+     r'institution = {Office of Zorps \& Blips (50\% U.S.)}'),
+    ({**REPORT, 'report_number': 'TR_17#2'}, r'number = {TR\_17\#2}'),
+    ({**PATENT, 'patent_number': 'US 5,232,871 {B2}'}, r'note = {Patent US 5,232,871 \{B2\}}'),
+])
+def test_bibtex_escapes_the_document_kind_fields_like_the_web_ui(row, field):
+    assert field in export.serialize_reference_as_style(row, 'bibtex')
+    # Text styles print the value as cited.
+    assert '\\' not in export.serialize_reference_as_style(row, 'ieee')

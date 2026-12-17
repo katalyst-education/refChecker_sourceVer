@@ -250,6 +250,14 @@ def _document_kind(data: Dict[str, Any]) -> tuple:
     return _GENERAL_KINDS.get(parsed, parsed), data.get("thesis_type") or SPECIFIC_THESIS_TYPES.get(parsed, (None,))[0]
 
 
+_BIBTEX_SPECIALS = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
+
+
+def _bibtex_escape(value: Any) -> str:
+    """Escape LaTeX special characters of a field value, as escapeBibtex in the web UI does."""
+    return re.sub(r"[\\&%$#_{}~^]", lambda match: _BIBTEX_SPECIALS.get(match[0], "\\" + match[0]), str(value))
+
+
 def _document_kind_detail(data: Dict[str, Any]) -> str:
     """Render the printed kind of a thesis, report or patent with its details."""
     kind, thesis_type = _document_kind(data)
@@ -561,16 +569,16 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
         if kind == "thesis":
             entry_type = "phdthesis" if thesis_type == "phd" else "mastersthesis"
             if d.get("institution"):
-                kind_fields.append(f"  school = {{{d['institution']}}}")
+                kind_fields.append(f"  school = {{{_bibtex_escape(d['institution'])}}}")
             if thesis_type in {"diploma", "bachelor"}:
                 kind_fields.append(f"  type = {{{_THESIS_LABELS[thesis_type]}}}")
         elif kind == "report":
             entry_type = "techreport"
-            kind_fields += [f"  {target} = {{{d[source]}}}" for source, target in
+            kind_fields += [f"  {target} = {{{_bibtex_escape(d[source])}}}" for source, target in
                             (("institution", "institution"), ("report_number", "number")) if d.get(source)]
         elif kind == "patent" and d.get("patent_number"):
             entry_type = "misc"
-            kind_fields.append(f"  note = {{Patent {d['patent_number']}}}")
+            kind_fields.append(f"  note = {{Patent {_bibtex_escape(d['patent_number'])}}}")
         if d["bibtex_type"] in {"phdthesis", "mastersthesis"}:
             entry_type = d["bibtex_type"]
         fields = []
