@@ -125,9 +125,7 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
     """Unwrap word boundaries, keeping hard hyphens unless the join is supported."""
     def replace(match):
         left, right = match['left'], match['right']
-        if _HANGING_PREFIX.fullmatch(right) and _HANGING_PREFIX_CONTINUATION.match(match.string, match.end() + len(right)):
-            # "pre-\nand post-": a conjunction followed by another word leaves the
-            # prefix hanging; "Auth-\nor," and "Edm-\nund," are syllables of one word.
+        if _leaves_prefix_hanging(match.string, left, right, match.end()):
             return left + match['hyphen'] + ' '
         if join and not keeps_wrapped_hyphen(left, right) and join(left, right):
             return left
@@ -137,14 +135,33 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
 
 
 # A hanging prefix before a conjunction ('pre- and post-', 'Vor- und Nach-')
-# is a word of its own, also when the line breaks after its hyphen.
-_HANGING_PREFIX_CONJUNCTIONS = r'(?:and|or|nor|und|oder|bzw)(?![^\W\d_])'
-_HANGING_PREFIX = re.compile(_HANGING_PREFIX_CONJUNCTIONS, re.IGNORECASE)
-_HANGING_PREFIX_CONTINUATION = re.compile(rf'\.?[^\S\r\n]+{_LETTER}')
+# is a word of its own, also when the line breaks after its hyphen. A word
+# must follow the conjunction, and either the left fragment is a prefix that
+# stands alone or the following word is itself hyphenated ('ex- or in-situ');
+# otherwise 'Auth-|or names' and 'Edm-|und Quill' are syllables of one word.
+_HANGING_PREFIX = re.compile(r'(?:and|or|nor|und|oder|bzw)', re.IGNORECASE)
+_HANGING_PREFIX_CONTINUATION = re.compile(rf'\.?[^\S\r\n]+(?={_LETTER})')
+_HYPHENATED_WORD = re.compile(rf'{_LETTER}+[-\u2010]')
+_STANDALONE_PREFIXES = frozenset({
+    'pre', 'post', 'anti', 'co', 'sub', 'super', 'inter', 'intra', 'multi', 'non', 'over', 'under', 'semi',
+    'micro', 'macro', 'mono', 'poly', 'uni', 'bi', 'tri', 'in', 'ex', 'de', 're', 'self', 'cross', 'hyper',
+    'hypo', 'ultra', 'extra', 'pro', 'counter', 'out', 'up', 'down',
+    'vor', 'nach', 'ein', 'aus', 'auf', 'ab', 'an', 'zu', 'mit', 'über', 'unter', 'ober', 'haupt', 'neben',
+    'innen', 'außen', 'hoch', 'tief', 'klein', 'groß', 'mittel', 'teil', 'voll',
+})
+
+
+def _leaves_prefix_hanging(text: str, left: str, right: str, start: int) -> bool:
+    """Whether 'left-' before the conjunction 'right' at text[start:] is a prefix of its own."""
+    if not _HANGING_PREFIX.fullmatch(right):
+        return False
+    continuation = _HANGING_PREFIX_CONTINUATION.match(text, start + len(right))
+    return bool(continuation) and (
+        left.casefold() in _STANDALONE_PREFIXES or bool(_HYPHENATED_WORD.match(text, continuation.end())))
+
+
 _LINE_BREAK_FRAGMENTS = re.compile(
-    rf'(?<={_LETTER}{_LETTER})[-\u2010][^\S\r\n]*\r?\n\s*'
-    rf'(?={_LETTER})(?!{_HANGING_PREFIX_CONJUNCTIONS})',
-    re.IGNORECASE,
+    rf'(?<!{_LETTER})(?P<left>{_LETTER}{{2,}})[-\u2010][^\S\r\n]*\r?\n\s*(?=(?P<right>{_LETTER}+))',
 )
 # PDF text layers often set an accent as a spacing character next to its
 # letter: before it for most accents ("M\u00a8oller"), after it for cedillas
@@ -168,7 +185,12 @@ def join_line_break_fragments(text: str) -> str:
     against the printed words; the result is not a faithful reading of the
     source.
     """
-    return _LINE_BREAK_FRAGMENTS.sub('', text or '')
+    def replace(match):
+        if _leaves_prefix_hanging(match.string, match['left'], match['right'], match.end()):
+            return match[0]
+        return match['left']
+
+    return _LINE_BREAK_FRAGMENTS.sub(replace, text or '')
 
 
 def compose_spacing_accents(text: str) -> str:

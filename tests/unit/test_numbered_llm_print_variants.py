@@ -78,6 +78,9 @@ def test_print_variant_helpers():
     assert join_line_break_fragments('Vor-\nund Nachbereitung, Ein- bzw. Ausgabe, ex-\nor in-situ') == (
         'Vor-\nund Nachbereitung, Ein- bzw. Ausgabe, ex-\nor in-situ')
     assert join_line_break_fragments('Section 3-\n4') == 'Section 3-\n4'
+    # A syllable before a conjunction-like fragment and a following word joins.
+    assert join_line_break_fragments('Second Auth-\nor names') == 'Second Author names'
+    assert join_line_break_fragments('Kand-\nor post-hoc') == 'Kand-\nor post-hoc'
     assert compose_spacing_accents('M\u00a8oller, Mont\u00b4anez, Garc\u00b8on') == 'M\u00f6ller, Mont\u00e1nez, Gar\u00e7on'
     # An accent without a precomposed letter stays as printed.
     assert compose_spacing_accents('x\u00b4 \u00b42') == 'x\u00b4 \u00b42'

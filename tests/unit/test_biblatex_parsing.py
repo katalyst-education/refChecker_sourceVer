@@ -619,6 +619,10 @@ assisted question-answering with human feedback". In: arXiv preprint arXiv:2112.
             ('rock-\nand-roll', 'rock-and-roll'),
             ('Second Auth-\nor, Third', 'Second Author, Third'),
             ('Edm-\nund, R.', 'Edmund, R.'),
+            # A following word alone does not make a syllable a hanging prefix.
+            ('Second Auth-\nor names', 'Second Author names'),
+            ('Edm-\nund Quill', 'Edmund Quill'),
+            ('Ein-\nund Ausgabe', 'Ein- und Ausgabe'),
             # Note: "under-standing" and "over-fitting" are debatable, keeping as compound for safety
             ('under-\nstanding', 'under-standing'),  # Could be compound or single word
             ('over-\nfitting', 'over-fitting'),     # Could be compound or single word
