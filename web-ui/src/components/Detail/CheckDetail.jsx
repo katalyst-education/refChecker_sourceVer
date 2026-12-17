@@ -111,6 +111,9 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
   const entryRefs = useRef({})
+  const squareRefs = useRef({})
+  // Where the open card came from: 'grid' returns focus to its square on close.
+  const cardOrigin = useRef(null)
   const removedContextRef = useRef(null)
   const heldRow = useRef(null)
   const heldSelection = useRef(null)
@@ -152,6 +155,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
 
   const select = useCallback(id => {
+    cardOrigin.current = null
     setRemovedKey(null)
     setQuietId(null)
     if (id === selectedId) return
@@ -298,6 +302,30 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
   )
 
+  // Closing the card returns focus to what opened it: the grid square or the
+  // bibliography row. `focus: false` keeps focus where it is (Escape in the grid).
+  const closeCard = ({ focus = true } = {}) => {
+    const id = selectedRow.id
+    if (focus) {
+      const square = cardOrigin.current === 'grid' ? squareRefs.current[id] : null
+      ;(square || entryRefs.current[id]?.querySelector('.sv-entry__text'))?.focus({ preventScroll: true })
+    }
+    cardOrigin.current = null
+    holdRow(id)
+    setSelectedId(null)
+    setSheetOpen(false)
+  }
+  // Escape in the grid closes the topmost layer of the open reference: the
+  // remove popover, then the info sheet, then the card. An open editor owns
+  // its draft and is left alone.
+  const dismissFromGrid = () => {
+    if (!selectedRow || editor.editing) return false
+    if (entryPopover) setEntryPopover(null)
+    else if (sheetOpen) setSheetOpen(false)
+    else closeCard({ focus: false })
+    return true
+  }
+
   const card = selectedRow && (editor.editing ? (
     <EditReferenceForm key={selectedRow.id} row={selectedRow} verifying={editor.verifying}
       draft={editor.editing.draft} error={editor.editing.error} busy={editor.editing.busy} formRef={editor.formRef}
@@ -308,12 +336,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         sheetTrigger.current = event.currentTarget
         setSheetOpen(true)
       }}
-      onClose={() => {
-        entryRefs.current[selectedRow.id]?.querySelector('.sv-entry__text')?.focus({ preventScroll: true })
-        holdRow(selectedRow.id)
-        setSelectedId(null)
-        setSheetOpen(false)
-      }} />
+      onClose={() => closeCard()} />
   ))
   const details = card && (
     <div className="sv-detail-slot">
@@ -350,7 +373,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       card={narrow ? null : details}
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
       sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
-        dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
+        squareRefs={squareRefs} onEscape={dismissFromGrid}
+        dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); cardOrigin.current = 'grid'; requestFocus(sequence => sequence + 1) }}
         onFilter={status => {
           if (status && status !== selectedRow?.status) editor.clear()
           setFilter(status)

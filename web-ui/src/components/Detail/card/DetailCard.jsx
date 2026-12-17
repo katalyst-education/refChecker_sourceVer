@@ -21,7 +21,13 @@ const DetailCard = forwardRef(function DetailCard({ row, format, actions, lists,
   const { ref: reference, status } = row
   const hasSuggestion = ['warning', 'error', 'corrected'].includes(status) || (status === 'verified' && actions.canApply)
   return (
-    <article ref={ref} className={'sv-card sv-card--' + status} style={style} aria-labelledby={'sv-card-title-' + row.position}>
+    <article ref={ref} className={'sv-card sv-card--' + status} style={style} aria-labelledby={'sv-card-title-' + row.position}
+      onKeyDown={event => {
+        // Nested popovers stop or consume their own Escape first.
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        event.preventDefault()
+        onClose()
+      }}>
       <CardHead row={row} saved={row.listId !== 'automated'} saveRef={saveRef} onClose={onClose}
         onSaveToList={canSaveToList ? () => setSaveOpen(open => !open) : null} />
       {saveOpen && <SaveToListPopover row={row} lists={lists} onMove={actions.on.moveToList}

@@ -2,16 +2,20 @@ import { sortReferenceCells } from '../../utils/correctionFields'
 import { STATUS_LABEL, STATUS_ORDER } from './detailModel'
 
 /** Squares by effective number; equal numbers keep document order (§5, §12). */
-function ReferenceGrid({ squares, selectedId, dimmed, onSelect }) {
+function ReferenceGrid({ squares, selectedId, dimmed, onSelect, squareRefs, onEscape }) {
+  const onKeyDown = event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && onEscape?.()) event.preventDefault()
+  }
   return (
-    <ul className="sv-grid" aria-label="References by status">
+    <ul className="sv-grid" aria-label="References by status" onKeyDown={onKeyDown}>
       {sortReferenceCells(squares).map(square => (
         <li key={square.key}>
           {square.removed ? (
             <span className="sv-dsquare sv-dsquare--removed" role="img" aria-label={square.label.gridName + ': ' + (square.snapshot.title || 'Untitled') + ' — removed'} title={square.label.fallbackHint}>
               {square.label.grid}</span>
           ) : (
-            <button type="button" className={'no-hover-fx sv-dsquare sv-dsquare--' + square.row.status + (square.row.id === selectedId ? ' is-selected' : '')}
+            <button ref={element => { if (squareRefs) squareRefs.current[square.row.id] = element }}
+              type="button" className={'no-hover-fx sv-dsquare sv-dsquare--' + square.row.status + (square.row.id === selectedId ? ' is-selected' : '')}
               data-dimmed={dimmed(square.row) || undefined} disabled={dimmed(square.row)} aria-pressed={square.row.id === selectedId}
               aria-label={square.label.gridName + ': ' + (square.row.ref.title || 'Untitled') + ' — ' + STATUS_LABEL[square.row.status]}
               title={square.label.fallbackHint} onClick={() => onSelect(square.row.id)}>
@@ -53,13 +57,13 @@ function Legend({ counts, filter, onFilter, showNotChecked }) {
 }
 
 /** Right panel of the document view: heading, reference grid, legend (§5). */
-export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, counts, filter, onFilter, showNotChecked, removed, shownRemovedKey, onShowRemoved, restoreBusy, onRestore }) {
+export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, squareRefs, onEscape, counts, filter, onFilter, showNotChecked, removed, shownRemovedKey, onShowRemoved, restoreBusy, onRestore }) {
   return (
     <aside className="sv-side" aria-label="References overview">
       <div className="sv-side__inner">
         <h3 className="sv-label">{heading}</h3>
         {filterSummary && <p className="sv-grid__key" role="status">{filterSummary}</p>}
-        <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} />
+        <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} squareRefs={squareRefs} onEscape={onEscape} />
         {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">Dotted underline: list position, not a citation number</p>}
         <Legend counts={counts} filter={filter} onFilter={onFilter} showNotChecked={showNotChecked} />
         {removed.length > 0 && (
