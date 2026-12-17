@@ -2436,11 +2436,18 @@ class ProgressRefChecker:
                 citation_order = await asyncio.to_thread(audit_citation_numbering, "", references)
             else:
                 citation_order = await asyncio.to_thread(audit_citation_numbering, paper_text, references)
-            _attach_citation_contexts(references, paper_text)
+            # Standalone BibTeX contains bibliography fields, not a manuscript body.
+            # Keep paper_text for the original document view; URL checks may still have a real PDF body.
+            standalone_bib = (
+                source_type == 'file' and paper_source.lower().endswith('.bib')
+                or source_type == 'text' and bibliography_source_kind == 'bib'
+            )
+            context_text = '' if standalone_bib else paper_text
+            _attach_citation_contexts(references, context_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(
-                "Citation contexts: %d/%d refs got an inline sentence (paper_text=%d chars, from_cache=%s)",
-                _ctx_attached, len(references or []), len(paper_text or ""), _from_cache,
+                "Citation contexts: %d/%d refs got an inline sentence (context_text=%d chars, from_cache=%s)",
+                _ctx_attached, len(references or []), len(context_text or ""), _from_cache,
             )
 
             # LLM fallback for citation contexts. When the
@@ -2457,10 +2464,10 @@ class ProgressRefChecker:
                     total_refs_for_ctx > 0
                     and _ctx_attached / max(1, total_refs_for_ctx) < 0.3
                     and self.llm
-                    and paper_text and len(paper_text) > 500
+                    and context_text and len(context_text) > 500
                 ):
                     added = await self._attach_citation_contexts_via_llm(
-                        references, paper_text,
+                        references, context_text,
                     )
                     if added:
                         logger.info(
