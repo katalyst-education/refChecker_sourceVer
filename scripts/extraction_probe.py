@@ -28,6 +28,7 @@ FIELDS = (
     'title', 'authors', 'venue', 'journal', 'booktitle', 'year', 'type', 'publisher',
     'institution', 'school', 'host_book', 'chapter', 'edition', 'volume', 'issue', 'pages',
     'article_number', 'series', 'isbn', 'doi', 'arxiv_id', 'url', 'cited_url',
+    'thesis_type', 'report_number', 'patent_number',
 )
 _ENTRY_LABEL = re.compile(r'^\s*\[(\d{1,4})\]')
 _NUMBERED_MARKER = re.compile(r'\[(\d{1,4})\]')

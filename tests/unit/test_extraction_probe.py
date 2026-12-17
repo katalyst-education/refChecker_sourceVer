@@ -126,6 +126,17 @@ def test_probe_row_keeps_parser_and_layout_evidence_separate():
     assert row['layout_recovered'] is True
 
 
+def test_probe_row_reports_document_kind_details():
+    row = extraction_probe.probe_row({
+        'title': 'Quiet lattice relaxation', 'type': 'thesis', 'thesis_type': 'phd',
+        'institution': 'Univ. of Nowhere', 'report_number': 'TR-12.34', 'patent_number': 'US 1,234,567',
+    })
+    assert row['fields']['thesis_type'] == 'phd'
+    assert row['fields']['report_number'] == 'TR-12.34'
+    assert row['fields']['patent_number'] == 'US 1,234,567'
+    assert row['fields']['institution'] == 'Univ. of Nowhere'
+
+
 def test_layout_repair_cannot_overwrite_reported_parser_text(monkeypatch):
     from refchecker.utils import extraction_quality
 
