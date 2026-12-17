@@ -167,3 +167,16 @@ describe('RIS type of a confirmed journal article', () => {
   })
 
 })
+
+describe('typed BibTeX entry fields', () => {
+  it('uses a printed phdthesis BibTeX type like backend/export.py', () => {
+    const row = { ...thesis, thesis_type: undefined, bibtex_type: 'phdthesis' }
+    expect(exportReferenceAsBibtex(row).startsWith('@phdthesis{')).toBe(true)
+  })
+
+  it('writes one number field for a report with its own issue', () => {
+    const text = exportReferenceAsBibtex({ ...report, issue: '4' })
+    expect(text.match(/number = /g)).toHaveLength(1)
+    expect(text).toContain('number = {TR-42}')
+  })
+})

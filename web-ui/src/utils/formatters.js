@@ -1419,6 +1419,9 @@ export function exportReferenceAsBibtex(ref, index = 0) {
     entryType = 'misc'
     kindLines.push(`  note = {Patent ${escapeBibtex(_trimmed(corrected.patent_number))}},`)
   }
+  if (['phdthesis', 'mastersthesis'].includes(ref.bibtex_type)) entryType = ref.bibtex_type
+  // A report's number field is its report number; an issue of its own is not a second number.
+  const reportNumber = kind === 'report' && _trimmed(corrected.report_number)
   
   lines.push(`@${entryType}{${key},`)
   
@@ -1451,7 +1454,9 @@ export function exportReferenceAsBibtex(ref, index = 0) {
     ['volume', 'volume'], ['issue', 'number'], ['pages', 'pages'],
     ['article_number', 'eid'], ['publisher', 'publisher'], ['series', 'series'],
   ]) {
-    if (corrected[field]) lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
+    if (corrected[field] && !(field === 'issue' && reportNumber)) {
+      lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
+    }
   }
   lines.push(...kindLines)
   

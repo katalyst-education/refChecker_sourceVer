@@ -63,3 +63,16 @@ def test_report_number_is_exported_once():
     assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')
     # A different issue is still a detail of its own.
     assert 'no. 4' in export.serialize_reference_as_style({**REPORT, 'issue': '4'}, 'ieee')
+
+
+def test_report_with_its_own_issue_has_one_number_field():
+    bibtex = export.serialize_reference_as_style({**REPORT, 'issue': '4'}, 'bibtex')
+
+    assert bibtex.count('number = ') == 1
+    assert 'number = {31}' in bibtex
+
+
+def test_printed_bibtex_thesis_type_wins_over_the_default():
+    row = {**THESIS, 'thesis_type': None, 'bibtex_type': 'phdthesis'}
+
+    assert export.serialize_reference_as_style(row, 'bibtex').startswith('@phdthesis{')

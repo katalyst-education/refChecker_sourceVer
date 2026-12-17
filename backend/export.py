@@ -585,7 +585,8 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             ("article_number", "eid"), ("edition", "edition"),
             ("publisher", "publisher"), ("series", "series"), ("isbn", "isbn"),
         ):
-            if d.get(source) and not _repeats_report_number(d, source):
+            # A report's number field is its report number; an issue of its own is not a second number.
+            if d.get(source) and not (source == "issue" and kind == "report" and d.get("report_number")):
                 fields.append(f"  {target} = {{{d[source]}}}")
         fields += kind_fields
         if doi:
