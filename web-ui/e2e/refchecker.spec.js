@@ -654,7 +654,15 @@ test('Share results downloads the full list or selected custom lists', async ({ 
   await setupApiMock(page, { history: [check], details: { [check.id]: check } });
   const exports = [];
   await page.route(/\/api\/export\/402\/file\?/, route => {
-    exports.push(new URL(route.request().url()).searchParams);
+    const params = new URL(route.request().url()).searchParams;
+    exports.push(params);
+    if (params.get('fmt') === 'docx') {
+      return route.fulfill({
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        headers: { 'Content-Disposition': 'attachment; filename="paper-SourceVerifier-report.docx"' },
+        body: 'mock Word report',
+      });
+    }
     return route.fulfill({ contentType: 'text/html', body: '<html><body>SourceVerifier report</body></html>' });
   });
   await page.goto('/');
@@ -678,7 +686,7 @@ test('Share results downloads the full list or selected custom lists', async ({ 
   await expect(download).toHaveCount(1);
   const fullDownload = page.waitForEvent('download');
   await download.click();
-  expect((await fullDownload).suggestedFilename()).toBe('Custom-List-Paper.html');
+  expect((await fullDownload).suggestedFilename()).toBe('Custom-List-Paper-SourceVerifier-report.html');
   expect(exports[0].has('review_lists')).toBe(false);
   expect(exports[0].get('fmt')).toBe('html');
 
@@ -687,6 +695,11 @@ test('Share results downloads the full list or selected custom lists', async ({ 
   await expect(fullList).not.toBeChecked();
   const customDownload = page.waitForEvent('download');
   await download.click();
-  expect((await customDownload).suggestedFilename()).toBe('Custom-List-Paper.html');
+  expect((await customDownload).suggestedFilename()).toBe('Custom-List-Paper-SourceVerifier-report.html');
   expect(exports[1].get('review_lists')).toBe('librarian,follow-up');
+
+  await page.getByRole('button', { name: 'Word', exact: true }).click();
+  const wordDownload = page.waitForEvent('download');
+  await download.click();
+  expect((await wordDownload).suggestedFilename()).toBe('paper-SourceVerifier-report.docx');
 });

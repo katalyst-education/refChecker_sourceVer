@@ -1,4 +1,4 @@
-import { render, fireEvent, cleanup, screen, within } from '@testing-library/react'
+import { act, render, fireEvent, cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // R45 acceptance: a vitest comparing the SHARE video counts to the
@@ -42,6 +42,12 @@ vi.mock('../../utils/api', () => ({
   exportCheckFile: vi.fn(),
   exportBatchFile: vi.fn(),
 }))
+
+vi.mock('../../utils/reportDownload', async (importOriginal) => ({
+  ...await importOriginal(),
+  downloadBlob: vi.fn(),
+}))
+import { downloadBlob } from '../../utils/reportDownload'
 
 // --- Store mocks faithful to both surfaces' selector usage -----------------
 // ShareModal calls useCheckStore() with NO selector (whole store) and reads
@@ -206,6 +212,24 @@ describe('ShareModal video counts equal the StatsSection results bar (R45 / Bug-
 })
 
 describe('report downloads', () => {
+  it.each([
+    ['paper.docx', 'paper-SourceVerifier-report.docx'],
+    ['server-title-SourceVerifier-report.docx', 'server-title-SourceVerifier-report.docx'],
+  ])('uses a distinct Word report download name for server header %s', async (filename, expected) => {
+    vi.useFakeTimers()
+    try {
+      const data = new Blob(['mock Word report'])
+      exportCheckFile.mockResolvedValueOnce({ data, headers: { 'content-disposition': `attachment; filename="${filename}"` } })
+      render(<ShareModal checkId={42} title="paper.docx" onClose={() => {}} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Word' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Download Word' }))
+      await act(async () => vi.advanceTimersByTimeAsync(1800))
+      expect(downloadBlob).toHaveBeenCalledWith(data, expected)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('defaults to the full reference list and has a single download button', () => {
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
     const corrections = screen.getByRole('checkbox', { name: 'Suggested corrections' })

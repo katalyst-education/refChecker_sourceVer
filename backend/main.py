@@ -1280,6 +1280,11 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
 
 _TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
 _DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
+# Single files accepted for checking (WebUI: SINGLE_UPLOAD_EXTENSIONS in utils/uploadFiles.js).
+_SINGLE_UPLOAD_SUFFIXES = (
+    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
+    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
+)
 
 
 def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
@@ -1341,10 +1346,7 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                     continue
 
                 lower_name = name.lower()
-                if not any(lower_name.endswith(ext) for ext in [
-                    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
-                    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-                ]):
+                if not lower_name.endswith(_SINGLE_UPLOAD_SUFFIXES):
                     continue
                 if len(files_to_process) >= max_batch_size:
                     break
@@ -3536,7 +3538,7 @@ async def export_check_html(check_id: int, download: bool = True,
         html_str = serialize_check_to_html(check)
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, "html")}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), "html")}"'
         return HTMLResponse(content=html_str, headers=headers)
     except HTTPException:
         raise
@@ -3916,15 +3918,15 @@ def _safe_download_stem(name: Optional[str], fallback: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "")[:80].strip(".-") or fallback
 
 
-def _download_filename(name: Optional[str], fallback: str, ext: str) -> str:
-    # A title taken from an upload ("paper.docx") must not end up as "paper.docx.docx":
-    # drop a trailing extension identical to the export's before appending it.
-    stem = re.sub(rf"\.{re.escape(ext)}$", "", name or "", flags=re.IGNORECASE)
-    return f"{_safe_download_stem(stem, fallback)}.{ext}"
-
-
-def _export_filename(title: str, check_id: int, ext: str) -> str:
-    return _download_filename(title, f"sourceverifier-{check_id}", ext)
+def _report_filename(title: Optional[str], ext: str) -> str:
+    # B26: a report must never carry the uploaded manuscript's name ("paper.docx"
+    # exported as Word was "paper.docx" again). Drop the upload's extension and
+    # mark every format as a report; mirrors reportDownloadName in the WebUI.
+    name = title or ""
+    if name.lower().endswith(_SINGLE_UPLOAD_SUFFIXES):
+        name = name.rsplit(".", 1)[0]
+    stem = _safe_download_stem(name, "")
+    return f"{stem}-SourceVerifier-report.{ext}" if stem else f"SourceVerifier-report.{ext}"
 
 
 def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -3976,7 +3978,7 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -4017,7 +4019,7 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
             raise HTTPException(status_code=501, detail=str(e))
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_download_filename(label, "batch-report", ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(label, ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise

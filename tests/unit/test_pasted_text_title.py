@@ -434,7 +434,7 @@ def test_single_export_content_and_filename_label_legacy_rows(api_env, texts_dir
     body = resp.body.decode("utf-8")
     assert LEGACY_LINE in body and "Pasted Text" not in body
     assert resp.headers["content-disposition"] == (
-        f'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.{fmt}"')
+        f'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-SourceVerifier-report.{fmt}"')
     assert _stored_title(db, legacy_id) == "Pasted Text"
 
 
@@ -446,7 +446,7 @@ def test_html_export_endpoint_filename_labels_legacy_rows(api_env, texts_dir):
     resp = _run(api_main.export_check_html(legacy_id, download=True, current_user=owner))
     assert LEGACY_LINE in resp.body.decode("utf-8")
     assert resp.headers["content-disposition"] == (
-        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.html"')
+        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-SourceVerifier-report.html"')
 
 
 def test_batch_export_labels_legacy_rows(texts_dir):
@@ -473,7 +473,7 @@ def test_export_filename_from_hostile_paste_is_safe(api_env, texts_dir):
     assert re.fullmatch(r"[A-Za-z0-9._-]+\.md", name)
     assert "etc-passwd" in name  # derived from the paste, not the placeholder
     assert not name.startswith(".")  # no hidden/relative-looking name
-    assert len(name) <= 80 + len(".md")
+    assert len(name) <= 80 + len("-SourceVerifier-report.md")
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -536,7 +536,7 @@ def test_batch_export_filename_strips_leading_dots(api_env, monkeypatch):
     monkeypatch.setattr(api_main.db, "get_check_by_id", fake_check)
     resp = _run(api_main.export_batch_file("b" * 16, fmt="md", current_user=SimpleNamespace(id=1),
                                            review_lists=None))
-    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-batch.md"'
+    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-batch-SourceVerifier-report.md"'
 
 
 def test_corrections_pdf_filename_strips_leading_dots(api_env, monkeypatch, tmp_path):

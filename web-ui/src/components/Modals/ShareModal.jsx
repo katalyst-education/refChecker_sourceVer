@@ -7,7 +7,7 @@ import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary, getReviewList } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 
-import { downloadBlob, downloadName, FORMATS } from '../../utils/reportDownload'
+import { downloadBlob, reportDownloadName, FORMATS } from '../../utils/reportDownload'
 import { CloseIcon, DownloadIcon, CheckmarkIcon } from '../Detail/DetailIcons'
 import { metaParts } from '../Detail/detailModel'
 import '../Detail/DetailButton.scss'
@@ -132,7 +132,13 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
         : exportCheckFile(checkId, { ...opts, summary: selectedLists === null ? summary.canonical : undefined })
       const [res] = await Promise.all([req, minShow])
       const ext = FORMATS.find((f) => f.id === fmt)?.ext || 'html'
-      downloadBlob(res.data, downloadName(title || (isBatch ? 'batch-report' : 'report'), ext))
+      // The server title can differ from the display title (e.g. original upload name).
+      const disposition = res.headers?.['content-disposition']
+      const serverName = /^attachment; filename="([A-Za-z0-9._-]+)"$/i.exec(disposition || '')?.[1]
+      // Older servers may name a Word report exactly like the upload.
+      const marker = `SourceVerifier-report.${ext}`
+      const isReportName = serverName === marker || serverName?.endsWith(`-${marker}`)
+      downloadBlob(res.data, isReportName ? serverName : reportDownloadName(title, ext))
     } catch (e) {
       setError(e?.response?.data?.detail || e?.message || 'Export failed')
     } finally {
