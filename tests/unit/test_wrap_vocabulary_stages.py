@@ -11,6 +11,7 @@ from string import ascii_lowercase
 
 import pytest
 
+from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils.reference_metadata import repair_pdf_citation_wraps
 
 
@@ -85,3 +86,30 @@ def test_llm_values_change_only_where_they_keep_the_split():
     row = _row('orches-\ntration', 'orchestration', parser='llm')
     assert _repair(row) == 'orchestration'
     assert 'repairs' not in row['extraction_provenance']
+
+
+COMPOUND_ENTRIES = (
+    '[1] A. Quill and B. Vemble, \u201cSulfur-\nfree lunar pipelines,\u201d in Proc. Synthetic Workshop, 2020.',
+    '[2] C. Pell, \u201cLunar doping-\nfree pebbles,\u201d J. Synthetic Tests, vol. 3, 2018.',
+    '[3] G. Moss and H. Fenn, \u201cNotes on an imaginary harbour,\u201d J. Synthetic Tests, vol. 5, 2021.',
+)
+COMPOUND_BIBLIOGRAPHY = '\n'.join(COMPOUND_ENTRIES)
+
+
+def test_regex_rows_restore_a_compound_hyphen_at_the_wrap():
+    references = ArxivReferenceChecker(llm_config={'disabled': True}).parse_references(COMPOUND_BIBLIOGRAPHY)
+    # The deterministic parser takes these wraps for syllable breaks.
+    assert [ref['title'] for ref in references[:2]] == ['Sulfurfree lunar pipelines', 'Lunar dopingfree pebbles']
+
+    repair_pdf_citation_wraps(references, f'{FILLER} sulfur doping is free {COMPOUND_BIBLIOGRAPHY}')
+
+    assert [ref['title'] for ref in references] == [
+        'Sulfur-free lunar pipelines', 'Lunar doping-free pebbles', 'Notes on an imaginary harbour']
+    assert {'field': 'title', 'before': 'Sulfurfree lunar pipelines', 'after': 'Sulfur-free lunar pipelines',
+            'reason': 'pdf_layout'} in references[0]['extraction_provenance']['repairs']
+    assert [ref['raw_text'] for ref in references] == list(COMPOUND_ENTRIES)
+
+
+def test_compound_hyphen_needs_both_words_and_a_regex_value():
+    assert _repair(_row('Sulfur-\nfree', 'Sulfurfree'), 'it is free') == 'Sulfurfree'
+    assert _repair(_row('Sulfur-\nfree', 'Sulfurfree', parser='llm'), 'sulfur is free') == 'Sulfurfree'

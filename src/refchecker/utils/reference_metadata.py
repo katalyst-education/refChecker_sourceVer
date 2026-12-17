@@ -723,7 +723,8 @@ def repair_pdf_citation_wraps(references, paper_text):
     """Resolve marked citation wraps using the source and intact document spellings.
 
     Wraps without a document spelling are resolved by _undocumented_wraps,
-    for LLM values only where the value still shows the printed split.
+    for LLM values only where the value still shows the printed split. A
+    compound hyphen is restored even where a regex value joined the wrap.
     """
     vocabulary = None
     for reference in references:
@@ -761,9 +762,11 @@ def repair_pdf_citation_wraps(references, paper_text):
 
         def align(value):
             undocumented = _keeps_split(value, joins | compounds) if from_llm else joins | compounds
+            # A regex value may have lost a compound hyphen to the parser's
+            # syllable heuristic; as with documented hyphens, it is restored.
             return align_supported_wraps(
                 value, unhyphenated | (joins & undocumented),
-                hyphenated, tight_hyphens=tight_hyphens | (compounds & undocumented),
+                hyphenated | (compounds & undocumented), tight_hyphens=tight_hyphens,
             )
 
         for field in ('title', 'journal', 'venue', 'booktitle', 'publisher'):
