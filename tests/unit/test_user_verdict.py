@@ -189,7 +189,8 @@ def verdict_client(monkeypatch):
             return None
         return copy.deepcopy(state["refs"])
 
-    async def replace_ref(check_id, expected, updated, user_id=None):
+    async def replace_ref(check_id, expected, updated, user_id=None, *, require_finished_check):
+        assert require_finished_check is True
         assert user_id == state["user_ids"][-1]
         state["refs"][state["refs"].index(expected)] = copy.deepcopy(updated)
         state["saved"] += 1
@@ -239,7 +240,7 @@ def test_endpoint_does_not_overwrite_a_concurrently_edited_reference(verdict_cli
         state["refs"][0]["year"] = 2025  # same UID, newer content
         return refs
 
-    async def compare_and_swap(check_id, expected, updated, user_id=None):
+    async def compare_and_swap(check_id, expected, updated, user_id=None, **_):
         assert expected != state["refs"][0]
         return "changed"
 
@@ -305,6 +306,7 @@ def test_verdict_survives_reload_and_updates_history_counters(tmp_path, monkeypa
         paper_title="Verdict", paper_source="fixture.pdf", source_type="file", user_id=7,
     ))
     asyncio.run(database.replace_check_references(check_id, [_error_ref(), _verified_ref()], user_id=7))
+    asyncio.run(database.update_check_status(check_id, "completed"))
     client = TestClient(main.app)
 
     def counters():
@@ -337,3 +339,37 @@ def test_verdict_survives_reload_and_updates_history_counters(tmp_path, monkeypa
     assert "user_verdict" not in reloaded[0]
     assert reloaded[0]["status"] == "error"
     assert counters() == (1, 1, 0)
+
+
+def test_verdict_waits_until_the_running_check_has_finished(tmp_path, monkeypatch):
+    """A verdict saved mid-run would be lost to the checker's next whole-list write."""
+    import asyncio
+    from fastapi.testclient import TestClient
+    from backend import main
+    from backend.database import Database
+
+    database = Database(str(tmp_path / "history.db"))
+    asyncio.run(database.init_db())
+    monkeypatch.setattr(main, "db", database)
+    monkeypatch.setattr(main, "get_user_id_filter", lambda user: user.id)
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: main.UserInfo(id=7, provider="test"))
+    check_id = asyncio.run(database.create_pending_check(
+        paper_title="Running", paper_source="fixture.pdf", source_type="file", user_id=7,
+    ))
+    # The first reference already has its checker result; the check itself is still running.
+    assert asyncio.run(database.update_check_progress(check_id, 2, 1, 0, 0, 0, refs_with_errors=1, results=[_error_ref()]))
+    client = TestClient(main.app)
+
+    response = client.post(URL.format(check_id, "uid:r1"), json={"decision": "kept_verified"})
+    assert response.status_code == 409, response.text
+    assert "finish" in response.json()["detail"]
+    assert asyncio.run(database.get_check_references(check_id, user_id=7)) == [_error_ref()]
+
+    # The checker's own writes still land, and afterwards the verdict is accepted and kept.
+    assert asyncio.run(database.update_check_results(
+        check_id, None, 2, 1, 0, 0, 0, 1, 0, 1, [_error_ref(), _verified_ref()],
+    ))
+    assert client.post(URL.format(check_id, "uid:r1"), json={"decision": "kept_verified"}).status_code == 200
+    reloaded = asyncio.run(database.get_check_references(check_id, user_id=7))
+    assert reloaded[0]["user_verdict"]["status"] == "verified"
+    assert reloaded[1] == _verified_ref()

@@ -9190,9 +9190,14 @@ async def _decide_user_verdict(check_id, ref_id, body, current_user):
         updated = apply_user_verdict(original, verdict) if verdict else revert_user_verdict(original)
     except LookupError:
         raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
-    outcome = await db.replace_check_reference_if_unchanged(check_id, original, updated, user_id=user_id)
+    # The running checker rewrites the whole list, so a verdict saved now would be lost.
+    outcome = await db.replace_check_reference_if_unchanged(
+        check_id, original, updated, user_id=user_id, require_finished_check=True,
+    )
     if outcome == 'not_found':
         raise HTTPException(status_code=404, detail='Check not found')
+    if outcome == 'check_running':
+        raise HTTPException(status_code=409, detail='Wait for the check to finish, then try again.')
     if outcome != 'saved':
         raise HTTPException(status_code=409, detail='The reference changed. Refresh and try again.')
     return {'decision': body.decision, 'reference': updated}

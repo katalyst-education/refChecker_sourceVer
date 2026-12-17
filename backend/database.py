@@ -2919,11 +2919,14 @@ class Database:
             (json.dumps(removed, default=str) if removed else None, check_id),
         )
 
-    @staticmethod
-    def _require_terminal_bibliography(row):
+    # While a check runs, the checker rewrites the whole reference list on each progress write.
+    _FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
+
+    @classmethod
+    def _require_terminal_bibliography(cls, row):
         if row is None:
             raise LookupError("Check not found")
-        if row["status"] not in {"completed", "cancelled", "error"}:
+        if row["status"] not in cls._FINISHED_CHECK_STATUSES:
             raise ValueError("Wait for the check to finish before removing or restoring references.")
 
     async def remove_check_reference(self, check_id, user_id, find_index):
@@ -2971,18 +2974,25 @@ class Database:
             await conn.commit()
             return reference, position, len(results)
 
-    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None):
-        """Replace one unchanged row while preserving concurrent edits to others."""
+    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None,
+                                                   *, require_finished_check=False):
+        """Replace one unchanged row while preserving concurrent edits to others.
+
+        With ``require_finished_check`` the check status is read under the same
+        write lock, so the edit cannot land in a still-running check.
+        """
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute('PRAGMA busy_timeout=5000')
             await conn.execute('BEGIN IMMEDIATE')
-            query, params = 'SELECT results_json, reference_lists_json FROM check_history WHERE id = ?', [check_id]
+            query, params = 'SELECT results_json, reference_lists_json, status FROM check_history WHERE id = ?', [check_id]
             if user_id is not None:
                 query += ' AND user_id = ?'
                 params.append(user_id)
             row = await (await conn.execute(query, params)).fetchone()
             if row is None:
                 return 'not_found'
+            if require_finished_check and row[2] not in self._FINISHED_CHECK_STATUSES:
+                return 'check_running'
             results = _sanitize_loaded_reference_results(json.loads(row[0] or '[]'))
             matches = [i for i, ref in enumerate(results) if ref.get('ref_uid') == expected.get('ref_uid')]
             if len(matches) != 1 or results[matches[0]] != expected:
