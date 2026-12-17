@@ -1,4 +1,5 @@
 import { exportReferenceAsStyle } from '../../../utils/formatters'
+import { sourceCountText } from '../../../utils/databaseHealth'
 import DetailButton from '../DetailButton'
 import { CheckmarkIcon, MagicWandIcon } from '../DetailIcons'
 
@@ -10,7 +11,7 @@ const doiOf = ref => String(ref?.doi || ref?.verified_doi || '').replace(/^https
  */
 export default function DeepSearchBlock({ state, format, on, suggestBusy }) {
   if (!state) return null
-  const searched = state.total ? state.total + (state.total === 1 ? ' database searched' : ' databases searched') : 'All configured databases searched'
+  const searched = state.total ? sourceCountText(state.total, null, 'searched') : 'All configured databases searched'
   if (state.kind === 'running') {
     return (
       <section className="sv-deep sv-deep--neutral" aria-label="Deep search" aria-live="polite">
@@ -19,7 +20,7 @@ export default function DeepSearchBlock({ state, format, on, suggestBusy }) {
           <p className="sv-deep__title">{state.cancelling ? 'Stopping deep search…' : 'Deep search running'}</p>
           {!state.cancelling && <button type="button" className="no-hover-fx sv-dlink" onClick={on.cancel}>Cancel</button>}
         </div>
-        <p className="sv-deep__text">{state.total ? state.done + ' of ' + state.total + ' databases searched.' : 'Searching all configured databases.'}</p>
+        <p className="sv-deep__text">{state.total ? sourceCountText(state.done, state.total, 'searched') + '.' : 'Searching all configured databases.'}</p>
       </section>
     )
   }

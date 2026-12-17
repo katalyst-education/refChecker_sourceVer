@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RecentChecks from './RecentChecks'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 
 const api = vi.hoisted(() => ({
   getFolders: vi.fn(), moveFolderChecks: vi.fn(), createFolder: vi.fn(), recheck: vi.fn(), recheckBatch: vi.fn(),
@@ -98,6 +99,16 @@ describe('Recent checks list', () => {
     expect(screen.getByRole('heading', { name: 'No checks yet' })).toBeVisible()
     expect(screen.getByText(/Upload a document above/)).toBeVisible()
     expect(screen.queryByText('Each square is one reference:')).toBeNull()
+  })
+
+  it('states the database count of the empty state like the availability panel', () => {
+    useHistoryStore.setState({ history: [{ id: -1, placeholder: true, status: 'idle' }] })
+    useDatabaseHealthStore.setState({ providers: [
+      { provider: 'a', status: 'ok' }, { provider: 'b', status: 'ok' }, { provider: 'c', status: 'failed' }, { provider: 'd', status: 'disabled' },
+    ] })
+    render(<RecentChecks />)
+    expect(screen.getByText(/Upload a document above/)).toHaveTextContent('checked against the configured databases (2 of 3 active sources available)')
+    useDatabaseHealthStore.setState({ providers: [] })
   })
 })
 

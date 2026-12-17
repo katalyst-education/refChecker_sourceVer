@@ -4,7 +4,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { CheckmarkIcon, ChevronDownIcon } from '../Shell/ShellIcons'
 import { CloseIcon, RenewIcon, WarningAltIcon } from '../Start/StartIcons'
 import {
-  availabilityTone, DATABASE_HEALTH_STALE_MS, healthAgeLabel, healthProviders, providerStatus, summarizeHealth,
+  availabilityTone, DATABASE_HEALTH_STALE_MS, healthAgeLabel, healthProviders, providerStatus, sourceCountText, summarizeHealth,
 } from '../../utils/databaseHealth'
 import './DatabaseAvailability.css'
 import './DatabaseDrawer.scss'
@@ -53,7 +53,7 @@ function describeHealth(health) {
   const stale = !!health.checkedAt && health.now - health.checkedAt > DATABASE_HEALTH_STALE_MS
   const summary = health.loading ? 'Checking databases…' : health.error ? 'Availability refresh failed'
     : stale ? 'Availability observation expired'
-      : active.length ? available + ' of ' + active.length + ' available' : 'Availability unchecked'
+      : active.length ? sourceCountText(available, active.length, 'available') : 'Availability unchecked'
   const tone = health.loading || stale || !active.length ? 'muted' : health.error ? 'warning' : availabilityTone(available, active.length)
   const intro = health.error ? health.error
     : health.loading && !health.providers.length ? 'Looking up a known reference in each configured database.'

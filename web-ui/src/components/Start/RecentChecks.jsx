@@ -4,7 +4,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
-import { summarizeHealth } from '../../utils/databaseHealth'
+import { sourceCountText, summarizeHealth } from '../../utils/databaseHealth'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
 import ShareModal from '../Modals/ShareModal'
@@ -30,7 +30,11 @@ export default function RecentChecks({ onOpenCheck }) {
     currentCheckId: state.currentCheckId, status: state.status, references: state.references, stats: state.stats, sessionId: state.sessionId,
   })))
   const style = useStyleStore(state => state.format)
-  const databaseCount = useDatabaseHealthStore(state => summarizeHealth(state.providers || []).active.length)
+  // Same numbers and wording as the availability drawer ("x of y active sources available").
+  const databaseCount = useDatabaseHealthStore(state => {
+    const { active, available } = summarizeHealth(state.providers || [])
+    return active.length ? sourceCountText(available, active.length, 'available') : null
+  })
   const [menu, setMenu] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [share, setShare] = useState(null)
@@ -187,7 +191,7 @@ export default function RecentChecks({ onOpenCheck }) {
         <div className="sv-empty">
           <span className="sv-empty__icon" aria-hidden="true"><DocumentTasksIcon size={26} /></span>
           <h3 className="sv-empty__title">No checks yet</h3>
-          <p className="sv-empty__text">Upload a document above. Its references are checked against {databaseCount ? databaseCount + (databaseCount === 1 ? ' database' : ' databases') : 'the configured databases'}, and the result appears here.</p>
+          <p className="sv-empty__text">Upload a document above. Its references are checked against the configured databases{databaseCount ? ' (' + databaseCount + ')' : ''}, and the result appears here.</p>
         </div>
       ) : (
         <ul className="sv-recent__list">

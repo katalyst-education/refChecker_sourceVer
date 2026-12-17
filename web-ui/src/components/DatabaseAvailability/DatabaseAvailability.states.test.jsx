@@ -19,7 +19,7 @@ const methodNotAllowed = Object.assign(new Error('Request failed with status cod
 })
 
 const STATES = {
-  ok: { label: 'Available', arrange: () => api.checkDatabaseHealth.mockResolvedValue(snapshot), summary: '1 of 1 available' },
+  ok: { label: 'Available', arrange: () => api.checkDatabaseHealth.mockResolvedValue(snapshot), summary: '1 of 1 active source available' },
   checking: { label: 'Checking…', arrange: () => api.checkDatabaseHealth.mockReturnValue(new Promise(() => {})), summary: 'Checking databases…' },
   failed: { label: 'Check failed', arrange: () => api.checkDatabaseHealth.mockRejectedValue(methodNotAllowed), summary: 'Availability refresh failed' },
 }
@@ -73,7 +73,7 @@ describe('B8: the Databases pill opens its drawer in every state', () => {
     fireEvent.click(within(drawer).getByRole('button', { name: /Check again/ }))
     // The store issues the request in a microtask after the click.
     await waitFor(() => expect(api.checkDatabaseHealth).toHaveBeenLastCalledWith({ force: true }))
-    expect(await within(drawer).findByText('1 of 1 available')).toBeVisible()
+    expect(await within(drawer).findByText('1 of 1 active source available')).toBeVisible()
     expect(trigger).toHaveAccessibleName('Databases · Available')
   })
 
