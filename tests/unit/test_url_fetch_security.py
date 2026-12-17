@@ -240,3 +240,122 @@ def test_body_pdf_download_refuses_redirect_to_internal_address(monkeypatch, tmp
 
     assert asyncio.run(checker._download_and_extract_pdf_body("https://public.example/paper.pdf")) == ""
     assert seen_urls == ["https://public.example/paper.pdf"]
+
+
+# ---- fallback to the other addresses of the same lookup -----------------------
+
+def _answers(*addresses):
+    return lambda host, port, type=0: [(0, socket.SOCK_STREAM, 6, "", (address, port)) for address in addresses]
+
+
+def _unreachable(pool, url):
+    reason = urllib3.exceptions.NewConnectionError(pool, "Network is unreachable")
+    return urllib3.exceptions.MaxRetryError(pool, url, reason)
+
+
+def _ok(body=b"paper", status=200, headers=None):
+    return urllib3.response.HTTPResponse(body=BytesIO(body), status=status, headers=headers, preload_content=False)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_public_fetch_falls_back_to_the_next_validated_address_without_a_new_lookup(monkeypatch, scheme):
+    answers = {"public.example": ("2001:4860:4860::8888", "8.8.8.8"), "other.example": ("1.1.1.1", "1.0.0.1")}
+    lookups, attempts = [], []
+
+    def fake_getaddrinfo(host, port, type=0):
+        lookups.append(host)
+        return _answers(*answers[host])(host, port)
+
+    def fake_urlopen(pool, method, url, *, headers, **kwargs):
+        attempts.append((pool.host.strip("[]"), headers["Host"]))
+        if scheme == "https":
+            conn = pool._new_conn()
+            authority = headers["Host"]
+            assert conn.server_hostname == conn.assert_hostname == authority
+            assert conn.cert_reqs == "CERT_REQUIRED"
+        if pool.host.strip("[]") == "2001:4860:4860::8888":
+            raise _unreachable(pool, url)
+        if headers["Host"] == "public.example":
+            return _ok(status=302, headers={"location": f"{scheme}://other.example/final"})
+        return _ok()
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+
+    response = url_utils.get_public_url(f"{scheme}://public.example/paper")
+
+    assert response.content == b"paper"
+    assert attempts == [
+        ("2001:4860:4860::8888", "public.example"), ("8.8.8.8", "public.example"), ("1.1.1.1", "other.example"),
+    ]
+    assert lookups == ["public.example", "other.example"], "exactly one lookup per hop"
+
+
+def test_public_fetch_reports_the_connection_error_when_every_address_fails(monkeypatch):
+    lookups, attempts = [], []
+
+    def fake_getaddrinfo(host, port, type=0):
+        lookups.append(host)
+        return _answers("8.8.8.8", "8.8.4.4")(host, port)
+
+    def fake_urlopen(pool, method, url, **kwargs):
+        attempts.append(pool.host)
+        raise _unreachable(pool, url)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        url_utils.get_public_url("https://public.example/paper")
+    assert (lookups, attempts) == (["public.example"], ["8.8.8.8", "8.8.4.4"])
+
+
+def test_public_fetch_does_not_connect_when_any_fallback_address_is_private(monkeypatch):
+    attempts = []
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("8.8.8.8", "10.0.0.5"))
+    monkeypatch.setattr(
+        urllib3.connectionpool.HTTPConnectionPool, "urlopen", lambda pool, *a, **k: attempts.append(pool.host),
+    )
+
+    with pytest.raises(ValueError, match="non-public address"):
+        url_utils.get_public_url("https://public.example/paper")
+    assert attempts == []
+
+
+@pytest.mark.parametrize("failure", ["tls", "established_then_lost"])
+def test_public_fetch_only_falls_back_when_no_connection_was_established(monkeypatch, failure):
+    attempts = []
+
+    def fake_urlopen(pool, method, url, **kwargs):
+        attempts.append(pool.host)
+        if failure == "tls":
+            raise urllib3.exceptions.MaxRetryError(pool, url, urllib3.exceptions.SSLError("certificate mismatch"))
+        raise urllib3.exceptions.ProtocolError("Connection aborted")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("8.8.8.8", "8.8.4.4"))
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        url_utils.get_public_url("https://public.example/paper")
+    assert attempts == ["8.8.8.8"]
+
+
+def test_public_fetch_shares_one_connect_budget_between_the_addresses(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [100.0]
+    budgets = []
+
+    def fake_urlopen(pool, method, url, *, timeout, **kwargs):
+        budgets.append((pool.host, round(timeout.connect_timeout, 3), timeout.read_timeout))
+        now[0] += 4  # each failed attempt uses four seconds of the connect budget
+        raise _unreachable(pool, url)
+
+    monkeypatch.setattr(url_utils, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1"))
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        url_utils.get_public_url("https://public.example/paper", timeout=(10, 60))
+    # 10 s in total, not 10 s per address; the fourth address is not tried any more.
+    assert budgets == [("8.8.8.8", 10, 60), ("8.8.4.4", 6, 60), ("1.1.1.1", 2, 60)]

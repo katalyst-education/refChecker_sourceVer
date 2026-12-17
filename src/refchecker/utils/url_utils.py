@@ -10,10 +10,12 @@ import logging
 import ipaddress
 import re
 import socket
+import time
 from typing import List, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
+import urllib3
 
 from .citation_urls import strip_citation_url_punctuation
 from .doi_utils import normalize_doi
@@ -65,8 +67,8 @@ def remote_fetch_endpoint(url: str) -> tuple[str, int]:
     return hostname, parsed.port or (443 if scheme == 'https' else 80)
 
 
-def _resolve_remote_fetch_url(url: str) -> str:
-    """Return a numeric address, rejecting the URL if any answer is non-public."""
+def _resolve_remote_fetch_addresses(url: str) -> List[str]:
+    """Return the numeric addresses of one lookup, rejecting the URL if any is non-public."""
     hostname, port = remote_fetch_endpoint(url)
 
     try:
@@ -86,15 +88,15 @@ def _resolve_remote_fetch_url(url: str) -> str:
             raise ValueError(f"Could not resolve host: {hostname}")
         for address in addresses:
             _ensure_public_ip(address)
-        return next(iter(addresses))
+        return list(addresses)
     else:
         _ensure_public_ip(str(ip_obj))
-        return str(ip_obj)
+        return [str(ip_obj)]
 
 
 def validate_remote_fetch_url(url: str) -> str:
     """Validate that a URL points to a public HTTP(S) endpoint before fetching it."""
-    _resolve_remote_fetch_url(url)
+    _resolve_remote_fetch_addresses(url)
     return url
 
 
@@ -122,6 +124,39 @@ def _is_redirect_response(status_code: int) -> bool:
     return status_code in {301, 302, 303, 307, 308}
 
 
+def _no_connection_was_established(error: requests.exceptions.ConnectionError) -> bool:
+    """True for an unreachable or unresponsive address, not for TLS or mid-transfer failures."""
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    cause = error.args[0] if error.args else None
+    return isinstance(getattr(cause, 'reason', None), urllib3.exceptions.NewConnectionError)
+
+
+def _get_from_pinned_addresses(session, adapter, url, addresses, *, headers, timeout) -> requests.Response:
+    """GET one hop, trying its already validated addresses in order.
+
+    A host may answer with an address this machine cannot reach (e.g. IPv6
+    without a route). The other answers of the same lookup are tried without
+    resolving again; all attempts share the caller's connect timeout.
+    """
+    connect, read = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+    deadline = None if connect is None else time.monotonic() + connect
+    unreachable = None
+    for address in addresses:
+        if unreachable is not None and deadline is not None:
+            connect = deadline - time.monotonic()
+            if connect <= 0:
+                break
+        adapter.address = address
+        try:
+            return session.get(url, timeout=(connect, read), headers=headers, allow_redirects=False)
+        except requests.exceptions.ConnectionError as exc:
+            if not _no_connection_was_established(exc):
+                raise
+            unreachable = exc
+    raise unreachable
+
+
 def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> requests.Response:
     """GET *url* and follow redirects by hand, validating every hop.
 
@@ -138,8 +173,10 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
         session.mount('http://', adapter)
         session.mount('https://', adapter)
         for _ in range(_MAX_REDIRECTS + 1):
-            adapter.address = _resolve_remote_fetch_url(current_url)
-            response = session.get(current_url, timeout=timeout, headers=headers, allow_redirects=False)
+            response = _get_from_pinned_addresses(
+                session, adapter, current_url, _resolve_remote_fetch_addresses(current_url),
+                headers=headers, timeout=timeout,
+            )
             location = (response.headers.get('location') or '').strip()
             if 300 <= response.status_code < 400 and not location:
                 raise requests.HTTPError(
