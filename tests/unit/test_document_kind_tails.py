@@ -494,3 +494,20 @@ def test_wrapped_report_marker_number_is_not_an_issue():
         assert not row.get('issue')
         assert not row.get('venue') and not row.get('journal')
         assert row['extraction_provenance']['source_text'] == f'[16] {content}'
+
+
+@pytest.mark.parametrize('tail, source_kind', [
+    ('Univ. of Nordstadt, Technical Report No. 7, 2003.', 'report'),
+    ("Master's thesis, Hochschule Südfeld, 2003.", 'thesis'),
+])
+def test_conflicting_title_label_and_tail_marker_are_kept_for_review(tail, source_kind):
+    content = f'A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” {tail}'
+    for row in (_regex_row(17, content),
+                _llm_row(17, content, title='Quiet flows in lunar dust', year=2003, type='other')):
+        review = row['extraction_provenance'].get('review', {})
+        assert row['type'] == 'thesis' and row['thesis_type'] == 'phd'
+        if source_kind == 'report':
+            assert review['type'] == {'parsed': 'thesis', 'source': 'report'}
+        else:
+            assert review['thesis_type'] == {'parsed': 'phd', 'source': 'master'}
+        assert row['extraction_provenance']['source_text'] == f'[17] {content}'

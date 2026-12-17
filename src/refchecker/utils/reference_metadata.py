@@ -399,14 +399,18 @@ def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_t
     """Type a thesis, report, patent or arXiv preprint from its printed marker.
 
     The source tail decides; a thesis label stripped from the title
-    (thesis_type) comes next. A parsed venue that consists only of such a
+    (thesis_type) comes next and wins over a different tail marker, which
+    is then kept for review. A parsed venue that consists only of such a
     marker is used when the tail carries none and names no other container
     (printed_venue is the venue read from the tail). A specific parsed type
     is never replaced; a conflicting marker is kept for review instead.
     """
     document = classify_document_tail(tail)
-    if document is None and thesis_type:
+    if thesis_type and document is None:
         document = _title_label_thesis(thesis_type, tail)
+    elif thesis_type and document.fields.get('thesis_type') != thesis_type:
+        # The title label types the work first, so a conflicting tail marker is kept for review.
+        _apply_document_kind(reference, _title_label_thesis(thesis_type, tail), source)
     if document is None and not (printed_venue or names_container(tail)):
         document = next((printed for field in ('venue', 'journal')
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
