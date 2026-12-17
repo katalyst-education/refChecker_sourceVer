@@ -3835,14 +3835,18 @@ class Database:
         """WHERE clause and parameters shared by the Seen Refs list and its counts.
 
         status is "verified" or "unverified"; unverified means every row whose
-        stored verdict is not exactly "verified".
+        stored verdict is not exactly "verified". q matches title, authors, DOI
+        and the venue and year shown on each row.
         """
         clauses: List[str] = []
         params: List[Any] = []
         if q:
             like = f"%{q.lower()}%"
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?)")
-            params.extend([like, like, like])
+            clauses.append(
+                "(LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?"
+                " OR LOWER(venue) LIKE ? OR CAST(year AS TEXT) LIKE ?)"
+            )
+            params.extend([like] * 5)
         if status == "verified":
             clauses.append("status = 'verified'")
         elif status == "unverified":

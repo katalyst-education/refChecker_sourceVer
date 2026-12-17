@@ -95,6 +95,15 @@ def test_seen_refs_list_filters_by_status_and_counts_per_search():
         page = await db.list_verified_references(limit=1, offset=1, status='unverified')
         assert len(page) == 1 and page[0]['status'] != 'verified'
 
+        # The venue and year shown on every row are searchable too.
+        await db.upsert_verified_reference(
+            {'title': 'Counting citations of widget papers', 'authors': ['Ada Brook'],
+             'year': 2017, 'venue': 'Quarterly Journal of Widgetry',
+             'status': 'verified', 'doi': '10.3/count'})
+        assert await db.count_verified_references(q='journal of widgetry') == 1
+        assert await db.count_verified_references(q='2017') == 1
+        assert [row['doi'] for row in await db.list_verified_references(q='Widgetry')] == ['10.3/count']
+
     try:
         _run(run())
     finally:

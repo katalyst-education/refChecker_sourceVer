@@ -47,13 +47,17 @@ export const searchUrl = (item) => item.title ? 'https://www.semanticscholar.org
 
 const number = (value) => Number(value || 0).toLocaleString('en-US')
 
-/** "1–25 of 1,284 references" and "Page 1 of 52" for the pager. */
-export function pageSummary({ offset, shown, matched, pageSize = PAGE_SIZE }) {
+/**
+ * "1–25 of 1,284 references" and "Page 1 of 52" for the pager. Without matches
+ * the range names the whole library ("0 of 49 references"), not "0 of 0".
+ */
+export function pageSummary({ offset, shown, matched, total = 0, pageSize = PAGE_SIZE }) {
   const pages = Math.max(1, Math.ceil(matched / pageSize))
   const page = Math.min(pages, Math.floor(offset / pageSize) + 1)
   const range = shown ? number(offset + 1) + '–' + number(offset + shown) : '0'
+  const of = matched || total
   return {
-    range: range + ' of ' + number(matched) + (matched === 1 ? ' reference' : ' references'),
+    range: range + ' of ' + number(of) + (of === 1 ? ' reference' : ' references'),
     page: 'Page ' + number(page) + ' of ' + number(pages),
     hasPrevious: offset > 0,
     hasNext: offset + shown < matched,

@@ -10531,7 +10531,7 @@ async def list_seen_references(
     Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
-    title/authors/doi when supplied. status narrows the page to verified or
+    title/authors/doi/venue/year when supplied. status narrows the page to verified or
     unverified rows; matched is the number of rows for the search and status,
     and counts gives the rows per status for the search."""
     limit = max(1, min(1000, int(limit or 200)))
