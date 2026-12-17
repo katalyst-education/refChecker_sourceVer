@@ -163,6 +163,21 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
   })
 
   it.each([
+    ['/settings', 1],
+    ['/stats', 0],
+    ['/help', 0],
+  ])('closes on Escape only while Settings is the top page (%s)', (pathname, closes) => {
+    window.history.replaceState(null, '', pathname)
+    try {
+      render(<SettingsPanel theme="system" onThemeChange={vi.fn()} />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(mocks.closeSettings).toHaveBeenCalledTimes(closes)
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  it.each([
     ['Open Library Rate Limit', 1, '0.34', '10', '0.01'],
     ['Google Books Request Delay', 1, '0', '10', '0.1'],
     ['DBLP Request Delay', 10, '10', '60', '0.1'],
