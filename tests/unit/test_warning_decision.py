@@ -52,12 +52,13 @@ def warning_client(monkeypatch):
     async def get_refs(check_id, user_id=None):
         return [dict(ref, warnings=[dict(w) for w in ref["warnings"]]) for ref in existing]
 
-    async def replace_refs(check_id, refs, user_id=None, **_):
-        captured["refs"] = refs
-        return True
+    async def replace_ref(check_id, expected, updated, user_id=None, **_):
+        assert expected == (await get_refs(check_id))[0]
+        captured["refs"] = [updated]
+        return "saved"
 
     monkeypatch.setattr(backend_main.db, "get_check_references", get_refs)
-    monkeypatch.setattr(backend_main.db, "replace_check_references", replace_refs)
+    monkeypatch.setattr(backend_main.db, "replace_check_reference_if_unchanged", replace_ref)
 
     client = TestClient(backend_main.app)
     try:
@@ -108,3 +109,104 @@ def test_old_dismissal_is_loaded_as_kept_cited_without_active_candidate():
     assert loaded["match_decision"] == "kept_cited"
     assert loaded["corrected_reference"] is None
     assert loaded["dismissed_corrected_reference"]["title"] == "Rejected candidate"
+
+
+# ---- concurrent decisions (real SQLite) --------------------------------------
+
+def _candidate_ref():
+    return {
+        "ref_uid": "a", "id": 1, "index": 1, "title": "Cited work", "status": "warning", "errors": [],
+        "warnings": [{
+            "error_type": "possible_alternative", "error_details": "Possibly another work.",
+            "requires_user_confirmation": True,
+        }],
+        "corrected_reference": {"title": "A different candidate"},
+    }
+
+
+def _other_ref():
+    return {
+        "ref_uid": "b", "id": 2, "index": 2, "title": "Other work", "status": "error",
+        "errors": [{"error_type": "year", "error_details": "Year mismatch"}], "warnings": [],
+    }
+
+
+@pytest.fixture
+def stored_check(tmp_path, monkeypatch):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from backend import main
+    from backend.database import Database
+
+    database = Database(str(tmp_path / "history.db"))
+    asyncio.run(database.init_db())
+    monkeypatch.setattr(main, "db", database)
+    monkeypatch.setattr(main, "get_user_id_filter", lambda user: user.id)
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: main.UserInfo(id=7, provider="test"))
+    check_id = asyncio.run(database.create_pending_check(
+        paper_title="Decisions", paper_source="fixture.pdf", source_type="file", user_id=7,
+    ))
+    asyncio.run(database.replace_check_references(check_id, [_candidate_ref(), _other_ref()], user_id=7))
+    asyncio.run(database.update_check_status(check_id, "completed"))
+
+    def after_dismiss_has_read(concurrent_edit):
+        """Run another request's write between the dismissal's read and its write."""
+        read = database.get_check_references
+
+        async def read_then_edit(*args, **kwargs):
+            refs = await read(*args, **kwargs)
+            monkeypatch.setattr(database, "get_check_references", read)
+            await concurrent_edit(await read(check_id, user_id=7))
+            return refs
+
+        monkeypatch.setattr(database, "get_check_references", read_then_edit)
+
+    def stored():
+        return asyncio.run(database.get_check_references(check_id, user_id=7))
+
+    return TestClient(main.app), database, check_id, after_dismiss_has_read, stored
+
+
+def _dismiss(client, check_id):
+    return client.post(
+        f"/api/history/{check_id}/references/uid:a/warning-decision",
+        json={"warning_type": "possible_alternative", "decision": "dismissed"},
+    )
+
+
+def test_dismiss_keeps_a_verdict_saved_meanwhile_on_another_reference(stored_check):
+    from backend.user_verdict import apply_user_verdict
+
+    client, database, check_id, after_dismiss_has_read, stored = stored_check
+
+    async def save_verdict_on_other_reference(refs):
+        assert await database.replace_check_reference_if_unchanged(
+            check_id, refs[1], apply_user_verdict(refs[1], "verified"), user_id=7,
+        ) == "saved"
+
+    after_dismiss_has_read(save_verdict_on_other_reference)
+    response = _dismiss(client, check_id)
+
+    assert response.status_code == 200, response.text
+    dismissed, judged = stored()
+    assert dismissed["status"] == "unverified"
+    assert dismissed["dismissed_warnings"][0]["user_decision"] == "dismissed"
+    assert judged["status"] == "verified"
+    assert judged["user_verdict"]["status"] == "verified"
+
+
+def test_dismiss_conflicts_when_the_same_reference_changed_meanwhile(stored_check):
+    client, database, check_id, after_dismiss_has_read, stored = stored_check
+
+    async def edit_same_reference(refs):
+        assert await database.replace_check_reference_if_unchanged(
+            check_id, refs[0], {**refs[0], "year": 2025}, user_id=7,
+        ) == "saved"
+
+    after_dismiss_has_read(edit_same_reference)
+    response = _dismiss(client, check_id)
+
+    assert response.status_code == 409, response.text
+    changed = stored()[0]
+    assert changed["year"] == 2025
+    assert changed["warnings"] and not changed.get("dismissed_warnings")

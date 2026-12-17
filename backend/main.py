@@ -9267,7 +9267,10 @@ async def decide_reference_warning(
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
 
-    target = refs[idx]
+    # Only this row is written back, compared against what was read here, so a
+    # decision saved meanwhile on another reference is preserved.
+    original = refs[idx]
+    target = dict(original)
     kept = []
     dismissed = list(target.get("dismissed_warnings") or [])
     found = False
@@ -9310,8 +9313,11 @@ async def decide_reference_warning(
     else:
         target["status"] = "verified"
 
-    if not await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs]):
-        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, target, user_id=user_id)
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Check not found")
+    if outcome != "saved":
+        raise HTTPException(status_code=409, detail="The reference changed. Refresh and try again.")
     return {"decision": "dismissed", "reference": target}
 
 
