@@ -20,6 +20,8 @@ const NOT_CHECKED = new Set(['pending', 'checking', 'unchecked'])
 
 /** Display status of one reference: the five card states plus "not checked". */
 export function rowStatus(ref, { isComplete = false, decision = null } = {}) {
+  const verdict = ref?.user_verdict?.status
+  if (verdict === 'verified' || verdict === 'unverified') return verdict
   const status = getEffectiveReferenceStatus(ref, isComplete)
   if (NOT_CHECKED.has(status)) return 'not-checked'
   if (status === 'error') return 'error'
@@ -190,9 +192,37 @@ export function correctedFields(ref) {
   return Object.keys(FIELD_NAMES).filter(field => field in before && !sameValue(before[field], now[field]))
 }
 
+const VERDICT_HEADLINE = { verified: 'Verified by you.', unverified: 'Marked unverified by you.' }
+
+/**
+ * The user's verdict after Keep original, with the checker's own finding
+ * (kept in user_verdict.original) so the original result stays visible.
+ */
+export function originalCheckerRow(ref) {
+  const verdict = ref.user_verdict
+  if (!verdict?.original) return null
+  const original = {
+    ...ref, status: undefined, errors: [], warnings: [], suggestions: [], corrected_reference: undefined,
+    ...verdict.original, user_verdict: undefined,
+  }
+  return { ref: original, status: rowStatus(original, { isComplete: true }) }
+}
+
+function verdictBanner(ref) {
+  const strong = VERDICT_HEADLINE[ref.user_verdict?.status]
+  if (!strong) return null
+  const original = originalCheckerRow(ref)
+  if (!original) return { strong, text: '' }
+  const { status } = original
+  const finding = bannerFor(original)
+  return { strong, text: ' Checker result: ' + (STATUS_LABEL[status] || status) + ' — ' + finding.strong + finding.text }
+}
+
 /** Banner copy (§8): a SemiBold sentence and an optional regular sentence. */
 export function bannerFor(row) {
   const { status, ref } = row
+  const verdict = verdictBanner(ref)
+  if (verdict) return verdict
   if (status === 'verified') {
     const suggestion = (ref.suggestions || [])[0]
     if (suggestion) return { strong: 'Matches the published record.', text: ' ' + (suggestion.suggestion_details || suggestion.message || suggestion.error_details || 'A formatting suggestion is available.') }

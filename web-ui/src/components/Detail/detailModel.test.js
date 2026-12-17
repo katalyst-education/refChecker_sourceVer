@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
+import { bannerFor, buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -135,5 +135,29 @@ describe('startPhaseText', () => {
   it('keeps messages that already end in an ellipsis or without one', () => {
     expect(startPhaseText('Fetching example.org/paper.pdf…')).toBe('Fetching example.org/paper.pdf…')
     expect(startPhaseText('Found bibliography section. Parsing references')).toBe('Found bibliography section. Parsing references')
+  })
+})
+
+describe('user verdict after Keep original', () => {
+  const judged = verdict => reference(3, {
+    status: verdict, errors: [], warnings: [], suggestions: [],
+    user_verdict: { status: verdict, original: { status: 'error', errors: [{ error_type: 'year', error_details: 'Cited 2019, published 2020.' }] } },
+  })
+
+  it('counts the verdict as the row status', () => {
+    expect(countStatuses(buildDetailRows([judged('verified'), judged('unverified'), reference(5, { ...warning })])))
+      .toMatchObject({ verified: 1, unverified: 1, warning: 1, error: 0 })
+  })
+
+  it('names the decision and keeps the checker finding visible', () => {
+    const [verified, unverified] = buildDetailRows([judged('verified'), judged('unverified')])
+    expect(bannerFor(verified)).toEqual({ strong: 'Verified by you.', text: ' Checker result: Error — Year doesn’t match the published record. Cited 2019, published 2020.' })
+    expect(bannerFor(unverified).strong).toBe('Marked unverified by you.')
+    expect(bannerFor(unverified).text).toBe(' Checker result: Error — Year doesn’t match the published record. Cited 2019, published 2020.')
+  })
+
+  it('leaves rows without a verdict unchanged', () => {
+    const [row] = buildDetailRows([reference(6, { status: 'unverified' })])
+    expect(bannerFor(row)).toEqual({ strong: 'Could not verify.', text: ' The paper was not found in any of the searched databases.' })
   })
 })

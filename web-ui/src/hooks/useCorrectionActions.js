@@ -120,6 +120,17 @@ export default function useCorrectionActions(selectedCheckId) {
     }
   }
 
+  // Show a server-confirmed reference in the live and the history view.
+  const commitVerdict = (ref, updated) => {
+    const checkStore = useCheckStore.getState()
+    const currentRefs = checkStore.references || []
+    const currentPos = findReferencePosition(currentRefs, ref)
+    if (currentPos >= 0 && String(checkStore.currentCheckId) === String(selectedCheckId)) {
+      checkStore.updateReference(currentPos, updated, { replace: true })
+    }
+    useHistoryStore.getState().replaceHistoryReference(selectedCheckId, updated, refs => findReferencePosition(refs, ref))
+  }
+
   const setCorrectionError = (k, error) => {
     logger.warn('Corrections', 'Correction request failed', {
       code: error?.code ?? null, status: error?.response?.status ?? null, message: error?.message ?? String(error),
@@ -251,9 +262,56 @@ export default function useCorrectionActions(selectedCheckId) {
     }
   }
 
+  // Persist the user's verdict (kept_verified / kept_unverified / undo_kept).
+  // The server replaces the whole row, so the stores replace it as well;
+  // merging would keep a reverted user_verdict alive.
+  const decideVerdict = async (ref, i, k, decision) => {
+    setCorrectionPending(prev => ({ ...prev, [k]: true }))
+    setCorrectionErrors(prev => ({ ...prev, [k]: null }))
+    try {
+      const response = await decideReferenceWarning(selectedCheckId, toApiReferenceId(ref, i), {
+        decision,
+        expected_id: ref?.id ?? null,
+        expected_index: ref?.index ?? null,
+        expected_title: ref?.title ?? null,
+      })
+      const updated = response?.data?.reference
+      if (!updated) throw new CorrectionResponseError('The server returned no updated reference. Please try again.')
+      commitVerdict(ref, updated)
+      return true
+    } catch (error) {
+      setCorrectionError(k, error)
+      return false
+    } finally {
+      setCorrectionPending(prev => ({ ...prev, [k]: false }))
+    }
+  }
+
+  // The server snapshots the complete finding, including any confirmation
+  // warning. Dismissing it in a separate request would break Undo and retries.
+  const keepOriginal = async (ref, i, k, verdict) => {
+    if (correctionPending[k]) return false
+    if (!selectedCheckId) {
+      setCorrectionErrors(prev => ({ ...prev, [k]: 'Wait until the check is saved, then try again.' }))
+      return false
+    }
+    const saved = await decideVerdict(ref, i, k, 'kept_' + verdict)
+    if (saved) setDecision(k, null)
+    return saved
+  }
+
+  // Undo the verdict: the checker's finding returns and Keep original is offered again.
+  const undoKeepOriginal = async (ref, i, k) => {
+    if (correctionPending[k] || !selectedCheckId) return false
+    const undone = await decideVerdict(ref, i, k, 'undo_kept')
+    if (undone) setDecision(k, null)
+    return undone
+  }
+
   return {
     decisions, setDecisions, originalSnapshots, setOriginalSnapshots,
     correctionPending, setCorrectionPending, correctionErrors, setCorrectionErrors,
     keyFor, setDecision, applyAndReverify, restoreOriginal, rejectCorrection,
+    keepOriginal, undoKeepOriginal,
   }
 }

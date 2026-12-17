@@ -23,7 +23,6 @@ export default function useDetailActions({ checkId, format, canMove }) {
     const dismiss = () => operation && setDismissed(prev => ({ ...prev, [operation.operation_id]: true }))
     const verifiedAuthors = verifiedAuthorsOffer(row)
     return {
-      decision: corrections.decisions[id] || null,
       pending: corrections.correctionPending[id] || false,
       error: corrections.correctionErrors[id] || null,
       canApply: hasActionableCorrection(ref, format, position),
@@ -33,7 +32,9 @@ export default function useDetailActions({ checkId, format, canMove }) {
       suggestFor: refs.suggestFor?.ref_id === id ? refs.suggestFor : null,
       on: {
         apply: () => corrections.applyAndReverify(row.raw, position),
-        keep: () => corrections.rejectCorrection(row.raw, position, id),
+        // Keep original asks for the user's verdict first (CardActions).
+        keep: verdict => corrections.keepOriginal(row.raw, position, id, verdict),
+        undoKeep: () => corrections.undoKeepOriginal(row.raw, position, id),
         // Same path as saving the edit dialog: a user edit, verified again.
         takeVerifiedAuthors: () => verifiedAuthors && refs.handleEditMetadata(row.raw, position, { authors: verifiedAuthors }),
         undoCorrection: () => corrections.restoreOriginal(row.raw, position),
