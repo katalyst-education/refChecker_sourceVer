@@ -921,3 +921,47 @@ def test_multiuser_rejects_server_side_paperclip_key_storage(auth_db, monkeypatc
         _run(api_main.set_paperclip_key(api_main.PaperclipKeyUpdate(api_key="pc-key"), owner))
     assert exc.value.status_code == 410
     assert _run(db.has_setting("paperclip_api_key")) is False
+
+
+def test_batch_cancel_stores_the_partial_snapshot_of_running_children(auth_db):
+    """cancel_batch freezes result frames and saves checked/unchecked rows like cancel_check."""
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-batch-snapshot"))
+    batch_id = "batch-snapshot"
+    running_id = _run(db.create_pending_check(
+        paper_title="Running", paper_source="https://example.org/a", source_type="url",
+        batch_id=batch_id, batch_label="Snapshot batch", user_id=owner.id,
+    ))
+    queued_id = _run(db.create_pending_check(
+        paper_title="Queued", paper_source="https://example.org/b", source_type="url",
+        batch_id=batch_id, batch_label="Snapshot batch", user_id=owner.id,
+    ))
+    _run(db.update_check_status(running_id, "in_progress"))
+    checked = {"ref_uid": "u1", "title": "Synthetic checked", "status": "verified", "errors": [], "warnings": []}
+    pending = {"ref_uid": "u2", "title": "Synthetic unchecked", "status": "checking"}
+    task = _DummyTask()
+
+    async def scenario():
+        lock = asyncio.Lock()
+        api_main.active_checks["running-session"] = {
+            "task": task, "cancel_event": asyncio.Event(), "check_id": running_id, "batch_id": batch_id,
+            "user_id": owner.id, "started": True, "progress_lock": lock,
+            "scan_rows": {"u1": checked, "u2": pending}, "accumulated_results": [checked],
+        }
+        async with lock:  # a result frame is being recorded
+            cancelling = asyncio.create_task(api_main.cancel_batch(batch_id, owner))
+            done, _ = await asyncio.wait({cancelling}, timeout=0.3)
+            assert not done
+            assert not task.cancel_called
+            assert (await db.get_check_by_id(running_id, user_id=owner.id))["status"] == "in_progress"
+        return await cancelling
+
+    result = _run(scenario())
+
+    assert result["cancelled_active"] == 1
+    assert task.cancel_called
+    running = _run(db.get_check_by_id(running_id, user_id=owner.id))
+    assert running["status"] == "cancelled"
+    assert [row["ref_uid"] for row in running["results"]] == ["u1"]
+    assert [(row["ref_uid"], row["status"]) for row in running["unchecked_references"]] == [("u2", "pending")]
+    assert _run(db.get_check_by_id(queued_id, user_id=owner.id))["status"] == "cancelled"

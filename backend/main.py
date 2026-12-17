@@ -5176,6 +5176,29 @@ def _stop_cancelled_scan(active):
         active["task"].cancel()
 
 
+async def _cancel_active_scan(active) -> bool:
+    """Cancel one running scan with its partial snapshot; False if it is no longer in progress.
+
+    Freezes new result frames until SQLite picks the terminal winner and, if
+    we win, saves the complete partial snapshot before the worker is stopped.
+    """
+    async with active.setdefault("progress_lock", asyncio.Lock()):
+        scan_rows = active.get("scan_rows")
+        snapshot = None
+        if scan_rows:
+            finished = active["accumulated_results"]
+            checked_uids = {row["ref_uid"] for row in finished}
+            unchecked = [{**row, "status": "pending"} for uid, row in scan_rows.items() if uid not in checked_uids]
+            snapshot = (finished, unchecked)
+        if not await db.update_check_status(
+            active["check_id"], "cancelled", cancel_reason="user_requested",
+            completed_at=utcnow_sqlite(), only_in_progress=True, cancelled_snapshot=snapshot,
+        ):
+            return False
+        _stop_cancelled_scan(active)
+    return True
+
+
 @app.post("/api/cancel/{session_id}")
 async def cancel_check(
     session_id: str,
@@ -5190,22 +5213,8 @@ async def cancel_check(
     folder_upload = active.get("folder_upload", False)
     if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    # Freeze new result frames until SQLite picks the terminal winner and, if
-    # we win, saves the complete partial snapshot before the worker is stopped.
-    async with active.setdefault("progress_lock", asyncio.Lock()):
-        scan_rows = active.get("scan_rows")
-        snapshot = None
-        if scan_rows:
-            finished = active["accumulated_results"]
-            checked_uids = {row["ref_uid"] for row in finished}
-            unchecked = [{**row, "status": "pending"} for uid, row in scan_rows.items() if uid not in checked_uids]
-            snapshot = (finished, unchecked)
-        if not await db.update_check_status(
-            active["check_id"], "cancelled", cancel_reason="user_requested",
-            completed_at=utcnow_sqlite(), only_in_progress=True, cancelled_snapshot=snapshot,
-        ):
-            return {"message": "Check already finished", "cancelled": False}
-        _stop_cancelled_scan(active)
+    if not await _cancel_active_scan(active):
+        return {"message": "Check already finished", "cancelled": False}
     await _log_usage_event_safe(
         "check.cancel_requested",
         current_user=current_user,
@@ -5750,16 +5759,25 @@ async def cancel_batch(
     try:
         user_id = get_user_id_filter(current_user)
         await _get_owned_batch_or_404(batch_id, current_user)
-        # Flip the DB first — covers queued/pending children that haven't
+        # Running children first, each like cancel_check: under its
+        # progress_lock the DB flip stores the partial snapshot, so no result
+        # frame slips in between and the checked rows survive.
+        children = [meta for meta in list(active_checks.values()) if meta.get("batch_id") == batch_id]
+        stopped = set()
+        for meta in children:
+            if await _cancel_active_scan(meta):
+                stopped.add(meta["check_id"])
+        # Then flip the rest — covers queued/pending children that haven't
         # yet acquired a concurrency slot, and stops any running task's
         # next status write from racing past us.
         cancelled_ids = await db.cancel_batch(batch_id, user_id=user_id, return_ids=True)
-        db_cancelled = len(cancelled_ids)
-        cancelled_sessions = 0
-        for meta in list(active_checks.values()):
+        for meta in children:
             if meta.get("check_id") in cancelled_ids:
                 _stop_cancelled_scan(meta)
-                cancelled_sessions += 1
+                stopped.add(meta["check_id"])
+        cancelled_ids |= stopped
+        db_cancelled = len(cancelled_ids)
+        cancelled_sessions = len(stopped)
         
         logger.info(f"Cancelled batch {batch_id}: {cancelled_sessions} active, {db_cancelled} in DB")
         await _log_usage_event_safe(
