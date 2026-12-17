@@ -101,6 +101,45 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
     return _WRAPPED_WORD.sub(replace, normalize_pdf_typography(text))
 
 
+_LINE_BREAK_FRAGMENTS = re.compile(
+    rf'(?<={_LETTER}{_LETTER})[-\u2010](?:[^\S\r\n]*\r?\n\s*|[^\S\r\n]+)(?={_LETTER})'
+)
+# PDF text layers often set an accent as a spacing character next to its
+# letter: before it for most accents ("M\u00a8oller"), after it for cedillas
+# and ogoneks ("Gar\u00b8con").
+_LEADING_ACCENTS = {
+    '\u00a8': '\u0308', '\u00b4': '\u0301', '\u0060': '\u0300', '\u02c6': '\u0302',
+    '\u02dc': '\u0303', '\u02c7': '\u030c', '\u02da': '\u030a', '\u02dd': '\u030b',
+}
+_TRAILING_ACCENTS = {'\u00b8': '\u0327', '\u02db': '\u0328'}
+_SPACING_ACCENT = re.compile(
+    rf'([{"".join(_LEADING_ACCENTS)}])({_LETTER})|({_LETTER})([{"".join(_TRAILING_ACCENTS)}])'
+)
+
+
+def join_line_break_fragments(text: str) -> str:
+    """Join word fragments split by a hyphen at a line break, without judging the hyphen.
+
+    Also joins a hyphen followed by spaces, the form a line break takes in
+    flattened text. Only for matching another spelling against the printed
+    words; the result is not a faithful reading of the source.
+    """
+    return _LINE_BREAK_FRAGMENTS.sub('', text or '')
+
+
+def compose_spacing_accents(text: str) -> str:
+    """Attach PDF spacing accents to their letter if a precomposed letter exists."""
+    def replace(match):
+        if match[1]:
+            letter, combined = match[2], match[2] + _LEADING_ACCENTS[match[1]]
+        else:
+            letter, combined = match[3], match[3] + _TRAILING_ACCENTS[match[4]]
+        composed = unicodedata.normalize('NFC', combined)
+        return composed if len(composed) == 1 else match[0]
+
+    return _SPACING_ACCENT.sub(replace, text or '')
+
+
 def unbroken_words(text: str) -> set[str]:
     """Collect spellings that occur intact in a source document."""
     normalized = normalize_pdf_typography(text).casefold().translate(_HYPHEN_FORMS)

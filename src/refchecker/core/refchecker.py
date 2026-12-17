@@ -75,7 +75,10 @@ from refchecker.utils.reference_metadata import (
     record_extraction_change,
     record_extraction_source,
 )
-from refchecker.utils.text_normalization import normalize_initial_spacing, normalize_wrapped_hyphens
+from refchecker.utils.text_normalization import (
+    compose_spacing_accents, join_line_break_fragments, normalize_initial_spacing, normalize_wrapped_hyphens,
+    repair_pdf_reference_glue,
+)
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -4959,6 +4962,25 @@ class ArxivReferenceChecker:
     def _numbered_source_words(value):
         return ' '.join(re.findall(r'\w+', normalize_wrapped_hyphens(value).casefold()))
 
+    @classmethod
+    def _numbered_source_variants(cls, value):
+        """Printed text and words as printed and with typesetting artifacts undone.
+
+        The LLM reads through line-break hyphens (orches-|tration), TeX umlaut
+        escapes (Kr"ugel) and PDF spacing accents (M\u00a8oller). A variant joins
+        the line-break fragments, another composes umlauts and accents, a third
+        does both. Matching against a variant never admits a word that is not
+        printed in some form. The first variant is the printed text.
+        """
+        value = value or ''
+        joined = join_line_break_fragments(value)
+        variants = {}
+        for text in (value, joined, compose_spacing_accents(repair_pdf_reference_glue(value)),
+                     compose_spacing_accents(repair_pdf_reference_glue(joined))):
+            text = ' '.join(text.split())
+            variants.setdefault(cls._numbered_source_words(text), text)
+        return [(text, words) for words, text in variants.items()]
+
     @staticmethod
     def _printed_byline_precedes_title(names, prefix_words, year_token):
         """True if the printed byline has every LLM surname and ends at the title.
@@ -5008,23 +5030,27 @@ class ArxivReferenceChecker:
         names = [name for name in names if name and name not in {'et al', 'url reference', 'unknown author'}]
         year = str(reference.get('year') or '')
         year_token = re.compile(rf'{re.escape(year)}[a-z]?') if year else None
-        matches = []
-        for index, (text, words) in sources.items():
-            prefix, found, suffix = f' {words} '.partition(f' {title} ')
-            if not found:
-                continue
-            if year_token and not any(year_token.fullmatch(word) for word in (prefix + ' ' + suffix).split()):
-                continue
-            if names and not self._printed_byline_precedes_title(names, prefix.split(), year_token):
-                continue
-            if not self._title_starts_a_field(text, title):
-                continue
-            matches.append(index)
-        return matches
+        return [index for index, (_text, variants) in sources.items()
+                if any(self._printed_variant_matches(variant, words, title, names, year_token)
+                       for variant, words in variants)]
+
+    def _printed_variant_matches(self, text, words, title, names, year_token):
+        prefix, found, suffix = f' {words} '.partition(f' {title} ')
+        if not found:
+            return False
+        if year_token and not any(year_token.fullmatch(word) for word in (prefix + ' ' + suffix).split()):
+            return False
+        if names and not self._printed_byline_precedes_title(names, prefix.split(), year_token):
+            return False
+        return self._title_starts_a_field(text, title)
 
     def _numbered_sources(self, entries, positions):
-        texts = {index: ' '.join(entries[index].partition(']')[2].split()) for index in positions}
-        return {index: (text, self._numbered_source_words(text)) for index, text in texts.items()}
+        """Map positions to (printed text, variants as from _numbered_source_variants)."""
+        sources = {}
+        for index in positions:
+            variants = self._numbered_source_variants(entries[index].partition(']')[2])
+            sources[index] = (variants[0][0], variants)
+        return sources
 
     @staticmethod
     def _is_more_complete_byline(candidate, current):
@@ -5079,8 +5105,8 @@ class ArxivReferenceChecker:
         suspect, so the LLM byline stays.
         """
         if (sound is not None
-                and self._numbered_source_words(sound.get('title') or '')
-                == self._numbered_source_words(candidate.get('title') or '')
+                and self._numbered_source_words(candidate.get('title') or '') in {
+                    words for _text, words in self._numbered_source_variants(sound.get('title'))}
                 and self._is_more_complete_byline(sound, candidate)):
             authors = list(sound.get('authors') or [])
             record_extraction_change(candidate, 'authors', candidate.get('authors'), authors, 'printed_byline')
@@ -5209,7 +5235,8 @@ class ArxivReferenceChecker:
                 title = self._numbered_source_words(ref.get('title') or '')
                 if (originals[index] is None and id(ref) not in used and title
                         and ref.get('entry_number') == self._printed_entry_number(entries[index])
-                        and f' {title} ' in f' {self._numbered_source_words(entries[index])} '):
+                        and any(f' {title} ' in f' {words} '
+                                for _text, words in self._numbered_source_variants(entries[index]))):
                     originals[index] = ref
         fallback = [self._sound_numbered_row(ref) for ref in originals]
         slots = _NumberedSlots(
