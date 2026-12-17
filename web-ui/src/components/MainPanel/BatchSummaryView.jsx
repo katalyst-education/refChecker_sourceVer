@@ -7,6 +7,7 @@ import ShareModal from '../Modals/ShareModal'
 import PresenceAvatars from '../Presence/PresenceAvatars'
 import DetailButton from '../Detail/DetailButton'
 import { ShareIcon } from '../Detail/DetailIcons'
+import { LayersIcon } from '../Start/StartIcons'
 
 /**
  * Batch summary view (v0.7.45) — the dedicated MainPanel page that
@@ -274,7 +275,7 @@ export default function BatchSummaryView() {
         backgroundColor: 'var(--color-bg-secondary)',
       }}>
         <div className="flex items-start gap-3 flex-wrap">
-          <div className="text-2xl" aria-hidden="true">📦</div>
+          <LayersIcon size={24} className="flex-none" style={{ color: 'var(--color-text-secondary)' }} />
           <div className="flex-1 min-w-0">
             <div className="text-base font-semibold truncate" style={{ color: 'var(--color-text-primary)' }}>
               {selectedBatch.batch_label || `Batch of ${agg.total} ${agg.total === 1 ? 'paper' : 'papers'}`}

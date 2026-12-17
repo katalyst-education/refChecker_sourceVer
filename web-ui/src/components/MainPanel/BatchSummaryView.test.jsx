@@ -74,3 +74,17 @@ describe('Batch summary text contrast', () => {
     }
   })
 })
+
+// V2: the emoji box rendered as a missing-glyph box without an emoji font.
+describe('Batch summary header', () => {
+  it('marks the batch with the Bulk layers icon of the recent checks, not an emoji', () => {
+    historyState.selectedBatch = batch
+    const { container } = render(<BatchSummaryView />)
+
+    expect(container.textContent).not.toContain('📦')
+    const icon = container.querySelector('svg')
+    expect(icon).not.toBeNull()
+    expect(icon.getAttribute('aria-hidden')).toBe('true')
+    expect(icon.innerHTML).toContain('M16,24a.9967.9967')
+  })
+})
