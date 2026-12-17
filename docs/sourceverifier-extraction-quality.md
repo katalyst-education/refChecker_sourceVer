@@ -6,7 +6,8 @@ neue bzw. neu extrahierte PDFs nutzen den neuen Stand.
 
 ## Messung (nur Extraktion, keine Verifikation)
 
-Werkzeug: `scripts/extraction_probe.py` (siehe `scripts/README.md`). Es parst nur die angeforderten
+Werkzeug: `scripts/extraction_probe.py` (siehe Abschnitt
+[„Extraction probe“ im README](../README.md#extraction-probe)). Es parst nur die angeforderten
 Einträge, läuft ohne `--llm` offline und schreibt Rohbelege (`source_text`) getrennt von den Feldern.
 
 ```bash
