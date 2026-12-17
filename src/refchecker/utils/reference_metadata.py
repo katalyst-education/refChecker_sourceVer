@@ -56,6 +56,8 @@ _FUSED_INITIALS = re.compile(rf'\b{_INITIAL}(?:-{_INITIAL})*(?=[^\W\d_])')
 _MISSING_AUTHOR = {'', 'unknown author', 'unknown', 'n/a'}
 _MISSING_TITLE = {'', 'unknown title', 'untitled reference'}
 _AUTHOR_SEPARATOR = re.compile(r'\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+')
+_ET_AL = re.compile(r'et(?:\.\s*|\s+)al\.?$', re.IGNORECASE)
+_ATTACHED_ET_AL = re.compile(r'\s+' + _ET_AL.pattern, re.IGNORECASE)
 _QUOTED_TITLE = re.compile(r'“([^”]+)”|"([^"]+)"')
 
 
@@ -74,6 +76,20 @@ def _authors(reference):
                 _text(author.get(field)) for field in ('givenName', 'familyName')
             )
         names.append(_text(normalize_wrapped_hyphens(str(author) if author is not None else '')))
+    return names
+
+
+def _split_attached_et_al(authors):
+    names = list(authors)
+    attached = False
+    for index, name in enumerate(authors):
+        if isinstance(name, str):
+            base = _ATTACHED_ET_AL.sub('', name.rstrip())
+            if base and base != name.rstrip():
+                names[index] = base
+                attached = True
+    if attached and not any(isinstance(name, str) and _ET_AL.fullmatch(name.strip()) for name in names):
+        names.append('et al')
     return names
 
 
@@ -117,6 +133,8 @@ def normalize_reference_fields(reference):
             _set_extracted_field(reference, field, normalized, 'field_normalization')
     if reference.get('journal') and not reference.get('venue'):
         _set_extracted_field(reference, 'venue', reference['journal'], 'field_normalization')
+    if isinstance(authors := reference.get('authors'), list):
+        _set_extracted_field(reference, 'authors', _split_attached_et_al(authors), 'author_truncation_marker')
     _normalize_chapter_venue(reference)
 
     text = [reference.get(field) for field in ('cited_url', 'url', 'raw_text', 'raw')]
@@ -503,12 +521,16 @@ def reconcile_reference_source(reference, *, layout_text=None):
             else:
                 _review_field(provenance, 'authors', before, layout_prefix)
 
-    authors = _AUTHOR_SEPARATOR.split(_text(author_source))
-    initialled = bool(author_source) and all(_INITIALLED_NAME.fullmatch(author) for author in authors)
+    authors = _split_attached_et_al(_AUTHOR_SEPARATOR.split(_text(author_source)))
+    initialled = bool(author_source) and all(
+        _INITIALLED_NAME.fullmatch(author) or _ET_AL.fullmatch(author) for author in authors
+    )
     review = provenance.get('review', {})
-    same_names = [_compact(name).rstrip('.') for name in before] == [
-        _compact(name).rstrip('.') for name in authors
-    ]
+
+    def author_key(name):
+        return 'et al' if _ET_AL.fullmatch(name) else _compact(name).rstrip('.')
+
+    same_names = list(map(author_key, before)) == list(map(author_key, authors))
     same_printed_text = _compact(','.join(before)) == _compact(author_source)
     if initialled and 'authors' not in review:
         missing = not before or all(name.casefold() in _MISSING_AUTHOR for name in before)

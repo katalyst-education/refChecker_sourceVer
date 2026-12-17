@@ -764,6 +764,22 @@ describe('formatters', () => {
   // R09: detect a trailing et-al sentinel so the UI can offer an "et al. (show
   // N authors)" expand control to the full enriched list.
   describe('hasEtAlSentinel (R09)', () => {
+    it.each([
+      [['A. Rivers', 'B. Park et al.']],
+      ['A. Rivers, B. Park et. al'],
+      ['["A. Rivers", "B. Park ET AL."]'],
+      [[{ name: 'A. Rivers' }, { name: 'B. Park et al.' }]],
+    ])('splits attached suffixes from displayed names (%j)', (authors) => {
+      expect(normalizeAuthors(authors)).toEqual(['A. Rivers', 'B. Park'])
+      expect(hasEtAlSentinel(authors)).toBe(true)
+    })
+
+    it('does not interpret similar names or other abbreviations as suffixes', () => {
+      const authors = ['Metal', 'Etal', 'A. Rivers e. a.']
+      expect(normalizeAuthors(authors)).toEqual(authors)
+      expect(hasEtAlSentinel(authors)).toBe(false)
+    })
+
     it('is true when the raw list ends in an et-al token', () => {
       expect(hasEtAlSentinel(['Jane Smith', 'John Doe', 'et al.'])).toBe(true)
       expect(hasEtAlSentinel('Jane Smith, et al.')).toBe(true)

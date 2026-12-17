@@ -147,7 +147,13 @@ export function isEtAlSentinel(value) {
     .replace(/[.,;]+$/, '')
     .trim()
     .toLowerCase()
-  return t === 'et al' || t === 'et. al' || t === 'and others' || t === 'others'
+  return /^et(?:\.\s*|\s+)al$/.test(t) || t === 'and others' || t === 'others'
+}
+
+const attachedEtAl = /\s+et(?:\.\s*|\s+)al\.?$/i
+
+function displayAuthorName(name) {
+  return !name || isEtAlSentinel(name) ? '' : name.trim().replace(attachedEtAl, '')
 }
 
 export function normalizeAuthors(authors) {
@@ -157,14 +163,14 @@ export function normalizeAuthors(authors) {
     if (authors.startsWith('[')) {
       try {
         const parsed = JSON.parse(authors)
-        if (Array.isArray(parsed)) return parsed.map(_authorToString).filter(Boolean).filter(s => !isEtAlSentinel(s))
+        if (Array.isArray(parsed)) return normalizeAuthors(parsed)
       } catch { /* fall through to comma split */ }
     }
-    if (isCorporateAuthor(authors)) return [decodeReferenceText(authors.trim())]
-    return authors.split(/,\s*|\s+and\s+/i).map(s => s.trim()).filter(Boolean).filter(s => !isEtAlSentinel(s))
+    if (isCorporateAuthor(authors)) return [displayAuthorName(decodeReferenceText(authors))].filter(Boolean)
+    return authors.split(/,\s*|\s+and\s+/i).map(displayAuthorName).filter(Boolean)
   }
   if (!Array.isArray(authors)) return []
-  return authors.map(_authorToString).filter(Boolean).filter(s => !isEtAlSentinel(s))
+  return authors.map(_authorToString).map(displayAuthorName).filter(Boolean)
 }
 
 // R09: true when the raw author payload ends with an "et al."/"and others"
@@ -187,7 +193,7 @@ export function hasEtAlSentinel(authors) {
   } else {
     return false
   }
-  return raw.map(s => String(s || '').trim()).filter(Boolean).some(isEtAlSentinel)
+  return raw.some(s => isEtAlSentinel(s) || attachedEtAl.test(String(s || '').trim()))
 }
 
 export function formatAuthors(authors, truncate = false) {

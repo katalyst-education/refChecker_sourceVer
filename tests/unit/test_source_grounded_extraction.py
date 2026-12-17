@@ -433,3 +433,29 @@ def test_grounding_uses_host_title_as_chapter_venue(ground_synthetic):
     assert result['host_book']['publisher'] == host['publisher']
     assert result['host_book']['edition'] == host['edition']
     assert {'venue', 'journal'} <= {item['field'] for item in result['extraction_provenance']['repairs']}
+
+
+@pytest.mark.parametrize('before,after', [
+    (['A. Rivers et al.'], ['A. Rivers', 'et al']),
+    (['A. Rivers', 'B. Park et.  al'], ['A. Rivers', 'B. Park', 'et al']),
+    (['A. Rivers ET. AL.', 'et al.'], ['A. Rivers', 'et al.']),
+    (['Metal', 'Etal', 'A. Rivers e. a.'], ['Metal', 'Etal', 'A. Rivers e. a.']),
+])
+def test_grounding_splits_attached_et_al_from_author_lists(before, after):
+    row = {'authors': before}
+    ground_pdf_references([row], '', extraction_mode='llm-only')
+
+    assert row['authors'] == after
+    repairs = row['extraction_provenance'].get('repairs', [])
+    assert len(repairs) == int(before != after)
+    if repairs:
+        assert repairs[0]['field'] == 'authors' and repairs[0]['before'] == before
+
+
+def test_printed_et_al_does_not_create_spurious_author_review(ground_synthetic):
+    title = 'Reading the city archive'
+    source = f'[1] A. Rivers, B. Park et al., “{title},” Journal Name, 2022.'
+    result = ground_synthetic(source, title, authors=['A. Rivers', 'B. Park et al.'])
+
+    assert result['authors'] == ['A. Rivers', 'B. Park', 'et al']
+    assert 'authors' not in result['extraction_provenance'].get('review', {})
