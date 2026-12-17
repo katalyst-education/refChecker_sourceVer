@@ -276,8 +276,11 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         if authors_raw:
             try:
                 authors = parse_authors_with_initials(authors_raw)
-                if len(authors) == 2 and _is_single_bibtex_name(authors_raw):
+                if (len(authors) == 2
+                        and (authors_raw != entry['fields'].get('author') or not authors_raw.isascii())
+                        and _is_single_bibtex_name(authors_raw)):
                     # BibTeX separates names only by a top-level 'and': 'Kröger, Ana' is one person.
+                    # Plain ASCII fields keep the comma-list reading ('John Smith, Jane Doe').
                     authors = [' '.join(authors_raw.replace('{', '').replace('}', '').split())]
             except Exception as e:
                 logger.debug(f"Author parsing failed for '{authors_raw}': {e}")

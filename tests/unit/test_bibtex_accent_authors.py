@@ -67,6 +67,19 @@ def test_bibtex_name_count_follows_top_level_and(author, expected):
     assert _parse_one(author=author)["authors"] == expected
 
 
+@pytest.mark.parametrize("author, count", [
+    # Plain ASCII fields that list "First Last, First Last" keep the
+    # comma-list reading of parse_authors_with_initials (no regression).
+    ("John Smith, Jane Doe", 2),
+    ("Wei Li, Ming Zhang", 2),
+    # One "Last, First" name stays one person.
+    ("Kröger, Ana", 1),
+    ("Smith, John", 1),
+])
+def test_ascii_comma_lists_are_not_merged_into_one_person(author, count):
+    assert len(_parse_one(author=author)["authors"]) == count
+
+
 def test_quoted_field_keeps_nested_diaeresis():
     bib = r'@article{Key, author="Kr{\"o}ger, Ana and Doe, Jane", title="Synthetic approach", year=2020}'
     ref, = parse_bibtex_references(bib)
