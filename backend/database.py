@@ -3293,6 +3293,53 @@ class Database:
             return f"hash:{digest}"
         return None
 
+    @classmethod
+    def _report_base_title(cls, title: Optional[str]) -> str:
+        """Normalized title without a printed report designation or work note."""
+        from refchecker.utils.text_normalization import (
+            split_title_report_designation, split_title_work_notes,
+        )
+
+        title = split_title_work_notes(title or "")[0]
+        return cls._normalize_title(split_title_report_designation(title)[0])
+
+    async def _report_designation_identity(self, db, ref: Dict[str, Any], ident: str) -> str:
+        """Reuse the library row of the same report cited with or without its designation.
+
+        A title+year key differs when one citation appends the report series
+        and number ("... Technical Report ABC-2007-01") and another does not.
+        Such rows describe one work only when the titles agree without the
+        designation and year and first author match, so only then is the
+        existing row's key returned. Every other reference keeps its own key;
+        existing rows are not rewritten.
+        """
+        match = re.fullmatch(r"title:(.+):(\d{4})", ident or "")
+        if not match:
+            return ident
+        base = self._report_base_title(ref.get("title") or ref.get("verified_title"))
+        surname = self._first_author_surname(self._author_names(ref.get("authors")))
+        if len(base) < 12 or not surname:
+            return ident
+        year = match[2]
+        cursor = await db.execute(
+            """
+            SELECT identity_key, title, authors FROM verified_reference_identity
+            WHERE identity_key = ? OR identity_key = ? OR identity_key LIKE ?
+            ORDER BY first_seen
+            """,
+            (ident, f"title:{base}:{year}", f"title:{base} %:{year}"),
+        )
+        rows = await cursor.fetchall()
+        if any(key == ident for key, _title, _authors in rows):
+            return ident
+        for key, title, authors in rows:
+            if (
+                self._report_base_title(title) == base
+                and self._first_author_surname(self._author_names(authors)) == surname
+            ):
+                return key
+        return ident
+
     async def upsert_verified_reference(
         self,
         ref: Dict[str, Any],
@@ -3344,6 +3391,7 @@ class Database:
         }, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
+            ident = await self._report_designation_identity(db, ref, ident)
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
