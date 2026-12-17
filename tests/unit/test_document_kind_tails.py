@@ -458,3 +458,39 @@ def test_db_verification_of_an_arxiv_row_without_url():
     errors = checker.verify_db_reference(None, reference, db)
 
     assert errors[0]['error_type'] == 'unverified'
+
+
+def test_report_number_that_looks_like_a_year_is_not_a_year():
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(', Tech. Rep. No. 2004, 2023.', quoted=True)
+
+    assert fields.get('year') == 2023
+    assert 'year' not in ambiguous
+    row = _regex_row(15, 'C. Dorn, “Tables of zorp constants,” Quellbach Lab, Tech. Rep. No. 2004, 2023.')
+    assert row['year'] == 2023 and row['report_number'] == '2004'
+    assert 'year' not in row['extraction_provenance'].get('review', {})
+
+
+def test_unrecognized_patent_word_keeps_its_locator():
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(', Patent 31:88, 2020.', quoted=True)
+
+    assert (fields.get('venue'), fields.get('volume'), fields.get('pages')) == ('Patent', '31', '88')
+    assert not ambiguous
+
+
+def test_wrapped_report_marker_number_is_not_an_issue():
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(', Techni-\ncal Report No. 31, 2020.', quoted=True)
+
+    assert 'issue' not in fields and 'issue' not in ambiguous
+    content = 'C. Dorn, “Tables of zorp constants,” Techni-\ncal Report No. 31, 2020.'
+    for row in (_regex_row(16, content),
+                _llm_row(16, content, title='Tables of zorp constants', year=2020, type='other')):
+        assert row['type'] == 'report' and row['report_number'] == '31'
+        assert not row.get('issue')
+        assert not row.get('venue') and not row.get('journal')
+        assert row['extraction_provenance']['source_text'] == f'[16] {content}'

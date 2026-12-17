@@ -58,12 +58,6 @@ _DOCUMENT_NUMBER = re.compile(
     r'\b(?:Tech\.?\s+Rep\.|(?:Report|Patent)(?:\s+(?:No\.|Number))?)\s*[12]\d{3}\b',
     re.IGNORECASE,
 )
-# "Tech. Rep. No. 31" and "Patent No. 5" name a document number, not an issue.
-_DOCUMENT_NUMBER_SPAN = re.compile(
-    r'\b(?:Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht|Patent)'
-    r'(?:\s+(?:No\.|Nr\.|Number))?\s*(?=[\w./-]*\d)[A-Za-z0-9](?:[\w/-]|\.(?=\w))*',
-    re.IGNORECASE,
-)
 _VENUE_LOCATION = re.compile(r",\s*[^,;:\d]+,\s*[A-Z]{2}$")
 _TRAILING_LINK = re.compile(
     r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\bDOI\s+(?=10\.)|\[\s*(?:Online|\d+)\s*\]',
@@ -335,12 +329,16 @@ def parse_publication_tail(tail, *, quoted=False):
 
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
-    tail = ' '.join(_TRAILING_LINK.split(tail, maxsplit=1)[0].split())
+    # Read the tail as classify_document_tail does, so a wrapped marker is recognized.
+    tail = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
     if quoted:
         # A citation comma before the year can sit inside the venue's closing quote.
         tail = re.sub(r',([”"])(?=\s+[12]\d{3}\b)', r'\1,', tail)
     tail = re.sub(r'^\s*[,.;]?\s*(?:In\s*:\s*|In\s+)', '', tail, flags=re.IGNORECASE)
-    locator_text = _DOCUMENT_NUMBER_SPAN.sub(lambda match: ' ' * len(match[0]), tail)
+    # "Tech. Rep. No. 31" and "US Patent No. 5" name a document number, not an issue or a year.
+    locator_text = tail
+    if span := _document_number_span(tail):
+        locator_text = tail[:span[0]] + ' ' * (span[1] - span[0]) + tail[span[1]:]
     labeled = list(_LABELED_FIELD.finditer(locator_text))
     compact = list(_COMPACT_LOCATOR.finditer(locator_text))
     values = {}
@@ -363,7 +361,7 @@ def parse_publication_tail(tail, *, quoted=False):
         if volume and 'volume' not in ambiguous:
             fields.setdefault('volume', volume)
     # Mask locators before date search: a locator can resemble either a day or a year.
-    year_text = _DOCUMENT_NUMBER.sub(lambda match: ' ' * len(match[0]), tail)
+    year_text = _DOCUMENT_NUMBER.sub(lambda match: ' ' * len(match[0]), locator_text)
     matches = sorted(labeled + compact, key=lambda match: match.start())
     for match in reversed(matches):
         year_text = year_text[:match.start()] + ' ' * len(match[0]) + year_text[match.end():]
@@ -429,7 +427,7 @@ _THESIS_MARKER = re.compile(
 )
 _REPORT_MARKER = re.compile(
     r'^[\s,.;]*(?:(?P<org>[^,;\d]+?)\s*,\s*)?'
-    r'(?:Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht)'
+    r'(?P<marker>Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht)'
     r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9](?:[\w/-]|\.(?=\w))*))?\.?' + _KIND_END,
     re.IGNORECASE,
 )
@@ -527,6 +525,30 @@ def thesis_institution(tail):
     return bodies[0]
 
 
+def _document_marker(text):
+    """The leading document type marker of a normalized tail as (kind, match), or (None, None)."""
+    if match := _THESIS_MARKER.match(text):
+        return 'thesis', match
+    if (match := _REPORT_MARKER.match(text)) and not names_container(match['org']):
+        return 'report', match
+    match = _PATENT_MARKER.search(text)
+    if match and _is_date(text[:match.start()]):
+        return 'patent', match
+    if match := _PREPRINT_MARKER.match(text):
+        return 'arxiv', match
+    return None, None
+
+
+def _document_number_span(text):
+    """The span of a recognized report or patent marker with its number, or None."""
+    kind, match = _document_marker(text)
+    if kind == 'report' and match['number']:
+        return match.start('marker'), match.end('number')
+    if kind == 'patent':
+        return match.span()
+    return None
+
+
 def classify_document_tail(tail):
     """Recognize a thesis, report, patent or arXiv preprint marker in a citation tail.
 
@@ -537,13 +559,14 @@ def classify_document_tail(tail):
     carries no other container that could be the venue.
     """
     text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
-    if match := _THESIS_MARKER.match(text):
+    kind, match = _document_marker(text)
+    if kind == 'thesis':
         institution, rest = _institution(_segments(text[match.end():]))
         fields = {'thesis_type': match.lastgroup}
         if institution:
             fields['institution'] = institution
         return DocumentKind('thesis', fields, _only_places_and_dates(rest))
-    if (match := _REPORT_MARKER.match(text)) and not names_container(match['org']):
+    if kind == 'report':
         rest = _segments(text[match.end():])
         institution = (match['org'] or '').strip()
         if not institution:
@@ -552,12 +575,11 @@ def classify_document_tail(tail):
         if match['number']:
             fields['report_number'] = match['number']
         return DocumentKind('report', fields, _only_places_and_dates(rest))
-    match = _PATENT_MARKER.search(text)
-    if match and _is_date(text[:match.start()]):
+    if kind == 'patent':
         country = re.sub(r'[.\s]', '', match['country']).upper()
         rest = _segments(text[match.end():])
         return DocumentKind('patent', {'patent_number': country + ' ' + match['number']},
                             _only_places_and_dates(rest, places=0))
-    if match := _PREPRINT_MARKER.match(text):
+    if kind == 'arxiv':
         return DocumentKind('arxiv', {}, _only_places_and_dates(_segments(text[match.end():]), places=0))
     return None
