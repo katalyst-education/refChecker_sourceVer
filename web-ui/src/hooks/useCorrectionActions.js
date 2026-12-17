@@ -247,14 +247,17 @@ export default function useCorrectionActions(selectedCheckId) {
         )
         const updated = response?.data?.reference
         if (updated) {
-          const currentRefs = useCheckStore.getState().references || []
-          const currentPos = findReferencePosition(currentRefs, ref)
-          if (currentPos >= 0) useCheckStore.getState().updateReference(currentPos, updated)
-
-          const historyRefs = useHistoryStore.getState().selectedCheck?.results || []
-          const historyPos = findReferencePosition(historyRefs, ref)
-          if (historyPos >= 0) {
-            useHistoryStore.getState().updateHistoryReference(selectedCheckId, historyPos, updated)
+          // The live rows and the open detail may belong to another check by
+          // now; their numbering says nothing about this check's reference.
+          const checkStore = useCheckStore.getState()
+          if (String(checkStore.currentCheckId) === String(selectedCheckId)) {
+            const currentPos = findReferencePosition(checkStore.references || [], ref)
+            if (currentPos >= 0) checkStore.updateReference(currentPos, updated)
+          }
+          const historyStore = useHistoryStore.getState()
+          if (String(historyStore.selectedCheck?.id) === String(selectedCheckId)) {
+            const historyPos = findReferencePosition(historyStore.selectedCheck.results || [], ref)
+            if (historyPos >= 0) historyStore.updateHistoryReference(selectedCheckId, historyPos, updated)
           }
         }
       } catch {

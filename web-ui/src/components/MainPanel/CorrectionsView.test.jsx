@@ -168,6 +168,7 @@ describe('CorrectionsView — speculative match confirmation', () => {
 
   it('updates the clicked id rather than a neighbouring row with the same numeric index', async () => {
     const ref = { ...candidateRef[0], id: 14, index: 15 }
+    checkState.currentCheckId = 5
     checkState.references = [
       { index: 14, title: 'Neighbouring reference' },
       ref,
