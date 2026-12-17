@@ -63,10 +63,11 @@ def decode_latex_accents(text):
 
 
 # Plain text groups protect case. A leading command or math subscript
-# marker instead makes the following group structural LaTeX syntax.
+# marker instead makes the following group structural LaTeX syntax, as does
+# a closed argument directly before it (\frac{a}{b}, \href{url}{text}).
 _CASE_TEXT = r"(?:[^\W_]|[\s\-'.+:,!?()/&]|\\[&%#])"
 _CASE_GROUP_RE = re.compile(
-    r"(?P<prefix>\\[A-Za-z]+\s*|\\|[_^])?(?P<left>\{+)"
+    r"(?:(?P<prefix>\\[A-Za-z]+\s*|\\|[_^])|(?<!\}))(?P<left>\{+)"
     rf"(?P<text>{_CASE_TEXT}+)(?P<right>\}}+)"
 )
 _TEXT_ESCAPE_RE = re.compile(r"(?<!\\)\\([&%#])")

@@ -2,6 +2,7 @@
 
 import pytest
 
+from refchecker.utils.bibtex_latex import strip_case_protection
 from refchecker.utils.bibtex_parser import parse_bibtex_references
 from refchecker.utils.citation_structure import validate_citation_structure
 
@@ -116,3 +117,18 @@ def test_malformed_protected_doi_and_isbn_keep_exact_source_span(note, printed):
     assert flagged[0]["cited_value"] == printed
     span = flagged[0]["source_span"]
     assert bib[span["start"]:span["end"]] == span["text"] == note
+
+
+@pytest.mark.parametrize('text, expected', [
+    (r'$\frac{a}{b}$', r'$\frac{a}{b}$'),
+    (r'\href{http://x.org}{site}', r'\href{http://x.org}{site}'),
+    (r'\textbf{A}{B} fixture', r'\textbf{A}{B} fixture'),
+    (r'{$k$}', r'{$k$}'),
+    (r'$x_{i}$', r'$x_{i}$'),
+    (r'\emph{Fixture}', r'\emph{Fixture}'),
+    ('{BERT}', 'BERT'),
+    ('{BERT}{RAG} pipeline', 'BERTRAG pipeline'),
+    ('{{LLMs}} and {RAG}-{QA}', 'LLMs and RAG-QA'),
+])
+def test_groups_following_a_closed_argument_stay_arguments(text, expected):
+    assert strip_case_protection(text) == expected
