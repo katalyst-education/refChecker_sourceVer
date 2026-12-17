@@ -140,7 +140,8 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
 # stands alone or the following word is itself hyphenated ('ex- or in-situ');
 # otherwise 'Auth-|or names' and 'Edm-|und Quill' are syllables of one word.
 _HANGING_PREFIX = re.compile(r'(?:and|or|nor|und|oder|bzw)', re.IGNORECASE)
-_HANGING_PREFIX_CONTINUATION = re.compile(rf'\.?[^\S\r\n]+(?={_LETTER})')
+# The next word may also follow on the next line ('pre-|and|post-processing').
+_HANGING_PREFIX_CONTINUATION = re.compile(rf'\.?\s+(?={_LETTER})')
 _HYPHENATED_WORD = re.compile(rf'{_LETTER}+[-\u2010]')
 _STANDALONE_PREFIXES = frozenset({
     'pre', 'post', 'anti', 'co', 'sub', 'super', 'inter', 'intra', 'multi', 'non', 'over', 'under', 'semi',

@@ -152,3 +152,13 @@ def test_invented_names_beside_print_artifacts_stay_unassigned(index, authors):
     parsers = [ref['extraction_provenance']['parser'] for ref in references]
     assert parsers[index] == 'regex'
     assert parsers.count('llm') == 3
+
+
+@pytest.mark.parametrize('printed', ['pre-\nand\npost-processing', 'Vor-\nund\nNachbereitung', 'ex-\nor\nin-situ'])
+def test_hanging_prefix_before_a_conjunction_at_a_line_end(printed):
+    from refchecker.utils.text_normalization import normalize_wrapped_hyphens
+
+    assert join_line_break_fragments(printed) == printed
+    assert normalize_wrapped_hyphens(printed, join=lambda left, right: True) == printed.replace('-\n', '- ', 1)
+    # A syllable break before 'or' still joins across lines.
+    assert join_line_break_fragments('Second Auth-\nor\nnames') == 'Second Author\nnames'
