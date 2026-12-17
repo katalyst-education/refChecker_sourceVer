@@ -232,3 +232,22 @@ def test_title_thesis_label_keeps_a_specific_parsed_type():
     assert row['type'] == 'book'
     assert 'thesis_type' not in row
     assert row['extraction_provenance']['review']['type'] == {'parsed': 'book', 'source': 'thesis'}
+
+
+@pytest.mark.parametrize('candidate, status', [
+    ({'type': 'dissertation'}, 'compatible'),
+    ({'type': 'journal-article'}, 'incompatible'),
+    ({}, 'unknown'),
+])
+def test_a_typed_thesis_is_compared_with_the_candidate_type(candidate, status):
+    from refchecker.utils.candidate_identity import assess_document_type_compatibility
+
+    row = _regex_row(1, THESES[0][0])
+    assert assess_document_type_compatibility(row, candidate)['status'] == status
+
+
+@pytest.mark.parametrize('kind', ['report', 'patent'])
+def test_report_and_patent_types_leave_type_comparison_unknown(kind):
+    from refchecker.utils.candidate_identity import assess_document_type_compatibility
+
+    assert assess_document_type_compatibility({'type': kind}, {'type': 'journal-article'})['status'] == 'unknown'

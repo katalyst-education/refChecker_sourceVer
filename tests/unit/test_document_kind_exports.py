@@ -1,0 +1,55 @@
+"""Exports keep the details a thesis, report or patent citation names outside its venue."""
+
+import pytest
+
+from backend import export
+
+THESIS = {'title': 'Quiet flows in lunar dust', 'authors': ['A. Bexter'], 'year': 2003, 'venue': '',
+          'type': 'thesis', 'thesis_type': 'phd', 'institution': 'Univ. of Nordstadt'}
+MASTER = {**THESIS, 'title': 'Stille Strömungen im Mondstaub', 'year': 2019, 'thesis_type': 'master',
+          'institution': 'Hochschule Südfeld'}
+DIPLOMA = {**MASTER, 'thesis_type': 'diploma'}
+REPORT = {'title': 'Tables of zorp constants', 'authors': ['C. Dorn'], 'year': 1970, 'venue': '',
+          'type': 'report', 'institution': 'National Office of Zorps (U.S.)', 'report_number': '31'}
+PATENT = {'title': 'A spinning gadget', 'authors': ['E. Fanz'], 'year': 1993, 'venue': '',
+          'type': 'patent', 'patent_number': 'US 5,232,871'}
+
+
+@pytest.mark.parametrize('style', ['plaintext', 'apa', 'mla', 'chicago', 'ieee', 'vancouver'])
+@pytest.mark.parametrize('row, detail', [
+    (THESIS, 'Ph.D. thesis, Univ. of Nordstadt'),
+    (MASTER, "Master's thesis, Hochschule Südfeld"),
+    (DIPLOMA, 'Diploma thesis, Hochschule Südfeld'),
+    (REPORT, 'National Office of Zorps (U.S.), Tech. Rep. 31'),
+    (PATENT, 'Patent US 5,232,871'),
+])
+def test_text_styles_name_the_document_kind_details(row, detail, style):
+    assert detail in export.serialize_reference_as_style(row, style)
+
+
+def test_cited_line_names_the_document_kind_details():
+    assert 'Tech. Rep. 31' in export._citation_data_str(export._cited_ref_data(REPORT))
+
+
+@pytest.mark.parametrize('row, entry, fields', [
+    (THESIS, '@phdthesis', ['school = {Univ. of Nordstadt}']),
+    (MASTER, '@mastersthesis', ['school = {Hochschule Südfeld}']),
+    (DIPLOMA, '@mastersthesis', ['school = {Hochschule Südfeld}', 'type = {Diploma thesis}']),
+    (REPORT, '@techreport', ['institution = {National Office of Zorps (U.S.)}', 'number = {31}']),
+    (PATENT, '@misc', ['note = {Patent US 5,232,871}']),
+])
+def test_bibtex_uses_the_document_kind_entry(row, entry, fields):
+    text = export.serialize_reference_as_style(row, 'bibtex')
+
+    assert text.startswith(entry + '{')
+    for field in fields:
+        assert field in text
+
+
+def test_identifiers_without_a_document_type_do_not_change_exports():
+    row = {**REPORT, 'type': 'other', 'venue': 'Zorp Letters'}
+
+    for style in ('plaintext', 'ieee', 'bibtex'):
+        text = export.serialize_reference_as_style(row, style)
+        assert 'Tech. Rep.' not in text and 'number = {31}' not in text
+    assert export.serialize_reference_as_style(row, 'bibtex').startswith('@article{')
