@@ -405,6 +405,7 @@ def test_grounding_normalizes_display_fields_and_records_each_change(ground_synt
 
 @pytest.mark.parametrize('tail,venue', [
     ('in Proc. of O’Neill Society, Cedar Falls, IA, Aug. 2022.', 'Proc. of O’Neill Society'),
+    ('in Proc. of O’Neill Society, Cedar Falls, IA, Aug. 2022, pp. 3–4.', 'Proc. of O’Neill Society'),
     ('in Proc. of O’Neill Society, Cedar Falls, IA, Aug. 2022, 2023.', ''),
 ])
 def test_grounding_replaces_or_clears_venue_containing_quoted_title(ground_synthetic, tail, venue):
@@ -423,7 +424,7 @@ def test_grounding_replaces_or_clears_venue_containing_quoted_title(ground_synth
 
 def test_grounding_uses_host_title_as_chapter_venue(ground_synthetic):
     title = 'A walk along a river'
-    source = f'[1] A. Rivers, “{title},” in Maps and Trails, 2nd ed., North Press, 2021.'
+    source = f'[1] A. Rivers, “{title},” in Maps and Trails, 2nd ed., North Press, pp. 3–4, 2021.'
     host = {'title': 'Maps and Trails', 'publisher': 'North Press', 'edition': '2nd ed.'}
     result = ground_synthetic(source, title, shared={
         'type': 'book-chapter', 'host_book': host, 'venue': 'North Press', 'journal': 'North Press',
@@ -433,6 +434,7 @@ def test_grounding_uses_host_title_as_chapter_venue(ground_synthetic):
     assert result['host_book']['publisher'] == host['publisher']
     assert result['host_book']['edition'] == host['edition']
     assert {'venue', 'journal'} <= {item['field'] for item in result['extraction_provenance']['repairs']}
+    assert not {'venue', 'journal'} & result['extraction_provenance'].get('review', {}).keys()
 
 
 @pytest.mark.parametrize('before,after', [
@@ -459,3 +461,112 @@ def test_printed_et_al_does_not_create_spurious_author_review(ground_synthetic):
 
     assert result['authors'] == ['A. Rivers', 'B. Park', 'et al']
     assert 'authors' not in result['extraction_provenance'].get('review', {})
+
+
+@pytest.mark.parametrize('left,right', [('R2', 'mapped'), ('(R)', 'mapped'), ('b', 'mapped2')])
+def test_hard_wraps_keep_the_hyphen_even_when_a_join_is_suggested(left, right):
+    from refchecker.utils.text_normalization import normalize_wrapped_hyphens
+
+    assert normalize_wrapped_hyphens(f'{left}-\n{right}', join=lambda *_: True) == f'{left}-{right}'
+
+
+@pytest.mark.parametrize('left,right', [('R2', 'mapped'), ('(R)', 'mapped'), ('b', 'mapped2')])
+def test_grounding_restores_hard_wraps_in_flattened_fields(ground_synthetic, left, right):
+    title = f'Notes on {left}-{right} archives'
+    source = f'[1] A. Rivers, “Notes on {left}-\n{right} archives,” Local History, 2022.'
+    flattened = f'Notes on {left}- {right} archives'
+    result = ground_synthetic(source, title, shared={'title': flattened})
+
+    assert result['title'] == title
+    assert any(item['field'] == 'title' and item['before'] == flattened
+               for item in result['extraction_provenance']['repairs'])
+
+
+def test_vocabulary_cannot_remove_a_source_backed_hard_hyphen():
+    from refchecker.utils.reference_metadata import repair_pdf_citation_wraps
+
+    row = {'title': 'Records on b- mapped cities',
+           'extraction_provenance': {'source_text': 'Records on b-\nmapped cities'}}
+    repair_pdf_citation_wraps([row], 'Preliminary lists of bmapped cities.')
+    assert row['title'] == 'Records on b-mapped cities'
+
+
+def test_grounding_preserves_the_printed_hyphen_in_wrapped_surnames(ground_synthetic):
+    title = 'Notes from the archive'
+    source = f'[1] J. M. Garcia-\nLopez and A. Rivers, “{title},” Research Journal, 2022.'
+    result = ground_synthetic(source, title, shared={'authors': ['J. M. Garcia- Lopez', 'A. Rivers']})
+
+    assert result['authors'] == ['J. M. Garcia-Lopez', 'A. Rivers']
+    assert 'authors' not in result['extraction_provenance'].get('review', {})
+    assert any(item['field'] == 'authors' for item in result['extraction_provenance']['repairs'])
+
+
+def test_grounding_does_not_tighten_a_hyphen_without_a_printed_wrap(ground_synthetic):
+    title = 'Notes on b- mapped archives'
+    source = f'[1] A. Rivers, “{title},” Local History, 2022.'
+
+    assert ground_synthetic(source, title, shared={'title': title})['title'] == title
+
+
+def test_author_comparison_understands_attached_marker_before_grounding():
+    title = 'Notes from the archive'
+    source = f'[1] A. Rivers, B. Park et al., “{title},” Research Journal, 2022.'
+    row = {'title': title, 'authors': ['A. Rivers', 'B. Park et al'], 'raw_text': source}
+    attach_bibliography_sources([row], source, 'regex')
+    ground_pdf_references([row], '', bibliography_text=source)
+
+    assert row['authors'] == ['A. Rivers', 'B. Park', 'et al']
+    assert 'authors' not in row['extraction_provenance'].get('review', {})
+
+
+def test_grounding_uses_existing_source_without_a_separate_bibliography():
+    title = 'Notes on b- mapped archives'
+    source = '[1] A. Rivers, “Notes on b-\nmapped archives,” Research Journal, Aug 2022.'
+    row = {'title': title, 'authors': ['A. Rivers'],
+           'extraction_provenance': {'parser': 'llm', 'source_text': source}}
+    ground_pdf_references([row], '', extraction_mode='llm-only')
+
+    assert row['year'] == 2022
+    assert row['title'] == 'Notes on b-mapped archives'
+    assert row['extraction_provenance']['source_text'] == source
+
+
+def test_quoted_book_retains_explicit_place_and_publisher_parsing():
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, _ = parse_publication_tail('. Cedar Falls: North Press, 2022.', quoted=True)
+    assert fields['publisher'] == 'North Press'
+    assert 'venue' not in fields
+
+
+@pytest.mark.parametrize('suffix', [', 2022, pp. 1–5.', ', Cedar Falls, IA, 2022.'])
+def test_genuine_venue_may_share_the_work_title(ground_synthetic, suffix):
+    title = 'Learning from city maps'
+    venue = 'Workshop on Learning from City Maps'
+    source = f'[1] A. Rivers, “{title},” {venue}{suffix}'
+    result = ground_synthetic(source, title, shared={'venue': venue, 'journal': venue})
+
+    assert result['venue'] == result['journal'] == venue
+
+
+def test_quoted_venue_before_doi_without_colon_is_recovered():
+    title = 'Reading the city archive'
+    row = {'title': title, 'authors': ['A. Rivers']}
+    source = f'[1] A. Rivers, “{title},” Journal Name, 2022. doi 10.1/x'
+    ground_pdf_references([row], '', bibliography_text=source, extraction_mode='llm-only')
+
+    assert row['venue'] == 'Journal Name'
+
+
+def test_wrap_evidence_does_not_insert_hyphens_in_intact_field_values():
+    from refchecker.utils.reference_metadata import repair_pdf_citation_wraps
+
+    row = {'title': 'Notes on e- mail', 'venue': 'Email Research Journal',
+           'authors': ['A. McDonald'], 'extraction_provenance': {
+               'source_text': '[1] A. Mc-\nDonald, “Notes on e-\nmail,” Email Research Journal, 2022.',
+           }}
+    repair_pdf_citation_wraps([row], '')
+
+    assert row['title'] == 'Notes on e-mail'
+    assert row['venue'] == 'Email Research Journal'
+    assert row['authors'] == ['A. McDonald']

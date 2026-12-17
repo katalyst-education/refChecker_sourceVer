@@ -10,11 +10,15 @@ _LIGATURES = str.maketrans({
 })
 _SOFT_HYPHEN_BREAK = re.compile(r'(?<=\w)\u00ad\s*(?=\w)')
 _LETTER = r'[^\W\d_]'
+_WRAP_LEFT = rf'(?:[\w()\[\]{{}}]*[\d)\]}}]|{_LETTER}+)'
+_WRAP_RIGHT = r'[^\W_]+'
 _WRAPPED_WORD = re.compile(
-    rf'(?<!\w)(?P<left>{_LETTER}+)(?P<hyphen>[-\u2010])[^\S\r\n]*\r?\n[^\S\r\n]*'
-    rf'(?=(?P<right>{_LETTER}+)(?!\w))'
+    rf'(?<!\w)(?P<left>{_WRAP_LEFT})(?P<hyphen>[-\u2010])[^\S\r\n]*\r?\n[^\S\r\n]*'
+    rf'(?=(?P<right>{_WRAP_RIGHT})(?!\w))'
 )
-_FLATTENED_WRAP = re.compile(rf'(?<!\w)({_LETTER}+)[-\u2010]\s*(?=({_LETTER}+)(?!\w))')
+_FLATTENED_WRAP = re.compile(
+    rf'(?<!\w)(?P<left>{_WRAP_LEFT})(?P<hyphen>[-\u2010])\s*(?=(?P<right>{_WRAP_RIGHT})(?!\w))'
+)
 _UNBROKEN_WORD = re.compile(rf'{_LETTER}+(?:[-\u2010\u2011]{_LETTER}+)*')
 _HYPHEN_FORMS = str.maketrans({'\u2010': '-', '\u2011': '-'})
 _INITIAL_PERIOD = re.compile(rf'(?<!\w)({_LETTER})\s*\.')
@@ -76,17 +80,23 @@ def normalize_pdf_typography(text: str) -> str:
 
 
 def wrapped_word_parts(text: str):
-    """Return letter fragments on either side of marked line breaks."""
+    """Return token fragments on either side of marked line breaks."""
     for match in _WRAPPED_WORD.finditer(normalize_pdf_typography(text)):
         yield match['left'], match['right']
+
+
+def keeps_wrapped_hyphen(left: str, right: str) -> bool:
+    """Single-letter and nonletter fragments cannot be discretionary syllable breaks."""
+    return len(left) == 1 or not left.isalpha() or not right.isalpha()
 
 
 def normalize_wrapped_hyphens(text: str, join=None) -> str:
     """Unwrap word boundaries, keeping hard hyphens unless the join is supported."""
     def replace(match):
-        if join and join(match['left'], match['right']):
-            return match['left']
-        return match['left'] + match['hyphen']
+        left, right = match['left'], match['right']
+        if join and not keeps_wrapped_hyphen(left, right) and join(left, right):
+            return left
+        return left + match['hyphen']
 
     return _WRAPPED_WORD.sub(replace, normalize_pdf_typography(text))
 
@@ -99,11 +109,14 @@ def unbroken_words(text: str) -> set[str]:
 
 def align_supported_wraps(
     text: str, unhyphenated: set[tuple[str, str]], hyphenated: set[tuple[str, str]],
+    *, tight_hyphens: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset(),
 ) -> str:
     """Apply the intact spelling at an observed wrap boundary."""
     def replace(match):
-        pair = match[1].casefold(), match[2].casefold()
-        return match[1] if pair in unhyphenated else match[0]
+        pair = match['left'].casefold(), match['right'].casefold()
+        if pair in hyphenated or pair in tight_hyphens:
+            return match['left'] + match['hyphen']
+        return match['left'] if pair in unhyphenated else match[0]
 
     text = _FLATTENED_WRAP.sub(replace, text)
     for left, right in sorted(hyphenated):

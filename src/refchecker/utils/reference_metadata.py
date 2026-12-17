@@ -14,6 +14,7 @@ from refchecker.utils.publication_fields import (
 )
 from refchecker.utils.text_normalization import (
     align_supported_wraps,
+    keeps_wrapped_hyphen,
     normalize_initial_spacing,
     normalize_pdf_typography,
     normalize_wrapped_hyphens,
@@ -214,8 +215,13 @@ def _strip_venue_prefix(value):
 def _normalize_chapter_venue(reference):
     host = reference.get('host_book')
     if reference.get('type') == 'book-chapter' and isinstance(host, dict) and (title := _text(host.get('title'))):
+        review = (reference.get('extraction_provenance') or {}).get('review', {})
         for field in ('venue', 'journal'):
             _set_extracted_field(reference, field, title, 'bibliography_components')
+            # A publication tail may include this same host plus edition or publisher details.
+            source = review.get(field, {}).get('source')
+            if isinstance(source, str) and (source == title or source.startswith(title + ',')):
+                review.pop(field, None)
 
 
 def _compact(value):
@@ -355,16 +361,25 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
             _review_field(provenance, field, parsed, source)
 
     title_key = _title_key(title)
+    venue = _strip_venue_prefix(fields.get('venue', ''))
+    venue_key = _title_key(venue)
+    author_keys = [_title_key(author) for author in _authors(reference)]
 
     def contains_title(value):
         if not title_key or not isinstance(value, str):
             return False
-        if len(title_key) >= 12 and title_key in _title_key(value):
+        if quoted and any(_title_key(match[1] or match[2]) == title_key
+                          for match in _QUOTED_TITLE.finditer(value)):
             return True
-        return quoted and any(_title_key(match[1] or match[2]) == title_key
-                              for match in _QUOTED_TITLE.finditer(value))
+        value_key = _title_key(value)
+        if len(title_key) < 12 or title_key not in value_key or value_key == venue_key:
+            return False
+        # A venue may legitimately share words with the work title. Require
+        # either a distinct sourced container or a leading author in the spill.
+        prefix = value_key.partition(title_key)[0]
+        return (bool(venue_key and title_key not in venue_key and venue_key in value_key)
+                or any(len(key) >= 5 and prefix.startswith(key) for key in author_keys))
 
-    venue = _strip_venue_prefix(fields.get('venue', ''))
     for field in ('venue', 'journal'):
         current = reference.get(field)
         if contains_title(current):
@@ -509,7 +524,7 @@ def reconcile_reference_source(reference, *, layout_text=None):
         reference['title'] = source_title
         record_extraction_change(reference, 'title', parsed_title, source_title, 'bibliography_title')
 
-    before = _authors(reference)
+    before = _split_attached_et_al(_authors(reference))
     author_source = prefix
     if layout_text:
         layout_prefix, layout_title, _ = _quoted_parts(layout_text)
@@ -521,7 +536,8 @@ def reconcile_reference_source(reference, *, layout_text=None):
             else:
                 _review_field(provenance, 'authors', before, layout_prefix)
 
-    authors = _split_attached_et_al(_AUTHOR_SEPARATOR.split(_text(author_source)))
+    # Do not let a wrapped second surname fragment become a separate name token.
+    authors = _split_attached_et_al(_AUTHOR_SEPARATOR.split(_text(normalize_wrapped_hyphens(author_source))))
     initialled = bool(author_source) and all(
         _INITIALLED_NAME.fullmatch(author) or _ET_AL.fullmatch(author) for author in authors
     )
@@ -635,20 +651,28 @@ def needs_pdf_layout_review(reference):
 
 
 def repair_pdf_citation_wraps(references, paper_text):
-    """Use intact spellings in the document to resolve ambiguous citation wraps."""
+    """Resolve marked citation wraps using the source and intact document spellings."""
     vocabulary = None
     for reference in references:
         provenance = reference.get('extraction_provenance') or {}
-        pairs = {
-            (left.casefold(), right.casefold())
-            for field in ('source_text', 'layout_text')
-            for left, right in wrapped_word_parts(provenance.get(field, ''))
-            if left[-1].islower() and right[0].islower()
+        sources = [provenance[field] for field in ('source_text', 'layout_text') if provenance.get(field)]
+        wraps = {pair for source in sources for pair in wrapped_word_parts(source)}
+        if not wraps:
+            continue
+        tight_hyphens = {(left.casefold(), right.casefold()) for left, right in wraps
+                         if keeps_wrapped_hyphen(left, right)}
+        name_hyphens = {
+            (left.casefold(), right.casefold()) for source in sources
+            for left, right in wrapped_word_parts(_quoted_parts(source)[0]) if right[0].isupper()
         }
-        if not pairs:
+        pairs = {
+            (left.casefold(), right.casefold()) for left, right in wraps
+            if left[-1].islower() and right[0].islower() and not keeps_wrapped_hyphen(left, right)
+        }
+        if not pairs and not tight_hyphens and not name_hyphens:
             continue
         if vocabulary is None:
-            vocabulary = unbroken_words(paper_text)
+            vocabulary = unbroken_words(paper_text or '')
         unhyphenated = {
             (left, right) for left, right in pairs
             if left + right in vocabulary and f'{left}-{right}' not in vocabulary
@@ -657,29 +681,27 @@ def repair_pdf_citation_wraps(references, paper_text):
             (left, right) for left, right in pairs
             if f'{left}-{right}' in vocabulary and left + right not in vocabulary
         }
-        if not unhyphenated and not hyphenated:
+        if not unhyphenated and not hyphenated and not tight_hyphens and not name_hyphens:
             continue
-        for field in ('journal', 'venue', 'booktitle', 'publisher'):
+        for field in ('title', 'journal', 'venue', 'booktitle', 'publisher'):
             value = reference.get(field)
             if isinstance(value, str) and value:
-                repaired = align_supported_wraps(value, unhyphenated, hyphenated)
-                if repaired != value:
-                    reference[field] = repaired
-                    record_extraction_change(reference, field, value, repaired, 'pdf_layout')
-        title = reference.get('title')
-        if isinstance(title, str):
-            repaired = align_supported_wraps(title, unhyphenated, hyphenated)
-            reference['title'] = repaired
-            record_extraction_change(reference, 'title', title, repaired, 'pdf_layout')
+                repaired = align_supported_wraps(value, unhyphenated, hyphenated, tight_hyphens=tight_hyphens)
+                _set_extracted_field(reference, field, repaired, 'pdf_layout')
+        if reference.get('type') == 'book-chapter' and isinstance(host := reference.get('host_book'), dict):
+            if isinstance(host.get('title'), str):
+                repaired = align_supported_wraps(host['title'], unhyphenated, hyphenated, tight_hyphens=tight_hyphens)
+                _set_extracted_field(reference, 'host_book', {**host, 'title': repaired}, 'pdf_layout')
         authors = reference.get('authors')
+        author_hyphens = tight_hyphens | name_hyphens
         if isinstance(authors, str):
-            repaired = align_supported_wraps(authors, unhyphenated, hyphenated)
+            repaired = align_supported_wraps(authors, unhyphenated, hyphenated, tight_hyphens=author_hyphens)
         elif isinstance(authors, list):
             repaired = [
-                align_supported_wraps(name, unhyphenated, hyphenated) if isinstance(name, str) else name
+                align_supported_wraps(name, unhyphenated, hyphenated, tight_hyphens=author_hyphens)
+                if isinstance(name, str) else name
                 for name in authors
             ]
         else:
             continue
-        reference['authors'] = repaired
-        record_extraction_change(reference, 'authors', authors, repaired, 'pdf_layout')
+        _set_extracted_field(reference, 'authors', repaired, 'pdf_layout')

@@ -297,8 +297,13 @@ def ground_pdf_references(references, paper_text, *, pdf_path=None, pdf_content=
         normalize_reference_fields(reference)
     if bibliography_text:
         attach_bibliography_sources(references, bibliography_text, 'llm')
+    else:
+        for reference in references:
+            if reference['extraction_provenance'].get('source_text'):
+                reconcile_reference_source(reference)
     pages = (paper_text or '').split('\f')
     if not paper_text:
+        repair_pdf_citation_wraps(references, paper_text)
         return references
     requested = set(reference_numbers) if reference_numbers is not None else None
     normalized_pages = [' '.join(page.split()) for page in pages]

@@ -51,7 +51,8 @@ _DOCUMENT_NUMBER = re.compile(
 )
 _VENUE_LOCATION = re.compile(r",\s*[^,;:\d]+,\s*[A-Z]{2}$")
 _TRAILING_LINK = re.compile(
-    r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\[\s*(?:Online|\d+)\s*\]', re.IGNORECASE,
+    r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\bDOI\s+(?=10\.)|\[\s*(?:Online|\d+)\s*\]',
+    re.IGNORECASE,
 )
 _PLACE_AND_PUBLISHER = re.compile(
     r'[^,:;\d]+(?:,\s*[^,:;\d]+)?\s*:\s*([^,;]+),\s*[12]\d{3}[.;]?\s*$'
@@ -370,18 +371,21 @@ def parse_publication_tail(tail, *, quoted=False):
         venue = tail[:end].strip(' ,;')
         if venue.startswith('.'):
             venue = venue[1:].lstrip()
+        if quoted and 'year' in fields and end == year.start():
+            venue = _VENUE_LOCATION.sub('', venue).rstrip()
         if venue and venue[0] not in ':(' and any(char.isalpha() for char in venue):
             if not {'publisher', 'series'}.intersection(values) or matches[0].lastgroup in PUBLICATION_FIELDS[:4]:
                 fields['venue'] = venue
-    elif quoted and 'year' in fields and tail[year.end():].strip() in {'', '.', ';'}:
-        # A quoted work can cite a container without volume or page locators.
-        venue = tail[:year.start()].strip(' ,;').removeprefix('.').lstrip()
-        venue = _VENUE_LOCATION.sub('', venue).rstrip()
-        if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
-            fields['venue'] = venue
     elif tail.startswith('.'):
         publisher = _PLACE_AND_PUBLISHER.fullmatch(tail.strip(' .'))
         if publisher:
             fields['publisher'] = publisher[1].strip()
 
+    if (quoted and 'year' in fields and not fields.keys() & {'venue', 'publisher'}
+            and tail[year.end():].strip() in {'', '.', ';'}):
+        # A quoted work can cite a container without volume or page locators.
+        venue = tail[:year.start()].strip(' ,;').removeprefix('.').lstrip()
+        venue = _VENUE_LOCATION.sub('', venue).rstrip()
+        if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
+            fields['venue'] = venue
     return fields, ambiguous
