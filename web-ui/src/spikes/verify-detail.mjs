@@ -148,7 +148,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await card.getByRole('button', { name: 'Deep search' }).click()
   const deep = card.getByRole('region', { name: 'Deep search' })
   await expect(deep.getByText('Deep search finished')).toBeVisible()
-  await expect(deep.getByText('15 databases searched, no better match found.')).toBeVisible()
+  await expect(deep.getByText('15 active sources searched, no better match found.', { exact: true })).toBeVisible()
   await expect(deep.getByRole('button', { name: 'Suggest alternative' })).toBeVisible()
   if (calls.search !== 1) throw new Error('Expected one deep search request, got ' + calls.search)
   await checkA11y(page, 'Card deep search', '.sv-card')
