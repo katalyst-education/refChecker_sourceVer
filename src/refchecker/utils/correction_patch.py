@@ -322,7 +322,9 @@ def apply_correction_patch(reference, patch, *, allow_empty=False, replace_compo
                         aliases = ('booktitle', 'container_title', 'container-title')
                         if 'venue' not in patch:
                             aliases += ('venue',)
-                            if isinstance(result.get('journal'), str):
+                            journal = result.get('journal')
+                            # A structured journal alias names the host only through its 'name'.
+                            if isinstance(journal, str) or isinstance(journal, dict) and 'name' in journal:
                                 aliases += ('journal',)
                     for alias in aliases:
                         if alias in result and name != 'year' and name != 'doi':
