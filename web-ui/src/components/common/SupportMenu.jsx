@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useRef, useEffect } from 'react'
 import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useConfigStore } from '../../stores/useConfigStore'
@@ -32,8 +32,7 @@ function HelpItem({ icon: Icon, title, detail, onClick, done, link }) {
  * into Settings; support items open a GitHub issue or email the maintainers.
  * External links go through openExternal in the Tauri desktop shell (mailto included).
  */
-export default function SupportMenu() {
-  const [open, setOpen] = useState(false)
+export default function SupportMenu({ open, onOpenChange }) {
   const ref = useRef(null)
   const triggerRef = useRef(null)
   const openSettings = useSettingsStore((s) => s.openSettings)
@@ -41,19 +40,19 @@ export default function SupportMenu() {
 
   useEffect(() => {
     if (!open) return undefined
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
-    const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); triggerRef.current?.focus() } }
-    document.addEventListener('mousedown', onDown)
+    const onOutside = (e) => { if (ref.current && !ref.current.contains(e.target)) onOpenChange(false) }
+    const onKey = (e) => { if (e.key === 'Escape') { onOpenChange(false); triggerRef.current?.focus() } }
+    document.addEventListener('click', onOutside)
     document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
-  }, [open])
+    return () => { document.removeEventListener('click', onOutside); document.removeEventListener('keydown', onKey) }
+  }, [open, onOpenChange])
 
-  const settings = (section) => { setOpen(false); openSettings(section) }
+  const settings = (section) => { openSettings(section); onOpenChange(false) }
 
   // GitHub issue: desktop hands off to the OS default browser via the shell
   // plugin; in the browser dev build we open a new tab.
   const openUrl = (url) => {
-    setOpen(false)
+    onOpenChange(false)
     if (isTauri()) { openExternal(url); return }
     window.open(url, '_blank', 'noopener,noreferrer')
   }
@@ -63,14 +62,14 @@ export default function SupportMenu() {
   // renders a blank page); on web, set the CURRENT tab's location to the mailto:
   // URL (a new tab / window.open on a mailto target also renders blank).
   const emailSupport = () => {
-    setOpen(false)
+    onOpenChange(false)
     if (isTauri()) { openExternal(MAILTO_URL); return }
     window.location.href = MAILTO_URL
   }
 
   return (
     <div className="sv-help" ref={ref}>
-      <button type="button" ref={triggerRef} onClick={() => setOpen((o) => !o)}
+      <button type="button" ref={triggerRef} onClick={() => onOpenChange(!open)}
         className="sv-header__icon-button" aria-label="Help & support" title="Help & support"
         aria-expanded={open} aria-haspopup="true">
         <HelpIcon size={18} />

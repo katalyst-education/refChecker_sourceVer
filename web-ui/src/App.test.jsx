@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({ state: null }))
@@ -28,7 +28,6 @@ vi.mock('./components/Auth/TeamMenu', () => ({
 vi.mock('./components/Auth/UserMenu', () => ({
   default: ({ onOpenAdmin }) => (auth.state.user?.is_admin ? <button type="button" onClick={onOpenAdmin}>Open statistics from the user menu</button> : null),
 }))
-vi.mock('./components/common/SupportMenu', () => ({ default: () => null }))
 vi.mock('./components/DatabaseAvailability/DatabaseAvailability', () => ({ DatabaseAvailabilityHeader: () => null }))
 vi.mock('./hooks/useHistoryBootstrap', () => ({ useHistoryBootstrap: () => {} }))
 vi.mock('./stores/useAuthStore', () => ({ useAuthStore: (select) => (select ? select(auth.state) : auth.state) }))
@@ -71,6 +70,74 @@ afterEach(() => {
 })
 
 describe('App shell pages', () => {
+  it('restores Folders on reload and traverses Folders and Library in browser history', async () => {
+    const app = render(<App />)
+    fireEvent.click(tab('My folders'))
+    expect(window.location.pathname).toBe('/folders')
+    app.unmount()
+    render(<App />)
+    expect(shown('My folders')).toBe(true)
+    fireEvent.click(tab('Reference library'))
+    expect(window.location.pathname).toBe('/library')
+    window.history.back()
+    await waitFor(() => expect(shown('My folders')).toBe(true))
+    expect(window.location.pathname).toBe('/folders')
+    window.history.forward()
+    await waitFor(() => expect(currentTabs()).toEqual(['Reference library']))
+    expect(window.location.pathname).toBe('/library')
+  })
+
+  it.each([
+    ['/library', () => expect(currentTabs()).toEqual(['Reference library'])],
+    ['/stats', () => expect(shown('Statistics')).toBe(true)],
+    ['/settings', () => expect(shown('Settings')).toBe(true)],
+    ['/help', () => expect(screen.getByRole('group', { name: 'Help & support' })).toBeVisible()],
+  ])('restores the shell view on a direct link to %s', async (path, assertView) => {
+    window.history.replaceState(null, '', path + '?keep=yes#anchor')
+    render(<App />)
+    await waitFor(assertView)
+    expect(window.location.href.endsWith(path + '?keep=yes#anchor')).toBe(true)
+  })
+
+  it('routes Help from Library and lets a first-steps action return from Settings to Library', async () => {
+    render(<App />)
+    fireEvent.click(tab('Reference library'))
+    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    expect(window.location.pathname).toBe('/help')
+    expect(currentTabs()).toEqual(['Reference library'])
+    fireEvent.click(screen.getByRole('button', { name: /Add a Semantic Scholar key/ }))
+    expect(window.location.pathname).toBe('/settings')
+    expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
+    expect(screen.queryByRole('group', { name: 'Help & support' })).toBeNull()
+    window.history.back()
+    await waitFor(() => expect(currentTabs()).toEqual(['Reference library']))
+    expect(window.location.pathname).toBe('/library')
+  })
+
+  it('closes Settings and its Help popover with the visible Close settings control', async () => {
+    render(<App />)
+    fireEvent.click(tab('Reference library'))
+    fireEvent.click(rail('Settings'))
+    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    expect(window.location.pathname).toBe('/help')
+    fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/library'))
+    expect(shown('Settings')).toBe(false)
+    expect(screen.queryByRole('group', { name: 'Help & support' })).toBeNull()
+  })
+
+  it('closes back to Library after a Help shortcut inside Settings changes the section', async () => {
+    render(<App />)
+    fireEvent.click(tab('Reference library'))
+    fireEvent.click(rail('Settings'))
+    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    fireEvent.click(screen.getByRole('button', { name: /Add a Semantic Scholar key/ }))
+    expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
+    fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/library'))
+    expect(shown('Settings')).toBe(false)
+  })
+
   it('explains an unknown route and links back to Recent checks', () => {
     window.history.replaceState(null, '', '/does-not-exist')
     render(<App />)
@@ -81,7 +148,7 @@ describe('App shell pages', () => {
     expect(shown('check workspace')).toBe(true)
   })
 
-  it('opens Settings as a page from the rail and returns to the view below on a second click', () => {
+  it('opens Settings as a page from the rail and returns to the view below on a second click', async () => {
     render(<App />)
     fireEvent.click(tab('My folders'))
     expect(shown('My folders')).toBe(true)
@@ -93,24 +160,27 @@ describe('App shell pages', () => {
     expect(screen.getByRole('main', { name: 'My folders', ...any })).toBeInTheDocument()
     expect(currentTabs()).toEqual([])
     expect(settings).toHaveAttribute('aria-current', 'page')
+    expect(window.location.pathname).toBe('/settings')
     fireEvent.click(settings)
+    await waitFor(() => expect(window.location.pathname).toBe('/folders'))
     expect(shown('Settings')).toBe(false)
     expect(shown('My folders')).toBe(true)
     expect(currentTabs()).toEqual(['My folders'])
     expect(settings).not.toHaveAttribute('aria-current')
   })
 
-  it('closes Settings with its own close control and keeps the selected check', () => {
+  it('closes Settings with its own close control and keeps the selected check', async () => {
     render(<App />)
     fireEvent.click(rail('Settings'))
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
     expect(shown('Settings')).toBe(false)
     expect(shown('check workspace')).toBe(true)
     expect(history.selectCheck).not.toHaveBeenCalled()
     expect(history.ensureNewRefcheckItem).not.toHaveBeenCalled()
   })
 
-  it('shows a deep link into Settings from anywhere, above Statistics', () => {
+  it('shows a deep link into Settings from anywhere, above Statistics', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Statistics' }))
     expect(shown('Statistics')).toBe(true)
@@ -119,10 +189,10 @@ describe('App shell pages', () => {
     expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
     expect(shown('Statistics')).toBe(false)
     act(() => { useSettingsStore.getState().closeSettings() })
-    expect(shown('Statistics')).toBe(true)
+    await waitFor(() => expect(shown('Statistics')).toBe(true))
   })
 
-  it('offers Statistics in the header to the local operator only, as a toggle', () => {
+  it('offers Statistics in the header to the local operator only, as a toggle', async () => {
     render(<App />)
     const statistics = screen.getByRole('button', { name: 'Statistics' })
     fireEvent.click(statistics)
@@ -130,19 +200,22 @@ describe('App shell pages', () => {
     expect(shown('check workspace')).toBe(false)
     expect(statistics).toHaveAttribute('aria-current', 'page')
     expect(currentTabs()).toEqual([])
+    expect(window.location.pathname).toBe('/stats')
     fireEvent.click(statistics)
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
     expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
     expect(shown('check workspace')).toBe(true)
     expect(currentTabs()).toEqual(['Recent checks'])
   })
 
-  it('gives a signed-in admin Statistics through the user menu and a way back', () => {
+  it('gives a signed-in admin Statistics through the user menu and a way back', async () => {
     auth.state = { ...auth.state, authRequired: true, user: { name: 'Ada', is_admin: true } }
     render(<App />)
     expect(screen.queryByRole('button', { name: 'Statistics' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Open statistics from the user menu' }))
     expect(shown('Statistics')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
     expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
     expect(shown('check workspace')).toBe(true)
   })
@@ -167,6 +240,14 @@ describe('App shell pages', () => {
     expect(screen.queryByRole('button', { name: 'Statistics' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Open statistics from the user menu' })).not.toBeInTheDocument()
     expect(screen.queryByRole('main', { name: 'Statistics', ...any })).not.toBeInTheDocument()
+  })
+
+  it('does not open the admin panel from a Statistics URL for a non-admin', () => {
+    auth.state = { ...auth.state, authRequired: true, user: { name: 'Bob', is_admin: false } }
+    window.history.replaceState(null, '', '/stats')
+    render(<App />)
+    expect(shown('Statistics')).toBe(false)
+    expect(screen.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   })
 
   it('shows only the login page when sign-in is required and nobody is signed in', () => {

@@ -1,6 +1,6 @@
-export default function RouteError({ check = false, status, onBack }) {
-  let title = 'Page not found'
-  let reason = 'This address does not match a SourceVerifier page.'
+export default function RouteError({ check = false, status, denied = false, onBack }) {
+  let title = denied ? 'Access denied' : 'Page not found'
+  let reason = denied ? 'Your account does not have permission to open this page.' : 'This address does not match a SourceVerifier page.'
   if (check) {
     title = status === 404 ? 'Check not found' : 'This check could not be opened.'
     reason = {

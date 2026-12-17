@@ -1,11 +1,11 @@
 import { StrictMode } from 'react'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useCheckRouting } from './useCheckRouting'
 import { useHistoryStore } from '../stores/useHistoryStore'
 import * as api from '../utils/api'
 
-vi.mock('../utils/api', () => ({ getCheckDetail: vi.fn() }))
+vi.mock('../utils/api', () => ({ getCheckDetail: vi.fn(), getBatch: vi.fn() }))
 
 afterEach(() => {
   useHistoryStore.getState().clearSelection()
@@ -16,8 +16,34 @@ afterEach(() => {
 it('requests a missing deep-linked check only once when an enabled routing effect mounts in StrictMode', async () => {
   api.getCheckDetail.mockRejectedValue(Object.assign(new Error('Not found'), { response: { status: 404 } }))
   window.history.replaceState(null, '', '/check/9999')
-  renderHook(() => useCheckRouting(true, () => {}), { wrapper: StrictMode })
+  renderHook(() => useCheckRouting(true), { wrapper: StrictMode })
   await waitFor(() => expect(useHistoryStore.getState().detailError).toBe(true))
   expect(api.getCheckDetail).toHaveBeenCalledExactlyOnceWith(9999)
   expect(useHistoryStore.getState().detailErrorStatus).toBe(404)
+})
+
+it('loads a batch directly from its path without any browser-history state', async () => {
+  api.getBatch.mockResolvedValue({ data: { batch_id: 'synthetic-batch', checks: [] } })
+  window.history.replaceState(null, '', '/batch/synthetic-batch')
+  renderHook(() => useCheckRouting(true))
+  await waitFor(() => expect(api.getBatch).toHaveBeenCalledExactlyOnceWith('synthetic-batch'))
+  expect(useHistoryStore.getState().selectedBatchId).toBe('synthetic-batch')
+})
+
+it('gives a selected batch a URL and preserves confirmed batch context on the child entry', async () => {
+  const batchId = 'synthetic-batch'
+  api.getBatch.mockResolvedValue({ data: { batch_id: batchId, checks: [] } })
+  api.getCheckDetail.mockResolvedValue({ data: { id: 41, batch_id: batchId, status: 'completed' } })
+  const { result } = renderHook(() => useCheckRouting(true))
+  await act(() => useHistoryStore.getState().selectBatch(batchId))
+  expect(result.current.entry.pathname).toBe('/batch/synthetic-batch')
+  await act(() => useHistoryStore.getState().openBatchChild(41))
+  expect(result.current.entry).toMatchObject({ pathname: '/check/41', batchId })
+  window.history.back()
+  await waitFor(() => expect(useHistoryStore.getState().selectedCheckId).toBeNull())
+  expect(window.location.pathname).toBe('/batch/synthetic-batch')
+  window.history.forward()
+  await waitFor(() => expect(useHistoryStore.getState().selectedCheck).toMatchObject({ id: 41, batch_id: batchId }))
+  expect(window.location.pathname).toBe('/check/41')
+  expect(useHistoryStore.getState().selectedBatchId).toBe(batchId)
 })
