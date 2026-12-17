@@ -155,3 +155,15 @@ describe('RIS arXiv accession number', () => {
     expect(exportReferenceAsRIS({ ...base, venue: '', arxiv_id: '2501.01234' })).toContain('TY  - GEN')
   })
 })
+
+describe('RIS type of a confirmed journal article', () => {
+  it('keeps a confirmed journal article a journal record despite an arXiv identifier', () => {
+    const row = { ...base, type: 'journal-article', venue: 'Zorp Letters', doi: '10.5555/zorp.1', arxiv_id: '2501.01234' }
+    const ris = exportReferenceAsRIS(row)
+    expect(ris).toContain('TY  - JOUR')
+    expect(ris).toContain('JO  - Zorp Letters')
+    expect(ris).not.toContain('T2  - ')
+    expect(ris).toContain('AN  - arXiv:2501.01234')
+  })
+
+})

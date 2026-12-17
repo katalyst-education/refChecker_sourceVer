@@ -2031,12 +2031,14 @@ export function exportReferenceAsMarkdown(ref) {
 
 const _RIS_DOCUMENT_TYPES = { thesis: 'THES', report: 'RPRT', patent: 'PAT' }
 
-function _risTypeFor(ref) {
+function _risTypeFor(ref, publicationType = '') {
   // A typed document kind wins; the venue heuristic covers untyped rows.
   const documentType = ref.documentDetail && _RIS_DOCUMENT_TYPES[_documentKind(ref)]
   if (documentType) return documentType
   if (ref.isChapter) return 'CHAP'
   if (ref.edition || ref.isbn) return 'BOOK'
+  // A confirmed journal article stays one even if it also has an arXiv identifier.
+  if (String(publicationType || '').toLowerCase() === 'journal-article') return 'JOUR'
   const venue = (ref.venue || '').toLowerCase()
   if (ref.arxivId || venue.includes('arxiv')) return 'GEN'
   if (venue.includes('proceedings') || venue.includes('workshop') || venue.includes('conference')) return 'CPAPER'
@@ -2056,7 +2058,7 @@ function _risAuthorList(authors) {
 
 export function exportReferenceAsRIS(ref, index = 0) {
   const corrected = getCorrectedReferenceData(ref)
-  const type = _risTypeFor(corrected)
+  const type = _risTypeFor(corrected, ref.publication_type || ref.type)
   const lines = [`TY  - ${type}`]
   if (corrected.title) lines.push(`TI  - ${corrected.title}`)
   for (const a of _risAuthorList(corrected.authors)) {
