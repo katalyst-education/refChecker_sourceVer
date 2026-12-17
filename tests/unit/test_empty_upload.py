@@ -121,3 +121,38 @@ def test_batch_of_only_empty_files_is_refused(api_main, tmp_path):
     assert exc.value.detail == "The files are empty."
     assert api_main._test_created == []
     assert list(tmp_path.rglob("*.txt")) == []
+
+
+def _zip_upload(members):
+    import io
+    import zipfile
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return _FakeUpload("papers.zip", archive.getvalue())
+
+
+def test_zip_skips_empty_members_like_empty_files(api_main, tmp_path):
+    result = _start_batch(api_main, [_zip_upload({
+        "empty.txt": b"", "nested/blank.bib": b"", "refs.txt": b"[1] A. Author, Title, 2020.",
+    })])
+
+    assert [check["source"] for check in result["checks"]] == ["refs.txt"]
+    assert result["skipped_files"] == [
+        {"filename": "empty.txt", "reason": "The file is empty."},
+        {"filename": "blank.bib", "reason": "The file is empty."},
+    ]
+    assert [kwargs["original_filename"] for kwargs in api_main._test_created] == ["refs.txt"]
+    assert [path.name.split("_", 2)[2] for path in tmp_path.rglob("*") if path.is_file()] == ["refs.txt"]
+
+
+def test_zip_of_only_empty_members_is_refused(api_main, tmp_path):
+    with pytest.raises(HTTPException) as exc:
+        _start_batch(api_main, [_zip_upload({"a.txt": b"", "b.pdf": b""})])
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "The files are empty."
+    assert api_main._test_created == []
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []

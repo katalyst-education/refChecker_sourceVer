@@ -1336,11 +1336,18 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
     return None
 
 
-def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int) -> list[dict[str, str]]:
-    """Extract supported files from a ZIP archive with strict file-count and byte caps."""
+def _extract_zip_batch_files(
+    zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Extract supported files from a ZIP archive with strict file-count and byte caps.
+
+    Returns the files to check and the empty members that were skipped, the
+    same rule as for individually uploaded files.
+    """
     import zipfile
 
     files_to_process: list[dict[str, str]] = []
+    skipped_files: list[dict[str, str]] = []
     created_paths: list[Path] = []
     total_bytes = 0
     try:
@@ -1389,6 +1396,10 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                         dest_path.unlink()
                     raise
 
+                if extracted_bytes == 0:
+                    dest_path.unlink(missing_ok=True)
+                    skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                    continue
                 created_paths.append(dest_path)
                 files_to_process.append({
                     'path': str(dest_path),
@@ -1403,7 +1414,7 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                 pass
         raise
 
-    return files_to_process
+    return files_to_process, skipped_files
 
 
 # Pydantic models for requests
@@ -5564,7 +5575,9 @@ async def start_batch_check_files(
             zip_path = uploads_dir / f"{batch_id}_{zip_name}"
             await _save_upload_file(files[0], zip_path, MAX_BATCH_ARCHIVE_BYTES)
             created_paths.append(zip_path)
-            files_to_process = _extract_zip_batch_files(zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE)
+            files_to_process, skipped_files = _extract_zip_batch_files(
+                zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
+            )
             created_paths.extend(Path(file_info['path']) for file_info in files_to_process)
             zip_path.unlink(missing_ok=True)
             created_paths.remove(zip_path)
