@@ -5785,8 +5785,8 @@ async def cancel_batch(
         # yet acquired a concurrency slot, and stops any running task's
         # next status write from racing past us.
         cancelled_ids = await db.cancel_batch(batch_id, user_id=user_id, return_ids=True)
-        for meta in children:
-            if meta.get("check_id") in cancelled_ids:
+        for meta in list(active_checks.values()):
+            if meta.get("batch_id") == batch_id and meta.get("check_id") in cancelled_ids:
                 _stop_cancelled_scan(meta)
                 stopped.add(meta["check_id"])
         cancelled_ids |= stopped

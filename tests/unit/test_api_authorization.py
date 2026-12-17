@@ -965,3 +965,29 @@ def test_batch_cancel_stores_the_partial_snapshot_of_running_children(auth_db):
     assert [row["ref_uid"] for row in running["results"]] == ["u1"]
     assert [(row["ref_uid"], row["status"]) for row in running["unchecked_references"]] == [("u2", "pending")]
     assert _run(db.get_check_by_id(queued_id, user_id=owner.id))["status"] == "cancelled"
+
+
+def test_batch_cancel_signals_children_registered_during_db_cancel(auth_db, monkeypatch):
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-batch-late-child"))
+    batch_id = "batch-late-child"
+    check_id = _run(db.create_pending_check(
+        paper_title="Queued", paper_source="https://public.example/paper", source_type="url",
+        batch_id=batch_id, batch_label="Late child", user_id=owner.id,
+    ))
+    original_cancel_batch = db.cancel_batch
+    task = _DummyTask()
+    child = {"task": task, "cancel_event": asyncio.Event(), "check_id": check_id,
+             "batch_id": batch_id, "user_id": owner.id, "started": True}
+
+    async def cancel_and_register(*args, **kwargs):
+        result = await original_cancel_batch(*args, **kwargs)
+        api_main.active_checks["late-session"] = child
+        return result
+
+    monkeypatch.setattr(db, "cancel_batch", cancel_and_register)
+    result = _run(api_main.cancel_batch(batch_id, owner))
+
+    assert child["cancel_event"].is_set()
+    assert task.cancel_called
+    assert result["cancelled_active"] == 1
