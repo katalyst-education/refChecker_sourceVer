@@ -497,7 +497,7 @@ def test_printed_et_al_does_not_create_spurious_author_review(ground_synthetic):
     assert 'authors' not in result['extraction_provenance'].get('review', {})
 
 
-@pytest.mark.parametrize('left,right', [('R2', 'mapped'), ('(R)', 'mapped'), ('b', 'mapped2')])
+@pytest.mark.parametrize('left,right', [('R2', 'mapped'), ('(R)', 'mapped'), ('b', 'mapped2'), ('phase', 'x')])
 def test_hard_wraps_keep_the_hyphen_even_when_a_join_is_suggested(left, right):
     from refchecker.utils.text_normalization import normalize_wrapped_hyphens
 
@@ -516,13 +516,20 @@ def test_grounding_restores_hard_wraps_in_flattened_fields(ground_synthetic, lef
                for item in result['extraction_provenance']['repairs'])
 
 
-def test_vocabulary_cannot_remove_a_source_backed_hard_hyphen():
+@pytest.mark.parametrize('left,right', [('b', 'mapped'), ('phase', 'x')])
+def test_vocabulary_cannot_remove_a_source_backed_hard_hyphen(left, right):
     from refchecker.utils.reference_metadata import repair_pdf_citation_wraps
 
-    row = {'title': 'Records on b- mapped cities',
-           'extraction_provenance': {'source_text': 'Records on b-\nmapped cities'}}
-    repair_pdf_citation_wraps([row], 'Preliminary lists of bmapped cities.')
-    assert row['title'] == 'Records on b-mapped cities'
+    source = f'Records on {left}-\n{right} cities'
+    flattened = f'Records on {left}- {right} cities'
+    expected = f'Records on {left}-{right} cities'
+    row = {'title': flattened, 'raw_text': source, 'extraction_provenance': {'source_text': source}}
+    repair_pdf_citation_wraps([row], f'Preliminary lists of {left}{right} cities.')
+    assert row['title'] == expected
+    assert row['raw_text'] == row['extraction_provenance']['source_text'] == source
+    assert row['extraction_provenance']['repairs'] == [
+        {'field': 'title', 'before': flattened, 'after': expected, 'reason': 'pdf_layout'},
+    ]
 
 
 def test_grounding_preserves_the_printed_hyphen_in_wrapped_surnames(ground_synthetic):

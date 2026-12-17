@@ -87,7 +87,7 @@ def wrapped_word_parts(text: str):
 
 def keeps_wrapped_hyphen(left: str, right: str) -> bool:
     """Single-letter and nonletter fragments cannot be discretionary syllable breaks."""
-    return len(left) == 1 or not left.isalpha() or not right.isalpha()
+    return len(left) == 1 or len(right) == 1 or not left.isalpha() or not right.isalpha()
 
 
 def normalize_wrapped_hyphens(text: str, join=None) -> str:
