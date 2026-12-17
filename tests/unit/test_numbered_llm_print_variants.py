@@ -70,8 +70,32 @@ def test_words_absent_from_every_printed_variant_stay_unassigned(index, row):
 
 def test_print_variant_helpers():
     assert join_line_break_fragments('orches-\ntration and state-of-the-art') == 'orchestration and state-of-the-art'
-    assert join_line_break_fragments('pre- and post-processing') == 'preand post-processing'
+    # Only a hyphen at a line break of the source joins; a hanging prefix
+    # before a conjunction is never a broken word.
+    assert join_line_break_fragments('orches- tration') == 'orches- tration'
+    assert join_line_break_fragments('pre- and post-processing') == 'pre- and post-processing'
+    assert join_line_break_fragments('pre-\nand post-processing') == 'pre-\nand post-processing'
+    assert join_line_break_fragments('Vor-\nund Nachbereitung, Ein- bzw. Ausgabe, ex-\nor in-situ') == (
+        'Vor-\nund Nachbereitung, Ein- bzw. Ausgabe, ex-\nor in-situ')
     assert join_line_break_fragments('Section 3-\n4') == 'Section 3-\n4'
     assert compose_spacing_accents('M\u00a8oller, Mont\u00b4anez, Garc\u00b8on') == 'M\u00f6ller, Mont\u00e1nez, Gar\u00e7on'
     # An accent without a precomposed letter stays as printed.
     assert compose_spacing_accents('x\u00b4 \u00b42') == 'x\u00b4 \u00b42'
+
+
+@pytest.mark.parametrize('printed', ['pre- and post-', 'pre-\nand post-'])
+def test_hanging_prefix_is_not_joined_into_an_llm_title(printed):
+    entries = list(ENTRIES)
+    entries[3] = f'[4] G. Moss and H. Fenn, \u201cNotes on {printed}harbour maps,\u201d J. Synthetic Tests, vol. 5, 2021.'
+    rows = list(ROWS)
+    rows[3] = (['G. Moss', 'H. Fenn'], 'Notes on preand post-harbour maps', 2021)
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [_row(*row) for row in rows]
+
+    references = checker.parse_references('\n'.join(entries))
+
+    parsers = [ref['extraction_provenance']['parser'] for ref in references]
+    assert parsers[:3] == ['llm'] * 3
+    # The LLM row with the joined prefix is not assigned to the printed entry.
+    assert parsers[3] == 'regex'

@@ -101,8 +101,13 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
     return _WRAPPED_WORD.sub(replace, normalize_pdf_typography(text))
 
 
+# A hanging prefix before a conjunction ('pre- and post-', 'Vor- und Nach-')
+# is a word of its own, also when the line breaks after its hyphen.
+_HANGING_PREFIX_CONJUNCTIONS = r'(?:and|or|nor|und|oder|bzw)(?![^\W\d_])'
 _LINE_BREAK_FRAGMENTS = re.compile(
-    rf'(?<={_LETTER}{_LETTER})[-\u2010](?:[^\S\r\n]*\r?\n\s*|[^\S\r\n]+)(?={_LETTER})'
+    rf'(?<={_LETTER}{_LETTER})[-\u2010][^\S\r\n]*\r?\n\s*'
+    rf'(?={_LETTER})(?!{_HANGING_PREFIX_CONJUNCTIONS})',
+    re.IGNORECASE,
 )
 # PDF text layers often set an accent as a spacing character next to its
 # letter: before it for most accents ("M\u00a8oller"), after it for cedillas
@@ -120,9 +125,11 @@ _SPACING_ACCENT = re.compile(
 def join_line_break_fragments(text: str) -> str:
     """Join word fragments split by a hyphen at a line break, without judging the hyphen.
 
-    Also joins a hyphen followed by spaces, the form a line break takes in
-    flattened text. Only for matching another spelling against the printed
-    words; the result is not a faithful reading of the source.
+    Only a hyphen followed by a line break of the source is joined; a hyphen
+    followed by spaces ('pre- and post-') or a hanging prefix before a
+    conjunction is not a broken word. Only for matching another spelling
+    against the printed words; the result is not a faithful reading of the
+    source.
     """
     return _LINE_BREAK_FRAGMENTS.sub('', text or '')
 
