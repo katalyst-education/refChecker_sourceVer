@@ -128,6 +128,7 @@ export const useCheckStore = create((set, get) => ({
       paper_title,
       paper_source,
       provider_health = null,
+      status_message,
       results = [],
       total_refs = 0,
       errors_count = 0,
@@ -180,7 +181,7 @@ export const useCheckStore = create((set, get) => ({
       currentCheckId: id,
       paperTitle: paper_title,
       paperSource: paper_source,
-      statusMessage: 'Reconnected to in-progress check',
+      statusMessage: status_message || 'Reconnected to in-progress check',
       providerHealth: provider_health,
       progress: progress_percent,
       references: Array.isArray(results)

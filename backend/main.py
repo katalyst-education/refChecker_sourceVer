@@ -3072,6 +3072,8 @@ async def run_check(
                 return  # run_check emits after persisting the terminal status.
             if event_type == "reference_database_progress" and session_id not in manager.active_connections:
                 return  # Live-only: do not displace legacy result/terminal replay frames.
+            if event_type in {"started", "extracting"} and data.get("message"):
+                active_scan["status_message"] = data["message"]  # Restored on reload (QA B30).
             if event_type == "provider_health":
                 try:
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
@@ -3501,6 +3503,8 @@ async def get_check_detail(
                 # A genuinely running check — hand the FE its live session so
                 # it can keep streaming. NEVER reconcile this one.
                 check["session_id"] = session_id
+                if message := active_checks[session_id].get("status_message"):
+                    check["status_message"] = message
             else:
                 # Orphaned: in_progress but not in the live active_checks map.
                 # If it's also stale (refs done, or last activity too old),

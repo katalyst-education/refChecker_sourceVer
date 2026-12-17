@@ -172,7 +172,7 @@ class ConnectedSessions:
     (False, 11, 'cancelled', True), (True, 11, 'cancelled', True), (False, 0, 'completed', False),
     (False, 0, 'cancelled', False), (False, 0, 'completed_stop_late', False),
     (False, 0, 'cancelled_at_write', False), (False, 0, 'completed_reconnect', False),
-    (False, 0, 'cancelled_partial', False),
+    (False, 0, 'cancelled_partial', False), (False, 0, 'completed_phase', False),
 ])
 async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, batch, user_id, outcome, targeted):
     folder_id = await create_folder(database, user_id or None) if targeted else None
@@ -233,6 +233,8 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
                 await self.progress('references_extracted', {'references': [row_a, row_b], 'total_refs': 2})
                 await self.progress('reference_result', row_b)
                 await self.progress('summary_update', {**summary, 'processed_refs': 1})
+            if outcome == 'completed_phase':
+                await self.progress('extracting', {'message': 'Extracting text from file...'})
             if outcome == 'error':
                 await self.progress('error', {'message': 'checker failure'})
             else:
@@ -289,6 +291,9 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
                 cancel = f"batch/{result['batch_id']}" if batch else result['session_id']
                 response = await client.post(f'/api/cancel/{cancel}')
                 assert response.status_code == 200, response.text
+            if outcome == 'completed_phase':
+                detail = (await client.get(f"/api/history/{checks[0]['check_id']}")).json()
+                assert detail['status_message'] == 'Extracting text from file...'
             if outcome == 'cancelled_partial':
                 check_id = checks[0]['check_id']
                 detail = (await client.get(f'/api/history/{check_id}')).json()
