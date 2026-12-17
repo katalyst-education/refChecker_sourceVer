@@ -122,7 +122,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const card = main.getByRole('article', { name: /^Retrieved & Included Papers/ })
   await expect(card.getByText('Reference [4] · Used 2× in this paper', { exact: true })).toBeVisible()
   await expect(card.getByText('Author list needs confirmation.')).toBeVisible()
-  await expect(card.getByRole('button', { name: 'Keep original' })).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Keep original', exact: true })).toBeVisible()
   await expect(card.getByRole('button', { name: 'Deep search' })).toBeVisible()
   // Citing passages sit open directly above the card; the card has no second disclosure.
   const passages = main.getByRole('list', { name: 'In-text citations of reference 4' })
@@ -176,7 +176,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
       await expect(stateCard.getByRole('button', { name: 'About this paper' })).toHaveCount(0)
     }
     if (name === 'corrected') await expect(stateCard.getByRole('button', { name: 'Undo correction' })).toBeVisible()
-    if (name === 'verified') await expect(stateCard.getByRole('button', { name: 'Keep original' })).toHaveCount(0)
+    if (name === 'verified') await expect(stateCard.getByRole('button', { name: 'Keep original', exact: true })).toHaveCount(0)
     await checkA11y(page, 'Card ' + name, '.sv-card')
     await shot(page, 'detail-1440-card-' + name)
   }
