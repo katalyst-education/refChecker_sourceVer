@@ -423,8 +423,11 @@ _REPORT_MARKER = re.compile(
     r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9][\w./-]*?))?\.?' + _KIND_END,
     re.IGNORECASE,
 )
-_NOT_REPORT_ORG = re.compile(
-    r'\b(?:Proc(?:eedings)?|Journal|Conference|Symposium|Transactions|Workshop|Letters|Review)\b', re.IGNORECASE,
+# Words that name a container (journal, proceedings): such a segment is
+# neither the issuing body of a thesis or report nor a place.
+_CONTAINER = re.compile(
+    r'\b(?:Proc(?:eedings)?|Journal|Conference|Symposium|Transactions|Workshop|Letters|Review|'
+    r'Bulletin|Annals|Magazine|Zeitschrift)\b', re.IGNORECASE,
 )
 _PATENT_MARKER = re.compile(
     r'(?<![\w.])(?P<country>U\.?\s?S\.?|EP|DE|WO)\s+Patent(?:\s+(?:No\.|Nr\.|Number))?\s*'
@@ -452,17 +455,23 @@ def _is_date(segment):
     return not _DATE_RESIDUE.sub('', segment)
 
 
+def names_container(text):
+    """Whether a printed text names a journal, proceedings or similar container."""
+    return bool(_CONTAINER.search(text or ''))
+
+
 def _institution(segments):
     """Read the issuing body from the segments after a type marker."""
-    if segments and not _is_date(segments[0]) and re.search(r'[^\W\d_]', segments[0]):
+    if (segments and not _is_date(segments[0]) and re.search(r'[^\W\d_]', segments[0])
+            and not names_container(segments[0])):
         return segments[0], segments[1:]
     return '', segments
 
 
 def _only_places_and_dates(segments, places=1):
     names = [segment for segment in segments if not _is_date(segment)]
-    return len(names) <= places and all(re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name)
-                                        for name in names)
+    return len(names) <= places and not any(map(names_container, names)) and all(
+        re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name) for name in names)
 
 
 def classify_document_tail(tail):
@@ -481,7 +490,7 @@ def classify_document_tail(tail):
         if institution:
             fields['institution'] = institution
         return DocumentKind('thesis', fields, _only_places_and_dates(rest))
-    if (match := _REPORT_MARKER.match(text)) and not _NOT_REPORT_ORG.search(match['org'] or ''):
+    if (match := _REPORT_MARKER.match(text)) and not names_container(match['org']):
         rest = _segments(text[match.end():])
         institution = (match['org'] or '').strip()
         if not institution:

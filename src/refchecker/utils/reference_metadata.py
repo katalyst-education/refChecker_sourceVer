@@ -11,7 +11,7 @@ from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
     DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
-    parse_publication_tail, publication_tail, publication_value_key,
+    names_container, parse_publication_tail, publication_tail, publication_value_key,
 )
 from refchecker.utils.text_normalization import (
     align_supported_wraps,
@@ -385,15 +385,16 @@ def _document_kind_venue(value, document):
     return bool(institution) and _title_key(value) == _title_key(institution)
 
 
-def _reconcile_document_kind(reference, tail, source):
+def _reconcile_document_kind(reference, tail, source, printed_venue=''):
     """Type a thesis, report, patent or arXiv preprint from its printed marker.
 
     The source tail decides; a parsed venue that consists only of such a
-    marker is used when the tail carries none. A specific parsed type is
-    never replaced; a conflicting marker is kept for review instead.
+    marker is used when the tail carries none and names no other container
+    (printed_venue is the venue read from the tail). A specific parsed type
+    is never replaced; a conflicting marker is kept for review instead.
     """
     document = classify_document_tail(tail)
-    if document is None:
+    if document is None and not (printed_venue or names_container(tail)):
         document = next((printed for field in ('venue', 'journal')
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
                         None)
@@ -452,7 +453,8 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     if (printed := classify_document_tail(fields.get('venue', ''))) and printed.type_only:
         # "PhD thesis, 2003" names the kind of work, not a container.
         fields.pop('venue')
-    _reconcile_document_kind(reference, tail, provenance.get('source_text') or reference.get('raw_text') or '')
+    _reconcile_document_kind(reference, tail, provenance.get('source_text') or reference.get('raw_text') or '',
+                             fields.get('venue', ''))
 
     title_key = _title_key(title)
     venue = _strip_venue_prefix(fields.get('venue', ''))

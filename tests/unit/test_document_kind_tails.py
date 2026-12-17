@@ -251,3 +251,44 @@ def test_report_and_patent_types_leave_type_comparison_unknown(kind):
     from refchecker.utils.candidate_identity import assess_document_type_compatibility
 
     assert assess_document_type_compatibility({'type': kind}, {'type': 'journal-article'})['status'] == 'unknown'
+
+
+def test_container_after_a_thesis_marker_is_not_a_place():
+    from refchecker.utils.publication_fields import classify_document_tail
+
+    printed = classify_document_tail(', Ph.D. thesis, Univ. of Nordstadt, Journal of Zorp Law, 2001.')
+
+    assert printed.kind == 'thesis'
+    assert printed.fields == {'thesis_type': 'phd', 'institution': 'Univ. of Nordstadt'}
+    assert not printed.type_only
+
+
+@pytest.mark.parametrize('tail', [
+    ', Ph.D. thesis, Journal of Zorp Law, 2001.',
+    ', Master\'s thesis, Proceedings of the Quellbach Workshop, 2001.',
+])
+def test_a_container_is_never_the_issuing_body(tail):
+    from refchecker.utils.publication_fields import classify_document_tail
+
+    printed = classify_document_tail(tail)
+
+    assert 'institution' not in printed.fields
+    assert not printed.type_only
+
+
+def test_llm_thesis_venue_beside_a_printed_container_keeps_the_venue():
+    content = 'H. Ivo, “Notes on zorps,” Ph.D. thesis, Univ. of Nordstadt, Journal of Zorp Law, 2001.'
+    row = _llm_row(7, content, title='Notes on zorps', venue='Journal of Zorp Law', year=2001, type='other')
+
+    assert row['venue'] == 'Journal of Zorp Law'
+    assert not _repaired(row, 'venue')
+
+
+def test_llm_type_fallback_is_blocked_by_a_printed_container():
+    # The tail names a journal; an LLM venue that only names a thesis contradicts it.
+    content = 'H. Ivo, “Notes on zorps,” Journal of Zorp Law, vol. 12, pp. 5–9, 1999.'
+    row = _llm_row(7, content, title='Notes on zorps', venue='Ph.D. thesis', year=1999, type='other')
+
+    assert row['type'] == 'other'
+    assert 'thesis_type' not in row
+    assert row['venue'] == 'Ph.D. thesis'
