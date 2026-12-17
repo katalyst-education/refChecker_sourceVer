@@ -54,6 +54,9 @@ def test_single_author_accent_forms(latex, expected):
 
 @pytest.mark.parametrize("author, expected", [
     ("Doe, Jane", ["Doe, Jane"]),
+    ("van der Berg, Anna", ["van der Berg, Anna"]),
+    ("de la Cruz, Maria", ["de la Cruz, Maria"]),
+    ("Garcia Marquez, Gabriel", ["Garcia Marquez, Gabriel"]),
     (r"Kr{\"o}ger, Ana and Doe, Jane", ["Kröger, Ana", "Doe, Jane"]),
     # Literal Unicode in the .bib file follows the same BibTeX name grammar.
     ("Kröger, Ana", ["Kröger, Ana"]),

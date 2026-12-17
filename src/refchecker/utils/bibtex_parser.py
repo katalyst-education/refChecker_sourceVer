@@ -232,15 +232,23 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
 _NAME_SEPARATOR_RE = re.compile(r'\s+and\s+', re.IGNORECASE)
 
 
+_NAME_PARTICLES = frozenset('van von de la del der den du da di le ten ter'.split())
+
+
 def _is_single_bibtex_name(author_field: str) -> bool:
-    """Whether a BibTeX author field holds one name (no 'and' outside braces)."""
+    """Recognize 'Last, First' without mistaking two full names for one."""
     depth, outside = 0, []
     for char in author_field:
         depth += char == '{'
         depth -= char == '}'
         outside.append(char if depth == 0 and char not in '{}' else '_')
     outside_text = ''.join(outside)
-    return outside_text.count(',') == 1 and not _NAME_SEPARATOR_RE.search(outside_text)
+    if outside_text.count(',') != 1 or _NAME_SEPARATOR_RE.search(outside_text):
+        return False
+    # Keep accepting informal comma lists, but only when both sides resemble
+    # full names and neither starts with a BibTeX lowercase name particle.
+    parts = [part.replace('{', '').replace('}', '').split() for part in author_field.split(',', 1)]
+    return any(len(tokens) < 2 or tokens[0] in _NAME_PARTICLES for tokens in parts)
 
 
 def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
@@ -276,11 +284,7 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         if authors_raw:
             try:
                 authors = parse_authors_with_initials(authors_raw)
-                if (len(authors) == 2
-                        and (authors_raw != entry['fields'].get('author') or not authors_raw.isascii())
-                        and _is_single_bibtex_name(authors_raw)):
-                    # BibTeX separates names only by a top-level 'and': 'Kröger, Ana' is one person.
-                    # Plain ASCII fields keep the comma-list reading ('John Smith, Jane Doe').
+                if len(authors) == 2 and _is_single_bibtex_name(authors_raw):
                     authors = [' '.join(authors_raw.replace('{', '').replace('}', '').split())]
             except Exception as e:
                 logger.debug(f"Author parsing failed for '{authors_raw}': {e}")
