@@ -75,6 +75,12 @@ def test_validate_remote_fetch_url_rejects_private_ip():
         url_utils.validate_remote_fetch_url("http://127.0.0.1/secret.pdf")
 
 
+def test_nat64_ip_classification_checks_embedded_ipv4():
+    with pytest.raises(ValueError, match="non-public address"):
+        url_utils._ensure_public_ip("64:ff9b::a00:1")
+    url_utils._ensure_public_ip("64:ff9b::808:808")
+
+
 def test_validate_remote_fetch_url_rejects_private_dns_resolution(monkeypatch):
     def fake_getaddrinfo(host, port, type=0):
         assert host == "evil.example"

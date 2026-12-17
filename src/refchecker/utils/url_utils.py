@@ -37,10 +37,13 @@ _BLOCKED_HOST_SUFFIXES = (
     '.localhost',
 )
 _MAX_REDIRECTS = 5
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network('64:ff9b::/96')
 
 
 def _ensure_public_ip(ip_text: str) -> None:
     ip_obj = ipaddress.ip_address(ip_text)
+    if ip_obj in _NAT64_WELL_KNOWN_PREFIX:
+        ip_obj = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
     if not ip_obj.is_global:
         raise ValueError(f"Refusing to fetch non-public address: {ip_text}")
 
