@@ -246,6 +246,7 @@ export function verifiedAuthorsOffer(row) {
   if ((status !== 'warning' && status !== 'error') || !ref || hasUnresolvedIdentity(ref)) return null
   const issues = displayIssues(ref)
   if (!issues.length || !issues.every(issue => issue.type === 'author' || issue.type === 'authors')) return null
+  if (issues.some(issue => issue.metadata_classification === 'author_list_unverified')) return null
   const issue = issues.find(item => verifiedAuthorList(item).length)
   if (!issue) return null
   const names = verifiedAuthorList(issue)

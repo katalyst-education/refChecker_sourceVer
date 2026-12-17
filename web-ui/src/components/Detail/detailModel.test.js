@@ -102,6 +102,14 @@ describe('verifiedAuthorsOffer', () => {
     expect(offer({ actual_value: 'Alice Smith', author_list_diff: { actual_authors: ['Alice Smith'] } })).toEqual(['Alice Smith'])
   })
 
+  it('does not offer an unverified author list even if it is structured', () => {
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{
+      ...authorIssue,
+      metadata_classification: 'author_list_unverified',
+      author_list_diff: { actual_authors: ['Synthetic Research Institute', 'Alice Smith'] },
+    }] }))).toBeNull()
+  })
+
   it('offers nothing when other fields also differ, the list is truncated or the work identity is open', () => {
     expect(verifiedAuthorsOffer(rowOf({ warnings: [{ warning_type: 'year', warning_details: 'Year differs' }] }))).toBeNull()
     expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: 'Miloš Košprdić; et al.' }] }))).toBeNull()
