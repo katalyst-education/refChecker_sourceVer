@@ -16,7 +16,7 @@ is a no-op, so it is safe to call at more than one point in a pipeline.
 
 import re
 
-# A venue never contains a quoted span; a citation tail always does.
+# Quote marks are a hint that the venue may contain a citation tail.
 VENUE_TAIL_QUOTES = '"\u201c\u201d\u2018\u2019\u00ab\u00bb'
 
 _VENUE_AS_TITLE_PATTERNS = [
@@ -157,6 +157,11 @@ def strip_citation_tail_from_venue(reference):
         return
 
     if not any(q in venue for q in VENUE_TAIL_QUOTES):
+        return
+
+    from refchecker.utils.reference_metadata import matches_source_venue
+
+    if matches_source_venue(reference, venue):
         return
 
     # Prefer the segment introduced by "in", which is where the venue sits in

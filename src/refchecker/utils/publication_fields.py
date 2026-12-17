@@ -321,6 +321,9 @@ def parse_publication_tail(tail, *, quoted=False):
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
     tail = ' '.join(_TRAILING_LINK.split(tail, maxsplit=1)[0].split())
+    if quoted:
+        # A citation comma before the year can sit inside the venue's closing quote.
+        tail = re.sub(r',([”"])(?=\s+[12]\d{3}\b)', r'\1,', tail)
     tail = re.sub(r'^\s*[,.;]?\s*(?:In\s*:\s*|In\s+)', '', tail, flags=re.IGNORECASE)
     labeled = list(_LABELED_FIELD.finditer(tail))
     compact = list(_COMPACT_LOCATOR.finditer(tail))

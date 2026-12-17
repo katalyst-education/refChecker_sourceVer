@@ -251,6 +251,18 @@ def _quoted_parts(raw_text):
     ))
 
 
+def matches_source_venue(reference, venue):
+    """Check a quoted venue against the container bounded by the printed citation."""
+    provenance = reference.get('extraction_provenance') or {}
+    source = provenance.get('source_text') or reference.get('raw_text') or ''
+    parts = parse_citation_boundaries(source)
+    if not (parts.title and parts.publication_tail):
+        return False
+    fields, _ = parse_publication_tail(parts.publication_tail.text, quoted=True)
+    source_key = _title_key(_strip_venue_prefix(fields.get('venue', '')))
+    return bool(source_key and source_key == _title_key(_strip_venue_prefix(venue)))
+
+
 def _review_field(provenance, field, parsed, source):
     provenance.setdefault('review', {})[field] = {
         'parsed': deepcopy(parsed), 'source': deepcopy(source),
@@ -380,11 +392,14 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     def contains_title(value):
         if not title_key or not isinstance(value, str):
             return False
+        value_key = _title_key(value)
+        # A delimited container can legitimately quote the same work title.
+        if value_key == venue_key:
+            return False
         if quoted and any(_title_key(match[1] or match[2]) == title_key
                           for match in _QUOTED_TITLE.finditer(value)):
             return True
-        value_key = _title_key(value)
-        if len(title_key) < 12 or title_key not in value_key or value_key == venue_key:
+        if len(title_key) < 12 or title_key not in value_key:
             return False
         # A venue may legitimately share words with the work title. Require
         # either a distinct sourced container or a leading author in the spill.
@@ -395,14 +410,11 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     for field in ('venue', 'journal'):
         current = reference.get(field)
         if contains_title(current):
-            replacement = venue if not contains_title(venue) else ''
-            _set_extracted_field(reference, field, replacement, 'bibliography_venue')
-            if replacement:
+            _set_extracted_field(reference, field, venue, 'bibliography_venue')
+            if venue:
                 provenance.get('review', {}).pop(field, None)
             else:
                 _review_field(provenance, field, current, None)
-    if contains_title(venue):
-        return
     if not venue:
         return
     current = reference.get('venue') or reference.get('journal') or ''

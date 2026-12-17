@@ -422,6 +422,23 @@ def test_grounding_replaces_or_clears_venue_containing_quoted_title(ground_synth
             assert result['extraction_provenance']['review'][field]['parsed'] == dirty
 
 
+@pytest.mark.parametrize('spill', [False, True])
+def test_grounding_respects_venue_with_its_own_quoted_title(ground_synthetic, spill):
+    from refchecker.utils.reference_fixups import fixup_reference_fields
+
+    venue = 'Workshop on “Axioms”'
+    source = '[1] A. Rivers, “Axioms,” Workshop on “Axioms,” 2022.'
+    parsed = f'Rivers, “Axioms,” {venue}' if spill else venue
+    result = ground_synthetic(source, 'Axioms', shared={'venue': parsed, 'journal': parsed})
+
+    assert result['venue'] == result['journal'] == venue
+    fixup_reference_fields(result)
+    assert result['venue'] == result['journal'] == venue
+    provenance = result['extraction_provenance']
+    assert not {'venue', 'journal'} & provenance.get('review', {}).keys()
+    assert len([item for item in provenance.get('repairs', []) if item['field'] in {'venue', 'journal'}]) == 2 * spill
+
+
 def test_grounding_uses_host_title_as_chapter_venue(ground_synthetic):
     title = 'A walk along a river'
     source = f'[1] A. Rivers, “{title},” in Maps and Trails, 2nd ed., North Press, pp. 3–4, 2021.'
