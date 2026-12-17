@@ -3,6 +3,9 @@
 import re
 from typing import NamedTuple
 
+from refchecker.utils.text_normalization import (
+    compose_spacing_accents, normalize_wrapped_hyphens, repair_pdf_reference_glue,
+)
 from refchecker.utils.book_editions import (
     bibliographic_text_values, book_edition_status, book_identifiers_agree, book_publication_dates,
     book_volume, edition_evidence_key, edition_label, editions_agree,
@@ -454,6 +457,27 @@ class DocumentKind(NamedTuple):
     type_only: bool
 
 
+_MARKER_WORD = re.compile(
+    r'thesis|dissertation|doctoral|master|bachelor|diploma|\w*arbeit|technical|report|bericht|patent|preprint',
+    re.IGNORECASE,
+)
+
+
+def _document_text(tail):
+    """Read a tail as the parser reads a venue: glued words, umlauts and wraps repaired.
+
+    A wrapped type marker ("Pat-\\nent") is joined; other wraps follow the
+    parser's syllable heuristic, so a compound name keeps its hyphen.
+    """
+    from refchecker.utils.biblatex_parser import _is_syllable_break
+
+    def join(left, right):
+        return bool(_MARKER_WORD.fullmatch(left + right)) or _is_syllable_break(left, right)
+
+    text = normalize_wrapped_hyphens(repair_pdf_reference_glue(tail or ''), join=join)
+    return compose_spacing_accents(text)
+
+
 def _segments(text):
     return [segment.strip(' .') for segment in re.split(r'[,;]', text) if segment.strip(' .')]
 
@@ -490,7 +514,7 @@ def classify_document_tail(tail):
     whether the text consists only of the marker and its details, i.e.
     carries no other container that could be the venue.
     """
-    text = ' '.join(_TRAILING_LINK.split(tail or '', maxsplit=1)[0].split())
+    text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
     if match := _THESIS_MARKER.match(text):
         institution, rest = _institution(_segments(text[match.end():]))
         fields = {'thesis_type': match.lastgroup}

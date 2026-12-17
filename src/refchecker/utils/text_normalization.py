@@ -29,7 +29,7 @@ _INITIAL_GAP = re.compile(rf'(?<!\w)({_LETTER}\.)\s*(?={_LETTER})')
 _GLUED_AND = re.compile(r'(?<![^\s,;])and(?=[A-Z]\.)')
 _GLUED_IN = re.compile(r'(?<=[\u201d"\u2019\'][ \t\r\n])in(?=[A-Z0-9])')
 _GLUED_ET_AL = re.compile(r'(?<=[^\W\d_])(?<![A-Z])et[ \t]+al\.')
-_TEX_UMLAUT = re.compile(r'(?<=[^\W\d_])"([aouAOU])(?=[^\W\d_])')
+_TEX_UMLAUT = re.compile(r'(?<=[^\W\d_])\\?"([aouAOU])(?=[^\W\d_])')
 _TEX_UMLAUTS = {'a': '\u00e4', 'o': '\u00f6', 'u': '\u00fc', 'A': '\u00c4', 'O': '\u00d6', 'U': '\u00dc'}
 
 
@@ -38,7 +38,8 @@ def repair_pdf_reference_glue(text: str) -> str:
 
     Tightly justified lines lose the space after short words ("andG. Hou",
     "inProc. of", "Liet al."), and bibliographies typeset from unconverted
-    BibTeX print German umlauts as a quote escape inside a word (Br"akken).
+    BibTeX print German umlauts as a quote escape inside a word (Br"akken,
+    also with its backslash: Br\\"akken).
     Each rule needs a context that ordinary prose does not produce, so text
     without these artifacts is returned unchanged.
     """
@@ -62,13 +63,27 @@ _THESIS_LABEL = re.compile(
 )
 
 
+# A label word can be split at a line break ("the-\nsis"); no label word
+# carries a hyphen of its own.
+_LABEL_WORD_HYPHEN = re.compile(r'(?<=[^\W\d_])[-\u2010]\s*(?=[^\W\d_])')
+
+
+def _thesis_label(title: str) -> tuple[int, str]:
+    """Return the start and thesis kind of a trailing parenthesized thesis label, or (-1, '')."""
+    title = title or ''
+    start = title.rfind('(')
+    if start < 0:
+        return -1, ''
+    match = _THESIS_LABEL.fullmatch(_LABEL_WORD_HYPHEN.sub('', title[start:]))
+    return (start, match.lastgroup) if match else (-1, '')
+
+
 def title_thesis_type(title: str) -> str:
     """Name the thesis kind ('phd', 'master', 'diploma', 'bachelor') a title label prints.
 
     Returns an empty string when the title carries no trailing thesis label.
     """
-    match = _THESIS_LABEL.search(title or '')
-    return match.lastgroup if match else ''
+    return _thesis_label(title)[1]
 
 
 def split_title_work_notes(title: str) -> tuple[str, str]:
@@ -84,7 +99,8 @@ def split_title_work_notes(title: str) -> tuple[str, str]:
     if match:
         title = ' '.join(title.split())[:match.start()].rstrip()
         series = match[1]
-    stripped = _THESIS_LABEL.sub('', title)
+    start, _ = _thesis_label(title)
+    stripped = title[:start].rstrip() if start >= 0 else title
     return (stripped or title), series
 
 

@@ -325,3 +325,51 @@ def test_report_number_is_read_as_a_whole_token(tail, number):
     from refchecker.utils.publication_fields import classify_document_tail
 
     assert classify_document_tail(tail).fields['report_number'] == number
+
+
+@pytest.mark.parametrize('content, institution', [
+    ('A. Bexter, “Quiet flows in lunar dust,” Ph.D. dissertation, Universit"at Nordstadt, 2003.',
+     'Universität Nordstadt'),
+    ('A. Bexter, “Quiet flows in lunar dust,” Ph.D. dissertation, Universit\\"at Nordstadt, 2003.',
+     'Universität Nordstadt'),
+    ('C. Dorn, “Tables of zorp constants,” Na-\ntional Office of Zorps, Tech. Rep. 31, 1970.',
+     'National Office of Zorps'),
+    ('C. Dorn, “Tables of zorp constants,” Quellbach-\nZorp Institute, Tech. Rep. 31, 1970.',
+     'Quellbach-Zorp Institute'),
+])
+def test_institution_gets_the_venue_glue_and_wrap_normalization(content, institution):
+    for row in (_regex_row(9, content),
+                _llm_row(9, content, title=content.split('“')[1].split(',”')[0], year=1970, type='other')):
+        assert row['institution'] == institution
+        assert row['extraction_provenance']['source_text'] == f'[9] {content}'
+
+
+@pytest.mark.parametrize('content', [
+    'E. Fanz, “A spinning gadget,” Aug. 3 1993, uS Pat-\nent 5,232,871.',
+    'E. Fanz, “A spinning gadget,” Aug. 3 1993, uS\nPatent 5,232,871.',
+])
+def test_wrapped_patent_marker_names_the_number(content):
+    for row in (_regex_row(10, content),
+                _llm_row(10, content, title='A spinning gadget', year=1993, type='patent')):
+        assert row['type'] == 'patent'
+        assert row['patent_number'] == 'US 5,232,871'
+
+
+@pytest.mark.parametrize('content', [
+    'A. Bexter, “Quiet flows in lunar dust (ph. d. thesis),” Quellbach Institute, 2007.',
+    'A. Bexter, “Quiet flows in lunar dust (ph. d.\nthesis),” Quellbach Institute, 2007.',
+    'A. Bexter, “Quiet flows in lunar dust (ph. d. the-\nsis),” Quellbach Institute, 2007.',
+    'A. Bexter, “Quiet flows in lunar dust,” Ph. D. the-\nsis, Quellbach Institute, 2007.',
+])
+def test_spaced_and_wrapped_phd_labels_name_the_thesis_type(content):
+    for row in (_regex_row(11, content),
+                _llm_row(11, content, title='Quiet flows in lunar dust', year=2007, type='thesis')):
+        assert row['type'] == 'thesis'
+        assert row['thesis_type'] == 'phd'
+        assert row['title'] == 'Quiet flows in lunar dust'
+
+
+def test_wrapped_title_label_is_split_from_the_title():
+    assert title_thesis_type('Quiet flows (ph. d. the-\nsis)') == 'phd'
+    assert split_title_work_notes('Quiet flows (ph. d. the-\nsis)') == ('Quiet flows', '')
+    assert split_title_work_notes('Quiet flows (Ph.D. the- sis)') == ('Quiet flows', '')
