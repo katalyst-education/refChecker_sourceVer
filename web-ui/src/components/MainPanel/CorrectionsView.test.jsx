@@ -206,7 +206,7 @@ describe('CorrectionsView — unverified references', () => {
 
     expect(screen.getByText('No actionable corrections.')).toBeInTheDocument()
     expect(screen.queryByText('Gorleben')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Apply fix' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
   })
 
   it('omits warning rows whose suggested correction is identical to the citation', () => {
@@ -234,7 +234,7 @@ describe('CorrectionsView — unverified references', () => {
     expect(screen.getByText('No actionable corrections.')).toBeInTheDocument()
     expect(screen.queryByText(/Vorbild Deutsche Energiewende/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Direkt Strom/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Apply fix' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
   })
 
   it('continues to show genuine correction errors beside an unverified result', () => {
@@ -253,7 +253,8 @@ describe('CorrectionsView — unverified references', () => {
 
     expect(screen.queryByText('Missing web page')).not.toBeInTheDocument()
     expect(screen.getByText(/Actionable reference/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Apply fix' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep original' })).toBeInTheDocument()
   })
 })
 
@@ -283,7 +284,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     const updated = serverPartial(ref)
     verifyReferenceInCheck.mockResolvedValue({ data: { reference: updated } })
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
     const [position, result, options] = checkState.updateReference.mock.calls[0]
     expect(position).toBe(0)
@@ -302,7 +303,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     let finish
     verifyReferenceInCheck.mockImplementation(() => new Promise(resolve => { finish = resolve }))
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     expect(checkState.updateReference).not.toHaveBeenCalled()
     expect(checkState.references[0]).toEqual(ref)
@@ -310,12 +311,12 @@ describe('CorrectionsView — authoritative correction responses', () => {
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
   })
 
-  it('leaves the citation unchanged and shows a retryable error when Apply fix fails', async () => {
+  it('leaves the citation unchanged and shows a retryable error when Apply fails', async () => {
     const ref = original()
     seed(ref)
     verifyReferenceInCheck.mockRejectedValue({ response: { data: { detail: 'The source changed. Please try again.' } } })
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The source changed. Please try again.')
     expect(checkState.updateReference).not.toHaveBeenCalled()
     expect(historyState.updateHistoryReference).not.toHaveBeenCalled()
@@ -323,7 +324,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     expect(checkState.references[0]).toEqual(ref)
   })
 
-  describe('B14 — friendly Apply fix failure messages', () => {
+  describe('B14 — friendly Apply failure messages', () => {
     const axiosError = (message, extra = {}) => Object.assign(new Error(message), { isAxiosError: true, ...extra })
     const timeout = () => axiosError('timeout of 90000ms exceeded', { code: 'ECONNABORTED', request: {} })
 
@@ -332,12 +333,12 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(timeout())
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
       expect(alert).not.toHaveTextContent(/timeout of|ms exceeded|ECONNABORTED/i)
       expect(checkState.updateReference).not.toHaveBeenCalled()
-      expect(screen.getByRole('button', { name: 'Apply fix' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
     })
 
     it('shows the friendly timeout message for Apply all visible', async () => {
@@ -357,7 +358,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 504, data: '<html>504 Gateway Time-out</html>' },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
       expect(alert).not.toHaveTextContent(/504|Gateway|status code/i)
@@ -370,7 +371,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 409, data: { detail: 'The reference changed before verification started.' } },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The reference changed before verification started.')
       expect(alert).not.toHaveTextContent(/status code/i)
@@ -381,7 +382,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockResolvedValue({ data: {} })
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       expect(await screen.findByRole('alert')).toHaveTextContent('The server returned no updated reference. Please try again.')
       expect(checkState.updateReference).not.toHaveBeenCalled()
     })
@@ -393,7 +394,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 500, data: { detail: 'Traceback (most recent call last): KeyError: doi' } },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The server could not update this reference. Please try again.')
       expect(alert).not.toHaveTextContent(/Traceback|KeyError|status code/i)
@@ -404,7 +405,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(axiosError('Network Error', { code: 'ERR_NETWORK', request: {} }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The connection was interrupted. Please try again.')
       expect(alert).not.toHaveTextContent('Network Error')
@@ -415,7 +416,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'data')"))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The reference could not be updated. Please try again.')
       expect(alert).not.toHaveTextContent(/Cannot read properties|TypeError/)
@@ -428,7 +429,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
       const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
       const applied = checkState.updateReference.mock.calls[0][1]
       checkState.references = [applied]
@@ -456,7 +457,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     seed(ref)
     verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
     const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
     const applied = checkState.updateReference.mock.calls[0][1]
     checkState.references = [applied]
@@ -534,7 +535,7 @@ describe('CorrectionsView — shared document review state', () => {
     const review = within(screen.getByTestId('review'))
     expect(review.queryByRole('button', { name: 'Remove' })).toBeNull()
     expect(review.queryByRole('button', { name: 'Suggest alternative' })).toBeNull()
-    fireEvent.click(review.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(review.getByRole('button', { name: 'Apply' }))
     const tab = within(screen.getByTestId('tab'))
     expect(tab.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     expect(await tab.findByText('applied')).toBeInTheDocument()

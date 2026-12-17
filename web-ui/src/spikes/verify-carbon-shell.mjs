@@ -228,7 +228,7 @@ try {
   await page.keyboard.press('Enter');
   const heading = selectedRef.getByRole('heading', { name: 'Position 1: Attention is all you need' });
   await expect(heading).toBeFocused();
-  await selectedRef.getByRole('button', { name: 'Apply fix' }).click();
+  await selectedRef.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(selectedRef.getByText('applied', { exact: true })).toBeVisible();
   await expect(selectedRef.getByRole('button', { name: 'Remove' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Back to the document view' }).click();
@@ -236,7 +236,7 @@ try {
   await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
   await expect(page.getByRole('button', { name: /Restore/ })).toBeVisible();
   if (verifyCalls !== 1) throw new Error('Expected exactly one correction request, got ' + verifyCalls);
-  console.log('Production document review: unique anchor, ambiguity notice, keyboard jump, Apply fix shared with Corrections passed');
+  console.log('Production document review: unique anchor, ambiguity notice, keyboard jump, Apply shared with Corrections passed');
 
   // ---- Area 2: start page, Recent checks, overflow menu, databases drawer ----
   folder.name = 'Course';

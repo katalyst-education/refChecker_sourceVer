@@ -233,7 +233,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
       })
       // Status issues remain available in References and Summary counts. The
       // Corrections tab only shows rows where the rendered suggestion actually
-      // differs from the cited reference; otherwise Apply fix would be a no-op.
+      // differs from the cited reference; otherwise Apply would be a no-op.
       // Keep the row visible if EITHER the ref still has flagged tags OR
       // the user has already recorded a decision (applied / edited /
       // rejected). Otherwise applying a fix made the row vanish — the
@@ -718,7 +718,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                     title={isConfirmation
                       ? 'Replace the cited metadata with the matched paper shown under Suggested correction.'
                       : 'Apply the metadata shown under Suggested correction.'}
-                  >{correctionPending[key] ? 'Checking…' : isConfirmation ? 'Use matched paper' : 'Apply fix'}</button>
+                  >{correctionPending[key] ? 'Checking…' : isConfirmation ? 'Use matched paper' : 'Apply'}</button>
                   <button onClick={() => rejectCorrection(ref, i, key)}
                     disabled={!!correctionPending[key]}
                     className="px-2 py-0.5 rounded text-xs"
@@ -728,7 +728,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                     title={isConfirmation
                       ? 'Keep the reference exactly as cited and reject this possible match.'
                       : 'Keep the reference as cited and do not apply this correction.'}
-                  >{isConfirmation ? 'Keep cited reference' : "Don't apply"}</button>
+                  >{isConfirmation ? 'Keep cited reference' : 'Keep original'}</button>
                   </>)}
                   <button onClick={() => startEditing(key, correctedStr)}
                     className="px-2 py-0.5 rounded text-xs"

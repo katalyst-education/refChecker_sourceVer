@@ -7,7 +7,7 @@ import { useSharedCorrectionState } from '../stores/useCorrectionDecisionsStore'
 import { previewCorrection, reconcileCorrectionResponse, snapshotCorrectionFields } from '../utils/correctionFields'
 import { logger } from '../utils/logger'
 
-// User-facing texts for failed Apply fix / Restore requests, kept in one
+// User-facing texts for failed Apply / Restore requests, kept in one
 // place so they can be localized together. Raw transport or server errors
 // (axios "timeout of 90000ms exceeded", tracebacks) only go to the log.
 export const CORRECTION_ERROR_MESSAGES = {
