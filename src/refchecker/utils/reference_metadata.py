@@ -723,9 +723,11 @@ def _keeps_split(value, pairs):
 def repair_pdf_citation_wraps(references, paper_text):
     """Resolve marked citation wraps using the source and intact document spellings.
 
-    Wraps without a document spelling are resolved by _undocumented_wraps,
-    for LLM values only where the value still shows the printed split. A
-    compound hyphen is restored even where a regex value joined the wrap.
+    Wraps without a document spelling are resolved by _undocumented_wraps at
+    the occurrences that still show the printed split ('doping- free'); an
+    LLM value without such an occurrence stays unchanged. Only a regex value,
+    whose syllable heuristic joins wraps, also gets a compound hyphen back
+    where it joined the wrap.
     """
     vocabulary = None
     for reference in references:
@@ -759,15 +761,18 @@ def repair_pdf_citation_wraps(references, paper_text):
         joins, compounds = _undocumented_wraps(wraps, vocabulary)
         if not (unhyphenated or hyphenated or joins or compounds or tight_hyphens or name_hyphens):
             continue
-        from_llm = provenance.get('parser') == 'llm'
+        parser = provenance.get('parser')
 
         def align(value):
-            undocumented = _keeps_split(value, joins | compounds) if from_llm else joins | compounds
+            undocumented = _keeps_split(value, joins | compounds) if parser == 'llm' else joins | compounds
+            split_compounds = compounds & undocumented
             # A regex value may have lost a compound hyphen to the parser's
             # syllable heuristic; as with documented hyphens, it is restored.
+            # Other values keep their joined spellings.
+            joined_compounds = split_compounds if parser == 'regex' else set()
             return align_supported_wraps(
                 value, unhyphenated | (joins & undocumented),
-                hyphenated | (compounds & undocumented), tight_hyphens=tight_hyphens,
+                hyphenated | joined_compounds, tight_hyphens=tight_hyphens | split_compounds,
             )
 
         for field in ('title', 'journal', 'venue', 'booktitle', 'publisher'):

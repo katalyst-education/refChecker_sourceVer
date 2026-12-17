@@ -132,3 +132,19 @@ def test_regex_rows_restore_a_compound_hyphen_at_the_wrap():
 def test_compound_hyphen_needs_both_words_and_a_regex_value():
     assert _repair(_row('Sulfur-\nfree', 'Sulfurfree'), 'it is free') == 'Sulfurfree'
     assert _repair(_row('Sulfur-\nfree', 'Sulfurfree', parser='llm'), 'sulfur is free') == 'Sulfurfree'
+
+
+TWO_WRAPS = 'doping-\nfree films and doping-\nfree'
+
+
+@pytest.mark.parametrize('parser, expected', [
+    # An LLM value is repaired only where it still shows the printed split.
+    ('llm', 'doping-free films and dopingfree'),
+    # Only the regex parser joins wraps by its syllable heuristic.
+    ('grobid', 'doping-free films and dopingfree'),
+    ('regex', 'doping-free films and doping-free'),
+])
+def test_undocumented_compound_hyphen_is_restored_only_at_the_split(parser, expected):
+    row = _row(TWO_WRAPS, 'doping- free films and dopingfree', parser=parser)
+
+    assert _repair(row, 'doping is free') == expected
