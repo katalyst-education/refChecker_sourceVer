@@ -1,6 +1,7 @@
 """Bulk URL / arXiv-ID submissions are validated before any check is created."""
 import asyncio
 import importlib
+import threading
 
 import pytest
 from fastapi import HTTPException
@@ -117,3 +118,39 @@ def test_batch_rejects_internal_addresses_before_creating_checks(api_main, url):
     assert [(item["index"], item["value"]) for item in invalid] == [(1, url)]
     assert invalid[0]["reason"]
     assert api_main._test_created == []
+
+
+def test_batch_resolves_normalized_host_once_regardless_of_scheme_or_port(api_main, monkeypatch):
+    seen = []
+    monkeypatch.setattr(api_main, "validate_remote_fetch_url", seen.append)
+    entries = ["https://Public.Example./first", "http://public.example:8080/second"]
+    assert asyncio.run(api_main._remote_source_problems(entries)) == []
+    assert seen == entries[:1]
+
+
+def test_batch_caps_concurrent_dns_jobs(api_main, monkeypatch):
+    lock, release = threading.Lock(), threading.Event()
+    active = peak = 0
+
+    def lookup(_url):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(active, peak)
+            if active > 8:
+                release.set()
+        release.wait(0.03)
+        with lock:
+            active -= 1
+
+    monkeypatch.setattr(api_main, "validate_remote_fetch_url", lookup)
+    entries = [f"https://host-{i}.example/paper" for i in range(24)]
+    assert asyncio.run(api_main._remote_source_problems(entries)) == []
+    assert 1 <= peak <= 8
+
+
+def test_batch_fails_closed_on_dns_deadline(api_main, monkeypatch):
+    monkeypatch.setattr(api_main, "_BATCH_DNS_TIMEOUT", 0.01, raising=False)
+    monkeypatch.setattr(api_main, "validate_remote_fetch_url", lambda _url: threading.Event().wait(0.1))
+    entries = ["https://public.example/first", "https://public.example/second"]
+    assert [item["index"] for item in asyncio.run(api_main._remote_source_problems(entries))] == [0, 1]

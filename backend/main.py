@@ -2,6 +2,7 @@
 FastAPI application for SourceVerifier Web UI
 """
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import asyncio
 import time
@@ -154,7 +155,9 @@ from .usage_tracking import (
     rotate_usage_log_if_oversized,
     utcnow_sqlite,
 )
-from refchecker.utils.url_utils import validate_remote_fetch_url, extract_arxiv_id_from_url, paper_source_problem
+from refchecker.utils.url_utils import (
+    validate_remote_fetch_url, extract_arxiv_id_from_url, paper_source_problem, remote_fetch_endpoint,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -5230,25 +5233,49 @@ async def cancel_check(
 
 # ============ Batch Operations ============
 
+_BATCH_DNS_WORKERS = 8
+_BATCH_DNS_TIMEOUT = 5.0
+_BATCH_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=_BATCH_DNS_WORKERS, thread_name_prefix="batch-dns")
+
+
 async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dict[str, Any]]:
-    """Apply the SSRF rules to every HTTP(S) entry of a bulk submission.
-
-    The syntax check accepts any host; this resolves each one in a worker
-    thread and reports private, loopback, metadata or unresolvable hosts in
-    the same shape as the syntax errors. arXiv IDs need no check.
-    """
-    async def problem(index: int, url: str):
+    """Validate each HTTP(S) authority and resolve each distinct host once."""
+    hosts: dict[str, list[int]] = {}
+    problems: dict[int, str] = {}
+    for index, url in enumerate(urls):
         entry = url.strip()
-        if index in skip or not entry or (urlparse(entry).scheme or "").lower() not in {"http", "https"}:
-            return None
+        if index in skip or not entry:
+            continue
         try:
-            await asyncio.to_thread(validate_remote_fetch_url, entry)
+            if urlparse(entry).scheme not in {"http", "https"}:
+                continue
+            host, _port = remote_fetch_endpoint(entry)
         except ValueError as exc:
-            return {"index": index, "value": url, "reason": str(exc)}
-        return None
+            problems[index] = str(exc)
+        else:
+            hosts.setdefault(host, []).append(index)
 
-    results = await asyncio.gather(*(problem(index, url) for index, url in enumerate(urls)))
-    return [item for item in results if item]
+    if hosts:
+        loop = asyncio.get_running_loop()
+        slots = asyncio.Semaphore(_BATCH_DNS_WORKERS)
+        completed = set()
+
+        async def resolve(host: str, indices: list[int]) -> None:
+            async with slots:
+                try:
+                    await loop.run_in_executor(_BATCH_DNS_EXECUTOR, validate_remote_fetch_url, urls[indices[0]].strip())
+                except ValueError as exc:
+                    problems.update(dict.fromkeys(indices, str(exc)))
+                completed.add(host)
+
+        try:
+            async with asyncio.timeout(_BATCH_DNS_TIMEOUT):
+                await asyncio.gather(*(resolve(host, indices) for host, indices in hosts.items()))
+        except TimeoutError:
+            for host in hosts.keys() - completed:
+                problems.update(dict.fromkeys(hosts[host], "Host resolution timed out"))
+
+    return [{"index": index, "value": urls[index], "reason": problems[index]} for index in sorted(problems)]
 
 
 @app.post("/api/check/batch")

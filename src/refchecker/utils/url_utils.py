@@ -48,8 +48,8 @@ def _ensure_public_ip(ip_text: str) -> None:
         raise ValueError(f"Refusing to fetch non-public address: {ip_text}")
 
 
-def _resolve_remote_fetch_url(url: str) -> str:
-    """Return a numeric address, rejecting the URL if any answer is non-public."""
+def remote_fetch_endpoint(url: str) -> tuple[str, int]:
+    """Validate URL authority and return its normalized host and port without DNS."""
     parsed = urlparse(url)
     scheme = (parsed.scheme or '').lower()
     if scheme not in {'http', 'https'}:
@@ -62,7 +62,12 @@ def _resolve_remote_fetch_url(url: str) -> str:
         raise ValueError("URL is missing a hostname")
     if hostname in _BLOCKED_HOSTS or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise ValueError(f"Refusing to fetch blocked host: {hostname}")
-    port = parsed.port or (443 if scheme == 'https' else 80)
+    return hostname, parsed.port or (443 if scheme == 'https' else 80)
+
+
+def _resolve_remote_fetch_url(url: str) -> str:
+    """Return a numeric address, rejecting the URL if any answer is non-public."""
+    hostname, port = remote_fetch_endpoint(url)
 
     try:
         ip_obj = ipaddress.ip_address(hostname)
