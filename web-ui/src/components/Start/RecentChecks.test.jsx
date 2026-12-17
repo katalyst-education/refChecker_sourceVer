@@ -144,7 +144,11 @@ describe('Recent checks overflow menu', () => {
     fireEvent.keyDown(menu, { key: 'ArrowRight' })
     const submenu = screen.getByRole('menu', { name: 'Move to folder' })
     await waitFor(() => expect(api.getFolders).toHaveBeenCalled())
-    const course = await within(submenu).findByRole('menuitem', { name: /^Course\s*\(2 checks\)$/ })
+    const course = await within(submenu).findByRole('menuitem', { name: 'Course, 2 checks' })
+    // Name and count are separate elements; only the name and a spoken count are announced.
+    expect(course.querySelector('.sv-menu__name')).toHaveTextContent(/^Course$/)
+    expect(course.querySelector('.sv-menu__count')).toHaveTextContent(/^2$/)
+    expect(course.querySelector('.sv-visually-hidden')).toBeNull()
     await waitFor(() => expect(course).toHaveFocus())
     fireEvent.click(course)
     await waitFor(() => expect(api.moveFolderChecks).toHaveBeenCalledWith(4, [8]))
