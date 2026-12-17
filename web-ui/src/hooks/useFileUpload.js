@@ -29,6 +29,11 @@ export function useFileUpload({ disabled = false } = {}) {
 
   const validateFile = useCallback((file) => {
     // Check size
+    if (file.size === 0) {
+      const msg = 'The file is empty. Choose a file with content.'
+      logger.warn('useFileUpload', msg)
+      return msg
+    }
     if (file.size > MAX_FILE_SIZE) {
       const msg = `File too large. Maximum size is ${formatFileSize(MAX_FILE_SIZE)}, got ${formatFileSize(file.size)}`
       logger.warn('useFileUpload', msg)

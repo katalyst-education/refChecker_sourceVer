@@ -2799,6 +2799,10 @@ async def start_check(
             safe_filename = file.filename.replace("/", "_").replace("\\", "_")
             file_path = uploads_dir / f"{session_id}_{safe_filename}"
             input_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+            if input_bytes == 0:
+                # Nothing to extract: refuse instead of reporting "no references".
+                file_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=422, detail="The file is empty.")
             paper_source = str(file_path)
             paper_title = file.filename
             original_filename = file.filename  # Store original filename

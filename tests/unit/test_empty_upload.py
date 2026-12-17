@@ -1,0 +1,85 @@
+"""An empty upload is refused before a check is created (QA B24)."""
+import asyncio
+import importlib
+
+import pytest
+from fastapi import HTTPException
+
+
+class _FakeUpload:
+    def __init__(self, filename: str, data: bytes):
+        self.filename = filename
+        self._data = data
+
+    async def read(self, size: int = -1) -> bytes:
+        data, self._data = self._data, b""
+        return data
+
+
+@pytest.fixture
+def api_main(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_empty_upload")
+    module = importlib.reload(importlib.import_module("backend.main"))
+    created = []
+
+    async def resolve_llm(**_kwargs):
+        return ("anthropic", None, None, None, None, None, None, None)
+
+    async def same(value):
+        return value
+
+    async def allow(_user_id):
+        return True
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    async def create_pending_check(**kwargs):
+        created.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(module, "_resolve_llm_config_for_request", resolve_llm)
+    monkeypatch.setattr(module, "_resolve_semantic_scholar_api_key", same)
+    monkeypatch.setattr(module, "_resolve_paperclip_api_key", same)
+    monkeypatch.setattr(module, "_acquire_user_check_slot", allow)
+    monkeypatch.setattr(module, "_release_user_check_slot", noop)
+    monkeypatch.setattr(module, "_log_usage_event_safe", noop)
+    monkeypatch.setattr(module, "run_check", noop)
+    monkeypatch.setattr(module, "get_uploads_dir", lambda: tmp_path)
+    monkeypatch.setattr(module.db, "create_pending_check", create_pending_check)
+    module._test_created = created
+    return module
+
+
+def _start(api_main, upload):
+    user = api_main.UserInfo(id=1, email="user@example.com", name="User", provider="github", is_admin=False)
+
+    async def run():
+        result = await api_main.start_check(
+            source_type="file", source_value=None, file=upload, source_text=None,
+            llm_config_id=None, llm_provider="anthropic", llm_model=None, use_llm=False,
+            api_key=None, semantic_scholar_api_key=None, google_books_api_key=None,
+            paperclip_api_key=None, springer_nature_api_key=None,
+            current_user=user, http_request=None, target_folder_id=None,
+        )
+        await asyncio.sleep(0)
+        return result
+
+    return asyncio.run(run())
+
+
+def test_empty_file_is_refused_without_creating_a_check(api_main, tmp_path):
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, _FakeUpload("empty.txt", b""))
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "The file is empty."
+    assert api_main._test_created == []
+    assert list(tmp_path.rglob("*empty.txt")) == []
+
+
+def test_non_empty_file_still_starts_a_check(api_main):
+    result = _start(api_main, _FakeUpload("refs.txt", b"[1] A. Author, Title, 2020."))
+
+    assert result["check_id"] == 1
+    assert api_main._test_created[0]["input_bytes"] > 0
