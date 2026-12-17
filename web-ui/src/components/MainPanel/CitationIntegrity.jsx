@@ -3,10 +3,21 @@ import { getCitationIntegrity } from '../../utils/api'
 
 const SUCCESS_COLOR = 'var(--citation-numbering-success)'
 
+// Text colours from the theme (AA on the secondary panel and the tertiary
+// badge fill in light and dark); the colour stored with the report is ignored.
 const SEVERITY_COLOR = {
-  high: 'var(--color-error)',
-  medium: 'var(--color-warning)',
+  high: 'var(--sv-tag-red)',
+  medium: 'var(--sv-tag-yellow)',
   low: 'var(--color-text-secondary)',
+}
+const MUTED_COLOR = 'var(--color-text-muted)'
+
+function badgeColor(result) {
+  if (!result || result.abstained) return MUTED_COLOR
+  const issues = result.issues ?? []
+  if (issues.length === 0) return SUCCESS_COLOR
+  const worst = ['high', 'medium', 'low'].find(severity => issues.some(issue => issue.severity === severity))
+  return SEVERITY_COLOR[worst] ?? MUTED_COLOR
 }
 
 const ABSTAIN_MESSAGES = {
@@ -49,7 +60,7 @@ export default function CitationIntegrity({ checkId, report }) {
 
   const issues = result?.issues ?? []
   const badge = result?.badge
-  const color = badge?.label === 'consistent' ? SUCCESS_COLOR : badge?.color || 'var(--color-text-muted)'
+  const color = badgeColor(result)
   const order = result?.abstained ? null : orderingLabel(result?.ordering)
 
   return (
@@ -68,7 +79,7 @@ export default function CitationIntegrity({ checkId, report }) {
         )}
         {order && (
           <span className="text-xs" title={result.ordering.reason}
-            style={{ color: result.ordering.consistent === false ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>
+            style={{ color: result.ordering.consistent === false ? SEVERITY_COLOR.medium : MUTED_COLOR }}>
             {order}
           </span>
         )}

@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CitationIntegrity from './CitationIntegrity'
+import { contrast } from '../../test/themeContrast'
 
 const getCitationIntegrity = vi.hoisted(() => vi.fn())
 vi.mock('../../utils/api', () => ({ getCitationIntegrity }))
@@ -94,5 +95,39 @@ describe('Citation numbering results', () => {
 
     expect(screen.queryByRole('region', { name: 'Citation numbering' })).toBeNull()
     expect(getCitationIntegrity).not.toHaveBeenCalled()
+  })
+})
+
+// B27: the "n/a" badge kept the stored server colour #6b7280 (4.1:1 light,
+// 2.07:1 dark on the tertiary badge fill). Badge and finding colours come from
+// the theme; the stored badge colours below are the server's.
+describe('Citation numbering text contrast', () => {
+  const issue = (severity) => ({ type: 'gap', marker: '[' + severity + ']', severity, detail: 'Synthetic finding.' })
+  const reports = {
+    'not applicable': { ...clean, abstained: true, abstain_reason: 'body too short', issues: [], badge: { label: 'n/a', color: '#6b7280' } },
+    consistent: clean,
+    'high severity': { ...clean, issues: [issue('high'), issue('low')], badge: { label: '1 undefined/critical', color: '#ef4444' } },
+    'medium severity': { ...clean, issues: [issue('medium')], badge: { label: '1 issue(s)', color: '#f59e0b' },
+      ordering: { convention: 'appearance', consistent: false } },
+    'low severity': { ...clean, issues: [issue('low')], badge: { label: 'minor', color: '#84cc16' } },
+  }
+  const surfaceOf = (element) => {
+    for (let node = element; node; node = node.parentElement) {
+      if (node.style?.background) return node.style.background
+    }
+    return 'var(--color-bg-primary)'
+  }
+
+  it.each(Object.keys(reports))('keeps %s readable in both themes', name => {
+    render(<CitationIntegrity report={reports[name]} />)
+
+    const colored = [...screen.getByRole('region', { name: 'Citation numbering' }).querySelectorAll('[style*="color"]')]
+      .filter(element => element.style.color && element.textContent.trim())
+    expect(colored.length).toBeGreaterThan(0)
+    for (const theme of ['light', 'dark']) {
+      for (const element of colored) {
+        expect(contrast(theme, element.style.color, surfaceOf(element)), theme + ' ' + element.textContent).toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 })

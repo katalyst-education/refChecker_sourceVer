@@ -12,6 +12,8 @@ const reference = {
 const check = {
   id: 401, paper_title: 'Synthetic contrast check', timestamp: '2026-01-01T10:00:00Z',
   status: 'completed', total_refs: 1, results: [reference],
+  citation_order: { has_text: true, abstained: true, abstain_reason: 'body too short', issues: [],
+    badge: { label: 'n/a', color: '#6b7280' } },
 };
 const batch = {
   batch_id: 'contrast-batch', batch_label: 'Synthetic contrast batch', total: 2,
