@@ -276,9 +276,7 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         if authors_raw:
             try:
                 authors = parse_authors_with_initials(authors_raw)
-                if (len(authors) == 2
-                        and authors_raw != entry['fields'].get('author')
-                        and _is_single_bibtex_name(authors_raw)):
+                if len(authors) == 2 and _is_single_bibtex_name(authors_raw):
                     # BibTeX separates names only by a top-level 'and': 'Kröger, Ana' is one person.
                     authors = [' '.join(authors_raw.replace('{', '').replace('}', '').split())]
             except Exception as e:

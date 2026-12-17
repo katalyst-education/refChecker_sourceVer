@@ -55,6 +55,13 @@ def test_single_author_accent_forms(latex, expected):
 @pytest.mark.parametrize("author, expected", [
     ("Doe, Jane", ["Doe, Jane"]),
     (r"Kr{\"o}ger, Ana and Doe, Jane", ["Kröger, Ana", "Doe, Jane"]),
+    # Literal Unicode in the .bib file follows the same BibTeX name grammar.
+    ("Kröger, Ana", ["Kröger, Ana"]),
+    ("Müller, Hans", ["Müller, Hans"]),
+    ("Østby, Per", ["Østby, Per"]),
+    (r"Kr{\"o}ger, A.", ["Kröger, A."]),
+    ("Kröger, Ana and Müller, Hans", ["Kröger, Ana", "Müller, Hans"]),
+    ("Østby, Per and Doe, Jane and Roe, Ben", ["Østby, Per", "Doe, Jane", "Roe, Ben"]),
 ])
 def test_bibtex_name_count_follows_top_level_and(author, expected):
     assert _parse_one(author=author)["authors"] == expected
