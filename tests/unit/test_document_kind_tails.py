@@ -4,6 +4,7 @@ import pytest
 
 from refchecker.utils.biblatex_parser import parse_biblatex_entry_content
 from refchecker.utils.extraction_quality import ground_pdf_references
+from refchecker.utils.text_normalization import split_title_work_notes, title_thesis_type
 
 
 def _regex_row(number, content):
@@ -187,3 +188,47 @@ def test_journal_and_proceedings_tails_are_not_document_types(content, venue):
     assert not {'thesis_type', 'institution', 'report_number', 'patent_number'} & row.keys()
     if venue is not None:
         assert (row.get('venue') or row.get('journal')) == venue
+
+
+@pytest.mark.parametrize('title, thesis_type, bare', [
+    ('Quiet flows in lunar dust (Ph.D. thesis)', 'phd', 'Quiet flows in lunar dust'),
+    ('Quiet flows in lunar dust (doctoral dissertation)', 'phd', 'Quiet flows in lunar dust'),
+    ("Quiet flows in lunar dust (Master's thesis)", 'master', 'Quiet flows in lunar dust'),
+    ('Stille Strömungen im Mondstaub (Dissertation)', 'phd', 'Stille Strömungen im Mondstaub'),
+    ('Stille Strömungen im Mondstaub (Masterarbeit)', 'master', 'Stille Strömungen im Mondstaub'),
+    ('Stille Strömungen im Mondstaub (Diplomarbeit)', 'diploma', 'Stille Strömungen im Mondstaub'),
+    ('Stille Strömungen im Mondstaub (Bachelorarbeit)', 'bachelor', 'Stille Strömungen im Mondstaub'),
+    ('Surface studies of zorps (a thesis in two parts)', '', 'Surface studies of zorps (a thesis in two parts)'),
+    ('A thesis on zorps', '', 'A thesis on zorps'),
+])
+def test_title_thesis_label_names_the_thesis_type(title, thesis_type, bare):
+    assert title_thesis_type(title) == thesis_type
+    assert split_title_work_notes(title) == (bare, '')
+
+
+def test_regex_title_thesis_label_types_the_work():
+    content = 'A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Univ. of Nordstadt, 2003.'
+    row = _regex_row(6, content)
+
+    assert row['title'] == 'Quiet flows in lunar dust'
+    assert row['type'] == 'thesis'
+    assert row['thesis_type'] == 'phd'
+    assert row['raw_text'] == f'[6] {content}'
+
+
+def test_llm_row_takes_thesis_type_from_the_printed_title_label():
+    content = 'A. Bexter, “Stille Strömungen im Mondstaub (Masterarbeit),” Hochschule Südfeld, 2019.'
+    row = _llm_row(6, content, title='Stille Strömungen im Mondstaub', year=2019, type='other')
+
+    assert row['type'] == 'thesis'
+    assert row['thesis_type'] == 'master'
+    assert _repaired(row, 'type') and _repaired(row, 'thesis_type')
+
+
+def test_title_thesis_label_keeps_a_specific_parsed_type():
+    content = 'A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Univ. of Nordstadt, 2003.'
+    row = _llm_row(6, content, title='Quiet flows in lunar dust', year=2003, type='book')
+
+    assert row['type'] == 'book'
+    assert 'thesis_type' not in row
+    assert row['extraction_provenance']['review']['type'] == {'parsed': 'book', 'source': 'thesis'}

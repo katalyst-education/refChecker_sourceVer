@@ -16,7 +16,7 @@ from refchecker.utils.citation_urls import strip_citation_url_punctuation
 from refchecker.utils.publication_fields import PUBLICATION_FIELDS, parse_publication_tail, publication_tail
 from refchecker.utils.book_editions import EDITION_LABEL
 from refchecker.utils.text_normalization import (
-    normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes,
+    normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes, title_thesis_type,
 )
 from refchecker.utils.unquoted_books import parse_corporate_author_list
 from refchecker.utils.bibliography_dates import plausible_bibliography_year
@@ -631,6 +631,7 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     
     # A series note printed inside the title ("Title, ser. Series Name") and a
     # thesis label in parentheses describe the work; neither is part of its title.
+    thesis_type = title_thesis_type(title)
     title, series_note = split_title_work_notes(title)
     if series_note:
         publication.setdefault('series', series_note)
@@ -653,5 +654,7 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         'entry_number': int(entry_num),
         **{field: publication[field] for field in (*PUBLICATION_FIELDS, 'isbn') if field in publication},
     }
+    if thesis_type and ref_type != 'arxiv':
+        reference.update(type='thesis', thesis_type=thesis_type)
     
     return reference

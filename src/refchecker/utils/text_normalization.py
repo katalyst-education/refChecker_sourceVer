@@ -52,8 +52,23 @@ def repair_pdf_reference_glue(text: str) -> str:
 
 _SERIES_NOTE = re.compile(r',\s*ser\.\s+([^,.;]+?)\s*$')
 _THESIS_LABEL = re.compile(
-    r"\s*\((?:ph\.?\s*d\.?|doctoral|master(?:'?s)?|diploma)\s*(?:thesis|dissertation)\)\s*$", re.IGNORECASE,
+    r"\s*\((?:"
+    r"(?P<phd>(?:ph\.?\s*d\.?|doctoral)\s*(?:thesis|dissertation)|dissertation|doktorarbeit)|"
+    r"(?P<master>master(?:['\u2019]?s)?\s*(?:thesis|dissertation)|masterarbeit|magisterarbeit)|"
+    r"(?P<diploma>diploma\s*(?:thesis|dissertation)|diplomarbeit)|"
+    r"(?P<bachelor>bachelor(?:['\u2019]?s)?\s*thesis|bachelorarbeit)"
+    r")\)\s*$",
+    re.IGNORECASE,
 )
+
+
+def title_thesis_type(title: str) -> str:
+    """Name the thesis kind ('phd', 'master', 'diploma', 'bachelor') a title label prints.
+
+    Returns an empty string when the title carries no trailing thesis label.
+    """
+    match = _THESIS_LABEL.search(title or '')
+    return match.lastgroup if match else ''
 
 
 def split_title_work_notes(title: str) -> tuple[str, str]:

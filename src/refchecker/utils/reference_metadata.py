@@ -10,7 +10,7 @@ from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, cont
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
-    DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, classify_document_tail,
+    DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
     parse_publication_tail, publication_tail, publication_value_key,
 )
 from refchecker.utils.text_normalization import (
@@ -20,6 +20,7 @@ from refchecker.utils.text_normalization import (
     normalize_pdf_typography,
     normalize_wrapped_hyphens,
     split_title_work_notes,
+    title_thesis_type,
     unbroken_words,
     wrapped_word_parts,
 )
@@ -391,14 +392,18 @@ def _reconcile_document_kind(reference, tail, source):
     marker is used when the tail carries none. A specific parsed type is
     never replaced; a conflicting marker is kept for review instead.
     """
-    provenance = reference['extraction_provenance']
     document = classify_document_tail(tail)
     if document is None:
         document = next((printed for field in ('venue', 'journal')
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
                         None)
-    if document is None:
-        return
+    if document is not None:
+        _apply_document_kind(reference, document, source)
+
+
+def _apply_document_kind(reference, document, source):
+    """Refine a generic type and fill the details a printed document type names."""
+    provenance = reference['extraction_provenance']
     if document.kind == 'arxiv' and not (
             reference.get('arxiv_id') or re.search(r'arxiv\.org/(?:abs|pdf)/', source, re.IGNORECASE)):
         return
@@ -582,7 +587,11 @@ def reconcile_reference_source(reference, *, layout_text=None):
     prefix, title, tail = (span.text if span else '' for span in (
         parts.authors, parts.title, parts.publication_tail,
     ))
+    thesis_type = title_thesis_type(title)
     title = split_title_work_notes(title)[0]
+    if thesis_type:
+        # "Title (Ph.D. thesis)": the stripped label still names the kind of work.
+        _apply_document_kind(reference, DocumentKind('thesis', {'thesis_type': thesis_type}, True), raw_text)
     if not title:
         parsed_title = reference.get('title') or ''
         book_title, edition = split_title_edition(parsed_title)
