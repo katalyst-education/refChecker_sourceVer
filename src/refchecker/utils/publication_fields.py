@@ -15,7 +15,19 @@ STRUCTURED_CITATION_BASIS = 'structured_citation'
 
 _NUMBER = r'[A-Za-z]?\d+[A-Za-z]?'
 _RANGE = rf'{_NUMBER}(?:\s*[-\u2010-\u2014]+\s*{_NUMBER})?'
-_END = r'(?=\s*(?:[,;.]\s|[,;.]?$|\([12]\d{3}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.)))'
+_MONTH = (
+    r'Jan(?:uary|uar)?|Feb(?:ruary|ruar)?|Mar(?:ch)?|März|Mär|Mrz|'
+    r'Apr(?:il)?|May|Mai|Jun(?:e|i)?|Jul(?:y|i)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|'
+    r'Oct(?:ober)?|Okt(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|Dez(?:ember)?'
+)
+_DAY = r'(?:0?[1-9]|[12]\d|3[01])'
+_MONTH_DATE = rf'(?:{_DAY}\.?\s+)?(?:{_MONTH})\.?\s+(?:{_DAY},?\s+)?'
+_YEAR_NUMBER = r'[12]\d{3}'
+_YEAR_END = r'(?=\s*[,.;]|\s*$)'
+_END = (
+    r'(?=\s*(?:[,;.]\s|[,;.]?$|\([12]\d{3}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.))'
+    rf'|\s+(?i:{_MONTH_DATE}){_YEAR_NUMBER}{_YEAR_END})'
+)
 _TEXT_FIELD = r'[^,;]+?(?=\s*(?:[,;]|\.?$))'
 _LABELS = (
     ('volume', r'vol(?:ume)?\.|volume\b|bd\.|band\b', _RANGE + _END),
@@ -35,15 +47,9 @@ _COMPACT_LOCATOR = re.compile(
     rf'[,.;\s]\s*(?P<volume>\d+)\s*(?:\(\s*(?P<issue>{_RANGE})\s*\))?'
     rf'\s*:\s*(?P<pages>{_RANGE}){_END}'
 )
-_MONTH = (
-    r'Jan(?:uary|uar)?|Feb(?:ruary|ruar)?|Mar(?:ch)?|März|Mär|Mrz|'
-    r'Apr(?:il)?|May|Mai|Jun(?:e|i)?|Jul(?:y|i)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|'
-    r'Oct(?:ober)?|Okt(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|Dez(?:ember)?'
-)
-_DAY = r'(?:0?[1-9]|[12]\d|3[01])'
 _YEAR = re.compile(
-    rf'\(([12]\d{{3}})\)|(?:(?<!\w)(?:{_DAY}\.?\s+)?(?:{_MONTH})\.?\s+(?:{_DAY},?\s+)?'
-    r'|(?:^|[,.;])\s*)([12]\d{3})(?=\s*[,.;]|\s*$)', re.IGNORECASE,
+    rf'\(({_YEAR_NUMBER})\)|(?:(?<!\w){_MONTH_DATE}|(?:^|[,.;])\s*)({_YEAR_NUMBER}){_YEAR_END}',
+    re.IGNORECASE,
 )
 _DOCUMENT_NUMBER = re.compile(
     r'\b(?:Tech\.?\s+Rep\.|(?:Report|Patent)(?:\s+(?:No\.|Number))?)\s*[12]\d{3}\b',
@@ -346,7 +352,7 @@ def parse_publication_tail(tail, *, quoted=False):
         volume = book_volume(tail)
         if volume and 'volume' not in ambiguous:
             fields.setdefault('volume', volume)
-    # A numeric locator can be four digits too, so mask locators before finding a year.
+    # Mask locators before date search: a locator can resemble either a day or a year.
     year_text = _DOCUMENT_NUMBER.sub(lambda match: ' ' * len(match[0]), tail)
     matches = sorted(labeled + compact, key=lambda match: match.start())
     for match in reversed(matches):

@@ -391,6 +391,23 @@ def test_competing_year_after_month_is_reported_as_ambiguous():
     assert ambiguous['year'] == [2022, 2023]
 
 
+@pytest.mark.parametrize('locator, date, expected', [
+    ('pp. 12–15', 'August 2022', {'pages': '12–15'}),
+    ('p. 12', 'Aug. 3, 2022', {'pages': '12'}),
+    ('pp. 12–15', '3 Aug 2022', {'pages': '12–15'}),
+    ('vol. 9, no. 22', 'Okt. 2022', {'volume': '9', 'issue': '22'}),
+    ('9(2):12–15', 'August 2022', {'volume': '9', 'issue': '2', 'pages': '12–15'}),
+    ('art. 2020', 'August 2022', {'article_number': '2020'}),
+])
+def test_locator_before_month_is_not_part_of_the_date(locator, date, expected):
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(f', Journal Name, {locator} {date}.', quoted=True)
+
+    assert fields == {'venue': 'Journal Name', 'year': 2022, **expected}
+    assert not ambiguous
+
+
 def test_grounding_normalizes_display_fields_and_records_each_change(ground_synthetic):
     title = 'Reading the city archive'
     source = f'[1] A. Rivers, “{title},” Proc. of O’Neill Society, 2022.'
