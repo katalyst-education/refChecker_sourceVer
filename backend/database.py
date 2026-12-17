@@ -3304,24 +3304,27 @@ class Database:
         base, designation = split_title_report_designation(title)
         return cls._normalize_title(base), cls._normalize_title(designation)
 
-    async def _report_designation_identity(self, db, ref: Dict[str, Any], ident: str) -> str:
-        """Reuse the library row of the same report cited with or without its designation.
+    async def _report_designation_identity(
+        self, db, ref: Dict[str, Any], ident: str,
+    ) -> tuple[str, Optional[str]]:
+        """Return the library key and its most informative report title.
 
         A title+year key differs when one citation appends the report series
         and number ("... Technical Report ABC-2007-01") and another does not.
         Such rows describe one work only when the titles agree without the
         designation, year and first author match, and any two explicit
         designations agree. Only then is the
-        existing row's key returned. Every other reference keeps its own key;
-        existing rows are not rewritten.
+        existing row's key returned. A shorter citation must not erase the
+        known designation used to decide whether future citations can join.
         """
+        incoming_title = ref.get("title") or ref.get("verified_title")
         match = re.fullmatch(r"title:(.+):(\d{4})", ident or "")
         if not match:
-            return ident
-        base, designation = self._report_title_parts(ref.get("title") or ref.get("verified_title"))
+            return ident, incoming_title
+        base, designation = self._report_title_parts(incoming_title)
         surname = self._first_author_surname(self._author_names(ref.get("authors")))
         if len(base) < 12 or not surname:
-            return ident
+            return ident, incoming_title
         year = match[2]
         cursor = await db.execute(
             """
@@ -3332,8 +3335,10 @@ class Database:
             (ident, f"title:{base}:{year}", f"title:{base} %:{year}"),
         )
         rows = await cursor.fetchall()
-        if any(key == ident for key, _title, _authors in rows):
-            return ident
+        for key, title, _authors in rows:
+            if key == ident:
+                stored_designation = self._report_title_parts(title)[1]
+                return ident, title if stored_designation and not designation else incoming_title
         for key, title, authors in rows:
             stored_base, stored_designation = self._report_title_parts(title)
             if (
@@ -3341,8 +3346,8 @@ class Database:
                 and (not designation or not stored_designation or designation == stored_designation)
                 and self._first_author_surname(self._author_names(authors)) == surname
             ):
-                return key
-        return ident
+                return key, title if stored_designation and not designation else incoming_title
+        return ident, incoming_title
 
     async def upsert_verified_reference(
         self,
@@ -3395,7 +3400,10 @@ class Database:
         }, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
-            ident = await self._report_designation_identity(db, ref, ident)
+            # Serialize matching and writing the designation so concurrent
+            # reports cannot both claim an as-yet undesignated row.
+            await db.execute("BEGIN IMMEDIATE")
+            ident, library_title = await self._report_designation_identity(db, ref, ident)
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -3421,7 +3429,7 @@ class Database:
                 """,
                 (
                     ident,
-                    ref.get("title"),
+                    library_title,
                     ref.get("authors") if isinstance(ref.get("authors"), str) else json.dumps(ref.get("authors") or [], default=str),
                     int(ref.get("year")) if str(ref.get("year") or "").isdigit() else None,
                     (ref.get("doi") or "").strip() or None,

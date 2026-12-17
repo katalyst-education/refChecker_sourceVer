@@ -110,6 +110,19 @@ def test_explicit_report_designations_must_agree(second, expected):
     assert _count_after(other, first)[0] == expected
 
 
+@pytest.mark.parametrize("short_first", [False, True])
+def test_short_title_does_not_erase_a_previously_seen_designation(short_first):
+    one = dict(BIB, title=SHORT + ". Technical Report 1")
+    two = dict(BIB, title=SHORT + ". Technical Report 2")
+    refs = ([DOCX] if short_first else []) + [one, DOCX, two]
+    count, rows = _count_after(*refs)
+    assert count == 2
+    assert {row["title"]: row["times_seen"] for row in rows} == {
+        one["title"]: 2 + short_first,
+        two["title"]: 1,
+    }
+
+
 @pytest.mark.parametrize('title, expected', [
     (LONG, (SHORT, 'QRL Technical Report QRL-2019-04')),
     (SHORT + '. Tech. Rep. 17', (SHORT, 'Tech. Rep. 17')),
