@@ -45,13 +45,13 @@ def _ensure_public_ip(ip_text: str) -> None:
         raise ValueError(f"Refusing to fetch non-public address: {ip_text}")
 
 
-def validate_remote_fetch_url(url: str) -> str:
-    """Validate that a URL points to a public HTTP(S) endpoint before fetching it."""
+def _resolve_remote_fetch_url(url: str) -> str:
+    """Return a numeric address, rejecting the URL if any answer is non-public."""
     parsed = urlparse(url)
     scheme = (parsed.scheme or '').lower()
     if scheme not in {'http', 'https'}:
         raise ValueError("Only HTTP(S) URLs are supported")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError("URLs with embedded credentials are not allowed")
 
     hostname = (parsed.hostname or '').rstrip('.').lower()
@@ -59,19 +59,18 @@ def validate_remote_fetch_url(url: str) -> str:
         raise ValueError("URL is missing a hostname")
     if hostname in _BLOCKED_HOSTS or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise ValueError(f"Refusing to fetch blocked host: {hostname}")
+    port = parsed.port or (443 if scheme == 'https' else 80)
 
     try:
         ip_obj = ipaddress.ip_address(hostname)
     except ValueError:
         try:
-            addresses = {
+            addresses = dict.fromkeys(
                 info[4][0]
                 for info in socket.getaddrinfo(
-                    hostname,
-                    parsed.port or (443 if scheme == 'https' else 80),
-                    type=socket.SOCK_STREAM,
+                    hostname, port, type=socket.SOCK_STREAM,
                 )
-            }
+            )
         except socket.gaierror as exc:
             raise ValueError(f"Could not resolve host: {hostname}") from exc
 
@@ -79,10 +78,36 @@ def validate_remote_fetch_url(url: str) -> str:
             raise ValueError(f"Could not resolve host: {hostname}")
         for address in addresses:
             _ensure_public_ip(address)
+        return next(iter(addresses))
     else:
         _ensure_public_ip(str(ip_obj))
+        return str(ip_obj)
 
+
+def validate_remote_fetch_url(url: str) -> str:
+    """Validate that a URL points to a public HTTP(S) endpoint before fetching it."""
+    _resolve_remote_fetch_url(url)
     return url
+
+
+class _PinnedAddressAdapter(requests.adapters.HTTPAdapter):
+    """Connect to the validated IP, but authenticate the original authority."""
+
+    address: Optional[str] = None
+
+    def send(self, request, **kwargs):
+        request.headers['Host'] = urlparse(request.url).netloc
+        return super().send(request, **kwargs)
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        if self.address is None:
+            raise ValueError("Remote fetch requires a validated address")
+        host, tls = super().build_connection_pool_key_attributes(request, verify, cert)
+        if host['scheme'] == 'https':
+            authority = urlparse(request.url).hostname.rstrip('.')
+            tls.update(server_hostname=authority, assert_hostname=authority)
+        host['host'] = self.address
+        return host, tls
 
 
 def _is_redirect_response(status_code: int) -> bool:
@@ -92,15 +117,20 @@ def _is_redirect_response(status_code: int) -> bool:
 def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> requests.Response:
     """GET *url* and follow redirects by hand, validating every hop.
 
-    Each URL — the first one and every redirect target — must pass
-    validate_remote_fetch_url, so a public host cannot bounce the request to
-    a private or metadata address. Raises ValueError for a refused hop and
+    Resolve and pin a public address separately for each hop. This prevents
+    a second hostname lookup from changing the destination of the fetch.
+    Raises ValueError for a refused hop and
     requests.exceptions.TooManyRedirects after _MAX_REDIRECTS hops.
     """
     current_url = url
     with requests.Session() as session:
+        # A proxy would choose the connection target instead of the adapter.
+        session.trust_env = False
+        adapter = _PinnedAddressAdapter()
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
         for _ in range(_MAX_REDIRECTS + 1):
-            validate_remote_fetch_url(current_url)
+            adapter.address = _resolve_remote_fetch_url(current_url)
             response = session.get(current_url, timeout=timeout, headers=headers, allow_redirects=False)
             location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
             if not location:

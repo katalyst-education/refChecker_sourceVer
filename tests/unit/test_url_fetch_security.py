@@ -1,13 +1,41 @@
 import os
 import socket
 import sys
+from io import BytesIO
 
 import pytest
 import requests
+import urllib3
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 
 from refchecker.utils import url_utils
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_public_fetch_uses_validated_address_and_original_authority(monkeypatch, scheme):
+    lookups = []
+
+    def fake_getaddrinfo(host, port, type=0):
+        lookups.append((host, port))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+
+    def fake_urlopen(pool, method, url, *, headers, **kwargs):
+        assert (pool.host, pool.port) == ("8.8.8.8", 8443)
+        assert (method, url, headers["Host"]) == ("GET", "/paper", "public.example:8443")
+        if scheme == "https":
+            conn = pool._new_conn()
+            assert conn.server_hostname == conn.assert_hostname == "public.example"
+            assert conn.cert_reqs == "CERT_REQUIRED"
+        return urllib3.response.HTTPResponse(body=BytesIO(b"paper"), status=200, preload_content=False)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv(f"{scheme}_proxy", "http://proxy.example:8080")
+    response = url_utils.get_public_url(f"{scheme}://public.example:8443/paper", headers={"host": "other.example"})
+    assert response.content == b"paper"
+    assert lookups == [("public.example", 8443)]
 
 
 class _FakeResponse:
@@ -31,6 +59,9 @@ class _FakeSession:
 
     def __exit__(self, exc_type, exc, tb):
         return False
+
+    def mount(self, prefix, adapter):
+        pass
 
     def get(self, url, **kwargs):
         self._seen_urls.append(url)
