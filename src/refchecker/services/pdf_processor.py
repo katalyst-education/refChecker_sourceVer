@@ -6,10 +6,30 @@ Extracted from core.refchecker to improve modularity
 
 import os
 import logging
+import re
 from typing import Optional, Dict, Any
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+# Cover-page lines that precede or surround a title without being part of it.
+TITLE_HEADER_PATTERNS = (
+    r'^this\s+paper\s+is\s+included\s+in\s+the\s+proceedings\b',
+    r'^open\s+access\s+to\s+the\s+proceedings\b',
+    r'^is\s+sponsored\s+by\b',
+    r'^(proceedings|conference|journal|workshop|symposium)',
+    r'^(vol\.|volume|issue|no\.|number)',
+    r'^\d{1,4}\s*$',  # Page numbers
+    r'^\d+(?:st|nd|rd|th)\s+usenix\b.*\b(symposium|conference|workshop)\b',
+    r'^\d{4}-\d{1,5}\s*\d{2}-\d{1,5}-\d{1,5}$',  # ISBN-like rows from cover pages
+    r'^[\d\s-]{10,}$',  # ISBN/catalog rows with extraction-inserted spaces
+    r'^[a-z]+\s+\d{1,2}\s*[–-]\s*\d{1,2},\s*\d{4}$',  # "August 11-13, 2021"
+    r'^(preprint|arxiv|draft)',
+    r'^(ieee|acm|springer|elsevier)',
+    r'^https?://',
+    r'^[a-z]+\s+\d{4}$',  # "January 2024" etc
+    r'^(published|accepted|under review)\s+(as|at|in)\b',  # "Published as a conference paper at..."
+)
 
 @dataclass
 class Paper:
@@ -37,6 +57,16 @@ class Paper:
             'arxiv_id': self.arxiv_id,
             'pdf_path': self.pdf_path
         }
+
+def _title_key(text: str) -> str:
+    return ''.join(character for character in text.casefold() if character.isalnum())
+
+
+def _extends(full: str, prefix: str) -> bool:
+    """Whether a title is a strict continuation of a shorter title."""
+    full_key, prefix_key = _title_key(full), _title_key(prefix)
+    return len(full_key) > len(prefix_key) > 0 and full_key.startswith(prefix_key)
+
 
 class PDFProcessor:
     """Service for processing PDF files and extracting text"""
@@ -309,7 +339,9 @@ class PDFProcessor:
             with open(pdf_path, 'rb') as file:
                 pdf_reader = pypdf.PdfReader(file)
                 
-                # Try PDF metadata first
+                # A plausible metadata title wins unless the title typeset on
+                # the first page extends it (metadata titles are often cut off).
+                metadata_title = None
                 metadata = pdf_reader.metadata
                 if metadata:
                     title = metadata.get('/Title')
@@ -318,8 +350,14 @@ class PDFProcessor:
                         title = title.strip()
                         # Skip if it looks like a filename
                         if not title.endswith(('.pdf', '.tex', '.dvi')) and title.lower() != 'untitled':
-                            logger.debug(f"Found title in PDF metadata: {title}")
-                            return title
+                            metadata_title = title
+                font_title = self._extract_title_from_font_blocks(pdf_path)
+                if metadata_title and not (font_title and _extends(font_title, metadata_title)):
+                    logger.debug(f"Found title in PDF metadata: {metadata_title}")
+                    return metadata_title
+                if font_title:
+                    logger.debug(f"Extracted title from first-page font sizes: {font_title}")
+                    return font_title
                 
                 # Fall back to extracting from first page text
                 if len(pdf_reader.pages) > 0:
@@ -342,6 +380,50 @@ class PDFProcessor:
             logger.warning(f"Error extracting title from PDF {pdf_path}: {e}")
             return None
     
+    def _extract_title_from_font_blocks(self, pdf_path: str) -> Optional[str]:
+        """Read the title as the largest-font block in the upper half of page one.
+
+        Consecutive lines of one font size form a block. The largest plausible
+        block wins; header rows such as a journal name defer to the next size.
+        Returns None without a text layer so the text heuristic can decide.
+        """
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(pdf_path) as pdf:
+                if not pdf.pages:
+                    return None
+                page = pdf.pages[0]
+                rows = page.extract_text_lines(return_chars=True)
+                upper_half = page.height / 2
+        except Exception as e:
+            logger.debug(f"Could not read first-page font sizes: {e}")
+            return None
+
+        lines = []
+        for row in rows:
+            sizes = [round(char['size'], 1) for char in row.get('chars') or []
+                     if char.get('size') and str(char.get('text', '')).strip()]
+            text = ' '.join(str(row.get('text') or '').split())
+            if text and sizes and row['top'] < upper_half:
+                lines.append((row['top'], row['bottom'], max(sizes, key=sizes.count), text))
+        blocks = []
+        for line in sorted(lines):
+            previous = blocks[-1][-1] if blocks else None
+            if (previous and abs(previous[2] - line[2]) <= 0.5
+                    and line[0] - previous[1] <= 1.5 * (previous[1] - previous[0])):
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        for block in sorted(blocks, key=lambda block: -block[0][2]):
+            texts = [line[3] for line in block]
+            title = ' '.join(texts)
+            if (len(block) <= 4 and 15 <= len(title) <= 300 and re.search(r'[A-Za-z]{3,}', title)
+                    and not any(re.search(pattern, text, re.IGNORECASE)
+                                for pattern in TITLE_HEADER_PATTERNS for text in texts)):
+                return title
+        return None
+
     def _extract_title_from_text(self, text: str) -> Optional[str]:
         """
         Heuristically extract paper title from text (typically first page).
@@ -367,23 +449,7 @@ class PDFProcessor:
             return None
         
         # Skip common header elements (conference names, page numbers, etc.)
-        header_patterns = [
-            r'^this\s+paper\s+is\s+included\s+in\s+the\s+proceedings\b',
-            r'^open\s+access\s+to\s+the\s+proceedings\b',
-            r'^is\s+sponsored\s+by\b',
-            r'^(proceedings|conference|journal|workshop|symposium)',
-            r'^(vol\.|volume|issue|no\.|number)',
-            r'^\d{1,4}\s*$',  # Page numbers
-            r'^\d+(?:st|nd|rd|th)\s+usenix\b.*\b(symposium|conference|workshop)\b',
-            r'^\d{4}-\d{1,5}\s*\d{2}-\d{1,5}-\d{1,5}$',  # ISBN-like rows from cover pages
-            r'^[\d\s-]{10,}$',  # ISBN/catalog rows with extraction-inserted spaces
-            r'^[a-z]+\s+\d{1,2}\s*[–-]\s*\d{1,2},\s*\d{4}$',  # "August 11-13, 2021"
-            r'^(preprint|arxiv|draft)',
-            r'^(ieee|acm|springer|elsevier)',
-            r'^https?://',
-            r'^[a-z]+\s+\d{4}$',  # "January 2024" etc
-            r'^(published|accepted|under review)\s+(as|at|in)\b',  # "Published as a conference paper at..."
-        ]
+        header_patterns = TITLE_HEADER_PATTERNS
         
         # Author indicators that typically follow the title
         author_indicators = [
