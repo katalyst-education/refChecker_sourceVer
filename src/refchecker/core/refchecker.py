@@ -4968,17 +4968,19 @@ class ArxivReferenceChecker:
 
         The LLM reads through line-break hyphens (orches-|tration), TeX umlaut
         escapes (Kr"ugel) and PDF spacing accents (M\u00a8oller). A variant joins
-        the line-break fragments, another composes umlauts and accents, a third
-        does both. Matching against a variant never admits a word that is not
-        printed in some form. The first variant is the printed text.
+        the line-break fragments, another joins them except before a capital,
+        where a compound name keeps its hyphen (Marten-|Duvel beside
+        tempera-|tures); each is also read with umlauts and accents composed.
+        Matching against a variant never admits a word that is not printed in
+        some form. The first variant is the printed text.
         """
         value = value or ''
-        joined = join_line_break_fragments(value)
         variants = {}
-        for text in (value, joined, compose_spacing_accents(repair_pdf_reference_glue(value)),
-                     compose_spacing_accents(repair_pdf_reference_glue(joined))):
-            text = ' '.join(text.split())
-            variants.setdefault(cls._numbered_source_words(text), text)
+        for printed in (value, join_line_break_fragments(value),
+                        join_line_break_fragments(value, keep_capitalized=True)):
+            for text in (printed, compose_spacing_accents(repair_pdf_reference_glue(printed))):
+                text = ' '.join(text.split())
+                variants.setdefault(cls._numbered_source_words(text), text)
         return [(text, words) for words, text in variants.items()]
 
     @staticmethod

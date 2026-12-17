@@ -176,17 +176,20 @@ _SPACING_ACCENT = re.compile(
 )
 
 
-def join_line_break_fragments(text: str) -> str:
+def join_line_break_fragments(text: str, *, keep_capitalized: bool = False) -> str:
     """Join word fragments split by a hyphen at a line break, without judging the hyphen.
 
     Only a hyphen followed by a line break of the source is joined; a hyphen
     followed by spaces ('pre- and post-') or a hanging prefix before a
-    conjunction is not a broken word. Only for matching another spelling
-    against the printed words; the result is not a faithful reading of the
-    source.
+    conjunction is not a broken word. With keep_capitalized, a fragment that
+    starts with a capital ('Marten-|Duvel') keeps its hyphen, as the second
+    part of a compound name. Only for matching another spelling against the
+    printed words; the result is not a faithful reading of the source.
     """
     def replace(match):
         if _leaves_prefix_hanging(match.string, match['left'], match['right'], match.end()):
+            return match[0]
+        if keep_capitalized and match['right'][0].isupper():
             return match[0]
         return match['left']
 
@@ -197,7 +200,9 @@ def compose_spacing_accents(text: str) -> str:
     """Attach PDF spacing accents to their letter if a precomposed letter exists."""
     def replace(match):
         if match[1]:
-            letter, combined = match[2], match[2] + _LEADING_ACCENTS[match[1]]
+            # TeX sets an accented i on a dotless i ("Garc\u00b4\u0131a").
+            letter = 'i' if match[2] == '\u0131' else match[2]
+            combined = letter + _LEADING_ACCENTS[match[1]]
         else:
             letter, combined = match[3], match[3] + _TRAILING_ACCENTS[match[4]]
         composed = unicodedata.normalize('NFC', combined)

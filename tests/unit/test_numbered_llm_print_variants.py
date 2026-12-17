@@ -82,6 +82,9 @@ def test_print_variant_helpers():
     assert join_line_break_fragments('Second Auth-\nor names') == 'Second Author names'
     assert join_line_break_fragments('Kand-\nor post-hoc') == 'Kand-\nor post-hoc'
     assert compose_spacing_accents('M\u00a8oller, Mont\u00b4anez, Garc\u00b8on') == 'M\u00f6ller, Mont\u00e1nez, Gar\u00e7on'
+    assert compose_spacing_accents('Garc\u00b4\u0131a') == 'Garc\u00eda'
+    assert join_line_break_fragments('Marten-\nDuvel, tempera-\ntures', keep_capitalized=True) == (
+        'Marten-\nDuvel, temperatures')
     # An accent without a precomposed letter stays as printed.
     assert compose_spacing_accents('x\u00b4 \u00b42') == 'x\u00b4 \u00b42'
 
@@ -102,3 +105,50 @@ def test_hanging_prefix_is_not_joined_into_an_llm_title(printed):
     assert parsers[:3] == ['llm'] * 3
     # The LLM row with the joined prefix is not assigned to the printed entry.
     assert parsers[3] == 'regex'
+
+
+COMBINED_ENTRIES = (
+    '[1] H. Br\\"ollen and K. Pell, \u201cMoss growth at low tempera-\ntures,\u201d J. Synthetic Tests, vol. 3, 2018.',
+    '[2] J. M. Garc\u00b4\u0131a-\nLorbe and L. Fenn, \u201cTidal moss at low tempera-\ntures,\u201d in Proc. Moss Days, 2019.',
+    '[3] M. Marten-\nDuvel and N. Quill, \u201cGraphs of quiet tempera-\ntures,\u201d J. Synthetic Tests, vol. 5, 2021.',
+    '[4] G. Moss and H. Fenn, \u201cNotes on an imaginary harbour,\u201d J. Synthetic Tests, vol. 5, 2021.',
+)
+COMBINED_ROWS = (
+    (['H. Br\u00f6llen', 'K. Pell'], 'Moss growth at low temperatures', 2018),
+    (['J. M. Garc\u00eda-Lorbe', 'L. Fenn'], 'Tidal moss at low temperatures', 2019),
+    (['M. Marten-Duvel', 'N. Quill'], 'Graphs of quiet temperatures', 2021),
+    ROWS[3],
+)
+
+
+def _parse_combined(rows):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [_row(*row) for row in rows]
+    return checker.parse_references('\n'.join(COMBINED_ENTRIES))
+
+
+def test_name_artifacts_combine_with_a_wrapped_title_word():
+    # A TeX umlaut with its backslash, a spacing accent on a dotless i and a
+    # double surname wrapped before a capital, each with 'tempera-|tures'.
+    references = _parse_combined(COMBINED_ROWS)
+
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 4
+    assert [(ref['authors'], ref['title'], ref['year']) for ref in references] == list(COMBINED_ROWS)
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == list(COMBINED_ENTRIES)
+
+
+@pytest.mark.parametrize('index, authors', [
+    (0, ['H. Br\u00e4llen', 'K. Pell']),
+    (1, ['J. M. Garc\u00eda-Lerbe', 'L. Fenn']),
+    (2, ['M. Marten-Duval', 'N. Quill']),
+])
+def test_invented_names_beside_print_artifacts_stay_unassigned(index, authors):
+    rows = list(COMBINED_ROWS)
+    rows[index] = (authors, *rows[index][1:])
+
+    references = _parse_combined(rows)
+
+    parsers = [ref['extraction_provenance']['parser'] for ref in references]
+    assert parsers[index] == 'regex'
+    assert parsers.count('llm') == 3
