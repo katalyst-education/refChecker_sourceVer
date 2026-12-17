@@ -3,12 +3,14 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 import re
+from urllib.parse import urlsplit
 
 from refchecker.utils.citation_boundaries import CitationParts, parse_citation_boundaries
 from refchecker.utils.citation_urls import citation_links, strip_citation_url_punctuation
 from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, contributor_snapshot
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
+from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from refchecker.utils.publication_fields import (
     DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
     names_container, parse_publication_tail, publication_tail, publication_value_key, thesis_institution,
@@ -413,6 +415,18 @@ def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_t
         _apply_document_kind(reference, document, source)
 
 
+def _arxiv_url_identifier(url):
+    """The arXiv identifier in the path of an arxiv.org URL, or ''."""
+    try:
+        parts = urlsplit(str(url or '').strip())
+    except ValueError:
+        return ''
+    host = (parts.hostname or '').casefold()
+    if host != 'arxiv.org' and not host.endswith('.arxiv.org'):
+        return ''
+    return extract_arxiv_id_from_url('arxiv.org' + parts.path) or ''
+
+
 def _apply_document_kind(reference, document, source):
     """Refine a generic type and fill the details a printed document type names."""
     provenance = reference['extraction_provenance']
@@ -426,7 +440,7 @@ def _apply_document_kind(reference, document, source):
         return
     reason = 'bibliography_document_type'
     # Verification reads an 'arxiv' work's identifier from its URL.
-    typed = document.kind != 'arxiv' or re.search(r'arxiv\.org/', str(reference.get('url') or ''), re.IGNORECASE)
+    typed = document.kind != 'arxiv' or bool(_arxiv_url_identifier(reference.get('url')))
     if current in GENERIC_REFERENCE_TYPES and typed:
         _set_extracted_field(reference, 'type', document.kind, reason)
     for field, value in document.fields.items():

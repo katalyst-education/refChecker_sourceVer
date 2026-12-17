@@ -405,3 +405,33 @@ def test_title_label_thesis_without_a_unique_institution_keeps_the_venue(content
     assert row['type'] == 'thesis'
     assert 'institution' not in row
     assert row['venue'] == venue
+
+
+@pytest.mark.parametrize('url, kind', [
+    ('https://arxiv.org/abs/2501.01234v2', 'arxiv'),
+    ('https://export.arxiv.org/pdf/2501.01234', 'arxiv'),
+    ('https://arxiv.org/list/cs.LG/recent', 'other'),
+    ('https://mirror.example.org/view?src=arxiv.org/abs/2501.01234', 'other'),
+    ('https://example.org/arxiv.org/abs/2501.01234', 'other'),
+])
+def test_arxiv_type_needs_an_arxiv_host_and_identifier(url, kind):
+    row = _llm_row(4, PREPRINT, title='Learning blips', venue='arXiv preprint', year=2025, type='other', url=url)
+
+    assert row['type'] == kind
+
+
+def test_db_verification_of_an_arxiv_row_without_url():
+    from unittest.mock import Mock
+
+    from refchecker.core.refchecker import ArxivReferenceChecker
+
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.non_arxiv_checker = object()  # the plain title normalization suffices here
+    db = Mock()
+    db.cursor.return_value.fetchone.return_value = None
+    db.cursor.return_value.fetchall.return_value = []
+    reference = {'type': 'arxiv', 'title': 'Learning blips', 'authors': ['G. Hulm'], 'year': 2025}
+
+    errors = checker.verify_db_reference(None, reference, db)
+
+    assert errors[0]['error_type'] == 'unverified'

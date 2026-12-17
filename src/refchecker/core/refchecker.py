@@ -3072,7 +3072,7 @@ class ArxivReferenceChecker:
         
         # Strategy 2: Search by ArXiv ID
         if not paper_data and reference.get('type') == 'arxiv':
-            arxiv_id = self.extract_arxiv_id_from_url(reference['url'])
+            arxiv_id = self.extract_arxiv_id_from_url(reference.get('url'))
             if arxiv_id:
                 logger.debug(f"DB Verification: Trying ArXiv ID search for: {arxiv_id}")
                 query = "SELECT * FROM papers WHERE externalIds_ArXiv = ?"
@@ -3220,7 +3220,7 @@ class ArxivReferenceChecker:
 
         # Verify ArXiv ID
         if reference.get('type') == 'arxiv':
-            ref_arxiv_id = self.extract_arxiv_id_from_url(reference['url'])
+            ref_arxiv_id = self.extract_arxiv_id_from_url(reference.get('url'))
             db_arxiv_id = external_ids.get('ArXiv', '')
             
             if ref_arxiv_id and db_arxiv_id and ref_arxiv_id.lower() != db_arxiv_id.lower():
@@ -3667,7 +3667,7 @@ class ArxivReferenceChecker:
         
         # Check for ArXiv ID in URL
         if reference.get('url') and 'arxiv.org/abs/' in reference['url']:
-            ref_arxiv_id = self.extract_arxiv_id_from_url(reference['url'])
+            ref_arxiv_id = self.extract_arxiv_id_from_url(reference.get('url'))
         
         # Check for ArXiv ID in venue field (e.g., "arXiv preprint arXiv:1234.5678")
         if not ref_arxiv_id and reference.get('venue'):
@@ -3833,7 +3833,7 @@ class ArxivReferenceChecker:
             return []
         
         # Extract ArXiv ID from the reference URL
-        ref_arxiv_id = self.extract_arxiv_id_from_url(reference['url'])
+        ref_arxiv_id = self.extract_arxiv_id_from_url(reference.get('url'))
         if not ref_arxiv_id:
             return []
             
@@ -3914,7 +3914,7 @@ class ArxivReferenceChecker:
                         'source_url': self._get_source_paper_url(source_paper),
                         
                         # Reference metadata as cited
-                        'ref_paper_id': self.extract_arxiv_id_from_url(reference['url']),
+                        'ref_paper_id': self.extract_arxiv_id_from_url(reference.get('url')),
                         'ref_title': reference.get('title', ''),
                         'ref_authors_cited': ', '.join(reference['authors']),
                         'ref_year_cited': reference['year'],
@@ -3993,7 +3993,7 @@ class ArxivReferenceChecker:
                 'source_url': self._get_source_paper_url(source_paper),
                 
                 # Reference metadata as cited
-                'ref_paper_id': self.extract_arxiv_id_from_url(reference['url']),
+                'ref_paper_id': self.extract_arxiv_id_from_url(reference.get('url')),
                 'ref_title': reference.get('title', ''),
                 'ref_authors_cited': ', '.join(reference['authors']),
                 'ref_year_cited': reference['year'],
@@ -7545,7 +7545,7 @@ class ArxivReferenceChecker:
             debug_mode: Whether debug mode is enabled
         """
         for i, reference in enumerate(bibliography):
-            ref_id = self.extract_arxiv_id_from_url(reference['url'])
+            ref_id = self.extract_arxiv_id_from_url(reference.get('url'))
             
             self._print_reference_header(reference, i, len(bibliography))
 
