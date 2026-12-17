@@ -14,7 +14,15 @@ import re
 import logging
 from typing import List, Dict, Any
 
+from refchecker.utils.bibtex_latex import decode_latex_accents
+
 logger = logging.getLogger(__name__)
+
+# Human-readable fields whose LaTeX accent macros are decoded; identifiers and URLs stay as typed.
+_TEXT_FIELDS = frozenset({
+    'title', 'author', 'editor', 'journal', 'booktitle', 'venue', 'publisher',
+    'institution', 'school', 'organization', 'series',
+})
 
 
 def detect_bibtex_format(text: str) -> bool:
@@ -149,7 +157,16 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
             # Handle quoted strings
             i += 1  # Skip opening quote
             value_start = i
-            while i < len(content) and content[i] != '"':
+            depth = 0
+            while i < len(content):
+                char = content[i]
+                if char == '\\':
+                    i += 2  # Skip escaped quotes and braces.
+                    continue
+                if char == '"' and depth == 0:
+                    break
+                depth += char == '{'
+                depth -= char == '}'
                 i += 1
             if i < len(content):
                 field_value = content[value_start:i]
@@ -212,6 +229,20 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
     }
 
 
+_NAME_SEPARATOR_RE = re.compile(r'\s+and\s+', re.IGNORECASE)
+
+
+def _is_single_bibtex_name(author_field: str) -> bool:
+    """Whether a BibTeX author field holds one name (no 'and' outside braces)."""
+    depth, outside = 0, []
+    for char in author_field:
+        depth += char == '{'
+        depth -= char == '}'
+        outside.append(char if depth == 0 and char not in '{}' else '_')
+    outside_text = ''.join(outside)
+    return outside_text.count(',') == 1 and not _NAME_SEPARATOR_RE.search(outside_text)
+
+
 def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
     """
     Parse BibTeX formatted references into structured format
@@ -230,7 +261,9 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
     
     for entry in entries:
         entry_type = entry['type']
-        fields = entry['fields']
+        # Decode accent macros once at the entry boundary; raw_text keeps the source as typed.
+        fields = {name: decode_latex_accents(value) if name in _TEXT_FIELDS else value
+                  for name, value in entry['fields'].items()}
         
         # Extract required information
         title = fields.get('title', '')
@@ -245,6 +278,11 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         if authors_raw:
             try:
                 authors = parse_authors_with_initials(authors_raw)
+                if (len(authors) == 2
+                        and authors_raw != entry['fields'].get('author')
+                        and _is_single_bibtex_name(authors_raw)):
+                    # BibTeX separates names only by a top-level 'and': 'Kröger, Ana' is one person.
+                    authors = [' '.join(authors_raw.replace('{', '').replace('}', '').split())]
             except Exception as e:
                 logger.debug(f"Author parsing failed for '{authors_raw}': {e}")
                 # Fallback: split by 'and' and clean up
