@@ -55,12 +55,14 @@ def test_llm_cache_identity_from_extractor_includes_provider_model_and_endpoint(
 
 
 def test_bibliography_cache_ignores_previous_extraction_version(tmp_path):
-    input_spec = "https://arxiv.org/pdf/2602.06718"
-    stale_bibliography = [{"title": "Stale 46-reference extraction"}]
+    input_spec = 'workshop.pdf'
+    stale_bibliography = [{'title': 'Axioms', 'venue': ''}]
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v13:mode=cascade'
 
-    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, "_Provider:gpt-4.1:https://api.example.test/v1")
+    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, stale_identity)
 
-    assert cached_bibliography(str(tmp_path), input_spec, llm_cache_identity_from_extractor(_Extractor())) is None
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
 
 
 def test_bibliography_cache_reextracts_after_unicode_and_ditto_author_fix(tmp_path):
