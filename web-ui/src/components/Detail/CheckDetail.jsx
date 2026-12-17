@@ -142,6 +142,14 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (filter && filter !== editorRow.status) setFilter(null)
     if (activeList && listId !== editorRow.listId) setTab('references')
   }
+  // Keep original and Undo decision change the status of the open reference.
+  // Its card, and the focus inside it, must not vanish under a status filter.
+  const selectedVerdict = editorRow?.ref?.user_verdict?.status ?? null
+  const [shownVerdict, setShownVerdict] = useState({ id: selectedId, verdict: selectedVerdict })
+  if (shownVerdict.id !== selectedId || shownVerdict.verdict !== selectedVerdict) {
+    setShownVerdict({ id: selectedId, verdict: selectedVerdict })
+    if (shownVerdict.id === selectedId && editorRow && filter && filter !== editorRow.status) setFilter(null)
+  }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
   if (initialPending && (inProgress || rows.length > 0)) {
