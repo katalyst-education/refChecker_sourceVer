@@ -5,7 +5,7 @@ import { CheckmarkIcon, SearchIcon, UndoIcon } from '../DetailIcons'
  * Apply / Keep original / Deep search (warning, error), Deep search + Keep
  * original (unverified) or Undo correction (corrected) — §7, §8.
  */
-export default function CardActions({ row, canApply, decision, pending, searching, error, on }) {
+export default function CardActions({ row, canApply, verifiedAuthors, decision, pending, searching, error, on }) {
   const { status } = row
   const busy = !!pending
   if (status === 'corrected') {
@@ -33,9 +33,15 @@ export default function CardActions({ row, canApply, decision, pending, searchin
   if (status !== 'warning' && status !== 'error' && !canApply) return null
   return (
     <Actions error={error} note={kept && 'You kept the reference as cited.'}>
-      <DetailButton kind="primary" icon={CheckmarkIcon} width={86} inset={9} disabled={!canApply || busy}
-        title={canApply ? 'Use the published record for this reference' : 'No correction is available for this reference'}
-        onClick={on.apply}>{busy ? 'Applying…' : 'Apply'}</DetailButton>
+      {!canApply && verifiedAuthors?.length ? (
+        <DetailButton kind="primary" icon={CheckmarkIcon} width={170} inset={9} disabled={busy || searching}
+          title={'Replace the cited authors with the verified list: ' + verifiedAuthors.join('; ')}
+          onClick={on.takeVerifiedAuthors}>Use verified authors</DetailButton>
+      ) : (
+        <DetailButton kind="primary" icon={CheckmarkIcon} width={86} inset={9} disabled={!canApply || busy}
+          title={canApply ? 'Use the published record for this reference' : 'No correction is available for this reference'}
+          onClick={on.apply}>{busy ? 'Applying…' : 'Apply'}</DetailButton>
+      )}
       {keep}
       {(status === 'warning' || status === 'error') && (
         <DetailButton kind="tertiary" icon={SearchIcon} width={131} inset={9} disabled={searching} onClick={on.deepSearch}>Deep search</DetailButton>

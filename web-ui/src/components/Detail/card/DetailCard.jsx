@@ -35,7 +35,7 @@ const DetailCard = forwardRef(function DetailCard({ row, format, actions, lists,
       <h3 id={'sv-card-title-' + row.position} className="sv-card__title">{reference.title || reference.cited_url || 'Untitled reference'}</h3>
       <CardBanner row={row} />
       <CompareRows row={row} />
-      <CardActions row={row} canApply={actions.canApply} decision={actions.decision} pending={actions.pending}
+      <CardActions row={row} canApply={actions.canApply} verifiedAuthors={actions.verifiedAuthors} decision={actions.decision} pending={actions.pending}
         searching={actions.searchState?.kind === 'running'} error={actions.error} on={actions.on} />
       <DeepSearchBlock state={actions.searchState} format={format} on={actions.on} suggestBusy={actions.suggestBusy} />
       {actions.suggestFor && <div className="sv-card__legacy"><SuggestAltPanel suggestFor={actions.suggestFor} onClose={actions.on.closeSuggest} /></div>}

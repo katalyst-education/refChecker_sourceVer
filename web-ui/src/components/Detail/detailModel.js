@@ -1,7 +1,7 @@
 // Pure data shaping for the check-detail page (detail-spec §1–§16): one row per
 // reference with its display status, entry text segments, banner copy and the
 // counts the title bar, legend and share dialog show.
-import { exportReferenceAsStyle, filterIssuesForStyle } from '../../utils/formatters'
+import { exportReferenceAsStyle, filterIssuesForStyle, hasUnresolvedIdentity } from '../../utils/formatters'
 import { citedReferenceShell, hasActionableCorrection } from '../../utils/correctionUtils'
 import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
@@ -225,6 +225,28 @@ export function authorDiff(cited, actual) {
 }
 
 const showValue = value => Array.isArray(value) ? value.join('; ') : String(value ?? '')
+
+const authorList = value => String(value || '').split(';').map(name => name.trim()).filter(Boolean)
+const TRUNCATED_AUTHORS = /\bet\s*al\b|\bothers\b|…|\.\.\./i
+
+/**
+ * Verified author list to offer when the only finding is an author deviation
+ * (V7). Apply stays off for such rows because an author-list mismatch is
+ * never corrected automatically; the user may still take over a complete
+ * verified list explicitly. Null when other fields differ, the list is
+ * truncated or empty, or the matched work's identity is unresolved.
+ */
+export function verifiedAuthorsOffer(row) {
+  const { status, ref } = row || {}
+  if ((status !== 'warning' && status !== 'error') || !ref || hasUnresolvedIdentity(ref)) return null
+  const issues = displayIssues(ref)
+  if (!issues.length || !issues.every(issue => issue.type === 'author' || issue.type === 'authors')) return null
+  const values = issues.map(issue => findingComparisonValues(issue)).find(value => value.actual)
+  if (!values) return null
+  const names = authorList(values.actual)
+  if (!names.length || names.some(name => TRUNCATED_AUTHORS.test(name))) return null
+  return names.join('; ') === authorList(values.cited).join('; ') ? null : names
+}
 
 /** Cited/Actual (or Before/Now) rows of the card (§7, §8). */
 export function comparisonFor(row) {

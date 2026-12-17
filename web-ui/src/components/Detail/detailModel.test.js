@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText } from './detailModel'
+import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -76,6 +76,32 @@ describe('check detail model', () => {
     expect(deepSearchState({ ...operation, status: 'completed', reference: match })).toEqual({ kind: 'better', total: 2, reference: match })
     expect(deepSearchState({ ...operation, status: 'error', error_message: 'Service unavailable' })).toEqual({ kind: 'stopped', total: 2, message: 'Service unavailable' })
     expect(deepSearchState({ operation_type: 'verify', status: 'completed' })).toBeNull()
+  })
+})
+
+// V7: a pure author deviation with a clear verified list offers that list.
+describe('verifiedAuthorsOffer', () => {
+  const authorIssue = {
+    error_type: 'author',
+    error_details: 'Author list differences. Missing from citation: Miloš Košprdić; Adela Ljajić.',
+    cited_value: 'Baaragin, Bojana; Medvecki, Darija; Cassano, Lorenzo',
+    actual_value: 'Miloš Košprdić; Adela Ljajić; Bojana Bašaragin; Darija Medvecki; Lorenzo Cassano; Nikola Milošević',
+  }
+  const rowOf = fields => buildDetailRows([reference(1, { status: 'error', errors: [authorIssue], ...fields })])[0]
+
+  it('returns the verified author list for an author-only finding', () => {
+    expect(verifiedAuthorsOffer(rowOf())).toEqual([
+      'Miloš Košprdić', 'Adela Ljajić', 'Bojana Bašaragin', 'Darija Medvecki', 'Lorenzo Cassano', 'Nikola Milošević',
+    ])
+  })
+
+  it('offers nothing when other fields also differ, the list is truncated or the work identity is open', () => {
+    expect(verifiedAuthorsOffer(rowOf({ warnings: [{ warning_type: 'year', warning_details: 'Year differs' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: 'Miloš Košprdić; et al.' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: '' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ candidate_identity_assessment: { status: 'same_work_identifier_conflict' } }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: authorIssue.cited_value }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(buildDetailRows([reference(2)])[0])).toBeNull()
   })
 })
 
