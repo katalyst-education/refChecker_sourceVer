@@ -308,7 +308,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const id = selectedRow.id
     if (focus) {
       const square = cardOrigin.current === 'grid' ? squareRefs.current[id] : null
-      ;(square || entryRefs.current[id]?.querySelector('.sv-entry__text'))?.focus({ preventScroll: true })
+      const entry = entryRefs.current[id]?.querySelector('.sv-entry__text')
+      ;(square && !square.disabled ? square : entry)?.focus({ preventScroll: true })
     }
     cardOrigin.current = null
     holdRow(id)

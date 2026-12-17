@@ -59,6 +59,17 @@ describe('CheckDetail keyboard: Escape closes the reference card (B32)', () => {
     expect(square(3)).toHaveFocus()
   })
 
+  it('returns focus to the bibliography entry if the triggering square is disabled', () => {
+    setup()
+    fireEvent.click(square(3))
+    square(3).disabled = true
+    const close = within(card()).getByRole('button', { name: 'Close reference card' })
+    close.focus()
+    press(close, 'Escape')
+    expect(card()).not.toBeInTheDocument()
+    expect(document.activeElement).toHaveClass('sv-entry__text')
+  })
+
   it('returns focus to the grid square also for the card close button', () => {
     setup()
     fireEvent.click(square(3))
