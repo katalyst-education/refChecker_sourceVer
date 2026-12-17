@@ -489,10 +489,27 @@ def names_container(text):
     return bool(_CONTAINER.search(text or ''))
 
 
+_INSTITUTION = re.compile(
+    r'(?<!\w)(?:Univ\.|Universit\w*|Hochschule|Institut\w*|College|School|Acad[eé]m\w*|Akademie|'
+    r'Polytechni\w*|Labs?|Laborator\w*|Bureau|Agency|Agentur|Office|Amt)(?!\w)',
+    re.IGNORECASE,
+)
+# A press or publishing house may carry a university's name; it does not issue a thesis.
+_PUBLISHER_MARKER = re.compile(r'(?<!\w)(?:Press(?:es)?|Publish\w*|Publications?|\w*verlag\w*)(?!\w)', re.IGNORECASE)
+
+
+def _names_institution(segment):
+    """Whether a segment names a university, institute or agency (not a container or publisher)."""
+    return bool(_INSTITUTION.search(segment)) and not names_container(segment) and not _PUBLISHER_MARKER.search(segment)
+
+
 def _institution(segments):
-    """Read the issuing body from the segments after a type marker."""
-    if (segments and not _is_date(segments[0]) and re.search(r'[^\W\d_]', segments[0])
-            and not names_container(segments[0])):
+    """Read the issuing body from the segments after a type marker.
+
+    Only a segment with an institution word is the issuing body; any other
+    segment may be a container or publisher and is left alone.
+    """
+    if segments and _names_institution(segments[0]):
         return segments[0], segments[1:]
     return '', segments
 
@@ -501,13 +518,6 @@ def _only_places_and_dates(segments, places=1):
     names = [segment for segment in segments if not _is_date(segment)]
     return len(names) <= places and not any(map(names_container, names)) and all(
         re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name) for name in names)
-
-
-_INSTITUTION = re.compile(
-    r'(?<!\w)(?:Univ\.|Universit\w*|Hochschule|Institut\w*|College|School|Acad[eé]m\w*|Akademie|'
-    r'Polytechni\w*|Lab\.|Laborator\w*)(?!\w)',
-    re.IGNORECASE,
-)
 
 
 def thesis_institution(tail):
@@ -519,7 +529,7 @@ def thesis_institution(tail):
     """
     text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
     segments = _segments(text)
-    bodies = [segment for segment in segments if _INSTITUTION.search(segment) and not names_container(segment)]
+    bodies = [segment for segment in segments if _names_institution(segment)]
     if len(bodies) != 1 or not _only_places_and_dates([segment for segment in segments if segment != bodies[0]]):
         return ''
     return bodies[0]
@@ -565,7 +575,8 @@ def classify_document_tail(tail):
         fields = {'thesis_type': match.lastgroup}
         if institution:
             fields['institution'] = institution
-        return DocumentKind('thesis', fields, _only_places_and_dates(rest))
+        # Without an issuing body, an unclear segment may be a container, not a place.
+        return DocumentKind('thesis', fields, _only_places_and_dates(rest, places=int(bool(institution))))
     if kind == 'report':
         rest = _segments(text[match.end():])
         institution = (match['org'] or '').strip()
@@ -574,7 +585,7 @@ def classify_document_tail(tail):
         fields = {'institution': institution} if institution else {}
         if match['number']:
             fields['report_number'] = match['number']
-        return DocumentKind('report', fields, _only_places_and_dates(rest))
+        return DocumentKind('report', fields, _only_places_and_dates(rest, places=int(bool(institution))))
     if kind == 'patent':
         country = re.sub(r'[.\s]', '', match['country']).upper()
         rest = _segments(text[match.end():])

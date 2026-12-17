@@ -511,3 +511,33 @@ def test_conflicting_title_label_and_tail_marker_are_kept_for_review(tail, sourc
         else:
             assert review['thesis_type'] == {'parsed': 'phd', 'source': 'master'}
         assert row['extraction_provenance']['source_text'] == f'[17] {content}'
+
+
+@pytest.mark.parametrize('content, venue', [
+    ('A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” University of Nordstadt Press, 2003.',
+     'University of Nordstadt Press'),
+    ('A. Bexter, “Quiet flows in lunar dust,” Ph.D. thesis, Zorpica, 2003.', 'Zorpica'),
+    ('A. Bexter, “Quiet flows in lunar dust,” Ph.D. thesis, Quellbach Publishing, 2003.', 'Quellbach Publishing'),
+    ('A. Bexter, “Stille Strömungen im Mondstaub,” Dissertation, Zorp-Verlag, 2003.', 'Zorp-Verlag'),
+])
+def test_thesis_publisher_or_unclear_segment_is_no_institution(content, venue):
+    title = split_title_work_notes(content.split('“')[1].split(',”')[0])[0]
+    llm = _llm_row(18, content, title=title, venue=venue, year=2003, type='other')
+    for row in (_regex_row(18, content), llm):
+        assert row['type'] == 'thesis' and row['thesis_type'] == 'phd'
+        assert 'institution' not in row
+        # The venue is never cleared for the type or the publisher.
+        assert not [repair for field in ('venue', 'journal') for repair in _repaired(row, field) if not repair['after']]
+    assert llm['venue'] == venue
+    assert llm['extraction_provenance']['source_text'] == f'[18] {content}'
+
+
+@pytest.mark.parametrize('tail, institution', [
+    (', Technical Report 12, Zorp Survey Agency, 2001.', 'Zorp Survey Agency'),
+    (', Tech. Rep. 12, Bureau of Zorps, 2001.', 'Bureau of Zorps'),
+    (', Ph.D. thesis, Quellbach College, 2001.', 'Quellbach College'),
+])
+def test_issuing_body_needs_an_institution_word(tail, institution):
+    from refchecker.utils.publication_fields import classify_document_tail
+
+    assert classify_document_tail(tail).fields['institution'] == institution
