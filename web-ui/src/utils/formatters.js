@@ -811,6 +811,26 @@ const isPublicationValue = (value) => (
   (typeof value === 'string' && value !== '') || (typeof value === 'number' && Number.isFinite(value))
 )
 
+// A thesis, report or patent names its issuing body and number outside the
+// venue. Mirrors _document_kind_detail in backend/export.py.
+const _DOCUMENT_KIND_FIELDS = ['type', 'thesis_type', 'institution', 'report_number', 'patent_number']
+const _THESIS_LABELS = {
+  phd: 'Ph.D. thesis', master: "Master's thesis", diploma: 'Diploma thesis', bachelor: "Bachelor's thesis",
+}
+const _documentKind = data => String(data?.type || '').toLowerCase()
+const _trimmed = value => String(value ?? '').trim()
+
+export function formatDocumentKindDetail(data) {
+  const kind = _documentKind(data)
+  const institution = _trimmed(data?.institution)
+  if (kind === 'thesis') return [_THESIS_LABELS[data.thesis_type] || 'Thesis', institution].filter(Boolean).join(', ')
+  if (kind === 'report') {
+    return [institution, ['Tech. Rep.', _trimmed(data.report_number)].filter(Boolean).join(' ')].filter(Boolean).join(', ')
+  }
+  if (kind === 'patent' && _trimmed(data.patent_number)) return `Patent ${_trimmed(data.patent_number)}`
+  return ''
+}
+
 function getCorrectedReferenceData(ref) {
   // Verifier may attach typed URLs (doi, arxiv, journal) in
   // authoritative_urls. Surface them so the URL picker can prefer DOI
@@ -1015,6 +1035,20 @@ function getCorrectedReferenceData(ref) {
     }
     corrected.hostEditors = normalizeAuthors(host.editors)
     corrected.hostYear = host.year && String(host.year) !== String(corrected.year) ? host.year : null
+  }
+  // Only typed theses, reports and patents carry these fields, so every
+  // other row keeps its previous export shape.
+  const kindValue = field => (
+    Object.prototype.hasOwnProperty.call(ref.cited_metadata || {}, field) ? ref.cited_metadata[field] : ref[field]
+  )
+  const kindData = Object.fromEntries(_DOCUMENT_KIND_FIELDS.map(field => [field, kindValue(field)]))
+  const documentDetail = formatDocumentKindDetail(kindData)
+  if (documentDetail) {
+    for (const field of _DOCUMENT_KIND_FIELDS) {
+      if (kindData[field] != null && kindData[field] !== '') corrected[field] = kindData[field]
+    }
+    corrected.type = _documentKind(kindData)
+    corrected.documentDetail = documentDetail
   }
   return corrected
 }
@@ -1554,6 +1588,7 @@ export function exportReferenceAsPlainText(ref) {
   if (corrected.title) {
     parts.push(corrected.title)
   }
+  if (corrected.documentDetail) parts.push(corrected.documentDetail)
   if (corrected.edition) parts.push(corrected.edition.replace(/\.$/, ''))
   if (corrected.volume) parts.push(`vol. ${corrected.volume}`)
   if (corrected.issue) parts.push(`no. ${corrected.issue}`)
@@ -1829,7 +1864,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   const volume = corrected.volume && `vol. ${corrected.volume}`
   const bookDetails = [edition, isBook && volume, isBook && corrected.series].filter(Boolean).join(', ')
   const venue = [
-    mainVenue, !isBook && volume,
+    mainVenue, corrected.documentDetail, !isBook && volume,
     corrected.issue && `no. ${corrected.issue}`,
     corrected.pages && `pp. ${corrected.pages}`,
     corrected.article_number && `article ${corrected.article_number}`,
@@ -1948,6 +1983,9 @@ export function exportReferenceAsMarkdown(ref) {
   if (corrected.venue) {
     lines.push(`**Venue:** *${corrected.venue}*`)
   }
+  if (corrected.documentDetail) {
+    lines.push(`**Details:** ${corrected.documentDetail}`)
+  }
   
   // Year
   if (corrected.year) {
@@ -1968,7 +2006,12 @@ export function exportReferenceAsMarkdown(ref) {
 // major tool (Zotero, EndNote, Mendeley, Rayyan, RefWorks, Papers, etc.)
 // can import it directly via "File → Import" / drag-drop.
 
+const _RIS_DOCUMENT_TYPES = { thesis: 'THES', report: 'RPRT', patent: 'PAT' }
+
 function _risTypeFor(ref) {
+  // A typed document kind wins; the venue heuristic covers untyped rows.
+  const documentType = ref.documentDetail && _RIS_DOCUMENT_TYPES[_documentKind(ref)]
+  if (documentType) return documentType
   if (ref.isChapter) return 'CHAP'
   if (ref.edition || ref.isbn) return 'BOOK'
   const venue = (ref.venue || '').toLowerCase()
@@ -2013,6 +2056,12 @@ export function exportReferenceAsRIS(ref, index = 0) {
       if (last) lines.push(`EP  - ${last}`)
     }
     if (corrected.hostYear) lines.push(`N1  - Containing book publication year: ${corrected.hostYear}`)
+  }
+  if (corrected.documentDetail) {
+    if (corrected.institution && type !== 'PAT') lines.push(`PB  - ${_trimmed(corrected.institution)}`)
+    if (type === 'THES' && _THESIS_LABELS[corrected.thesis_type]) lines.push(`M3  - ${_THESIS_LABELS[corrected.thesis_type]}`)
+    const number = type === 'RPRT' ? corrected.report_number : type === 'PAT' ? corrected.patent_number : null
+    if (_trimmed(number)) lines.push(`M1  - ${_trimmed(number)}`)
   }
   if (corrected.doi) lines.push(`DO  - ${corrected.doi}`)
   if (corrected.arxiv_id) lines.push(`AN  - arXiv:${corrected.arxiv_id}`)
