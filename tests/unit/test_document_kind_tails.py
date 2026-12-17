@@ -672,3 +672,43 @@ def test_wrapped_institution_follows_the_document_vocabulary(tail, paper_text, i
         assert row['institution'] == institution
         assert _repaired(row, 'institution')[-1]['reason'] == 'pdf_layout'
         assert row['extraction_provenance']['source_text'] == f'[21] {content}'
+
+
+@pytest.mark.parametrize('tail, year', [
+    ('arXiv:2501.01234, 2025.', 2025),
+    ('arXiv preprint arXiv:2501.01234, 2025.', 2025),
+    ('arXiv:2501.01234 (2025).', 2025),
+    ('arXiv:2501.01234v2 [cs.LG], Jan. 2025.', 2025),
+    ('arXiv:zorp-th/9901001, 1999.', 1999),
+    # Only a year that ends the entry directly after the identifier is read.
+    ('arXiv:2501.01234.', None),
+    ('arXiv:2501.01234, 2025 revised draft.', None),
+    ('arXiv:2501.01234, see also 2025.', None),
+])
+def test_year_after_an_arxiv_identifier_is_read(tail, year):
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(f', {tail}', quoted=True)
+    assert fields.get('year') == year and 'year' not in ambiguous
+
+    content = f'G. Hulm, “Learning blips,” {tail}'
+    row = _llm_row(22, content, title='Learning blips', authors=['G. Hulm'], type='other')
+    assert row.get('year') == year
+    assert bool(_repaired(row, 'year')) == bool(year)
+    assert row['extraction_provenance']['source_text'] == f'[22] {content}'
+
+
+def test_year_before_an_arxiv_identifier_stays_the_cited_year():
+    from refchecker.utils.publication_fields import parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(', Zorp Letters, 2024. arXiv:2501.01234, 2025.', quoted=True)
+
+    assert fields['year'] == 2024 and fields['venue'] == 'Zorp Letters' and not ambiguous
+
+
+def test_llm_year_that_differs_from_the_year_after_an_arxiv_identifier_is_kept_for_review():
+    content = 'G. Hulm, “Learning blips,” arXiv:2501.01234, 2025.'
+    row = _llm_row(22, content, title='Learning blips', authors=['G. Hulm'], type='other', year=2024)
+
+    assert row['year'] == 2024
+    assert row['extraction_provenance']['review']['year'] == {'parsed': 2024, 'source': 2025}

@@ -63,6 +63,12 @@ _TRAILING_LINK = re.compile(
     r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\bDOI\s+(?=10\.)|\[\s*(?:Online|\d+)\s*\]',
     re.IGNORECASE,
 )
+# "arXiv:2501.01234, 2025." ends the entry with its year after the identifier.
+_YEAR_AFTER_ARXIV_ID = re.compile(
+    r'\barXiv\s*:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?:\s*\[[\w.-]+\])?\s*'
+    rf'(?:\(({_YEAR_NUMBER})\)|[,.;]?\s*(?:(?:{_MONTH})\.?\s+)?({_YEAR_NUMBER}))\s*[.;]?\s*$',
+    re.IGNORECASE,
+)
 _PLACE_AND_PUBLISHER = re.compile(
     r'[^,:;\d]+(?:,\s*[^,:;\d]+)?\s*:\s*([^,;]+),\s*[12]\d{3}[.;]?\s*$'
 )
@@ -330,7 +336,8 @@ def parse_publication_tail(tail, *, quoted=False):
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
     # Read the tail as classify_document_tail does, so a wrapped marker is recognized.
-    tail = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
+    printed = _document_text(tail)
+    tail = ' '.join(_TRAILING_LINK.split(printed, maxsplit=1)[0].split())
     if quoted:
         # A citation comma before the year can sit inside the venue's closing quote.
         tail = re.sub(r',([”"])(?=\s+[12]\d{3}\b)', r'\1,', tail)
@@ -405,6 +412,10 @@ def parse_publication_tail(tail, *, quoted=False):
         venue = _VENUE_LOCATION.sub('', venue).rstrip()
         if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
             fields['venue'] = venue
+    if not years and (after_link := _YEAR_AFTER_ARXIV_ID.search(printed)):
+        # The text after a trailing link is not parsed; without another year, this one dates the entry.
+        if plausible_bibliography_year(int(after_link[1] or after_link[2])):
+            fields['year'] = int(after_link[1] or after_link[2])
     return fields, ambiguous
 
 
