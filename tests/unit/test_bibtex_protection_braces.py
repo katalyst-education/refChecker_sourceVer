@@ -1,5 +1,7 @@
 """B18: BibTeX case-protection braces do not reach displayed fields."""
 
+import pytest
+
 from refchecker.utils.bibtex_parser import parse_bibtex_references
 from refchecker.utils.citation_structure import validate_citation_structure
 
@@ -88,3 +90,29 @@ def test_malformed_protected_arxiv_value_keeps_exact_source_span():
     assert warning["cited_value"] == "arXiv:19xx.11"
     span = warning["source_span"]
     assert bib[span["start"]:span["end"]] == span["text"] == "arXiv:{19xx.11}"
+
+
+@pytest.mark.parametrize('note, printed', [
+    ('doi:{10.1234/abc}', 'doi:10.1234/abc'),
+    ('ISBN: {9780262035613}', 'ISBN: 9780262035613'),
+])
+def test_protected_doi_and_isbn_values_do_not_trigger_structure_warning(note, printed):
+    bib = "@article{K, title={Synthetic}, author={Doe, J}, journal={Fixtures}, note={" + note + "}, year={2019}}"
+    ref, = parse_bibtex_references(bib)
+    assert not [f for f in validate_citation_structure(ref)
+                if f.get("structure_issue") == "citation_incomplete_identifier"]
+
+
+@pytest.mark.parametrize('note, printed', [
+    ('doi:{10.1234}', 'doi:10.1234'),
+    ('ISBN: {978-1-23}', 'ISBN: 978-1-23'),
+])
+def test_malformed_protected_doi_and_isbn_keep_exact_source_span(note, printed):
+    bib = "@article{K, title={Synthetic}, author={Doe, J}, journal={Fixtures}, note={" + note + "}, year={2019}}"
+    ref, = parse_bibtex_references(bib)
+    flagged = [f for f in validate_citation_structure(ref)
+               if f.get("structure_issue") == "citation_incomplete_identifier"]
+    assert len(flagged) == 1, flagged
+    assert flagged[0]["cited_value"] == printed
+    span = flagged[0]["source_span"]
+    assert bib[span["start"]:span["end"]] == span["text"] == note
