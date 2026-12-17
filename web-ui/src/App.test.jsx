@@ -270,3 +270,29 @@ describe('App shell pages', () => {
     expect(screen.getByRole('main', { name: 'check workspace' })).toHaveAttribute('data-view', 'seen')
   })
 })
+
+describe('App shell keyboard order (B32/V6)', () => {
+  const focusables = () => [...document.querySelectorAll('a[href], button:not([disabled])')]
+    .filter(element => !element.closest('[inert], [hidden], .hidden'))
+
+  it('starts the tab order with a skip link and keeps the rail after the page content', () => {
+    render(<App />)
+    const order = focusables()
+    expect(order[0]).toBe(screen.getByRole('link', { name: 'Skip to content' }))
+    const settings = rail('Settings')
+    expect(order.indexOf(tab('Recent checks'))).toBeGreaterThan(0)
+    expect(order.indexOf(settings)).toBeGreaterThan(order.indexOf(tab('Recent checks')))
+    expect(screen.getByRole('main', { name: 'check workspace', ...any }).compareDocumentPosition(settings)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('moves focus to the visible page with the skip link', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
+    expect(screen.getByRole('main', { name: 'check workspace', ...any })).toHaveFocus()
+    fireEvent.click(tab('My folders'))
+    await waitFor(() => expect(shown('My folders')).toBe(true))
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
+    expect(screen.getByRole('main', { name: 'My folders', ...any })).toHaveFocus()
+  })
+})

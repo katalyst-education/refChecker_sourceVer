@@ -27,6 +27,18 @@ import { useHistoryBootstrap } from './hooks/useHistoryBootstrap'
 import { routeChain, useCheckRouting } from './hooks/useCheckRouting'
 import { appPageFromPath } from './utils/checkRoute'
 
+/**
+ * "Skip to content": focus the visible page's <main>. Hidden pages stay
+ * mounted (see below), so the first <main> outside a hidden wrapper wins.
+ */
+function skipToContent(event) {
+  const main = [...document.querySelectorAll('main')].find(element => !element.closest('[hidden], .hidden'))
+  if (!main) return
+  event.preventDefault()
+  if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1')
+  main.focus()
+}
+
 function App() {
   const [theme, setTheme] = useState(() => {
     const saved = localStorage.getItem('refchecker-theme')
@@ -197,7 +209,7 @@ function App() {
 
   return (
     <Theme theme={carbonTheme} className="sv-shell flex h-screen" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
-      <LeftRail onOpenSettings={toggleSettings} settingsOpen={page === 'settings'} onLogout={authRequired && user ? logout : undefined} />
+      <a href="#main" className="sv-skip-link" onClick={skipToContent}>Skip to content</a>
 
       {/* Sidebar */}
       <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} onNavigate={navigate} section={page}
@@ -253,6 +265,10 @@ function App() {
           <AdminPanel open onClose={closeStatisticsPage} />
         </div>}
       </div>
+
+      {/* Rail after the page in the DOM: its controls sit at the bottom left, so
+          they come last in the tab order; CSS `order` keeps it on the left. */}
+      <LeftRail onOpenSettings={toggleSettings} settingsOpen={page === 'settings'} onLogout={authRequired && user ? logout : undefined} />
 
       {/* Debug Panel */}
       <DebugPanel />
