@@ -75,7 +75,7 @@ def _audit_docx_citations(source: Path, references: list) -> dict:
     # plain text unchanged for reference extraction, summary and citation contexts.
     try:
         text, styles_may_superscript = extract_docx_citation_text(source)
-    except Exception as exc:  # An unreadable original must not abort reference checking.
+    except Exception as exc:  # An unreadable or oversized original must not abort reference checking.
         logger.debug("Could not read DOCX run formatting: %s", exc)
         return audit_converted_document_citations("", references)
     return audit_converted_document_citations(text, references, styles_may_superscript=styles_may_superscript)

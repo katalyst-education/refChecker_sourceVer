@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 from posixpath import join, normpath
+from typing import Optional
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -12,6 +13,30 @@ _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 _DOCUMENT = "word/document.xml"
 _RAISED_POSITION = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?)(?:mm|cm|in|pt|pc|pi)?")
+# The optional citation audit re-parses Word XML. A small archive can unpack to
+# far more than its upload size, so the audit stops rather than exhaust memory.
+_AUDIT_PART_BYTES = 32 * 1024 * 1024
+_AUDIT_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+class DocxAuditBudgetExceeded(ValueError):
+    """The Word XML is larger than the citation audit is willing to unpack."""
+
+
+class _UnpackedBudget:
+    """Counts unpacked bytes as they are read; the sizes in the archive header are not trusted."""
+
+    def __init__(self):
+        self.remaining = _AUDIT_TOTAL_BYTES
+
+    def read(self, archive: ZipFile, part: str) -> bytes:
+        limit = min(_AUDIT_PART_BYTES, self.remaining)
+        with archive.open(part) as xml:
+            data = xml.read(limit + 1)
+        if len(data) > limit:
+            raise DocxAuditBudgetExceeded(f"{part} exceeds the unpacked size budget of the citation audit")
+        self.remaining -= len(data)
+        return data
 
 
 def extract_docx_text(path: Path) -> str:
@@ -22,9 +47,10 @@ def extract_docx_text(path: Path) -> str:
 
 def extract_docx_citation_text(path: Path) -> tuple[str, bool]:
     """Return audit text and whether Word styles could hide raised digits."""
+    budget = _UnpackedBudget()
     with ZipFile(path) as archive:
-        root = _read_xml(archive, _DOCUMENT)
-        styles_may_superscript = _styles_may_superscript(archive, root)
+        root = _read_xml(archive, _DOCUMENT, budget)
+        styles_may_superscript = _styles_may_superscript(archive, root, budget)
     for run in root.iter(f"{_W}r"):
         align = run.find(f"{_W}rPr/{_W}vertAlign")
         if align is not None and align.get(f"{_W}val") == "superscript":
@@ -34,17 +60,19 @@ def extract_docx_citation_text(path: Path) -> tuple[str, bool]:
     return _paragraph_text(root), styles_may_superscript
 
 
-def _read_xml(archive: ZipFile, part: str) -> ET.Element:
+def _read_xml(archive: ZipFile, part: str, budget: Optional[_UnpackedBudget] = None) -> ET.Element:
+    if budget is not None:
+        return ET.fromstring(budget.read(archive, part))
     with archive.open(part) as xml:
         return ET.parse(xml).getroot()
 
 
-def _styles_may_superscript(archive: ZipFile, document: ET.Element) -> bool:
+def _styles_may_superscript(archive: ZipFile, document: ET.Element, budget: _UnpackedBudget) -> bool:
     names = set(archive.namelist())
     parts = {"word/styles.xml"} & names
     relationships = "word/_rels/document.xml.rels"
     if relationships in names:
-        for relation in _read_xml(archive, relationships).iter(f"{_REL}Relationship"):
+        for relation in _read_xml(archive, relationships, budget).iter(f"{_REL}Relationship"):
             if relation.get("Type", "").rsplit("/", 1)[-1] in {"styles", "stylesWithEffects"}:
                 target = relation.get("Target")
                 if relation.get("TargetMode") == "External" or not target:
@@ -56,7 +84,7 @@ def _styles_may_superscript(archive: ZipFile, document: ET.Element) -> bool:
                for ref in document.iter(f"{_W}{tag}")}
     styles = {}
     for part in sorted(parts):
-        root = _read_xml(archive, part)
+        root = _read_xml(archive, part, budget)
         if any(_has_superscript_rule(default) for default in root.iter(f"{_W}docDefaults")):
             return True
         for style in root.iter(f"{_W}style"):
