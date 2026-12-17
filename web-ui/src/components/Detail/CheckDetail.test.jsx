@@ -324,7 +324,7 @@ describe('CheckDetail: context in the reference details slot', () => {
       expect(view).toHaveAccessibleDescription(view.previousElementSibling.textContent)
       expect(view.previousElementSibling.textContent).not.toBe('')
       fireEvent.click(view)
-      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', text: expect.any(String) })
+      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', checkId: 40, text: expect.any(String) })
       expect(title).toHaveValue('Unsubmitted draft')
     } finally {
       useDocViewerStore.getState().clearCitation()

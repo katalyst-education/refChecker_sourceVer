@@ -349,7 +349,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   ))
   const details = card && (
     <div className="sv-detail-slot">
-      <SelectedCitationContexts row={selectedRow} />
+      <SelectedCitationContexts row={selectedRow} checkId={checkId} />
       {card}
     </div>
   )

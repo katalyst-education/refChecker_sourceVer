@@ -306,6 +306,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       status,
       refId: String(reference.id ?? numberToShow),
       refTitle: reference.title || '',
+      // The check this card is shown in; its document viewer answers the request.
+      checkId: selectedCheckId,
     })
   }
 
