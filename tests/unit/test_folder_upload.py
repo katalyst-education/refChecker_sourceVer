@@ -172,6 +172,7 @@ class ConnectedSessions:
     (False, 11, 'cancelled', True), (True, 11, 'cancelled', True), (False, 0, 'completed', False),
     (False, 0, 'cancelled', False), (False, 0, 'completed_stop_late', False),
     (False, 0, 'cancelled_at_write', False), (False, 0, 'completed_reconnect', False),
+    (False, 0, 'cancelled_partial', False),
 ])
 async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, batch, user_id, outcome, targeted):
     folder_id = await create_folder(database, user_id or None) if targeted else None
@@ -209,14 +210,25 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
     message = 'Preserve the wrapper completion payload'
     row_a = {'index': 1, 'ref_uid': 'a', 'title': 'A'}
     row_b = {'index': 2, 'ref_uid': 'b', 'title': 'B', 'status': 'verified'}
+    row_c = {'index': 3, 'ref_uid': 'c', 'title': 'C', 'status': 'verified'}
     if outcome == 'completed_reconnect':
         summary['total_refs'] = 2
+    if outcome == 'cancelled_partial':
+        summary['total_refs'] = 3
 
     class Checker:
         def __init__(self, progress_callback, **_):
             self.progress = progress_callback
 
         async def check_paper(self, source, _source_type):
+            if outcome == 'cancelled_partial':
+                await self.progress('references_extracted', {'references': [row_a, row_b, row_c], 'total_refs': 3})
+                await self.progress('reference_result', row_b)
+                await self.progress('summary_update', {**summary, 'processed_refs': 1, 'refs_verified': 1})
+                await self.progress('checking_reference', {'ref_uid': 'a'})
+                await self.progress('reference_result', row_c)
+                checker_reported.put_nowait(True)
+                await release_checker.wait()
             if outcome == 'completed_reconnect':
                 await self.progress('references_extracted', {'references': [row_a, row_b], 'total_refs': 2})
                 await self.progress('reference_result', row_b)
@@ -273,10 +285,18 @@ async def test_upload_terminal_event_timing(database, tmp_path, monkeypatch, bat
                 assert await check_state(database, check['check_id']) == ('in_progress', None, folder_id)
             # Both normal and folder scans defer terminal events until SQLite commits.
             assert not emitted
-            if outcome == 'cancelled':
+            if outcome in {'cancelled', 'cancelled_partial'}:
                 cancel = f"batch/{result['batch_id']}" if batch else result['session_id']
                 response = await client.post(f'/api/cancel/{cancel}')
                 assert response.status_code == 200, response.text
+            if outcome == 'cancelled_partial':
+                check_id = checks[0]['check_id']
+                detail = (await client.get(f'/api/history/{check_id}')).json()
+                assert detail['status'] == 'cancelled'
+                assert [row['ref_uid'] for row in detail['results']] == ['b', 'c']
+                assert detail['processed_refs'] == detail['refs_verified'] == 2
+                assert detail['total_refs'] == 3
+                assert detail['unchecked_references'] == [{**row_a, 'status': 'pending'}]
             if outcome == 'completed_reconnect':
                 check = checks[0]
                 detail = (await client.get(f"/api/history/{check['check_id']}")).json()

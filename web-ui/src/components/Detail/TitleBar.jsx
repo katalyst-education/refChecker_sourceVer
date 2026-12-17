@@ -3,10 +3,13 @@ import { ArrowLeftIcon, CloseIcon, RenewIcon, ShareIcon } from './DetailIcons'
 import { metaParts } from './detailModel'
 
 /** "36 references: 33 verified, 1 corrected, 2 warnings · 1 removed" (§1, §12). */
-function MetaLine({ total, counts, removed }) {
+function MetaLine({ total, counts, removed, cancelled }) {
   const parts = metaParts(counts)
+  const checked = total - (counts['not-checked'] || 0)
   return (
     <p className="sv-title__meta">
+      {cancelled && <strong>{'Cancelled — ' + checked + ' of ' + total + ' checked'}</strong>}
+      {cancelled && ' · '}
       {total + (total === 1 ? ' reference' : ' references') + (parts.length ? ': ' : '')}
       {parts.map(([status, n, word], i) => (
         <span key={status}>{i > 0 && ', '}<strong className={'sv-meta--' + status}>{n + ' ' + word}</strong></span>
@@ -39,7 +42,7 @@ function ProgressLine({ processed, total, counts, phase }) {
  * Title bar of the check (§1, §16): back link, file name (the page h2), meta
  * or progress line, tabs, and Re-check / Cancel check / Share results.
  */
-export default function TitleBar({ fileName, onBack, total, counts, removed, inProgress, progress, tabs,
+export default function TitleBar({ fileName, onBack, total, counts, removed, cancelled = false, inProgress, progress, tabs,
   recheck, onCancelCheck, canCancel, onShare, canShare, more }) {
   return (
     <header className={'sv-title' + (inProgress ? ' sv-title--progress' : '')}>
@@ -50,7 +53,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, inP
         <h2 className="sv-title__name">{fileName}</h2>
         {inProgress
           ? <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
-          : <MetaLine total={total} counts={counts} removed={removed} />}
+          : <MetaLine total={total} counts={counts} removed={removed} cancelled={cancelled} />}
         {tabs}
       </div>
       <div className="sv-title__actions">

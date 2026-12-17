@@ -20,6 +20,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useShallow } from 'zustand/react/shallow'
+import { savedCheckReferences } from '../../utils/scanReferences'
 
 /**
  * Segmented toggle for the panel-level view switch (Current check / Seen
@@ -176,8 +177,9 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
     
     // Other checks or current check without live data: use selectedCheck
     // Remap to 0-based indices since backend may send 1-based indices
-    if (hasSelectedCheckData && selectedCheck.results) {
-      return selectedCheck.results.map((ref, idx) => withDatabaseProgress({
+    const saved = hasSelectedCheckData ? savedCheckReferences(selectedCheck) : null
+    if (saved) {
+      return saved.map((ref, idx) => withDatabaseProgress({
         ...ref,
         index: idx  // Override with 0-based index
       }))

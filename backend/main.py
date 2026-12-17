@@ -3050,9 +3050,9 @@ async def run_check(
 
         # Track accumulated results for incremental saving
         accumulated_results = []
-        scan_rows = {}  # Process-local UI projection, never part of stored results or exports.
-        if session_id in active_checks:
-            active_checks[session_id]["scan_rows"] = scan_rows
+        scan_rows = {}  # Live UI projection; unfinished rows are stored separately on cancellation.
+        active_scan.update(scan_rows=scan_rows, accumulated_results=accumulated_results)
+        progress_lock = active_scan.setdefault("progress_lock", asyncio.Lock())
         last_save_count = 0  # Track when we last saved to reduce lock contention
         completion_event = None
 
@@ -3077,18 +3077,22 @@ async def run_check(
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
-            if event_type == "references_extracted":
-                scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
-                                 for row in data.get("references", []) if row.get("ref_uid"))
-            elif event_type == "checking_reference" and data.get("ref_uid") in scan_rows:
-                uid = data["ref_uid"]
-                scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
-            if event_type == "reference_result":
-                # Normal scans already assigned durable UIDs in document order.
-                if not data.get("ref_uid"):
-                    data = ensure_reference_uids([*accumulated_results, data])[-1]
-                accumulated_results.append(data)
-                scan_rows[data["ref_uid"]] = data
+            if event_type in {"references_extracted", "checking_reference", "reference_result"}:
+                async with progress_lock:
+                    if cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    uid = data.get("ref_uid")
+                    if event_type == "references_extracted":
+                        scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
+                                         for row in data.get("references", []) if row.get("ref_uid"))
+                    elif event_type == "checking_reference" and uid in scan_rows:
+                        scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
+                    elif event_type == "reference_result":
+                        # Normal scans already assigned durable UIDs in document order.
+                        if not uid:
+                            data = ensure_reference_uids([*accumulated_results, data])[-1]
+                        accumulated_results.append(data)
+                        scan_rows[data["ref_uid"]] = data
 
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
@@ -5175,15 +5179,22 @@ async def cancel_check(
     folder_upload = active.get("folder_upload", False)
     if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    # Race completion in SQLite before interrupting any task (including while
-    # the completion write is already committed and its cache backstop awaits).
-    if await db.update_check_status(
-        active["check_id"], "cancelled", cancel_reason="user_requested",
-        completed_at=utcnow_sqlite(), only_in_progress=True,
-    ):
+    # Freeze new result frames until SQLite picks the terminal winner and, if
+    # we win, saves the complete partial snapshot before the worker is stopped.
+    async with active.setdefault("progress_lock", asyncio.Lock()):
+        scan_rows = active.get("scan_rows")
+        snapshot = None
+        if scan_rows:
+            finished = active["accumulated_results"]
+            checked_uids = {row["ref_uid"] for row in finished}
+            unchecked = [{**row, "status": "pending"} for uid, row in scan_rows.items() if uid not in checked_uids]
+            snapshot = (finished, unchecked)
+        if not await db.update_check_status(
+            active["check_id"], "cancelled", cancel_reason="user_requested",
+            completed_at=utcnow_sqlite(), only_in_progress=True, cancelled_snapshot=snapshot,
+        ):
+            return {"message": "Check already finished", "cancelled": False}
         _stop_cancelled_scan(active)
-    else:
-        return {"message": "Check already finished", "cancelled": False}
     await _log_usage_event_safe(
         "check.cancel_requested",
         current_user=current_user,

@@ -375,7 +375,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   return (
     <div className="sv-detail">
-      <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} inProgress={inProgress}
+      <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} cancelled={status === 'cancelled'} inProgress={inProgress}
         progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length, phase }}
         onBack={() => {
           const history = useHistoryStore.getState()

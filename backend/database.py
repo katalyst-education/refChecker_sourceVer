@@ -492,6 +492,7 @@ class Database:
                     refs_with_warnings_only INTEGER DEFAULT 0,
                     refs_verified INTEGER DEFAULT 0,
                     results_json TEXT,
+                    unchecked_references_json TEXT,
                     citation_order_json TEXT,
                     retraction_lookup_json TEXT,
                     provider_health_json TEXT,
@@ -789,6 +790,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN reference_lists_json TEXT")
         if "removed_references_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN removed_references_json TEXT")
+        if "unchecked_references_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN unchecked_references_json TEXT")
         if "provider_health_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
         if "citation_order_json" not in columns:
@@ -1298,6 +1301,9 @@ class Database:
                     result.pop("pending_folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
                     result["removed_references"] = json.loads(result.pop("removed_references_json") or "[]")
+                    unchecked_json = result.pop("unchecked_references_json", None)
+                    if unchecked_json:
+                        result["unchecked_references"] = json.loads(unchecked_json)
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     citation_order_json = result.pop("citation_order_json", None)
                     result["citation_order"] = json.loads(citation_order_json) if citation_order_json else None
@@ -1663,11 +1669,24 @@ class Database:
                                   cancel_reason: Optional[str] = None,
                                   completed_at: Optional[str] = None,
                                   duration_ms: Optional[int] = None,
-                                  *, only_in_progress: bool = False) -> bool:
-        """Update just the status of a check"""
+                                  *, only_in_progress: bool = False,
+                                  cancelled_snapshot: Optional[tuple] = None) -> bool:
+        """Update status, atomically saving any supplied cancellation snapshot."""
         async with aiosqlite.connect(self.db_path) as db:
             updates = ["status = ?"]
             params: List[Any] = [status]
+            if cancelled_snapshot is not None:
+                finished, unchecked = cancelled_snapshot
+                counts = _compute_reference_buckets_from_results(
+                    finished, is_complete=True, stored_total_refs=len(finished) + len(unchecked),
+                )
+                counts.pop("processed_refs")  # Derived on read, not a stored column.
+                counts.pop("verified_count")
+                for column, count in counts.items():
+                    updates.append(f"{column} = ?")
+                    params.append(count)
+                updates.extend(["results_json = ?", "unchecked_references_json = ?"])
+                params.extend([json.dumps(finished), json.dumps(unchecked)])
             if failure_class is not None:
                 updates.append("failure_class = ?")
                 params.append(failure_class)
