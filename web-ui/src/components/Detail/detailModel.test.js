@@ -95,6 +95,13 @@ describe('verifiedAuthorsOffer', () => {
     ])
   })
 
+  it('requires an explicitly delimited or structured author list', () => {
+    const offer = fields => verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, ...fields }] }))
+    expect(offer({ actual_value: 'Alice Smith, Bob Jones' })).toBeNull()
+    expect(offer({ actual_value: ['Alice Smith'] })).toEqual(['Alice Smith'])
+    expect(offer({ actual_value: 'Alice Smith', author_list_diff: { actual_authors: ['Alice Smith'] } })).toEqual(['Alice Smith'])
+  })
+
   it('offers nothing when other fields also differ, the list is truncated or the work identity is open', () => {
     expect(verifiedAuthorsOffer(rowOf({ warnings: [{ warning_type: 'year', warning_details: 'Year differs' }] }))).toBeNull()
     expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: 'Miloš Košprdić; et al.' }] }))).toBeNull()

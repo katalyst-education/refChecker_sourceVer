@@ -6,7 +6,7 @@ import { citedReferenceShell, hasActionableCorrection } from '../../utils/correc
 import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import { getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
-import { findingComparisonValues } from '../../utils/findingValues'
+import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { wordDiff } from '../../utils/wordDiff'
 
 export const STATUS_ORDER = ['verified', 'corrected', 'warning', 'error', 'unverified', 'not-checked']
@@ -227,6 +227,11 @@ export function authorDiff(cited, actual) {
 const showValue = value => Array.isArray(value) ? value.join('; ') : String(value ?? '')
 
 const authorList = value => String(value || '').split(';').map(name => name.trim()).filter(Boolean)
+const verifiedAuthorList = issue => {
+  const structured = [issue.author_list_diff?.actual_authors, issue.actual_value].find(Array.isArray)
+  if (structured) return structured.map(formatFindingValue).filter(Boolean)
+  return typeof issue.actual_value === 'string' && issue.actual_value.includes(';') ? authorList(issue.actual_value) : []
+}
 const TRUNCATED_AUTHORS = /\bet\s*al\b|\bothers\b|…|\.\.\./i
 
 /**
@@ -241,11 +246,11 @@ export function verifiedAuthorsOffer(row) {
   if ((status !== 'warning' && status !== 'error') || !ref || hasUnresolvedIdentity(ref)) return null
   const issues = displayIssues(ref)
   if (!issues.length || !issues.every(issue => issue.type === 'author' || issue.type === 'authors')) return null
-  const values = issues.map(issue => findingComparisonValues(issue)).find(value => value.actual)
-  if (!values) return null
-  const names = authorList(values.actual)
+  const issue = issues.find(item => verifiedAuthorList(item).length)
+  if (!issue) return null
+  const names = verifiedAuthorList(issue)
   if (!names.length || names.some(name => TRUNCATED_AUTHORS.test(name))) return null
-  return names.join('; ') === authorList(values.cited).join('; ') ? null : names
+  return names.join('; ') === authorList(findingComparisonValues(issue).cited).join('; ') ? null : names
 }
 
 /** Cited/Actual (or Before/Now) rows of the card (§7, §8). */
