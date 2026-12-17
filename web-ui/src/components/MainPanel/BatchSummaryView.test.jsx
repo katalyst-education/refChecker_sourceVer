@@ -10,6 +10,10 @@ const historyState = vi.hoisted(() => ({
   selectedBatchId: 'b1',
   selectBatch: vi.fn(),
   openBatchChild: vi.fn(),
+  selectCheck: vi.fn(),
+  ensureNewRefcheckItem: vi.fn(),
+  clearSelection: vi.fn(),
+  fetchHistory: vi.fn(),
 }))
 
 vi.mock('../../stores/useHistoryStore', () => {
@@ -17,7 +21,8 @@ vi.mock('../../stores/useHistoryStore', () => {
   useHistoryStore.getState = () => historyState
   return { useHistoryStore }
 })
-vi.mock('../../utils/api', () => ({ getTeams: vi.fn(() => Promise.resolve({ data: { teams: [] } })) }))
+const api = vi.hoisted(() => ({ getTeams: vi.fn(() => Promise.resolve({ data: { teams: [] } })), deleteCheck: vi.fn(() => Promise.resolve()), cancelBatch: vi.fn() }))
+vi.mock('../../utils/api', () => api)
 vi.mock('../../utils/logger', () => ({ logger: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
 vi.mock('../Modals/ShareModal', () => ({ default: () => null }))
 vi.mock('../Presence/PresenceAvatars', () => ({ default: () => null }))
@@ -30,7 +35,7 @@ const batch = {
     { id: 2, status: 'completed', paper_title: 'Flawed paper', paper_source: 'https://example.org/p.pdf',
       total_refs: 6, errors_count: 1, warnings_count: 2, unverified_count: 1 },
     { id: 3, status: 'in_progress', paper_title: 'Running paper', total_refs: 2 },
-    { id: 4, status: 'error', paper_title: 'Broken paper' },
+    { id: 4, status: 'error', paper_title: 'Broken paper', failure_class: 'unreadable_file' },
     { id: 5, status: 'cancelled', paper_title: 'Stopped paper' },
   ],
 }
@@ -82,9 +87,46 @@ describe('Batch summary header', () => {
     const { container } = render(<BatchSummaryView />)
 
     expect(container.textContent).not.toContain('📦')
-    const icon = container.querySelector('svg')
-    expect(icon).not.toBeNull()
+    const icon = [...container.querySelectorAll('svg')].find(svg => svg.innerHTML.includes('M16,24a.9967.9967'))
+    expect(icon).toBeDefined()
     expect(icon.getAttribute('aria-hidden')).toBe('true')
-    expect(icon.innerHTML).toContain('M16,24a.9967.9967')
+  })
+})
+
+// V4: way back, failure reason per row, and a quieter, confirmed "Delete all".
+describe('Batch summary navigation and failures', () => {
+  it('returns to Recent checks from the batch', () => {
+    historyState.selectedBatch = batch
+    render(<BatchSummaryView />)
+    fireEvent.click(screen.getByRole('button', { name: 'Recent checks' }))
+    expect(historyState.ensureNewRefcheckItem).toHaveBeenCalled()
+    expect(historyState.selectCheck).toHaveBeenCalledWith(-1)
+  })
+
+  it('names the failure class of each failed paper', () => {
+    historyState.selectedBatch = { ...batch, checks: [...batch.checks, { id: 6, status: 'error', paper_title: 'Old failure', failure_class: 'ValueError' }] }
+    render(<BatchSummaryView />)
+    const broken = screen.getByText('Broken paper').parentElement
+    expect(broken).toHaveTextContent('Failed · Unreadable file')
+    expect(broken.querySelector('[title^="The file could not be read"]')).not.toBeNull()
+    expect(screen.getByText('Old failure').parentElement).toHaveTextContent('Failed · Other')
+    expect(screen.getByText('Clean paper').parentElement).not.toHaveTextContent('Failed')
+  })
+
+  it('keeps Delete all out of the header actions and deletes only after confirmation', async () => {
+    historyState.selectedBatch = batch
+    render(<BatchSummaryView />)
+    const share = screen.getByRole('button', { name: /Share batch/ })
+    const remove = screen.getByRole('button', { name: 'Cancel & delete all' })
+    expect(share.parentElement.contains(remove)).toBe(false)
+    expect(share.compareDocumentPosition(screen.getByText('Clean paper')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('Clean paper').compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(remove.style.borderStyle === 'none' || remove.style.border === '0px' || remove.style.border === '0').toBe(true)
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    fireEvent.click(remove)
+    expect(confirm).toHaveBeenCalled()
+    expect(api.deleteCheck).not.toHaveBeenCalled()
+    confirm.mockRestore()
   })
 })

@@ -6,7 +6,8 @@ import { openExternal } from '../../utils/tauriBridge'
 import ShareModal from '../Modals/ShareModal'
 import PresenceAvatars from '../Presence/PresenceAvatars'
 import DetailButton from '../Detail/DetailButton'
-import { ShareIcon } from '../Detail/DetailIcons'
+import { ArrowLeftIcon, ShareIcon } from '../Detail/DetailIcons'
+import { failureClassExplanation, failureClassLabel } from '../../utils/failureClasses'
 import { LayersIcon } from '../Start/StartIcons'
 
 /**
@@ -267,8 +268,18 @@ export default function BatchSummaryView() {
   }
   if (!selectedBatch) return null
 
+  // Same way back as the check title bar: the start page with Recent checks.
+  const backToRecentChecks = () => {
+    const history = useHistoryStore.getState()
+    history.ensureNewRefcheckItem?.()
+    history.selectCheck(-1)
+  }
+
   return (
     <div className="space-y-3">
+      <button type="button" className="no-hover-fx sv-title__back" onClick={backToRecentChecks}>
+        <ArrowLeftIcon size={14} /> Recent checks
+      </button>
       {/* Header card */}
       <div className="p-3 rounded-lg border" style={{
         borderColor: 'var(--color-border)',
@@ -334,23 +345,6 @@ export default function BatchSummaryView() {
               {isCancelling ? 'Cancelling…' : `Cancel all (${agg.inProgress})`}
             </button>
           )}
-          <button
-            onClick={handleCancelAndDelete}
-            disabled={isCancelling}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              color: TONES.error.text,
-              borderColor: TONES.error.text,
-              opacity: isCancelling ? 0.5 : 1,
-            }}
-            type="button"
-            title={agg.inProgress > 0
-              ? 'Cancel any in-progress AND delete every paper in this batch from history.'
-              : 'Delete every paper in this batch from history.'}
-          >
-            {isCancelling ? '…' : (agg.inProgress > 0 ? 'Cancel & delete all' : 'Delete all')}
-          </button>
         </div>
 
         {/* Aggregate counter chips */}
@@ -448,6 +442,11 @@ export default function BatchSummaryView() {
                   </div>
                   <div className="text-xs mt-0.5 flex flex-wrap gap-2" style={{ color: 'var(--color-text-secondary)' }}>
                     {c.status === 'in_progress' && <span style={{ color: TONES.progress.text }}>checking…</span>}
+                    {c.status === 'error' && (
+                      <span style={{ color: TONES.error.text }} title={failureClassExplanation(c.failure_class) || undefined}>
+                        Failed · {failureClassLabel(c.failure_class)}
+                      </span>
+                    )}
                     {(c.total_refs || 0) > 0 && <span>{c.total_refs} ref{c.total_refs === 1 ? '' : 's'}</span>}
                     {(c.errors_count || 0) > 0 && <span style={{ color: TONES.error.text }}>{c.errors_count} err</span>}
                     {(c.warnings_count || 0) > 0 && <span style={{ color: TONES.warning.text }}>{c.warnings_count} warn</span>}
@@ -495,6 +494,28 @@ export default function BatchSummaryView() {
             </div>
           )}
         </div>
+      </div>
+      {/* Destructive and rarely needed: a quiet text button below the list,
+          confirmed in handleCancelAndDelete, instead of a red header action. */}
+      <div className="flex justify-end">
+        <button
+          onClick={handleCancelAndDelete}
+          disabled={isCancelling}
+          className="text-xs underline"
+          style={{
+            border: 0,
+            background: 'none',
+            padding: 0,
+            color: TONES.neutral.text,
+            opacity: isCancelling ? 0.5 : 1,
+          }}
+          type="button"
+          title={agg.inProgress > 0
+            ? 'Cancel any in-progress AND delete every paper in this batch from history.'
+            : 'Delete every paper in this batch from history.'}
+        >
+          {isCancelling ? '…' : (agg.inProgress > 0 ? 'Cancel & delete all' : 'Delete all')}
+        </button>
       </div>
       {showShare && (
         <ShareModal
