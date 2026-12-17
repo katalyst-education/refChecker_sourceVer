@@ -20,23 +20,24 @@ LLM: lokales vLLM-Modell über die gespeicherte LLM-Konfiguration. Ein Modelllau
 sind Unterschiede einzelner Zeilen nicht kausal belastbar. Die Codepfade sind über synthetische
 Tests abgesichert.
 
-| Quelle | Basis (vor Wrap-Zuordnung) | Endstand |
-|---|---|---|
-| Dissertation, LLM-Zeilen übernommen | 23/42 | 39/42 |
-| arXiv 1706.03762, LLM-Zeilen übernommen | 37/40 | 40/40 |
-| arXiv 1512.03385, LLM-Zeilen übernommen | 37/47 | 50/50 (ausgelieferte Zeilen 47 → 50) |
+| Quelle | Basis (vor Wrap-Zuordnung) | Zwischenstand | Endstand |
+|---|---|---|---|
+| Dissertation, LLM-Zeilen übernommen | 23/42 | 39/42 | 41/42 |
+| arXiv 1706.03762, LLM-Zeilen übernommen | 37/40 | 40/40 | – |
+| arXiv 1512.03385, LLM-Zeilen übernommen | 37/47 | 50/50 (ausgelieferte Zeilen 47 → 50) | – |
+
+Die arXiv-Dokumente wurden auf dem Endstand nicht erneut gemessen; ihre letzte Messung lief auf dem
+Zwischenstand.
 
 Hauptursache der früheren Regex-Fallbacks: Das LLM liefert die zusammengesetzte Wortform
 („orchestration“), der gedruckte Text enthält den Zeilenumbruch („orches-\ntration“). Die Zuordnung
 verglich nur die gedruckte Form und verwarf die LLM-Zeile. Daneben scheiterten getrennte PDF-Akzente
 und TeX-Umlaute (`M"uller`).
 
-Verbliebene Fallbacks in der Dissertation (3/42):
-- Zitat, das den Zeitschriftennamen an der Titelstelle druckt; das LLM liefert dort etwas anderes.
-- TeX-Umlaut ohne Backslash im Autornamen in Kombination mit einem TeX-Umlaut im Venue; die Ursache
-  ist nicht abschließend geklärt.
-- Das LLM verbindet einen echten Bindestrich am Zeilenumbruch (Element-Kompositum mit
-  Zwei-Buchstaben-Präfix). Die Zeile fällt auf Regex zurück, das den Bindestrich korrekt behält.
+Verbliebener Fallback auf dem Endstand (1/42): Das LLM verbindet einen echten Bindestrich am
+Zeilenumbruch (Element-Kompositum mit Zwei-Buchstaben-Präfix). Die Zeile fällt auf Regex zurück,
+das den Bindestrich korrekt behält. Ein Eintrag, dessen gedruckter Titel ein Zeitschriftenname ist,
+wird inzwischen zugeordnet; der Titel entspricht dem Druck.
 
 ## Entscheidungen
 
@@ -68,6 +69,11 @@ Tail-Muster mit Gegenproben.
 
 ## Grenzen
 
+- Offen (Review-Befund): Bei der LLM-Zuordnung matcht eine LLM-Zeile, die ein umbrochenes
+  echtes Kompositum zusammenzieht („cost-\nbenefit“ → „costbenefit“), weiterhin die gedruckte Zeile.
+  Ohne Dokumentvokabular in der Zuordnung lässt sich das nicht von einer Silbentrennung
+  („tempera-\ntures“) unterscheiden. Eine Lösung braucht Vokabular-Evidenz in der Zuordnung
+  (Entwurfsentscheidung).
 - Kein Live-Verifikationslauf und kein GROBID-Lauf im Rahmen dieser Messung.
 - RIS-Tags `M1`/`M3` für Report-/Patentnummer und Thesis-Typ sind nicht in Zotero/EndNote
   importgeprüft.
