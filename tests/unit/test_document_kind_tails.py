@@ -541,3 +541,29 @@ def test_issuing_body_needs_an_institution_word(tail, institution):
     from refchecker.utils.publication_fields import classify_document_tail
 
     assert classify_document_tail(tail).fields['institution'] == institution
+
+
+@pytest.mark.parametrize('url, kind', [
+    ('https://arxiv.org/help/arXiv:2501.01234', 'other'),
+    ('https://arxiv.org/abs/2501.01234/extra', 'other'),
+    ('https://arxiv.org/pdf/2501.01234v3.pdf', 'arxiv'),
+    ('https://arxiv.org/abs/2501.01234', 'arxiv'),
+])
+def test_arxiv_type_needs_an_abs_or_pdf_document_path(url, kind):
+    row = _llm_row(4, PREPRINT, title='Learning blips', venue='arXiv preprint', year=2025, type='other', url=url)
+
+    assert row['type'] == kind
+
+
+def test_arxiv_url_identifier_must_match_the_printed_identifier():
+    content = 'G. Hulm, “Learning blips,” arXiv preprint arXiv:2501.01234, 2025.'
+    row = _llm_row(4, content, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
+                   url='https://arxiv.org/abs/2502.05678')
+
+    assert row['type'] == 'other'
+    assert row['extraction_provenance']['review']['url'] == {
+        'parsed': 'https://arxiv.org/abs/2502.05678', 'source': ['2501.01234']}
+    assert row['extraction_provenance']['source_text'] == f'[4] {content}'
+    matching = _llm_row(4, content, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
+                        url='https://arxiv.org/abs/2501.01234v2')
+    assert matching['type'] == 'arxiv'

@@ -10,7 +10,6 @@ from refchecker.utils.citation_urls import citation_links, strip_citation_url_pu
 from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, contributor_snapshot
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
-from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from refchecker.utils.publication_fields import (
     DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
     names_container, parse_publication_tail, publication_tail, publication_value_key, thesis_institution,
@@ -419,8 +418,13 @@ def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_t
         _apply_document_kind(reference, document, source)
 
 
+_ARXIV_ID = r'\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7}'
+_ARXIV_DOCUMENT_PATH = re.compile(rf'/(?:abs|pdf)/(?P<id>{_ARXIV_ID})(?:v\d+)?(?:\.pdf)?/?', re.IGNORECASE)
+_PRINTED_ARXIV_ID = re.compile(rf'(?:\barXiv\s*:\s*|arxiv\.org/(?:abs|pdf)/)({_ARXIV_ID})(?!\d)', re.IGNORECASE)
+
+
 def _arxiv_url_identifier(url):
-    """The arXiv identifier in the path of an arxiv.org URL, or ''."""
+    """The arXiv identifier of an arxiv.org abstract or PDF URL, or ''."""
     try:
         parts = urlsplit(str(url or '').strip())
     except ValueError:
@@ -428,7 +432,8 @@ def _arxiv_url_identifier(url):
     host = (parts.hostname or '').casefold()
     if host != 'arxiv.org' and not host.endswith('.arxiv.org'):
         return ''
-    return extract_arxiv_id_from_url('arxiv.org' + parts.path) or ''
+    match = _ARXIV_DOCUMENT_PATH.fullmatch(parts.path)
+    return match['id'] if match else ''
 
 
 def _apply_document_kind(reference, document, source):
@@ -444,7 +449,14 @@ def _apply_document_kind(reference, document, source):
         return
     reason = 'bibliography_document_type'
     # Verification reads an 'arxiv' work's identifier from its URL.
-    typed = document.kind != 'arxiv' or bool(_arxiv_url_identifier(reference.get('url')))
+    typed = True
+    if document.kind == 'arxiv':
+        url_id = _arxiv_url_identifier(reference.get('url'))
+        printed = list(dict.fromkeys(match[1] for match in _PRINTED_ARXIV_ID.finditer(source)))
+        typed = bool(url_id) and (not printed or url_id in printed)
+        if url_id and not typed:
+            # The URL names another work than the identifier the entry prints.
+            _review_field(provenance, 'url', reference.get('url'), printed)
     if current in GENERIC_REFERENCE_TYPES and typed:
         _set_extracted_field(reference, 'type', document.kind, reason)
     for field, value in document.fields.items():
