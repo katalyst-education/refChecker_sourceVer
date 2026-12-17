@@ -691,8 +691,10 @@ def _undocumented_wraps(wraps, vocabulary):
 
     Only for a large vocabulary. Fragments that are both words of the
     document form a compound. A join needs lowercase fragments that are not
-    words of their own, except for at most one of up to two letters
-    ('in|tegrators'), and no compound prefix. Anything else stays as printed.
+    words of their own ('ul|traviolet') and no compound prefix. A short word
+    of the document ('on|device', 'in|situ') is not a syllable fragment; such
+    a wrap is joined only where the document spells the word intact. Anything
+    else stays as printed.
     """
     if len(vocabulary) < _MIN_WRAP_VOCABULARY:
         return set(), set()
@@ -707,8 +709,7 @@ def _undocumented_wraps(wraps, vocabulary):
         if len(standalone) == 2:
             if min(len(left), len(right)) > 2:
                 compounds.add((left, right))
-        elif (printed_left[0].islower() and left not in _COMPOUND_PREFIXES
-              and (not standalone or len(standalone[0]) <= 2)):
+        elif printed_left[0].islower() and left not in _COMPOUND_PREFIXES and not standalone:
             joins.add((left, right))
     return joins, compounds
 

@@ -73,8 +73,27 @@ def test_compounds_prefixes_and_names_are_not_joined(printed, field, document, e
     assert _repair(_row(printed, field), document) == expected
 
 
-def test_a_short_standalone_fragment_does_not_prevent_the_join():
-    assert _repair(_row('in-\ntegrators', 'in- tegrators'), 'stored in a box') == 'integrators'
+SHORT_WORDS = 'stored in a box on a shelf'
+
+
+@pytest.mark.parametrize('printed, field, document', [
+    # A short word of the document is not a syllable fragment.
+    ('on-\ndevice', 'on- device', SHORT_WORDS),
+    ('on-\ndevice', 'on- device', f'{SHORT_WORDS} for every device'),
+    ('in-\nsitu', 'in- situ', SHORT_WORDS),
+    ('in-\ntegrators', 'in- tegrators', SHORT_WORDS),
+])
+def test_a_short_standalone_fragment_is_not_joined(printed, field, document):
+    assert _repair(_row(printed, field), document) == field
+
+
+def test_an_intact_document_spelling_joins_a_short_fragment():
+    assert _repair(_row('on-\ndevice', 'on- device'), f'{SHORT_WORDS} ondevice') == 'ondevice'
+
+
+def test_a_short_fragment_that_is_no_document_word_is_joined():
+    # 'ul' and 'trazorp' occur nowhere else in the document.
+    assert _repair(_row('ul-\ntrazorp', 'ul- trazorp'), SHORT_WORDS) == 'ultrazorp'
 
 
 def test_small_documents_keep_the_printed_hyphen():
