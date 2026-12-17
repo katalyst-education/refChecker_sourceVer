@@ -292,3 +292,36 @@ def test_llm_type_fallback_is_blocked_by_a_printed_container():
     assert row['type'] == 'other'
     assert 'thesis_type' not in row
     assert row['venue'] == 'Ph.D. thesis'
+
+
+@pytest.mark.parametrize('tail, number', [
+    (', Tech. Rep. No. 31, 1970.', '31'),
+    (', Amt für Zorpwesen, Technischer Bericht Nr. 12, 1985.', '12'),
+    (', Quellbach Lab, Technical Report Number 7, 1999.', '7'),
+])
+def test_report_number_is_not_an_issue(tail, number):
+    from refchecker.utils.publication_fields import classify_document_tail, parse_publication_tail
+
+    fields, ambiguous = parse_publication_tail(tail, quoted=True)
+
+    assert 'issue' not in fields and 'issue' not in ambiguous
+    assert classify_document_tail(tail).fields['report_number'] == number
+
+
+def test_regex_report_with_number_label_has_no_issue():
+    row = _regex_row(8, 'C. Dorn, “Tables of zorp constants,” Quellbach Lab, Tech. Rep. No. 31, 1970.')
+
+    assert row['type'] == 'report'
+    assert row['report_number'] == '31'
+    assert not row.get('issue')
+
+
+@pytest.mark.parametrize('tail, number', [
+    (', Technical Report TR-12.34, 2004.', 'TR-12.34'),
+    (', Quellbach Lab, Tech. Rep. 2004/17.3, 2004.', '2004/17.3'),
+    (', Quellbach Lab, Tech. Rep. 31.', '31'),
+])
+def test_report_number_is_read_as_a_whole_token(tail, number):
+    from refchecker.utils.publication_fields import classify_document_tail
+
+    assert classify_document_tail(tail).fields['report_number'] == number

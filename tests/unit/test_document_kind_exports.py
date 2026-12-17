@@ -53,3 +53,13 @@ def test_identifiers_without_a_document_type_do_not_change_exports():
         text = export.serialize_reference_as_style(row, style)
         assert 'Tech. Rep.' not in text and 'number = {31}' not in text
     assert export.serialize_reference_as_style(row, 'bibtex').startswith('@article{')
+
+
+def test_report_number_is_exported_once():
+    row = {**REPORT, 'issue': '31'}
+
+    bibtex = export.serialize_reference_as_style(row, 'bibtex')
+    assert bibtex.count('number = {31}') == 1
+    assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')
+    # A different issue is still a detail of its own.
+    assert 'no. 4' in export.serialize_reference_as_style({**REPORT, 'issue': '4'}, 'ieee')

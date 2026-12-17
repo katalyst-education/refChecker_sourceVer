@@ -55,6 +55,12 @@ _DOCUMENT_NUMBER = re.compile(
     r'\b(?:Tech\.?\s+Rep\.|(?:Report|Patent)(?:\s+(?:No\.|Number))?)\s*[12]\d{3}\b',
     re.IGNORECASE,
 )
+# "Tech. Rep. No. 31" and "Patent No. 5" name a document number, not an issue.
+_DOCUMENT_NUMBER_SPAN = re.compile(
+    r'\b(?:Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht|Patent)'
+    r'(?:\s+(?:No\.|Nr\.|Number))?\s*(?=[\w./-]*\d)[A-Za-z0-9](?:[\w/-]|\.(?=\w))*',
+    re.IGNORECASE,
+)
 _VENUE_LOCATION = re.compile(r",\s*[^,;:\d]+,\s*[A-Z]{2}$")
 _TRAILING_LINK = re.compile(
     r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\bDOI\s+(?=10\.)|\[\s*(?:Online|\d+)\s*\]',
@@ -331,8 +337,9 @@ def parse_publication_tail(tail, *, quoted=False):
         # A citation comma before the year can sit inside the venue's closing quote.
         tail = re.sub(r',([”"])(?=\s+[12]\d{3}\b)', r'\1,', tail)
     tail = re.sub(r'^\s*[,.;]?\s*(?:In\s*:\s*|In\s+)', '', tail, flags=re.IGNORECASE)
-    labeled = list(_LABELED_FIELD.finditer(tail))
-    compact = list(_COMPACT_LOCATOR.finditer(tail))
+    locator_text = _DOCUMENT_NUMBER_SPAN.sub(lambda match: ' ' * len(match[0]), tail)
+    labeled = list(_LABELED_FIELD.finditer(locator_text))
+    compact = list(_COMPACT_LOCATOR.finditer(locator_text))
     values = {}
     for match in labeled + compact:
         for field, value in match.groupdict().items():
@@ -420,7 +427,7 @@ _THESIS_MARKER = re.compile(
 _REPORT_MARKER = re.compile(
     r'^[\s,.;]*(?:(?P<org>[^,;\d]+?)\s*,\s*)?'
     r'(?:Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht)'
-    r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9][\w./-]*?))?\.?' + _KIND_END,
+    r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9](?:[\w/-]|\.(?=\w))*))?\.?' + _KIND_END,
     re.IGNORECASE,
 )
 # Words that name a container (journal, proceedings): such a segment is
