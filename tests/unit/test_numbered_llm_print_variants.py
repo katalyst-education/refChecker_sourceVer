@@ -162,3 +162,61 @@ def test_hanging_prefix_before_a_conjunction_at_a_line_end(printed):
     assert normalize_wrapped_hyphens(printed, join=lambda left, right: True) == printed.replace('-\n', '- ', 1)
     # A syllable break before 'or' still joins across lines.
     assert join_line_break_fragments('Second Auth-\nor\nnames') == 'Second Author\nnames'
+
+
+# One entry wraps a real compound and a syllable, so each break is read on its own.
+MIXED_ENTRIES = (
+    '[1] A. Quill and B. Vemble, \u201cCost-\nbenefit maps of moss at low tempera-\ntures,\u201d J. Synthetic Tests, vol. 3, 2018.',
+    '[2] C. Pell and D. Fenn, \u201cQuiet tempera-\ntures in cost-\nbenefit and long-\nterm harbour orches-\ntration,\u201d'
+    ' J. Synthetic Tests, vol. 4, 2019.',
+    ENTRIES[3].replace('[4]', '[3]'),
+)
+MIXED_ROWS = (
+    (['A. Quill', 'B. Vemble'], 'Cost-benefit maps of moss at low temperatures', 2018),
+    (['C. Pell', 'D. Fenn'], 'Quiet temperatures in cost-benefit and long-term harbour orchestration', 2019),
+    ROWS[3],
+)
+
+
+def _parse_mixed(rows):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [_row(*row) for row in rows]
+    return checker.parse_references('\n'.join(MIXED_ENTRIES))
+
+
+def test_each_line_break_of_an_entry_is_joined_or_kept_on_its_own():
+    references = _parse_mixed(MIXED_ROWS)
+
+    assert [ref['extraction_provenance']['parser'] for ref in references] == ['llm'] * 3
+    assert [(ref['authors'], ref['title'], ref['year']) for ref in references] == list(MIXED_ROWS)
+    assert [ref['extraction_provenance']['source_text'] for ref in references] == list(MIXED_ENTRIES)
+
+
+@pytest.mark.parametrize('index, title', [
+    (0, 'Cost-benefit maps of moss at low temperances'),
+    (0, 'Cost-benefice maps of moss at low temperatures'),
+    (1, 'Quiet temperatures in cost-benefit and long-term harbour orchestrion'),
+])
+def test_invented_words_beside_mixed_line_breaks_stay_unassigned(index, title):
+    rows = list(MIXED_ROWS)
+    rows[index] = (rows[index][0], title, rows[index][2])
+
+    references = _parse_mixed(rows)
+
+    parsers = [ref['extraction_provenance']['parser'] for ref in references]
+    assert parsers[index] == 'regex' and parsers.count('llm') == 2
+    assert references[index]['title'] != title
+
+
+def test_line_break_readings_are_bounded():
+    from refchecker.utils.text_normalization import line_break_fragment_readings
+
+    assert line_break_fragment_readings('cost-\nbenefit at low tempera-\ntures') == [
+        'costbenefit at low tempera-\ntures', 'cost-\nbenefit at low temperatures']
+    # One break has no mixed reading; a hanging prefix is not a break to join.
+    assert line_break_fragment_readings('orches-\ntration and state-of-the-art') == []
+    assert line_break_fragment_readings('pre-\nand post-processing of tempera-\ntures') == []
+    assert len(line_break_fragment_readings('aa-\nbb cc-\ndd ee-\nff gg-\nhh')) == 14
+    # More breaks are only read all joined or all kept.
+    assert line_break_fragment_readings('aa-\nbb cc-\ndd ee-\nff gg-\nhh ii-\njj') == []

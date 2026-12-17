@@ -197,6 +197,28 @@ def join_line_break_fragments(text: str, *, keep_capitalized: bool = False) -> s
     return _LINE_BREAK_FRAGMENTS.sub(replace, text or '')
 
 
+def line_break_fragment_readings(text: str, *, limit: int = 4) -> list:
+    """Read each line-break hyphen of the text joined or kept on its own.
+
+    One entry can wrap a real compound and a syllable ('cost-|benefit at low
+    tempera-|tures'), which neither joining all breaks nor keeping all reads
+    correctly. Returns the mixed readings only; texts with a single break or
+    more than 'limit' breaks have none, which bounds the combinations to
+    2**limit - 2. As join_line_break_fragments, only for matching.
+    """
+    text = text or ''
+    breaks = [match.start() for match in _LINE_BREAK_FRAGMENTS.finditer(text)
+              if not _leaves_prefix_hanging(text, match['left'], match['right'], match.end())]
+    if not 1 < len(breaks) <= limit:
+        return []
+    readings = []
+    for mask in range(1, 2 ** len(breaks) - 1):
+        joined = {start for bit, start in enumerate(breaks) if mask >> bit & 1}
+        readings.append(_LINE_BREAK_FRAGMENTS.sub(
+            lambda match: match['left'] if match.start() in joined else match[0], text))
+    return readings
+
+
 def compose_spacing_accents(text: str) -> str:
     """Attach PDF spacing accents to their letter if a precomposed letter exists."""
     def replace(match):

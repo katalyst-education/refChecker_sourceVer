@@ -76,8 +76,8 @@ from refchecker.utils.reference_metadata import (
     record_extraction_source,
 )
 from refchecker.utils.text_normalization import (
-    compose_spacing_accents, join_line_break_fragments, normalize_initial_spacing, normalize_wrapped_hyphens,
-    repair_pdf_reference_glue,
+    compose_spacing_accents, join_line_break_fragments, line_break_fragment_readings, normalize_initial_spacing,
+    normalize_wrapped_hyphens, repair_pdf_reference_glue,
 )
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
@@ -4970,14 +4970,17 @@ class ArxivReferenceChecker:
         escapes (Kr"ugel) and PDF spacing accents (M\u00a8oller). A variant joins
         the line-break fragments, another joins them except before a capital,
         where a compound name keeps its hyphen (Marten-|Duvel beside
-        tempera-|tures); each is also read with umlauts and accents composed.
+        tempera-|tures). An entry with a few breaks is also read with each
+        break joined or kept on its own (cost-|benefit beside tempera-|tures).
+        Each variant is also read with umlauts and accents composed.
         Matching against a variant never admits a word that is not printed in
         some form. The first variant is the printed text.
         """
         value = value or ''
         variants = {}
         for printed in (value, join_line_break_fragments(value),
-                        join_line_break_fragments(value, keep_capitalized=True)):
+                        join_line_break_fragments(value, keep_capitalized=True),
+                        *line_break_fragment_readings(value)):
             for text in (printed, compose_spacing_accents(repair_pdf_reference_glue(printed))):
                 text = ' '.join(text.split())
                 variants.setdefault(cls._numbered_source_words(text), text)

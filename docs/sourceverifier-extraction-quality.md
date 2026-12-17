@@ -43,6 +43,8 @@ wird inzwischen zugeordnet; der Titel entspricht dem Druck.
 
 **C/B Stufe 2/3 (Wrap/Whitespace).** Umgesetzt wurde der Haupthebel, die Zuordnung über belegte
 Umbruch- und Akzentvarianten. Diese Varianten dienen nur dem Abgleich und schreiben nie in Felder.
+Bei zwei bis vier Umbrüchen in einem Eintrag wird jede Umbruchstelle einzeln verbunden oder
+belassen gelesen (höchstens 14 zusätzliche Lesarten); bei mehr Umbrüchen nur alle gemeinsam.
 Erfundene Wörter matchen nicht (Gegenproben in `tests/unit/test_numbered_llm_print_variants.py`).
 Die Regex-Reparatur bleibt bewusst konservativ:
 - Verbunden wird nur mit Belegen im Dokument, also mit einer intakten Gesamtform, oder ab einem
