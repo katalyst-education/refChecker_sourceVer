@@ -63,7 +63,10 @@ Tail-Muster mit Gegenproben.
 **Typfelder.**
 - Thesis, Report, Patent und arXiv werden aus dem gedruckten Tail bzw. dem Titellabel typisiert.
   Bestehende spezifische `type`-Werte bleiben, ein Konflikt landet in `review`.
-- Ein gedrucktes Journal oder Proceedings-Venue wird nicht zur Institution.
+- Institution einer Thesis oder eines Reports wird nur ein Segment mit Institutionswort (z. B.
+  „Univ.“, „Institut“, „Office“, „Amt“). Ein gedrucktes Journal oder Proceedings-Venue, ein Verlag,
+  ein Ort oder unklarer Text vor dem Report-Marker wird nicht zur Institution; der Report bleibt
+  typisiert, das gelesene Venue bleibt in diesem Fall stehen.
 - Bei einem Datenbanktreffer „Thesis gegen Zeitschriftenartikel“ entsteht ein Prüfhinweis statt
   einer automatischen Korrektur.
 

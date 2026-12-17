@@ -599,3 +599,29 @@ def test_specific_thesis_type_agreeing_with_the_marker_takes_its_details(parsed_
     assert row['type'] == parsed_type
     assert row['thesis_type'] == thesis_type and row['institution']
     assert 'thesis_type' not in row['extraction_provenance'].get('review', {})
+
+
+@pytest.mark.parametrize('org', [
+    'Nordstadt University Press',  # a publisher
+    'Quellbach Verlag',
+    'Nordstadt',  # a place
+    'Zorpica',  # unclear
+])
+def test_text_before_a_report_marker_is_the_issuing_body_only_with_an_institution_word(org):
+    from refchecker.utils.publication_fields import classify_document_tail
+
+    content = f'C. Dorn, “Tables of zorp constants,” {org}, Technical Report 31, 2003.'
+    printed = classify_document_tail(f', {org}, Technical Report 31, 2003.')
+    assert (printed.kind, printed.fields, printed.type_only) == ('report', {'report_number': '31'}, False)
+
+    llm_venue = f'{org}, Technical Report 31'
+    row = _llm_row(19, content, title='Tables of zorp constants', venue=llm_venue, year=2003, authors=['C. Dorn'])
+    assert row['type'] == 'report' and row['report_number'] == '31'
+    assert not row.get('institution')
+    # The unclear segment may be a publisher or a place, so the venue keeps it.
+    assert row['venue'] == llm_venue and not _repaired(row, 'venue')
+    assert row['extraction_provenance']['source_text'] == f'[19] {content}'
+
+    regex = _regex_row(19, content)
+    assert regex['type'] == 'report' and regex['report_number'] == '31'
+    assert not regex.get('institution')

@@ -582,13 +582,16 @@ def classify_document_tail(tail):
         return DocumentKind('thesis', fields, _only_places_and_dates(rest, places=int(bool(institution))))
     if kind == 'report':
         rest = _segments(text[match.end():])
-        institution = (match['org'] or '').strip()
-        if not institution:
+        leading = (match['org'] or '').strip()
+        # Text before the marker may be a publisher or a place; only an institution word names the issuing body.
+        institution = leading if _names_institution(leading) else ''
+        if not leading:
             institution, rest = _institution(rest)
         fields = {'institution': institution} if institution else {}
         if match['number']:
             fields['report_number'] = match['number']
-        return DocumentKind('report', fields, _only_places_and_dates(rest, places=int(bool(institution))))
+        type_only = bool(institution or not leading) and _only_places_and_dates(rest, places=int(bool(institution)))
+        return DocumentKind('report', fields, type_only)
     if kind == 'patent':
         country = re.sub(r'[.\s]', '', match['country']).upper()
         rest = _segments(text[match.end():])
