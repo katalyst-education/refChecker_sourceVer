@@ -328,3 +328,27 @@ describe('InputSection contained tabs', () => {
     expect(mocks.startBatchFileCheck.mock.calls[0][0].get('target_folder_id')).toBe('3')
   })
 })
+
+describe('InputSection missing LLM key warning', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getKey.mockReturnValue(null)
+    mocks.startCheckApi.mockResolvedValue({ data: { session_id: 'session', check_id: 42 } })
+  })
+
+  it.each([
+    ['vllm', false],
+    ['lmstudio', false],
+    ['anthropic', true],
+  ])('warns about a missing key only when %s needs one', async (provider, warns) => {
+    mocks.getSelectedConfig.mockReturnValue(null)
+    mocks.getSelectedExtractionConfig.mockReturnValue({ id: 2, provider, model: 'synthetic', has_key: false })
+    const { container } = render(<InputSection />)
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [new File(['paper'], 'paper.txt', { type: 'text/plain' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check references' }))
+    await waitFor(() => expect(mocks.startCheckApi).toHaveBeenCalled())
+
+    const keyWarnings = mocks.logger.warn.mock.calls.filter(([, message]) => /No API key/.test(message))
+    expect(keyWarnings).toHaveLength(warns ? 1 : 0)
+  })
+})

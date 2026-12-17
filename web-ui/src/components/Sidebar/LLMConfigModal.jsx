@@ -6,16 +6,7 @@ import { useKeyStore } from '../../stores/useKeyStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { validateLLMConfig, listLLMModels } from '../../utils/api'
 import { logger } from '../../utils/logger'
-
-// Keep in sync with src/refchecker/config/settings.py DEFAULT_EXTRACTION_MODELS
-const PROVIDERS = [
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4.1', requiresKey: true },
-  { id: 'anthropic', name: 'Anthropic', defaultModel: 'claude-sonnet-4-6', requiresKey: true },
-  { id: 'google', name: 'Google', defaultModel: 'gemini-3.1-flash-lite-preview', requiresKey: true },
-  { id: 'azure', name: 'Azure OpenAI', defaultModel: 'gpt-4.1', requiresKey: true, requiresEndpoint: true },
-  { id: 'vllm', name: 'vLLM (Local)', defaultModel: 'meta-llama/Llama-3.1-8B-Instruct', requiresKey: false, requiresEndpoint: true, isLocal: true },
-  { id: 'lmstudio', name: 'LM Studio (Local)', defaultModel: '', requiresKey: false, requiresEndpoint: true, requiresModel: true, reasoningConfigurable: true, isLocal: true },
-]
+import { PROVIDERS } from '../../utils/llmProviders'
 
 const LMSTUDIO_DEFAULT_MAX_TOKENS = 4000
 const LMSTUDIO_DEFAULT_TIMEOUT_SECONDS = 300

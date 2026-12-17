@@ -13,6 +13,7 @@ import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { preferredDroppedFile } from '../../utils/uploadFiles'
 import { parseBulkSources } from '../../utils/paperSources'
+import { providerRequiresKey } from '../../utils/llmProviders'
 
 function getConfigApiKey(keyStore, config) {
   if (!config) return null
@@ -163,7 +164,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       const keyStore = useKeyStore.getState()
       const llmKey = getConfigApiKey(keyStore, config)
       if (llmKey) formData.append('api_key', llmKey)
-      else if (config && !config.has_key) {
+      else if (config && !config.has_key && providerRequiresKey(config.provider)) {
         logger.warn('InputSection', `No API key for provider '${config.provider}'. LLM features may be unavailable.`)
       }
       const ssKey = keyStore.getKey('semantic_scholar')
