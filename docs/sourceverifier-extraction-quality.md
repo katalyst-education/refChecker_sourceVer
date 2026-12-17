@@ -1,0 +1,74 @@
+# SourceVerifier: Extraktionsqualität nummerierter PDF-Bibliografien
+
+Stand des Branches `fix/sourceverifier-extraction-quality` (gestapelt auf `feat/sourceverifier-carbon`).
+Cache-Version: `refparse-v14`. Bereits gespeicherte Prüfergebnisse werden nicht neu geschrieben;
+neue bzw. neu extrahierte PDFs nutzen den neuen Stand.
+
+## Messung (nur Extraktion, keine Verifikation)
+
+Werkzeug: `scripts/extraction_probe.py` (siehe `scripts/README.md`). Es parst nur die angeforderten
+Einträge, läuft ohne `--llm` offline und schreibt Rohbelege (`source_text`) getrennt von den Feldern.
+
+```bash
+PYTHONPATH=src:. python scripts/extraction_probe.py paper.pdf --refs 1,2,3 --out regex.json
+PYTHONPATH=src:. python scripts/extraction_probe.py paper.pdf --refs 1,2,3 --llm --llm-config <id> --out llm.json
+```
+
+Stichprobe: eine 204-seitige Dissertation mit 262 nummerierten Einträgen (42 auffällige Einträge,
+Datei nicht im Repo) sowie arXiv 1706.03762 und 1512.03385 (alle nummerierten Einträge).
+LLM: lokales vLLM-Modell über die gespeicherte LLM-Konfiguration. Ein Modelllauf je Stand, daher
+sind Unterschiede einzelner Zeilen nicht kausal belastbar. Die Codepfade sind über synthetische
+Tests abgesichert.
+
+| Quelle | Basis (vor Wrap-Zuordnung) | Endstand |
+|---|---|---|
+| Dissertation, LLM-Zeilen übernommen | 23/42 | 39/42 |
+| arXiv 1706.03762, LLM-Zeilen übernommen | 37/40 | 40/40 |
+| arXiv 1512.03385, LLM-Zeilen übernommen | 37/47 | 50/50 (ausgelieferte Zeilen 47 → 50) |
+
+Hauptursache der früheren Regex-Fallbacks: Das LLM liefert die zusammengesetzte Wortform
+(„orchestration“), der gedruckte Text enthält den Zeilenumbruch („orches-\ntration“). Die Zuordnung
+verglich nur die gedruckte Form und verwarf die LLM-Zeile. Daneben scheiterten getrennte PDF-Akzente
+und TeX-Umlaute (`M"uller`).
+
+Verbliebene Fallbacks in der Dissertation (3/42):
+- Zitat, das den Zeitschriftennamen an der Titelstelle druckt; das LLM liefert dort etwas anderes.
+- TeX-Umlaut ohne Backslash im Autornamen in Kombination mit einem TeX-Umlaut im Venue; die Ursache
+  ist nicht abschließend geklärt.
+- Das LLM verbindet einen echten Bindestrich am Zeilenumbruch (Element-Kompositum mit
+  Zwei-Buchstaben-Präfix). Die Zeile fällt auf Regex zurück, das den Bindestrich korrekt behält.
+
+## Entscheidungen
+
+**C/B Stufe 2/3 (Wrap/Whitespace).** Umgesetzt wurde der Haupthebel, die Zuordnung über belegte
+Umbruch- und Akzentvarianten. Diese Varianten dienen nur dem Abgleich und schreiben nie in Felder.
+Erfundene Wörter matchen nicht (Gegenproben in `tests/unit/test_numbered_llm_print_variants.py`).
+Die Regex-Reparatur bleibt bewusst konservativ:
+- Verbunden wird nur mit Belegen im Dokument, also mit einer intakten Gesamtform, oder ab einem
+  Vokabular von 2000 Wörtern, wenn kein Fragment ein eigenständiges Wort ist.
+- Bei Präfixen, Komposita und Konjunktionen („pre- and post-“) wird nicht verbunden.
+
+Folge: Im Regex-Fallback bleiben einzelne Trennungen sichtbar (z. B. „Berech-nung“). Raten
+wäre riskanter als ein sichtbarer Trennstrich.
+
+**A5 Publisher-/Orts-Tail im Venue: offen, nicht umgesetzt.** Im LLM-Pfad sind die beobachteten
+Fälle sauber. Im Regex-Pfad hängen noch `. IEEE` bzw. Verlags- und Ortsangaben am Konferenz-Venue.
+Ein allgemeines Abschneiden müsste gegen legitime Venue-Bestandteile abgegrenzt werden, etwa
+Abkürzungen, Ortsnamen in Konferenztiteln oder Verlagsnamen als Reihentitel. Dafür fehlen belastbare
+Gegenproben. Bei einer Fehlentscheidung würde ein korrektes Venue beschädigt, um einen kosmetischen
+Anhang zu entfernen. Für eine spätere Umsetzung braucht es eine Liste eindeutig belegter
+Tail-Muster mit Gegenproben.
+
+**Typfelder.**
+- Thesis, Report, Patent und arXiv werden aus dem gedruckten Tail bzw. dem Titellabel typisiert.
+  Bestehende spezifische `type`-Werte bleiben, ein Konflikt landet in `review`.
+- Ein gedrucktes Journal oder Proceedings-Venue wird nicht zur Institution.
+- Bei einem Datenbanktreffer „Thesis gegen Zeitschriftenartikel“ entsteht ein Prüfhinweis statt
+  einer automatischen Korrektur.
+
+## Grenzen
+
+- Kein Live-Verifikationslauf und kein GROBID-Lauf im Rahmen dieser Messung.
+- RIS-Tags `M1`/`M3` für Report-/Patentnummer und Thesis-Typ sind nicht in Zotero/EndNote
+  importgeprüft.
+- Unquotierte Thesis-Zitate ohne erkennbaren Titel bleiben wie bisher.
