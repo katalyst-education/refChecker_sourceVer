@@ -1368,17 +1368,30 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
             + "".join(parts) + '</body></html>')
 
 
-def _render_pdf_from_html(html_str: str) -> bytes:
+def _load_pdf_engine():
     try:
         import fitz
     except Exception as exc:
         raise PdfEngineUnavailableError(
             "PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown."
         ) from exc
-    if not hasattr(fitz, "Story") or not hasattr(fitz, "DocumentWriter"):
+    if not all(hasattr(fitz, name) for name in ("Story", "DocumentWriter", "paper_rect")):
         raise PdfEngineUnavailableError(
             "PDF engine (PyMuPDF) is too old to render reports — choose HTML or Markdown."
         )
+    return fitz
+
+
+def export_capabilities() -> dict:
+    try:
+        _load_pdf_engine()
+    except PdfEngineUnavailableError as exc:
+        return {"pdf": False, "pdf_reason": str(exc)}
+    return {"pdf": True, "pdf_reason": None}
+
+
+def _render_pdf_from_html(html_str: str) -> bytes:
+    fitz = _load_pdf_engine()
     mediabox = fitz.paper_rect("a4")
     where = mediabox + (40, 40, -40, -50)
     buffer = io.BytesIO()

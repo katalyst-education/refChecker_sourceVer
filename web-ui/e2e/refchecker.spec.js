@@ -653,6 +653,8 @@ test('Share results downloads the full list or selected custom lists', async ({ 
   };
   await setupApiMock(page, { history: [check], details: { [check.id]: check } });
   const exports = [];
+  const pdfReason = 'PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown.';
+  await page.route('**/api/export/capabilities', route => route.fulfill({ json: { pdf: false, pdf_reason: pdfReason } }));
   await page.route(/\/api\/export\/402\/file\?/, route => {
     const params = new URL(route.request().url()).searchParams;
     exports.push(params);
@@ -671,6 +673,8 @@ test('Share results downloads the full list or selected custom lists', async ({ 
 
   await expect(page.getByRole('heading', { name: 'Share results', exact: true })).toBeVisible();
   await expect(page.getByText(/summary, verdict and the selected references/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'PDF', exact: true })).toBeDisabled();
+  await expect(page.getByText(pdfReason, { exact: true })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /summary|verdict|issues to address/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
   const lists = page.getByRole('group', { name: 'References to download' });

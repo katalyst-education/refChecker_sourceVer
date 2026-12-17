@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { exportCheckFile, exportBatchFile } from '../../utils/api'
+import { exportCheckFile, exportBatchFile, getExportCapabilities } from '../../utils/api'
 import ShareAnimationCanvas from './ShareAnimationCanvas'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -14,6 +14,16 @@ import '../Detail/DetailButton.scss'
 import '../Detail/ShareDialog.scss'
 
 const BUILT_IN_LIST_IDS = new Set(['further_checks', 'could_not_find'])
+const PDF_UNAVAILABLE = 'PDF export is unavailable on this server — choose another format.'
+
+async function exportErrorDetail(error) {
+  let data = error?.response?.data
+  if (typeof data?.text === 'function') {
+    // Axios requests a Blob for downloads, including FastAPI's JSON error body.
+    try { data = JSON.parse(await data.text()) } catch { return '' }
+  }
+  return typeof data?.detail === 'string' ? data.detail : ''
+}
 
 export default function ShareModal({ checkId, batchId, title, detailSummary, onClose }) {
   const dialogRef = useRef(null)
@@ -53,7 +63,17 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
   const [fmt, setFmt] = useState('html')
   const [corrections, setCorrections] = useState(false)
   const [error, setError] = useState('')
-  const canDownload = !isDownloading && selectedLists?.length !== 0
+  const [pdfUnavailable, setPdfUnavailable] = useState('')
+  useEffect(() => {
+    let active = true
+    getExportCapabilities().then(({ data }) => {
+      if (active && data?.pdf === false) setPdfUnavailable((reason) => reason || data.pdf_reason || PDF_UNAVAILABLE)
+    }).catch(() => {
+      // Older servers (and transient failures) can still respond to a download request.
+    })
+    return () => { active = false }
+  }, [])
+  const canDownload = !isDownloading && selectedLists?.length !== 0 && !(fmt === 'pdf' && pdfUnavailable)
   // Walkthrough animation control. R23: the canvas now PLAYS ONCE and FREEZES
   // on its final frame (loop=false is its default), so it must STAY MOUNTED —
   // we no longer unmount it after a timer (that blanked the top of the banner).
@@ -140,7 +160,13 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
       const isReportName = serverName === marker || serverName?.endsWith(`-${marker}`)
       downloadBlob(res.data, isReportName ? serverName : reportDownloadName(title, ext))
     } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Export failed')
+      const detail = await exportErrorDetail(e)
+      if (fmt === 'pdf' && e?.response?.status === 501) {
+        setPdfUnavailable(detail || PDF_UNAVAILABLE)
+        setError(detail || PDF_UNAVAILABLE)
+      } else {
+        setError(detail || e?.message || 'Export failed')
+      }
     } finally {
       setIsDownloading(false)
     }
@@ -192,12 +218,19 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
 
         <p className="sv-share__label" id="sv-share-format">Format</p>
         <div className="sv-share__formats" role="group" aria-labelledby="sv-share-format">
-          {FORMATS.map((f) => (
-            <button key={f.id} type="button" onClick={() => setFmt(f.id)} aria-pressed={fmt === f.id}
-              className={'no-hover-fx sv-share__format' + (fmt === f.id ? ' is-selected' : '')}>{f.label}</button>
-          ))}
+          {FORMATS.map((f) => {
+            const unavailable = f.id === 'pdf' && !!pdfUnavailable
+            return (
+              <button key={f.id} type="button" onClick={() => setFmt(f.id)} aria-pressed={fmt === f.id}
+                disabled={unavailable} aria-describedby={unavailable ? 'sv-share-pdf-unavailable' : undefined}
+                className={'no-hover-fx sv-share__format' + (fmt === f.id ? ' is-selected' : '')}>{f.label}</button>
+            )
+          })}
         </div>
-        <p className="sv-share__helper">{FORMAT_HELP[fmt]}</p>
+        {!(fmt === 'pdf' && pdfUnavailable) && <p className="sv-share__helper">{FORMAT_HELP[fmt]}</p>}
+        {pdfUnavailable && pdfUnavailable !== error && (
+          <p className="sv-share__helper" id="sv-share-pdf-unavailable">{pdfUnavailable}</p>
+        )}
 
         <fieldset className="sv-share__include" disabled={isDownloading}>
           <legend className="sv-share__label">Include</legend>
@@ -211,7 +244,8 @@ export default function ShareModal({ checkId, batchId, title, detailSummary, onC
         </fieldset>
 
         {isDownloading && <p className="sv-share__helper" role="status">{'Building your ' + formatLabel + ' report…'}</p>}
-        {error && <p className="sv-share__error" role="alert">{error}</p>}
+        {error && <p className="sv-share__error" role="alert"
+          id={error === pdfUnavailable ? 'sv-share-pdf-unavailable' : undefined}>{error}</p>}
       </div>
 
       <div className="sv-share__foot">

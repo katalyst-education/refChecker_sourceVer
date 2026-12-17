@@ -3945,6 +3945,14 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
 
 
+@app.get("/api/export/capabilities")
+async def get_export_capabilities(current_user: UserInfo = Depends(require_user)):
+    """Report which optional export engines this server can use."""
+    from backend.export import export_capabilities
+
+    return export_capabilities()
+
+
 @app.get("/api/export/{check_id}/file")
 async def export_check_file(check_id: int, fmt: str = "html", corrections: bool = False,
                             download: bool = True,
