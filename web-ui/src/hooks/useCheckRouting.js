@@ -17,7 +17,7 @@ function writeRoute(pathname, batchId = null, { replace = false } = {}) {
   else window.history.pushState(state, '', url)
 }
 
-export function useCheckRouting(enabled, showCheckWorkspace) {
+export function useCheckRouting(enabled, showCheckWorkspace, showNotFound) {
   useEffect(() => {
     if (!enabled) return
 
@@ -27,12 +27,12 @@ export function useCheckRouting(enabled, showCheckWorkspace) {
       const pathname = window.location.pathname
       const id = checkIdFromPath(pathname)
       const batchId = routeBatch()
-      if (id === null && isCheckPath(pathname)) writeRoute('/', null, { replace: true })
       // Selection changes synchronously. Do not push another entry while
       // restoring it; the store handles any later/out-of-order responses.
       restoring = true
       try {
-        showCheckWorkspace()
+        if (id === null && pathname !== '/') showNotFound?.()
+        else showCheckWorkspace()
         const { selectBatch, selectCheck } = store.getState()
         if (pathname === '/' && batchId) void selectBatch(batchId)
         else void selectCheck(id ?? -1, { verifyAccess: true, batchId })
@@ -54,14 +54,20 @@ export function useCheckRouting(enabled, showCheckWorkspace) {
       }
     })
 
+    let active = true
     const { selectedCheckId, selectedBatchId } = store.getState()
-    if (isCheckPath(window.location.pathname) || routeBatch() || selectedCheckId > 0 || selectedBatchId != null) {
+    if (checkIdFromPath(window.location.pathname) !== null || routeBatch()) {
+      // StrictMode replays mount effects. Only the surviving subscription
+      // should start the initial detail request.
+      queueMicrotask(() => { if (active) restoreLocation() })
+    } else if (window.location.pathname !== '/' || selectedCheckId > 0 || selectedBatchId != null) {
       restoreLocation()
     }
     window.addEventListener('popstate', restoreLocation)
     return () => {
+      active = false
       unsubscribe()
       window.removeEventListener('popstate', restoreLocation)
     }
-  }, [enabled, showCheckWorkspace])
+  }, [enabled, showCheckWorkspace, showNotFound])
 }

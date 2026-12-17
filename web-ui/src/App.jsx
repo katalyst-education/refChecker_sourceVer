@@ -15,6 +15,7 @@ import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
+import RouteError from './components/common/RouteError'
 import { DatabaseAvailabilityHeader } from './components/DatabaseAvailability/DatabaseAvailability'
 import { logger } from './utils/logger'
 import { useAuthStore } from './stores/useAuthStore'
@@ -81,6 +82,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   // Top-level shell section: 'checks' | 'folders' | 'library' (header tabs).
   const [section, setSection] = useState('checks')
+  const [notFound, setNotFound] = useState(false)
   const foldersOpen = section === 'folders'
   const [uploadFolder, setUploadFolder] = useState(null)
   const [checkNavigation, requestCheckNavigation] = useState(0)
@@ -89,7 +91,7 @@ function App() {
   // Settings and Statistics are pages outside the three sections: while one is
   // open no header tab is current. Settings wins when both flags are set, so a
   // deep link from anywhere (openSettings(section)) always shows.
-  const page = settingsOpen ? 'settings' : statisticsOpen ? 'statistics' : section
+  const page = settingsOpen ? 'settings' : statisticsOpen ? 'statistics' : notFound ? 'not-found' : section
   const checkWorkspaceVisible = page === 'checks' || page === 'library'
   const closePages = () => { closeSettings(); setStatisticsOpen(false) }
   // Closing a page returns to the view below it (an open check, an open
@@ -101,9 +103,14 @@ function App() {
     setStatisticsOpen(false)
     setUploadFolder(null)
     setSection('checks')
+    setNotFound(false)
     setSidebarOpen(false)
   }, [closeSettings])
-  useCheckRouting(!authLoading && (!authRequired || !!user), showCheckWorkspace)
+  const showNotFound = useCallback(() => {
+    showCheckWorkspace()
+    setNotFound(true)
+  }, [showCheckWorkspace])
+  useCheckRouting(!authLoading && (!authRequired || !!user), showCheckWorkspace, showNotFound)
   const openExternalCheck = (id) => {
     showCheckWorkspace()
     void selectCheck(id, { verifyAccess: true })
@@ -132,6 +139,8 @@ function App() {
   const showLibrary = () => { setUploadFolder(null); setSection('library'); setSidebarOpen(false) }
   // "Recent checks" is the start page: input card plus the list of checks.
   const showChecks = () => {
+    if (notFound) window.history.pushState(null, '', '/' + window.location.search + window.location.hash)
+    setNotFound(false)
     if (foldersOpen) requestCheckNavigation((value) => value + 1)
     setUploadFolder(null)
     setSection('checks')
@@ -144,6 +153,7 @@ function App() {
     // Going to a section is not "closing": focus stays with the chosen tab.
     pageOpener.current = null
     closePages()
+    setNotFound(false)
     if (target === 'folders') showFolders()
     else if (target === 'library') showLibrary()
     else showChecks()
@@ -243,6 +253,7 @@ function App() {
         </AppHeader>
         
         {/* Main Panel */}
+        {page === 'not-found' && <main><RouteError onBack={showChecks} /></main>}
         <div hidden={!checkWorkspaceVisible} className={checkWorkspaceVisible ? 'contents' : 'hidden'}>
           <MainPanel checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
             onStartCheck={showChecks}

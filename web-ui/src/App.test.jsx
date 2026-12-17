@@ -58,6 +58,7 @@ const shown = (name) => {
 const currentTabs = () => ['Recent checks', 'My folders', 'Reference library'].filter(name => tab(name).getAttribute('aria-current') === 'page')
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.clearAllMocks()
   auth.state = { user: null, authRequired: false, isLoading: false, init: () => {}, logout: vi.fn() }
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({}) })))
@@ -70,6 +71,16 @@ afterEach(() => {
 })
 
 describe('App shell pages', () => {
+  it('explains an unknown route and links back to Recent checks', () => {
+    window.history.replaceState(null, '', '/does-not-exist')
+    render(<App />)
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeVisible()
+    expect(screen.getByText('This address does not match a SourceVerifier page.')).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: 'Back to recent checks' }))
+    expect(window.location.pathname).toBe('/')
+    expect(shown('check workspace')).toBe(true)
+  })
+
   it('opens Settings as a page from the rail and returns to the view below on a second click', () => {
     render(<App />)
     fireEvent.click(tab('My folders'))

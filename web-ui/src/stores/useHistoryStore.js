@@ -48,6 +48,7 @@ export const useHistoryStore = create((set, get) => ({
   isLoading: false,
   isLoadingDetail: false,
   detailError: false,
+  detailErrorStatus: null,
   detailCache: {}, // checkId -> { check, fetchedAt }
   error: null,
   placeholderAdded: false, // tracks whether we've already injected the placeholder automatically
@@ -434,7 +435,7 @@ export const useHistoryStore = create((set, get) => ({
   selectCheck: async (id, opts) => {
     const selectionVersion = ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ isLoadingBatch: false, detailError: false })
+    set({ isLoadingBatch: false, detailError: false, detailErrorStatus: null })
     const verifyAccess = opts?.verifyAccess
     const force = opts?.force || verifyAccess
     // Special placeholder for starting a new check without hitting the API
@@ -639,6 +640,7 @@ export const useHistoryStore = create((set, get) => ({
         return {
           error: error.message,
           detailError: inaccessible || !state.selectedCheck,
+          detailErrorStatus: status ?? null,
           isLoadingDetail: false,
           ...(!temporaryFailure ? { detailBatchCandidate: null } : {}),
           selectedCheck: inaccessible ? null : state.selectedCheck,
@@ -651,7 +653,7 @@ export const useHistoryStore = create((set, get) => ({
   clearSelection: () => {
     ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, isLoadingDetail: false, detailError: false, isLoadingBatch: false })
+    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null, isLoadingBatch: false })
   },
 
   // Select a batch — opens the BatchSummaryView in MainPanel. Also
@@ -664,7 +666,7 @@ export const useHistoryStore = create((set, get) => ({
     }
     ++checkSelectionVersion
     set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null, detailBatchCandidate: null,
-      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, isLoadingBatch: true, batchError: null }))
+      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null, isLoadingBatch: true, batchError: null }))
     let timeoutId
     try {
       // Hard ceiling so a slow/hung backend can never strand the panel on

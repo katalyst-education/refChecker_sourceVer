@@ -44,6 +44,16 @@ const openView = (name) => {
 }
 
 describe('reference review', () => {
+  it('explains that a missing check could have been deleted and offers a way back', () => {
+    data.history = { selectedCheckId: 9999, selectedCheck: null, detailError: true, detailErrorStatus: 404 }
+    const onStartCheck = vi.fn()
+    render(<MainPanel onStartCheck={onStartCheck} />)
+    expect(screen.getByRole('heading', { name: 'Check not found' })).toBeVisible()
+    expect(screen.getByText(/does not exist or may have been deleted/i)).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: 'Back to recent checks' }))
+    expect(onStartCheck).toHaveBeenCalledOnce()
+  })
+
   it('shows verification results and review tools', () => {
     data.history.selectedCheck.citation_order = { badge: { label: 'consistent' } }
     render(<MainPanel />)

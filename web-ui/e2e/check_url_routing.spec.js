@@ -177,7 +177,7 @@ test('Forward revalidates the batch context of an older Library check still load
   }
 });
 
-test('invalid IDs use the start view; unavailable checks do not expose a detail view', async ({ page }) => {
+test('invalid paths and missing checks explain the failure and offer a way back', async ({ page }) => {
   await mockChecks(page);
   const requested = [];
   page.on('request', request => {
@@ -185,12 +185,16 @@ test('invalid IDs use the start view; unavailable checks do not expose a detail 
     if (path.startsWith('/api/history/')) requested.push(path);
   });
   await page.goto('/check/not-an-id?keep=yes#anchor');
-  await expect(page).toHaveURL(/\/\?keep=yes#anchor$/);
-  await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
+  await expect(page).toHaveURL(/\/check\/not-an-id\?keep=yes#anchor$/);
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   expect(requested).toEqual([]);
   await page.goto('/check/99');
-  await expect(page.getByRole('alert').filter({ hasText: 'This check could not be opened.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check not found' })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('may have been deleted');
   await expect(detail(page)).toBeHidden();
+  expect(requested).toEqual(['/api/history/99']);
+  await page.getByRole('link', { name: 'Back to recent checks' }).click();
+  await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
 });
 
 test('Back between two checks ignores an older detail response and revalidates access', async ({ page }) => {
@@ -225,7 +229,8 @@ test('Back between two checks ignores an older detail response and revalidates a
     await expect(paper(page, 52)).toBeVisible();
     denyFirst = true;
     await page.goBack();
-    await expect(page.getByRole('alert').filter({ hasText: 'This check could not be opened.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'This check could not be opened.' })).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('does not have permission');
     await expect(detail(page)).toBeHidden();
     await expect(paper(page, 41)).toBeHidden();
   } finally {
