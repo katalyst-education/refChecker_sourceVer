@@ -29,4 +29,14 @@ describe('parseBulkSources', () => {
       { line: 4, value: 'ftp://example.org/x', reason: 'Not a URL (http:// or https://) or an arXiv ID' },
     ])
   })
+
+  it('refuses http(s) URLs without "//" like the server does', () => {
+    const { sources, problems } = parseBulkSources('http:/example.com/a\nhttps:example.com\nHTTPS://example.com/ok')
+
+    expect(sources).toEqual(['HTTPS://example.com/ok'])
+    expect(problems).toEqual([
+      { line: 1, value: 'http:/example.com/a', reason: 'The URL has no valid host name' },
+      { line: 2, value: 'https:example.com', reason: 'The URL has no valid host name' },
+    ])
+  })
 })

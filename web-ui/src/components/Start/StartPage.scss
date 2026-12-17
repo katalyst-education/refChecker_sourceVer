@@ -224,6 +224,8 @@
 
 .sv-input__button { inline-size: 220px; block-size: 40px; }
 .sv-input__error { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--sv-error); }
+.sv-input__error p, .sv-input__error ul { margin: 0; }
+.sv-input__error ul { padding-left: 16px; overflow-wrap: anywhere; }
 
 .sv-input__info {
   display: flex;

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
 import GlobalDropZone from './GlobalDropZone'
@@ -211,6 +211,25 @@ describe('InputSection bulk mode', () => {
     expect(screen.queryByRole('list', { name: 'Lines that cannot be checked' })).toBeNull()
     expect(textarea).not.toHaveAttribute('aria-invalid')
     expect(screen.getByRole('button', { name: 'Check 2 papers' })).toBeEnabled()
+  })
+
+  it('lists the lines the server refused with 422 by their line number', async () => {
+    mocks.startBatchCheck.mockRejectedValueOnce({ response: { status: 422, data: { detail: {
+      message: 'Some entries are not URLs or arXiv IDs',
+      invalid: [{ index: 1, value: 'http://169.254.169.254/', reason: 'Refusing to fetch non-public address: 169.254.169.254' }],
+    } } } })
+    render(<InputSection />)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter URLs or arXiv IDs instead' }))
+    fireEvent.change(screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i), {
+      target: { value: '2401.12345\n\nhttp://169.254.169.254/' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Check 2 papers' }))
+
+    const refused = await screen.findByRole('list', { name: 'Lines the server refused' })
+    expect(refused).toHaveTextContent('Line 3: “http://169.254.169.254/” – Refusing to fetch non-public address: 169.254.169.254')
+    expect(within(refused).getAllByRole('listitem')).toHaveLength(1)
   })
 
   it('forwards browser-stored keys when starting a bulk URL batch', async () => {
