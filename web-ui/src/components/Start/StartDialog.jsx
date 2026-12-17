@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 /** Modal confirmation/input dialog in the start-page style (native <dialog>). */
-export default function StartDialog({ title, submitLabel = title, danger = false, busy = false, canSubmit = true, error, onClose, onSubmit, children }) {
+export default function StartDialog({ title, submitLabel = title, closeLabel = 'Cancel', danger = false, busy = false, canSubmit = true, error, onClose, onSubmit, children }) {
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -21,7 +21,7 @@ export default function StartDialog({ title, submitLabel = title, danger = false
           {children}
         </div>
         <div className="sv-dialog__actions">
-          <button type="button" className="no-hover-fx sv-button sv-button--secondary" disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="button" className="no-hover-fx sv-button sv-button--secondary" disabled={busy} onClick={onClose}>{closeLabel}</button>
           <button type="submit" className={'no-hover-fx sv-button ' + (danger ? 'sv-button--danger' : 'sv-button--primary')} disabled={busy || !canSubmit}>{submitLabel}</button>
         </div>
       </form>

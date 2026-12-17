@@ -7,9 +7,10 @@ import * as api from '../../utils/api'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
 const actions = vi.hoisted(() => ({ current: null }))
+const cancelling = vi.hoisted(() => ({ canCancel: false, cancel: vi.fn() }))
 
 vi.mock('./useDetailActions', () => ({ default: () => actions.current }))
-vi.mock('../../hooks/useCancelCheck', () => ({ default: () => ({ canCancel: false, cancel: () => {} }) }))
+vi.mock('../../hooks/useCancelCheck', () => ({ default: () => cancelling }))
 vi.mock('../../hooks/useReferenceListMutations', () => ({
   default: () => ({ busy: false, error: '', setError: () => {}, run: async () => ({ ok: true }) }),
 }))
@@ -174,6 +175,25 @@ describe('CheckDetail without any reference entries', () => {
 })
 
 describe('CheckDetail while a check runs', () => {
+  it('asks before cancelling and keeps checking when the reader declines', () => {
+    cancelling.canCancel = true
+    cancelling.cancel.mockClear()
+    try {
+      setup({ all: withPending(15, 16), inProgress: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
+      const dialog = screen.getByRole('dialog', { name: 'Cancel this check?' })
+      expect(dialog).toHaveTextContent('2 references not checked yet')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep checking' }))
+      expect(cancelling.cancel).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel check' }))
+      expect(cancelling.cancel).toHaveBeenCalledOnce()
+    } finally {
+      cancelling.canCancel = false
+    }
+  })
+
   const withPending = (...numbers) => detailReferences().map(ref => numbers.includes(ref.entry_number)
     ? { ...ref, status: 'pending', errors: [], warnings: [], matched_database: null }
     : ref)

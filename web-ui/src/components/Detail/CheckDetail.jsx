@@ -7,6 +7,7 @@ import useReferenceListMutations from '../../hooks/useReferenceListMutations'
 import useReferenceReextraction from '../../hooks/useReferenceReextraction'
 import { ReextractionFeedback } from '../MainPanel/ReferenceReextractionButton'
 import ShareModal from '../Modals/ShareModal'
+import StartDialog from '../Start/StartDialog'
 import CheckTabs from './CheckTabs'
 import ChatSummarize from './ChatSummarize'
 import CitationViewerHost from './CitationViewerHost'
@@ -105,6 +106,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [entryPopover, setEntryPopover] = useState(null)
   const [toast, setToast] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const [altView, setAltView] = useState(null)
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
@@ -383,7 +385,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           if (useCheckStore.getState().status !== 'checking') useCheckStore.getState().reset?.()
           history.selectCheck(-1)
         }}
-        recheck={recheck} canCancel={canCancel} onCancelCheck={cancel} canShare={checkId > 0 && isComplete}
+        recheck={recheck} canCancel={canCancel} onCancelCheck={() => setConfirmCancel(true)} canShare={checkId > 0 && isComplete}
         onShare={() => setShareOpen(true)}
         more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}
         tabs={<CheckTabs tab={altView ? null : tab} lists={checkId > 0 ? lists : []}
@@ -415,6 +417,12 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
         : documentView}
       {toast && <UndoToast label={toast.label} title={toast.snapshot.title} libraryRemoved={toast.libraryRemoved} busy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {confirmCancel && inProgress && (
+        <StartDialog title="Cancel this check?" submitLabel="Cancel check" closeLabel="Keep checking" danger
+          onClose={() => setConfirmCancel(false)} onSubmit={() => { setConfirmCancel(false); cancel() }}>
+          <p>{'Results checked so far are kept. ' + counts['not-checked'] + (counts['not-checked'] === 1 ? ' reference' : ' references') + ' not checked yet will stay unchecked.'}</p>
+        </StartDialog>
+      )}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
     </div>
