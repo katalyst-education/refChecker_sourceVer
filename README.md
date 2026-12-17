@@ -169,6 +169,16 @@ npm run build
 
 When changing behavior, verify that bulk, CLI, and WebUI paths produce the same underlying reference results for the same configuration.
 
+### Extraction probe
+
+`scripts/extraction_probe.py` shows what the production extraction path reads from a PDF without verifying anything: text extraction, bibliography detection, per-entry parsing, and source grounding against the PDF layout.
+
+```bash
+python scripts/extraction_probe.py paper.pdf --refs 1,7,12 --out probe.json
+```
+
+Each entry lists its number, PDF page, printed source text, the extracted fields, and the parser, open review items, and recorded field changes. The paper title comes from the same title extraction as a check. Only `--llm` contacts a service; it uses the default LLM configuration of the web backend.
+
 ## Documentation
 
 - [Feature overview](docs/FEATURES.md)
