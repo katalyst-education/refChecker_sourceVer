@@ -48,7 +48,7 @@ test('the first tab stop is the skip link, the rail comes after the page', async
 test('the reference grid is one tab stop with arrow keys, Escape closes the card', async ({ page }) => {
   await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
   await page.getByRole('region', { name: 'Recent checks' }).getByRole('button', { name: check.paper_title, exact: true }).click();
-  const grid = page.getByRole('list', { name: 'References by status' });
+  const grid = page.getByRole('list', { name: 'References by status', exact: true });
   const cell = number => grid.getByRole('button', { name: new RegExp('^Reference ' + number + ':') });
   await expect(cell(1)).toHaveAttribute('aria-pressed', 'true');
   await expect(grid.locator('button[tabindex="0"]')).toHaveCount(1);
