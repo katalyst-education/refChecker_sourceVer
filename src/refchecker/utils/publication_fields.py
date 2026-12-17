@@ -35,7 +35,21 @@ _COMPACT_LOCATOR = re.compile(
     rf'[,.;\s]\s*(?P<volume>\d+)\s*(?:\(\s*(?P<issue>{_RANGE})\s*\))?'
     rf'\s*:\s*(?P<pages>{_RANGE}){_END}'
 )
-_YEAR = re.compile(r'\(([12]\d{3})\)|(?:^|[,.;])\s*([12]\d{3})(?=\s*[,.;]|\s*$)')
+_MONTH = (
+    r'Jan(?:uary|uar)?|Feb(?:ruary|ruar)?|Mar(?:ch)?|März|Mär|Mrz|'
+    r'Apr(?:il)?|May|Mai|Jun(?:e|i)?|Jul(?:y|i)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|'
+    r'Oct(?:ober)?|Okt(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|Dez(?:ember)?'
+)
+_DAY = r'(?:0?[1-9]|[12]\d|3[01])'
+_YEAR = re.compile(
+    rf'\(([12]\d{{3}})\)|(?:(?<!\w)(?:{_DAY}\.?\s+)?(?:{_MONTH})\.?\s+(?:{_DAY},?\s+)?'
+    r'|(?:^|[,.;])\s*)([12]\d{3})(?=\s*[,.;]|\s*$)', re.IGNORECASE,
+)
+_DOCUMENT_NUMBER = re.compile(
+    r'\b(?:Tech\.?\s+Rep\.|(?:Report|Patent)(?:\s+(?:No\.|Number))?)\s*[12]\d{3}\b',
+    re.IGNORECASE,
+)
+_VENUE_LOCATION = re.compile(r",\s*[^,;:\d]+,\s*[A-Z]{2}$")
 _TRAILING_LINK = re.compile(
     r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\[\s*(?:Online|\d+)\s*\]', re.IGNORECASE,
 )
@@ -299,7 +313,7 @@ def compare_publication_fields(reference, evidence):
     return {'fields': fields, 'findings': findings}
 
 
-def parse_publication_tail(tail):
+def parse_publication_tail(tail, *, quoted=False):
     """Return unambiguous fields and competing values from a delimited citation tail."""
     from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
@@ -329,7 +343,7 @@ def parse_publication_tail(tail):
         if volume and 'volume' not in ambiguous:
             fields.setdefault('volume', volume)
     # A numeric locator can be four digits too, so mask locators before finding a year.
-    year_text = tail
+    year_text = _DOCUMENT_NUMBER.sub(lambda match: ' ' * len(match[0]), tail)
     matches = sorted(labeled + compact, key=lambda match: match.start())
     for match in reversed(matches):
         year_text = year_text[:match.start()] + ' ' * len(match[0]) + year_text[match.end():]
@@ -359,6 +373,12 @@ def parse_publication_tail(tail):
         if venue and venue[0] not in ':(' and any(char.isalpha() for char in venue):
             if not {'publisher', 'series'}.intersection(values) or matches[0].lastgroup in PUBLICATION_FIELDS[:4]:
                 fields['venue'] = venue
+    elif quoted and 'year' in fields and tail[year.end():].strip() in {'', '.', ';'}:
+        # A quoted work can cite a container without volume or page locators.
+        venue = tail[:year.start()].strip(' ,;').removeprefix('.').lstrip()
+        venue = _VENUE_LOCATION.sub('', venue).rstrip()
+        if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
+            fields['venue'] = venue
     elif tail.startswith('.'):
         publisher = _PLACE_AND_PUBLISHER.fullmatch(tail.strip(' .'))
         if publisher:

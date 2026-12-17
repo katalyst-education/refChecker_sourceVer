@@ -56,6 +56,7 @@ _FUSED_INITIALS = re.compile(rf'\b{_INITIAL}(?:-{_INITIAL})*(?=[^\W\d_])')
 _MISSING_AUTHOR = {'', 'unknown author', 'unknown', 'n/a'}
 _MISSING_TITLE = {'', 'unknown title', 'untitled reference'}
 _AUTHOR_SEPARATOR = re.compile(r'\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+')
+_QUOTED_TITLE = re.compile(r'“([^”]+)”|"([^"]+)"')
 
 
 def _text(value):
@@ -106,9 +107,17 @@ def cited_metadata_changed(previous, extracted):
 
 
 def normalize_reference_fields(reference):
-    """Use the canonical venue slot and lift identifiers from cited text."""
+    """Normalize display fields and lift identifiers from cited text."""
+    for field in ('venue', 'journal', 'publisher', 'title'):
+        value = reference.get(field)
+        if isinstance(value, str):
+            normalized = _text(value)
+            if field in ('venue', 'journal'):
+                normalized = _strip_venue_prefix(normalized)
+            _set_extracted_field(reference, field, normalized, 'field_normalization')
     if reference.get('journal') and not reference.get('venue'):
-        reference['venue'] = reference['journal']
+        _set_extracted_field(reference, 'venue', reference['journal'], 'field_normalization')
+    _normalize_chapter_venue(reference)
 
     text = [reference.get(field) for field in ('cited_url', 'url', 'raw_text', 'raw')]
     text = [value for value in text if isinstance(value, str) and value]
@@ -170,6 +179,25 @@ def record_extraction_change(reference, field, before, after, reason):
             'field': field, 'before': deepcopy(before), 'after': deepcopy(after),
             'reason': reason,
         })
+
+
+def _set_extracted_field(reference, field, value, reason):
+    before = reference.get(field)
+    if before != value:
+        reference[field] = value
+        if reference.get('extraction_provenance') is not None:
+            record_extraction_change(reference, field, before, value, reason)
+
+
+def _strip_venue_prefix(value):
+    return value[3:] if value.startswith('in ') and value[3:4].isupper() else value
+
+
+def _normalize_chapter_venue(reference):
+    host = reference.get('host_book')
+    if reference.get('type') == 'book-chapter' and isinstance(host, dict) and (title := _text(host.get('title'))):
+        for field in ('venue', 'journal'):
+            _set_extracted_field(reference, field, title, 'bibliography_components')
 
 
 def _compact(value):
@@ -293,16 +321,7 @@ def _reconcile_citation_urls(reference, source, layout_source=''):
 
 
 def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
-    fields, ambiguous = parse_publication_tail(tail)
-    if quoted and 'year' in fields and not fields.get('venue'):
-        # A quoted article can cite just its container and year, with all
-        # locators omitted. Keep this reading limited to a single clear name.
-        simple = re.match(
-            r'^\s*[,.;]?\s*(?:In:\s*)?([^,;]+),\s*(?:19|20)\d{2}\s*[.;]?'
-            r'(?=\s*(?:$|\[Online\]|https?://|DOI\b))', tail, re.IGNORECASE,
-        )
-        if simple:
-            fields['venue'] = simple[1].strip()
+    fields, ambiguous = parse_publication_tail(tail, quoted=quoted)
     provenance = reference['extraction_provenance']
     for field, values in ambiguous.items():
         _review_field(provenance, field, reference.get(field), values)
@@ -317,17 +336,35 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
         elif publication_value_key(field, parsed) != publication_value_key(field, source):
             _review_field(provenance, field, parsed, source)
 
-    venue = fields.get('venue')
+    title_key = _title_key(title)
+
+    def contains_title(value):
+        if not title_key or not isinstance(value, str):
+            return False
+        if len(title_key) >= 12 and title_key in _title_key(value):
+            return True
+        return quoted and any(_title_key(match[1] or match[2]) == title_key
+                              for match in _QUOTED_TITLE.finditer(value))
+
+    venue = _strip_venue_prefix(fields.get('venue', ''))
+    for field in ('venue', 'journal'):
+        current = reference.get(field)
+        if contains_title(current):
+            replacement = venue if not contains_title(venue) else ''
+            _set_extracted_field(reference, field, replacement, 'bibliography_venue')
+            if replacement:
+                provenance.get('review', {}).pop(field, None)
+            else:
+                _review_field(provenance, field, current, None)
+    if contains_title(venue):
+        return
     if not venue:
         return
     current = reference.get('venue') or reference.get('journal') or ''
-    title_key = _title_key(title)
-    if (not current or current.startswith(venue + ',') or venue.startswith(current.rstrip('.') + '. ')
-        or (len(title_key) >= 12 and title_key in _title_key(current))):
-        reference['venue'] = venue
+    if not current or current.startswith(venue + ',') or venue.startswith(current.rstrip('.') + '. '):
+        _set_extracted_field(reference, 'venue', venue, 'bibliography_venue')
         if 'journal' in reference:
-            reference['journal'] = venue
-        record_extraction_change(reference, 'venue', current, venue, 'bibliography_venue')
+            _set_extracted_field(reference, 'journal', venue, 'bibliography_venue')
     elif _title_key(venue) != _title_key(current):
         _review_field(provenance, 'venue', current, venue)
     if reference.get('journal') and _title_key(reference['journal']) != _title_key(venue):
@@ -399,6 +436,7 @@ def normalize_reference_components(reference):
                     _review_field(provenance, 'chapter.' + field, previous, value)
         for field, value in before.items():
             record_extraction_change(reference, field, value, reference.get(field), 'bibliography_components')
+    _normalize_chapter_venue(reference)
     return reference
 
 
