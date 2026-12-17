@@ -17,19 +17,42 @@ TITLE_HEADER_PATTERNS = (
     r'^this\s+paper\s+is\s+included\s+in\s+the\s+proceedings\b',
     r'^open\s+access\s+to\s+the\s+proceedings\b',
     r'^is\s+sponsored\s+by\b',
-    r'^(proceedings|conference|journal|workshop|symposium)',
-    r'^(vol\.|volume|issue|no\.|number)',
+    r'^(proceedings|conference|journal|workshop|symposium)\b',
+    r'^(?:(?:vol|no)\.\s*|(?:volume|issue|number)\s+)\d',
     r'^\d{1,4}\s*$',  # Page numbers
     r'^\d+(?:st|nd|rd|th)\s+usenix\b.*\b(symposium|conference|workshop)\b',
     r'^\d{4}-\d{1,5}\s*\d{2}-\d{1,5}-\d{1,5}$',  # ISBN-like rows from cover pages
     r'^[\d\s-]{10,}$',  # ISBN/catalog rows with extraction-inserted spaces
     r'^[a-z]+\s+\d{1,2}\s*[–-]\s*\d{1,2},\s*\d{4}$',  # "August 11-13, 2021"
-    r'^(preprint|arxiv|draft)',
-    r'^(ieee|acm|springer|elsevier)',
+    r'^(preprint|arxiv|draft)\b',
+    r'^(ieee|acm|springer|elsevier)\b',
     r'^https?://',
     r'^[a-z]+\s+\d{4}$',  # "January 2024" etc
     r'^(published|accepted|under review)\s+(as|at|in)\b',  # "Published as a conference paper at..."
 )
+
+_NAME_WORD = r"[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)*"
+_NAME = re.compile(rf'(?:{_NAME_WORD}\s+|[A-Z]\.\s+)(?:[A-Z]\.\s+)*{_NAME_WORD}')
+_AFFILIATION = re.compile(
+    r'(?i:(?:university|department|institute|school|college) (?:of|for)\b).+'
+    rf'|(?:{_NAME_WORD} )+University'
+)
+
+
+def _is_layout_title_boundary(text: str) -> bool:
+    if any(re.match(pattern, text, re.IGNORECASE) for pattern in TITLE_HEADER_PATTERNS):
+        return True
+    name, _, affiliation = text.partition(', ')
+    if _AFFILIATION.fullmatch(text) or (_NAME.fullmatch(name) and _AFFILIATION.fullmatch(affiliation)):
+        return True
+
+    # A title-cased list alone is not a byline: require a label or an initial.
+    label = re.match(r'(?i)^(?:by |authors?:\s*)', text)
+    names = re.split(r',\s*(?:and\s+)?|\s+and\s+', text[label.end():] if label else text)
+    return all(_NAME.fullmatch(name) for name in names) and (
+        bool(label) or any(re.search(r'\b[A-Z]\.\s', name) for name in names)
+    )
+
 
 @dataclass
 class Paper:
@@ -63,9 +86,18 @@ def _title_key(text: str) -> str:
 
 
 def _extends(full: str, prefix: str) -> bool:
-    """Whether a title is a strict continuation of a shorter title."""
+    """Whether a title extends a shorter title at a word boundary."""
     full_key, prefix_key = _title_key(full), _title_key(prefix)
-    return len(full_key) > len(prefix_key) > 0 and full_key.startswith(prefix_key)
+    if not (len(full_key) > len(prefix_key) > 0 and full_key.startswith(prefix_key)):
+        return False
+    # Ignore punctuation for comparison, but use the original word breaks
+    # to distinguish a continuation from the rest of a partially matched word.
+    letters = 0
+    for word in re.findall(r'[^\W_]+', full.casefold()):
+        letters += len(word)
+        if letters >= len(prefix_key):
+            return letters == len(prefix_key)
+    return False
 
 
 class PDFProcessor:
@@ -351,7 +383,11 @@ class PDFProcessor:
                         # Skip if it looks like a filename
                         if not title.endswith(('.pdf', '.tex', '.dvi')) and title.lower() != 'untitled':
                             metadata_title = title
-                font_title = self._extract_title_from_font_blocks(pdf_path)
+                try:
+                    font_title = self._extract_title_from_font_blocks(pdf_path)
+                except Exception as e:
+                    logger.debug(f"Could not use first-page font sizes: {e}")
+                    font_title = None
                 if metadata_title and not (font_title and _extends(font_title, metadata_title)):
                     logger.debug(f"Found title in PDF metadata: {metadata_title}")
                     return metadata_title
@@ -383,44 +419,44 @@ class PDFProcessor:
     def _extract_title_from_font_blocks(self, pdf_path: str) -> Optional[str]:
         """Read the title as the largest-font block in the upper half of page one.
 
-        Consecutive lines of one font size form a block. The largest plausible
-        block wins; header rows such as a journal name defer to the next size.
+        Consecutive lines of one font size form a block. Headers and clear
+        author/affiliation rows split blocks and are not candidates themselves.
         Returns None without a text layer so the text heuristic can decide.
         """
-        try:
-            import pdfplumber
+        import pdfplumber
 
-            with pdfplumber.open(pdf_path) as pdf:
-                if not pdf.pages:
-                    return None
-                page = pdf.pages[0]
-                rows = page.extract_text_lines(return_chars=True)
-                upper_half = page.height / 2
-        except Exception as e:
-            logger.debug(f"Could not read first-page font sizes: {e}")
-            return None
+        with pdfplumber.open(pdf_path) as pdf:
+            if not pdf.pages:
+                return None
+            page = pdf.pages[0]
+            rows = page.extract_text_lines(return_chars=True)
+            upper_half = page.height / 2
 
         lines = []
-        for row in rows:
+        for row in rows or []:
             sizes = [round(char['size'], 1) for char in row.get('chars') or []
                      if char.get('size') and str(char.get('text', '')).strip()]
             text = ' '.join(str(row.get('text') or '').split())
-            if text and sizes and row['top'] < upper_half:
-                lines.append((row['top'], row['bottom'], max(sizes, key=sizes.count), text))
+            if text and row['top'] < upper_half:
+                if _is_layout_title_boundary(text):
+                    lines.append((row['top'], row['bottom'], None, text))
+                elif sizes:
+                    lines.append((row['top'], row['bottom'], max(sizes, key=sizes.count), text))
         blocks = []
-        for line in sorted(lines):
-            previous = blocks[-1][-1] if blocks else None
+        previous = None
+        for line in sorted(lines, key=lambda line: line[:2]):
+            if line[2] is None:
+                previous = None
+                continue
             if (previous and abs(previous[2] - line[2]) <= 0.5
                     and line[0] - previous[1] <= 1.5 * (previous[1] - previous[0])):
                 blocks[-1].append(line)
             else:
                 blocks.append([line])
+            previous = line
         for block in sorted(blocks, key=lambda block: -block[0][2]):
-            texts = [line[3] for line in block]
-            title = ' '.join(texts)
-            if (len(block) <= 4 and 15 <= len(title) <= 300 and re.search(r'[A-Za-z]{3,}', title)
-                    and not any(re.search(pattern, text, re.IGNORECASE)
-                                for pattern in TITLE_HEADER_PATTERNS for text in texts)):
+            title = ' '.join(line[3] for line in block)
+            if len(block) <= 4 and 15 <= len(title) <= 300 and re.search(r'[A-Za-z]{3,}', title):
                 return title
         return None
 

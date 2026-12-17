@@ -132,6 +132,49 @@ def test_larger_journal_header_is_skipped_for_the_next_block(tmp_path):
         assert PDFProcessor().extract_title_from_pdf(path) == 'Thermal Memory of Coated Grains'
 
 
+@pytest.mark.parametrize('metadata_title', [None, 'Thermal Memory'])
+@pytest.mark.parametrize('boundary', [
+    'Authors: Ada Bertow, Carl Dunsel, and Eve Fanwick',
+    'Authors: Ada M. Bertow',
+    'A. Bertow and C. Dunsel',
+    'Department of Synthetic Materials',
+    'Ada Bertow, Northbridge University',
+])
+def test_same_size_byline_or_affiliation_ends_title(tmp_path, metadata_title, boundary):
+    lines = [_line('Thermal Memory', 100, 18),
+             _line('of Coated Grains', 122, 18),
+             _line(boundary, 144, 18)]
+    with _pdf(tmp_path, lines, metadata_title=metadata_title, plain_text='') as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == 'Thermal Memory of Coated Grains'
+
+
+@pytest.mark.parametrize('continuation', [
+    'Heat Flow and Mass Transfer',
+    'Heat Flow, Mass Transfer, and Phase Change',
+])
+def test_title_case_list_is_not_enough_to_detect_a_byline(tmp_path, continuation):
+    lines = [_line('Experiments on', 100, 18), _line(continuation, 122, 18)]
+    with _pdf(tmp_path, lines, plain_text='') as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == f'Experiments on {continuation}'
+
+
+def test_same_size_journal_header_separates_title_blocks(tmp_path):
+    lines = [_line('Notes on Granular Media', 78, 18),
+             _line('Journal of Synthetic Matter', 100, 18),
+             _line('Thermal Memory of Coated Grains', 122, 18)]
+    with _pdf(tmp_path, lines[1:], plain_text='') as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == 'Thermal Memory of Coated Grains'
+    with _pdf(tmp_path, lines, plain_text='') as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == 'Notes on Granular Media'
+
+
+@pytest.mark.parametrize('title', ['Numbering Schemes for Porous Lattices', 'Volume Effects in Porous Lattices'])
+def test_title_words_do_not_trigger_header_rules(tmp_path, title):
+    with _pdf(tmp_path, [_line(title, 100, 18)]) as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == title
+    assert PDFProcessor()._extract_title_from_text(title) == title
+
+
 def test_block_in_the_lower_half_or_too_long_is_not_a_title(tmp_path):
     lines = [_line('Thermal Memory of Coated Grains', 150, 18),
              _line('A large figure caption far down', 600, 30)]
@@ -150,11 +193,26 @@ def test_metadata_title_that_is_a_prefix_of_the_font_block_yields_the_block(tmp_
     assert title == 'Thin Porous Coatings for Quiet Lattice Relaxation in Layered Synthetic Foams'
 
 
-@pytest.mark.parametrize('lines, error', [([], None), (TITLE_LINES, RuntimeError('broken font'))])
-def test_missing_layout_falls_back_to_the_text_heuristic(tmp_path, lines, error):
+@pytest.mark.parametrize('layout_title, expected', [
+    ('Graph Modeling with Porous Lattices', 'Graph Model'),
+    ('Graph Model: Porous Lattices', 'Graph Model: Porous Lattices'),
+])
+def test_metadata_prefix_must_end_at_a_word_boundary(tmp_path, layout_title, expected):
+    with _pdf(tmp_path, [_line(layout_title, 100, 18)], metadata_title='Graph Model') as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == expected
+
+
+@pytest.mark.parametrize('lines, error', [
+    ([], None),
+    (TITLE_LINES, RuntimeError('broken font')),
+    (None, None),
+    ([{**TITLE_LINES[0], 'top': None}], None),
+])
+@pytest.mark.parametrize('metadata_title', [None, 'A Valid Metadata Title'])
+def test_unavailable_layout_preserves_metadata_or_plain_text(tmp_path, lines, error, metadata_title):
     text = 'Slow Drift of Porous Glass Sheets\nAda Bertow, Carl Dunsel and Eve Fanwick'
-    with _pdf(tmp_path, lines, error=error, plain_text=text) as path:
-        assert PDFProcessor().extract_title_from_pdf(path) == 'Slow Drift of Porous Glass Sheets'
+    with _pdf(tmp_path, lines, error=error, plain_text=text, metadata_title=metadata_title) as path:
+        assert PDFProcessor().extract_title_from_pdf(path) == (metadata_title or 'Slow Drift of Porous Glass Sheets')
 
 def test_widely_spaced_title_lines_stay_together_but_distant_lines_do_not(tmp_path):
     spaced = [_line('Thin Porous Coatings for', 60, 25), _line('Quiet Lattice Relaxation', 98, 25)]
