@@ -90,4 +90,37 @@ describe('useCorrectionActions keep original verdict', () => {
     expect(result.current.correctionErrors.r1).toBe('The reference list changed. Refresh and try again.')
     expect(result.current.correctionPending.r1).toBe(false)
   })
+
+  it('leaves the next reference untouched when the judged one is removed before the answer arrives', async () => {
+    const removed = { ref_uid: 'a', index: 0, title: 'Cited paper', status: 'error', errors: flagged.errors, warnings: [] }
+    const next = { ref_uid: 'b', index: 1, title: 'Next paper', status: 'verified', errors: [], warnings: [] }
+    useCheckStore.setState({ references: [removed, next], currentCheckId: 5 })
+    useHistoryStore.setState({
+      selectedCheck: { id: 5, status: 'completed', results: [removed, next] },
+      history: [{ id: 5, status: 'completed', results: [removed, next] }],
+    })
+    let answer
+    decideReferenceWarning.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { result } = renderHook(() => useCorrectionActions(5))
+    let saving
+    act(() => { saving = result.current.keepOriginal(removed, 0, 'uid:a', 'verified') })
+
+    // Removing the row and reloading the check moves the next reference to index 0.
+    const renumbered = { ...next, index: 0 }
+    act(() => {
+      useCheckStore.setState({ references: [renumbered] })
+      useHistoryStore.setState({
+        selectedCheck: { id: 5, status: 'completed', results: [renumbered] },
+        history: [{ id: 5, status: 'completed', results: [renumbered] }],
+      })
+    })
+    await act(async () => {
+      answer({ data: { reference: { ...removed, status: 'verified', errors: [], user_verdict: { status: 'verified' } } } })
+      await saving
+    })
+
+    expect(useCheckStore.getState().references).toEqual([renumbered])
+    expect(useHistoryStore.getState().selectedCheck.results).toEqual([renumbered])
+    expect(useHistoryStore.getState().history[0].results).toEqual([renumbered])
+  })
 })

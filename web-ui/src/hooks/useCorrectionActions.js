@@ -42,11 +42,12 @@ export function correctionErrorMessage(error) {
 // against another row's `index`. Numeric ids and citation indices frequently
 // overlap (for example id=14 on citation index=15), and coalescing the two
 // identities caused a warning decision for one row to overwrite its neighbour.
+// A known ref_uid is the only identity that survives renumbering: when that
+// row is gone (removed while a request was pending), no other row may match.
 export const findReferencePosition = (list, target, fallbackPos = -1) => {
   const refs = Array.isArray(list) ? list : []
   if (target?.ref_uid != null && String(target.ref_uid) !== '') {
-    const byUid = refs.findIndex(ref => String(ref?.ref_uid || '') === String(target.ref_uid))
-    if (byUid >= 0) return byUid
+    return refs.findIndex(ref => String(ref?.ref_uid || '') === String(target.ref_uid))
   }
   if (target?.id != null && String(target.id) !== '') {
     const byId = refs.findIndex(item => item?.id != null && String(item.id) === String(target.id))
