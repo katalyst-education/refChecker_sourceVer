@@ -144,6 +144,7 @@ function decodeReferenceText(value) {
 export function isEtAlSentinel(value) {
   const t = String(value || '')
     .normalize('NFKC')
+    .trim()
     .replace(/[.,;]+$/, '')
     .trim()
     .toLowerCase()
@@ -198,16 +199,17 @@ export function hasEtAlSentinel(authors) {
 
 export function formatAuthors(authors, truncate = false) {
   const list = normalizeAuthors(authors)
-  if (list.length === 0) return 'Unknown authors'
-  if (list.length === 1) return list[0]
-  if (list.length === 2) return `${list[0]} and ${list[1]}`
-  if (truncate) {
+  const incomplete = hasEtAlSentinel(authors)
+  if (list.length === 0) return incomplete ? 'et al.' : 'Unknown authors'
+  if (truncate && list.length > 2) {
     return `${list[0]} et al.`
   }
-  // Show all authors with "et al." suffix if list is very long
-  if (list.length > 10) {
-    return `${list.slice(0, 10).join(', ')}, et al.`
+  if (incomplete || list.length > 10) {
+    const separator = list.length === 1 ? ' ' : ', '
+    return list.slice(0, 10).join(', ') + separator + 'et al.'
   }
+  if (list.length === 1) return list[0]
+  if (list.length === 2) return `${list[0]} and ${list[1]}`
   return list.join(', ')
 }
 
