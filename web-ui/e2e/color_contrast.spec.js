@@ -70,6 +70,11 @@ for (const colorScheme of ['light', 'dark']) {
     await expect(page.getByRole('article', { name: reference.title })).toBeVisible();
     await checkContrast(page, 'Check detail');
     await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: 'Check details' }).click();
+    await expect(page.getByRole('region', { name: 'Reference counts' })).toBeVisible();
+    await checkContrast(page, 'Check details');
+    await page.getByRole('button', { name: 'Back to the document view' }).click();
+    await page.getByRole('button', { name: 'More views' }).click();
     await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
     await expect(page.getByText(reference.errors[0].error_details, { exact: false }).first()).toBeVisible();
     await checkContrast(page, 'Corrections');

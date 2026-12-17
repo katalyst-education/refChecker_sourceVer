@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DocumentViewer from './DocumentViewer'
 import StatusSection, { buildCitationViewerSpans } from './StatusSection'
+import { contrast } from '../../test/themeContrast'
 
 const historyState = vi.hoisted(() => ({
   selectedCheckId: 42,
@@ -82,6 +83,15 @@ describe('StatusSection model display', () => {
 
     expect(screen.getAllByText('Active paper')[0]).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Active paper' })).not.toBeInTheDocument()
+  })
+
+  // B27: white on the legacy accent green was 3.19:1.
+  it.each(['light', 'dark'])('keeps the Share results label readable in %s', theme => {
+    historyState.selectedCheck.status = 'completed'
+    render(<StatusSection />)
+
+    const share = getComputedStyle(screen.getByRole('button', { name: 'Share results' }))
+    expect(contrast(theme, share.color, share.background || share.backgroundColor)).toBeGreaterThanOrEqual(4.5)
   })
 
   it('shows extraction model metadata', () => {

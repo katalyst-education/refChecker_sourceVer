@@ -177,7 +177,7 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
             <circle cx="12" cy="12" r="10" fill="var(--color-success)" />
             <path d="M8.5 12.5l2.5 2.5 4.5-5" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <span className="text-sm font-bold" style={{ color: 'var(--color-success)' }}>{refsVerified}</span>
+          <span className="text-sm font-bold" style={{ color: 'var(--sv-tag-green)' }}>{refsVerified}</span>
         </button>
 
         {/* Errors */}
@@ -200,7 +200,7 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
             <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
             <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
           </svg>
-          <span className="text-sm font-bold" style={{ color: refsWithErrors > 0 ? 'var(--color-error)' : 'var(--color-text-muted)' }}>{refsWithErrors}</span>
+          <span className="text-sm font-bold" style={{ color: refsWithErrors > 0 ? 'var(--sv-tag-red)' : 'var(--color-text-muted)' }}>{refsWithErrors}</span>
         </button>
 
         {/* Warnings */}
@@ -223,7 +223,7 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
             <path d="M12 9v4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
             <circle cx="12" cy="15.5" r="1" fill="#fff" />
           </svg>
-          <span className="text-sm font-bold" style={{ color: refsWithWarningsOnly > 0 ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>{refsWithWarningsOnly}</span>
+          <span className="text-sm font-bold" style={{ color: refsWithWarningsOnly > 0 ? 'var(--sv-tag-yellow)' : 'var(--color-text-muted)' }}>{refsWithWarningsOnly}</span>
         </button>
 
         {/* Suggestions */}
@@ -242,7 +242,7 @@ export default function StatsSection({ stats, isComplete, references, healthBadg
             <svg className="w-3.5 h-3.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-suggestion)' }}>
               <path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z" />
             </svg>
-            <span className="text-sm font-bold" style={{ color: 'var(--color-suggestion)' }}>{refsWithSuggestionsOnly}</span>
+            <span className="text-sm font-bold" style={{ color: 'var(--color-text-secondary)' }}>{refsWithSuggestionsOnly}</span>
           </button>
         )}
 
