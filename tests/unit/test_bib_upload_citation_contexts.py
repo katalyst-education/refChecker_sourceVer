@@ -93,3 +93,53 @@ def test_bibtex_url_gets_no_citation_contexts(monkeypatch, cached):
         assert not ref.get("citation_contexts"), ref
         assert not ref.get("citation_count")
     checker._attach_citation_contexts_via_llm.assert_not_awaited()
+
+
+def _citing_text_reference(text):
+    """The original quadratic implementation, kept as the oracle."""
+    from refchecker.utils.bibtex_parser import parse_bibtex_entries
+    for entry in parse_bibtex_entries(text or ''):
+        text = text.replace(entry['raw_text'], '\n')
+    return text if (text or '').strip() else ''
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "   ",
+    BIB,
+    MANUSCRIPT,
+    MANUSCRIPT + "\n\n" + BIB,
+    BIB + "\n\nTrailing synthetic prose after the bibliography [2].",
+    MANUSCRIPT + "\n" + BIB + "\n" + MANUSCRIPT + "\n" + BIB,
+])
+def test_citing_text_matches_the_original_result(text):
+    assert wrapper._citing_text(text) == _citing_text_reference(text)
+
+
+def test_many_bibtex_entries_are_removed_in_one_pass():
+    entries = "\n".join(f"@misc{{S{n}, title = {{Synthetic {n}}}, year = {{2020}}}}" for n in range(400))
+    text = MANUSCRIPT + "\n" + entries
+    assert wrapper._citing_text(text) == _citing_text_reference(text)
+
+
+def test_citation_contexts_are_computed_off_the_event_loop(monkeypatch):
+    import threading
+
+    seen = {}
+    original_attach = wrapper._attach_citation_contexts
+    original_citing = wrapper._citing_text
+
+    def record_attach(references, text):
+        seen["attach"] = threading.current_thread() is threading.main_thread()
+        return original_attach(references, text)
+
+    def record_citing(text):
+        seen["citing"] = threading.current_thread() is threading.main_thread()
+        return original_citing(text)
+
+    monkeypatch.setattr(wrapper, "_attach_citation_contexts", record_attach)
+    monkeypatch.setattr(wrapper, "_citing_text", record_citing)
+    refs, _ = _run(MANUSCRIPT + "\n\n" + BIB, "text", monkeypatch, cached=False)
+
+    assert refs[0].get("citation_count")
+    assert seen == {"attach": False, "citing": False}

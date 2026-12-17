@@ -890,11 +890,22 @@ def _citing_text(text: str) -> str:
     """Prose that can cite references: BibTeX entries are bibliography, not body text.
 
     Pure BibTeX (pasted, or fetched from a .bib URL) leaves nothing; a manuscript
-    with a BibTeX appendix keeps its body.
+    with a BibTeX appendix keeps its body. Entries come in document order, so
+    one left-to-right pass cuts them out (linear instead of one full-text
+    replace per entry).
     """
-    for entry in parse_bibtex_entries(text or ''):
-        text = text.replace(entry['raw_text'], '\n')
-    return text if (text or '').strip() else ''
+    text = text or ''
+    pieces, position = [], 0
+    for entry in parse_bibtex_entries(text):
+        raw = entry['raw_text']
+        start = text.find(raw, position) if raw else -1
+        if start < 0:
+            continue
+        pieces.extend((text[position:start], '\n'))
+        position = start + len(raw)
+    pieces.append(text[position:])
+    text = ''.join(pieces)
+    return text if text.strip() else ''
 
 
 def _attach_citation_contexts(references, paper_text):
@@ -2457,8 +2468,10 @@ class ProgressRefChecker:
             # Standalone BibTeX contains bibliography fields, not a manuscript body.
             # Keep paper_text for the original document view; URL checks may still have a real PDF body.
             standalone_bib = source_type == 'file' and paper_source.lower().endswith('.bib')
-            context_text = '' if standalone_bib else _citing_text(paper_text) if source_type in {'text', 'url'} else paper_text
-            _attach_citation_contexts(references, context_text)
+            # Both scans grow with text × references: keep them off the event loop.
+            context_text = '' if standalone_bib else (
+                await asyncio.to_thread(_citing_text, paper_text) if source_type in {'text', 'url'} else paper_text)
+            await asyncio.to_thread(_attach_citation_contexts, references, context_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(
                 "Citation contexts: %d/%d refs got an inline sentence (context_text=%d chars, from_cache=%s)",
