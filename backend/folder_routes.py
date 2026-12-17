@@ -90,6 +90,8 @@ def folder_router(get_database):
             )
         except export.PdfEngineUnavailableError as exc:
             raise HTTPException(501, "PDF export is unavailable. Choose a different format.") from exc
+        except export.PdfPageLimitError as exc:
+            raise HTTPException(422, str(exc)) from exc
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", label)[:80].strip(".-") or "folder-report"
         return Response(content, media_type=media_type, headers={
             "Content-Disposition": f'attachment; filename="{name}.{extension}"',

@@ -90,6 +90,19 @@ class PdfEngineUnavailableError(RuntimeError):
     desktop bundle that shipped without PyMuPDF degrades gracefully rather than
     failing every share/export with an opaque server error."""
 
+
+PDF_PAGE_LIMIT = 200
+
+
+class PdfPageLimitError(RuntimeError):
+    """Raised instead of returning a PDF that silently lacks the report's end."""
+
+    def __init__(self):
+        super().__init__(
+            f"This report is longer than the {PDF_PAGE_LIMIT} pages a PDF export can hold. "
+            "Choose HTML, Markdown or Word instead."
+        )
+
 # Warning types treated as low-stakes noise (mostly Semantic-Scholar year drift).
 _MINOR_WARNING_TYPES = {"year", "year_unverified", "authors_unverified", "venue"}
 
@@ -1418,13 +1431,15 @@ def _render_pdf_from_html(html_str: str) -> bytes:
     story = fitz.Story(html=html_str)
     more = 1
     guard = 0
-    while more and guard < 200:
+    while more and guard < PDF_PAGE_LIMIT:
         device = writer.begin_page(mediabox)
         more, _ = story.place(where)
         story.draw(device)
         writer.end_page()
         guard += 1
     writer.close()
+    if more:
+        raise PdfPageLimitError()
     return buffer.getvalue()
 
 

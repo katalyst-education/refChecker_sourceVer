@@ -4008,6 +4008,8 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                 summary=canonical_summary, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), ext)}"'
@@ -4049,6 +4051,8 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
                 checks, fmt, corrections=corrections, label=label, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
             headers["Content-Disposition"] = f'attachment; filename="{_report_filename(label, ext)}"'
