@@ -216,3 +216,27 @@ def test_manual_add_never_reuses_an_index_reserved_for_undo(saved_check, insert_
     assert next(row for row in rows if row["ref_uid"] == original["ref_uid"]) == original
     if insert_at is None:
         assert [row["index"] for row in rows] == [1, 2, 3]
+
+
+def test_restore_after_its_list_was_deleted_returns_the_reference_to_unverified(saved_check):
+    client, create = saved_check
+    path = f"/api/history/{create(3, 3)}"
+    list_id = client.post(f"{path}/reference-lists", json={"name": "Ask the author"}).json()["list"]["id"]
+    assert client.patch(f"{path}/references/uid:ref-1/review-list", json={"destination": list_id}).status_code == 200
+    assert client.delete(f"{path}/references/uid:ref-1").status_code == 200
+    assert client.delete(f"{path}/reference-lists/{list_id}").status_code == 200
+
+    restored = client.post(f"{path}/references/uid:ref-1/restore")
+
+    assert restored.status_code == 200, restored.text
+    # Same outcome as for rows that were still active when the list was deleted.
+    assert "review_list" not in restored.json()["reference"]
+    assert restored.json()["reference"]["status"] == "unverified"
+    detail = client.get(path).json()
+    assert detail["results"][1] == restored.json()["reference"]
+    assert (detail["processed_refs"], detail["unverified_count"]) == (3, 1)
+    assert detail["refs_verified"] + detail["refs_with_warnings_only"] == 2
+    # The restored row can be edited again, e.g. by the user's verdict.
+    verdict = client.post(f"{path}/references/uid:ref-1/warning-decision", json={"decision": "kept_verified"})
+    assert verdict.status_code == 200, verdict.text
+    assert client.get(path).json()["unverified_count"] == 0

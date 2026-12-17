@@ -2964,10 +2964,14 @@ class Database:
             position = min(position, len(results))
             reference = snapshot["reference"]
             list_id = reference.get("review_list")
-            if list_id and list_id != "unverified" and all(
+            if list_id and all(
                 item["id"] != list_id for item in _read_reference_lists(row["reference_lists_json"])
             ):
-                reference["review_list"] = "unverified"
+                # Its list was deleted meanwhile: same outcome as for the rows
+                # that were still active then (update_reference_lists).
+                from backend.reference_result import mark_reference_unverified
+
+                reference = mark_reference_unverified(reference)
             results.insert(position, reference)
             await self._write_removed_references(conn, check_id, removed)
             await self._write_updated_reference_rows(conn, check_id, results)
