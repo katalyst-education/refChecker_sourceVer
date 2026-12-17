@@ -369,6 +369,14 @@ def apply_correction_patch(reference, patch, *, allow_empty=False, replace_compo
     for field in ('doi', 'arxiv_id'):
         if patch.get(field):
             result[field] = patch[field]
+    if 'venue' in patch and result.get('venue') != (reference or {}).get('venue'):
+        from refchecker.utils.reference_metadata import record_extraction_change, record_extraction_source
+
+        # Retain explicit venue selection when a saved chapter is verified again.
+        if result.get('extraction_provenance') is None:
+            result['extraction_provenance'] = record_extraction_source(dict(reference or {}), 'unknown')
+        for field in ('venue', 'journal', 'booktitle'):
+            record_extraction_change(result, field, (reference or {}).get(field), result.get(field), 'correction_patch')
     return result
 
 

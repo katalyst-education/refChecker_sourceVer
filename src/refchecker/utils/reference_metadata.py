@@ -215,7 +215,19 @@ def _strip_venue_prefix(value):
 def _normalize_chapter_venue(reference):
     host = reference.get('host_book')
     if reference.get('type') == 'book-chapter' and isinstance(host, dict) and (title := _text(host.get('title'))):
-        review = (reference.get('extraction_provenance') or {}).get('review', {})
+        provenance = reference.get('extraction_provenance') or {}
+        manual = reference.get('manual_edit')
+        if (isinstance(manual, dict) and {'venue', 'journal'}.intersection(
+            (*manual.get('edited_fields', ()), *manual.get('resolved_source_fields', ()))
+        )):
+            return
+        # A patch can set the cited venue independently of the scoped host title.
+        for repair in reversed(provenance.get('repairs', ())):
+            if repair['field'] == 'venue':
+                if repair['reason'] == 'correction_patch' and repair['after'] == reference.get('venue'):
+                    return
+                break
+        review = provenance.get('review', {})
         for field in ('venue', 'journal'):
             _set_extracted_field(reference, field, title, 'bibliography_components')
             # A publication tail may include this same host plus edition or publisher details.
