@@ -36,6 +36,7 @@ from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_titl
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
+from refchecker.utils.bibtex_parser import parse_bibtex_entries
 from backend.reference_result import (
     project_cited_evidence,
     project_verification_result,
@@ -882,6 +883,17 @@ def _neighbour_sentences(sentences, sentence, header_noise_re):
 
         return _context_window(sentences, i, neighbour)
     return "", ""
+
+
+def _citing_text(text: str) -> str:
+    """Prose that can cite references: BibTeX entries are bibliography, not body text.
+
+    Pure BibTeX (pasted, or fetched from a .bib URL) leaves nothing; a manuscript
+    with a BibTeX appendix keeps its body.
+    """
+    for entry in parse_bibtex_entries(text or ''):
+        text = text.replace(entry['raw_text'], '\n')
+    return text if (text or '').strip() else ''
 
 
 def _attach_citation_contexts(references, paper_text):
@@ -2438,11 +2450,8 @@ class ProgressRefChecker:
                 citation_order = await asyncio.to_thread(audit_citation_numbering, paper_text, references)
             # Standalone BibTeX contains bibliography fields, not a manuscript body.
             # Keep paper_text for the original document view; URL checks may still have a real PDF body.
-            standalone_bib = (
-                source_type == 'file' and paper_source.lower().endswith('.bib')
-                or source_type == 'text' and bibliography_source_kind == 'bib'
-            )
-            context_text = '' if standalone_bib else paper_text
+            standalone_bib = source_type == 'file' and paper_source.lower().endswith('.bib')
+            context_text = '' if standalone_bib else _citing_text(paper_text) if source_type in {'text', 'url'} else paper_text
             _attach_citation_contexts(references, context_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(

@@ -24,7 +24,7 @@ def _refs():
             for n in (1, 2, 3)]
 
 
-def _run(paper_source, source_type, monkeypatch, *, cached):
+def _run(paper_source, source_type, monkeypatch, *, cached, kind="bib"):
     checker = wrapper.ProgressRefChecker.__new__(wrapper.ProgressRefChecker)
     checker.check_id = None
     checker.llm = Mock()  # an LLM is configured: its context fallback must not run on BibTeX either
@@ -37,14 +37,17 @@ def _run(paper_source, source_type, monkeypatch, *, cached):
     refs = _refs()
     checker._check_references_parallel = AsyncMock(return_value=(refs, 0, 0, 0, 0, len(refs), 0, 0, 0, len(refs)))
     checker._extract_references_from_bibtex = AsyncMock(return_value=(refs, "bib"))
+    checker._extract_references = AsyncMock(return_value=refs)
+    checker._last_reference_parser_method = None
     monkeypatch.setattr(wrapper, "cached_bibliography", Mock(return_value=refs if cached else None))
     monkeypatch.setattr(wrapper, "cache_bibliography", Mock())
     monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *_: SimpleNamespace(parse_references=Mock(return_value=refs)))
     monkeypatch.setattr(checker, "_fetch_body_text", AsyncMock(return_value=""), raising=False)
     checker.bibliography_source_callback = None
     result = asyncio.run(checker.check_paper(paper_source, source_type))
-    assert result["bibliography_source_kind"] == "bib"
-    assert not result["citation_order"]["has_text"]
+    assert result["bibliography_source_kind"] == kind
+    if kind == "bib":
+        assert not result["citation_order"]["has_text"]
     return refs, checker
 
 
@@ -65,3 +68,28 @@ def test_body_text_still_gets_contexts():
     refs = _refs()
     wrapper._attach_citation_contexts(refs, "Earlier work established the synthetic baseline [1]. " * 3)
     assert refs[0].get("citation_count")
+
+
+MANUSCRIPT = "Earlier work established the synthetic baseline [1]. A second fixture extends it [2]. " * 3
+
+
+def test_pasted_manuscript_with_bibtex_appendix_keeps_body_contexts(monkeypatch):
+    refs, _ = _run(MANUSCRIPT + "\n\n" + BIB, "text", monkeypatch, cached=False)
+    assert refs[0].get("citation_count") and refs[1].get("citation_count")
+    # The appendix entries themselves are bibliography, not citing prose.
+    assert not refs[2].get("citation_count")
+    for ref in refs:
+        assert "Synthetic article 2 and Doe (2020)" not in str(ref.get("citation_contexts") or "")
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_bibtex_url_gets_no_citation_contexts(monkeypatch, cached):
+    import requests
+
+    response = SimpleNamespace(text=BIB, headers={"Content-Type": "application/x-bibtex"}, raise_for_status=lambda: None)
+    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+    refs, checker = _run("https://example.org/synthetic.bib", "url", monkeypatch, cached=cached, kind="html")
+    for ref in refs:
+        assert not ref.get("citation_contexts"), ref
+        assert not ref.get("citation_count")
+    checker._attach_citation_contexts_via_llm.assert_not_awaited()
