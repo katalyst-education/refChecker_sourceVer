@@ -625,3 +625,26 @@ def test_text_before_a_report_marker_is_the_issuing_body_only_with_an_institutio
     regex = _regex_row(19, content)
     assert regex['type'] == 'report' and regex['report_number'] == '31'
     assert not regex.get('institution')
+
+
+@pytest.mark.parametrize('content, _, number, llm_venue', REPORTS)
+def test_llm_issue_that_repeats_the_report_number_is_cleared(content, _, number, llm_venue):
+    title = content.split('“')[1].split(',”')[0]
+    row = _llm_row(20, content, title=title, venue=llm_venue, year=1970, issue=number)
+
+    assert row['type'] == 'report' and row['report_number'] == number
+    assert row['issue'] == ''
+    assert [(repair['before'], repair['after']) for repair in _repaired(row, 'issue')] == [(number, '')]
+    assert row['extraction_provenance']['source_text'] == f'[20] {content}'
+
+
+def test_llm_issue_beside_a_report_number_is_kept():
+    content, _, number, llm_venue = REPORTS[0]
+    for issue in ('4', 31):
+        row = _llm_row(20, content, title='Tables of zorp constants', venue=llm_venue, year=1970, issue=issue)
+        assert row['report_number'] == number
+        assert (row['issue'] == '') == (issue == 31)
+    # Without a report type the number stays an issue.
+    article = _llm_row(20, content, title='Tables of zorp constants', venue='Zorp Letters', year=1970, issue='31',
+                       type='article')
+    assert article['issue'] == '31' and not _repaired(article, 'issue')

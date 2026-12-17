@@ -470,6 +470,10 @@ def _apply_document_kind(reference, document, source):
             _review_field(provenance, field, parsed, value)
         elif not parsed:
             _set_extracted_field(reference, field, value, reason)
+    number, issue = document.fields.get('report_number'), reference.get('issue')
+    if number and issue and publication_value_key('issue', issue) == publication_value_key('issue', number):
+        # "Tech. Rep. 31" numbers the report; the same value is not also a journal issue.
+        _set_extracted_field(reference, 'issue', '', reason)
     if has_explicit_venue(reference):
         return
     venue = 'arXiv' if document.kind == 'arxiv' else ''
