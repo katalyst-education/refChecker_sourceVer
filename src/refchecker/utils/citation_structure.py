@@ -111,24 +111,33 @@ def validate_citation_structure(reference):
         kind = match['kind'].casefold()
         value = match['value'].rstrip('.,;')
         end = match.end()
+        value_start = match.start('value')
         cited_value = None
         field = 'doi' if 'doi' in kind else 'arxiv_id' if 'arxiv' in kind else 'isbn'
         if _PLACEHOLDER_VALUE.fullmatch(value):
             continue  # The labeled placeholder above carries the precise finding.
         if bibtex_source:
-            # Protection braces and a field's closing delimiter are not part of the printed identifier.
-            grouped = re.match(r'^\{([^{}"]*)\}(?=[}"]|$)', match['value'])
-            token = grouped[1] if grouped else re.split(r'[}"]', match['value'], maxsplit=1)[0]
+            raw_value = match['value']
+            # A field assignment (isbn = {…}) labels the field, not printed text:
+            # the identifier starts after '=' and the opening delimiter.
+            assignment = re.match(r'\s*=\s*[{"]?', tail[match.end('kind'):])
+            if assignment:
+                value_start = match.end('kind') + assignment.end()
+                raw_value = re.match(r'[^\s,;]*', tail[value_start:])[0]
+            # Protection braces and a field's closing delimiter are not part of the printed identifier;
+            # sentence punctuation may follow the group (note={DOI: {10.1000/x}.}).
+            grouped = re.match(r'^\{([^{}"]*)\}(?=[}".,;]|$)', raw_value)
+            token = grouped[1] if grouped else re.split(r'[}"]', raw_value, maxsplit=1)[0]
             value = token.rstrip('.,;')
-            end = match.start('value') + (grouped.end() if grouped else len(value))
-            cited_value = tail[match.start():match.start('value')] + value
+            end = value_start + (grouped.end() if grouped else len(value))
+            cited_value = tail[match.start():value_start].rstrip('{"') + value
         if field == 'doi':
             valid = bool(re.fullmatch(r'10\.\d{4,9}/\S+', normalize_doi(value), re.I))
         elif field == 'arxiv_id':
             valid = bool(re.fullmatch(r'(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})(?:v\d+)?', value, re.I))
         else:
             # Spaced ISBNs are evaluated from the complete label suffix.
-            suffix = tail[match.start('value'):]
+            suffix = tail[value_start:]
             if bibtex_source and suffix.startswith('{'):
                 suffix = suffix[1:]
             isbn = re.match(r'[\dXx][\dXx\s\-]*', suffix)

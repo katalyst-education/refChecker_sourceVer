@@ -132,3 +132,28 @@ def test_malformed_protected_doi_and_isbn_keep_exact_source_span(note, printed):
 ])
 def test_groups_following_a_closed_argument_stay_arguments(text, expected):
     assert strip_case_protection(text) == expected
+
+
+def _identifier_findings(bib):
+    ref, = parse_bibtex_references(bib)
+    return [f for f in validate_citation_structure(ref)
+            if f.get("structure_issue") == "citation_incomplete_identifier"]
+
+
+@pytest.mark.parametrize('field', [
+    'isbn={978-3-16-148410-0}',
+    'isbn = {978-3-16-148410-0}',
+    'isbn = "978-3-16-148410-0"',
+    'note={DOI: {10.1000/x}.}',
+    'note={doi:{10.1000/x}; see also}',
+])
+def test_bibtex_field_assignments_and_punctuated_groups_are_not_flagged(field):
+    bib = "@book{K, title={Synthetic}, author={Doe, J}, publisher={Fixtures}, " + field + ", year={2019}}"
+    assert _identifier_findings(bib) == []
+
+
+def test_malformed_isbn_field_assignment_is_still_flagged():
+    bib = "@book{K, title={Synthetic}, author={Doe, J}, publisher={Fixtures}, isbn = {978-1-23}, year={2019}}"
+    flagged = _identifier_findings(bib)
+    assert len(flagged) == 1, flagged
+    assert "978-1-23" in flagged[0]["cited_value"]
