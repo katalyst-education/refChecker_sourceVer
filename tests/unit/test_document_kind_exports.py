@@ -76,3 +76,35 @@ def test_printed_bibtex_thesis_type_wins_over_the_default():
     row = {**THESIS, 'thesis_type': None, 'bibtex_type': 'phdthesis'}
 
     assert export.serialize_reference_as_style(row, 'bibtex').startswith('@phdthesis{')
+
+
+# The extraction keeps a specific parsed type; exports read its general kind.
+SPECIFIC = [
+    ({**THESIS, 'type': 'phdthesis'}, 'Ph.D. thesis, Univ. of Nordstadt', '@phdthesis', 'school = {Univ. of Nordstadt}'),
+    ({**THESIS, 'type': 'PhDThesis', 'thesis_type': None}, 'Ph.D. thesis, Univ. of Nordstadt', '@phdthesis',
+     'school = {Univ. of Nordstadt}'),
+    ({**MASTER, 'type': 'mastersthesis', 'thesis_type': None}, "Master's thesis, Hochschule Südfeld",
+     '@mastersthesis', 'school = {Hochschule Südfeld}'),
+    ({**DIPLOMA, 'type': 'mastersthesis'}, 'Diploma thesis, Hochschule Südfeld', '@mastersthesis',
+     'type = {Diploma thesis}'),
+    ({**THESIS, 'type': 'dissertation', 'thesis_type': None}, 'Thesis, Univ. of Nordstadt', '@mastersthesis',
+     'school = {Univ. of Nordstadt}'),
+    ({**REPORT, 'type': 'techreport'}, 'National Office of Zorps (U.S.), Tech. Rep. 31', '@techreport',
+     'number = {31}'),
+]
+
+
+@pytest.mark.parametrize('row, detail, entry, field', SPECIFIC)
+def test_specific_types_keep_the_document_kind_details(row, detail, entry, field):
+    for style in ('plaintext', 'apa', 'ieee'):
+        assert detail in export.serialize_reference_as_style(row, style)
+    assert detail.split(', ')[-1] in export._citation_data_str(export._cited_ref_data(row))
+    bibtex = export.serialize_reference_as_style(row, 'bibtex')
+    assert bibtex.startswith(entry + '{') and field in bibtex
+
+
+def test_specific_report_type_exports_its_number_once():
+    row = {**REPORT, 'type': 'techreport', 'issue': '31'}
+
+    assert export.serialize_reference_as_style(row, 'bibtex').count('number = {31}') == 1
+    assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')

@@ -817,13 +817,19 @@ const _DOCUMENT_KIND_FIELDS = ['type', 'thesis_type', 'institution', 'report_num
 const _THESIS_LABELS = {
   phd: 'Ph.D. thesis', master: "Master's thesis", diploma: 'Diploma thesis', bachelor: "Bachelor's thesis",
 }
-const _documentKind = data => String(data?.type || '').toLowerCase()
+// The extraction keeps a specific parsed type; it reads as [general kind, implied thesis type].
+const _SPECIFIC_KINDS = {
+  phdthesis: ['thesis', 'phd'], mastersthesis: ['thesis', 'master'], dissertation: ['thesis'], techreport: ['report'],
+}
+const _parsedType = data => String(data?.type || '').toLowerCase()
+const _documentKind = data => _SPECIFIC_KINDS[_parsedType(data)]?.[0] || _parsedType(data)
+const _thesisType = data => data?.thesis_type || _SPECIFIC_KINDS[_parsedType(data)]?.[1]
 const _trimmed = value => String(value ?? '').trim()
 
 export function formatDocumentKindDetail(data) {
   const kind = _documentKind(data)
   const institution = _trimmed(data?.institution)
-  if (kind === 'thesis') return [_THESIS_LABELS[data.thesis_type] || 'Thesis', institution].filter(Boolean).join(', ')
+  if (kind === 'thesis') return [_THESIS_LABELS[_thesisType(data)] || 'Thesis', institution].filter(Boolean).join(', ')
   if (kind === 'report') {
     return [institution, ['Tech. Rep.', _trimmed(data.report_number)].filter(Boolean).join(' ')].filter(Boolean).join(', ')
   }
@@ -1048,6 +1054,7 @@ function getCorrectedReferenceData(ref) {
       if (kindData[field] != null && kindData[field] !== '') corrected[field] = kindData[field]
     }
     corrected.type = _documentKind(kindData)
+    if (_thesisType(kindData)) corrected.thesis_type = _thesisType(kindData)
     corrected.documentDetail = documentDetail
     // "Tech. Rep. No. 31": the report number is not also an issue.
     if (corrected.type === 'report' && _trimmed(corrected.issue) === _trimmed(corrected.report_number)) {

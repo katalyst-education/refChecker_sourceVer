@@ -567,3 +567,35 @@ def test_arxiv_url_identifier_must_match_the_printed_identifier():
     matching = _llm_row(4, content, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
                         url='https://arxiv.org/abs/2501.01234v2')
     assert matching['type'] == 'arxiv'
+
+
+@pytest.mark.parametrize('parsed_type, content, implied, printed', [
+    ('mastersthesis', THESES[0][0], 'master', 'phd'),
+    ('phdthesis', THESES[2][0], 'phd', 'master'),
+    ('PhDThesis', THESES[5][0], 'phd', 'bachelor'),
+])
+def test_specific_thesis_type_conflicting_with_the_marker_is_kept_for_review(parsed_type, content, implied, printed):
+    title = content.split('“')[1].split(',”')[0]
+    row = _llm_row(18, content, title=title, year=2003, type=parsed_type)
+
+    assert row['type'] == parsed_type
+    assert not row.get('thesis_type') and not _repaired(row, 'thesis_type')
+    assert row['extraction_provenance']['review']['thesis_type'] == {'parsed': implied, 'source': printed}
+    assert row['extraction_provenance']['source_text'] == f'[18] {content}'
+
+
+@pytest.mark.parametrize('parsed_type, content, thesis_type', [
+    ('phdthesis', THESES[0][0], 'phd'),
+    ('mastersthesis', THESES[2][0], 'master'),
+    # BibTeX files a diploma thesis under "mastersthesis".
+    ('mastersthesis', THESES[4][0], 'diploma'),
+    ('dissertation', THESES[2][0], 'master'),
+    ('thesis', THESES[4][0], 'diploma'),
+])
+def test_specific_thesis_type_agreeing_with_the_marker_takes_its_details(parsed_type, content, thesis_type):
+    title = content.split('“')[1].split(',”')[0]
+    row = _llm_row(18, content, title=title, year=2003, type=parsed_type)
+
+    assert row['type'] == parsed_type
+    assert row['thesis_type'] == thesis_type and row['institution']
+    assert 'thesis_type' not in row['extraction_provenance'].get('review', {})

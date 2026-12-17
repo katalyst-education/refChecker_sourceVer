@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from refchecker.utils.correction_patch import (
     CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
 )
+from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_THESIS_TYPES
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
@@ -239,14 +240,22 @@ _ARXIV_LINK = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/", re.I)
 _DOCUMENT_KIND_FIELDS = ("thesis_type", "institution", "report_number", "patent_number")
 _THESIS_LABELS = {"phd": "Ph.D. thesis", "master": "Master's thesis",
                   "diploma": "Diploma thesis", "bachelor": "Bachelor's thesis"}
+# The extraction keeps a specific parsed type ("phdthesis", "techreport"); exports read its general kind.
+_GENERAL_KINDS = {specific: kind for kind, types in DOCUMENT_KIND_TYPES.items() for specific in types}
+
+
+def _document_kind(data: Dict[str, Any]) -> tuple:
+    """The general document kind of a row and its thesis type (a specific type implies one)."""
+    parsed = str(data.get("type") or "").casefold()
+    return _GENERAL_KINDS.get(parsed, parsed), data.get("thesis_type") or SPECIFIC_THESIS_TYPES.get(parsed, (None,))[0]
 
 
 def _document_kind_detail(data: Dict[str, Any]) -> str:
     """Render the printed kind of a thesis, report or patent with its details."""
-    kind = str(data.get("type") or "").casefold()
+    kind, thesis_type = _document_kind(data)
     institution = str(data.get("institution") or "").strip()
     if kind == "thesis":
-        return ", ".join(v for v in (_THESIS_LABELS.get(data.get("thesis_type"), "Thesis"), institution) if v)
+        return ", ".join(v for v in (_THESIS_LABELS.get(thesis_type, "Thesis"), institution) if v)
     if kind == "report":
         number = str(data.get("report_number") or "").strip()
         return ", ".join(v for v in (institution, " ".join(v for v in ("Tech. Rep.", number) if v)) if v)
@@ -300,7 +309,7 @@ def _apply_corrections(cited: Dict[str, Any], fixes: Dict[str, Any]) -> Dict[str
 
 def _repeats_report_number(data: Dict[str, Any], field: str) -> bool:
     """Whether an issue only repeats the number of a typed report ("Tech. Rep. No. 31")."""
-    return (field == "issue" and str(data.get("type") or "").casefold() == "report"
+    return (field == "issue" and _document_kind(data)[0] == "report"
             and str(data.get("issue") or "").strip() == str(data.get("report_number") or "").strip())
 
 
@@ -547,14 +556,14 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             "whole-book": "book", "book-chapter": "incollection",
             "conference-paper": "inproceedings", "thesis": "misc", "preprint": "misc",
         }.get(d["publication_type"], "article")
-        kind = str(d.get("type") or "").casefold()
+        kind, thesis_type = _document_kind(d)
         kind_fields = []
         if kind == "thesis":
-            entry_type = "phdthesis" if d.get("thesis_type") == "phd" else "mastersthesis"
+            entry_type = "phdthesis" if thesis_type == "phd" else "mastersthesis"
             if d.get("institution"):
                 kind_fields.append(f"  school = {{{d['institution']}}}")
-            if d.get("thesis_type") in {"diploma", "bachelor"}:
-                kind_fields.append(f"  type = {{{_THESIS_LABELS[d['thesis_type']]}}}")
+            if thesis_type in {"diploma", "bachelor"}:
+                kind_fields.append(f"  type = {{{_THESIS_LABELS[thesis_type]}}}")
         elif kind == "report":
             entry_type = "techreport"
             kind_fields += [f"  {target} = {{{d[source]}}}" for source, target in

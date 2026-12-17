@@ -11,8 +11,9 @@ from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, cont
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
-    DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
-    names_container, parse_publication_tail, publication_tail, publication_value_key, thesis_institution,
+    DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, SPECIFIC_THESIS_TYPES, DocumentKind,
+    classify_document_tail, names_container, parse_publication_tail, publication_tail, publication_value_key,
+    thesis_institution,
 )
 from refchecker.utils.text_normalization import (
     align_supported_wraps,
@@ -461,10 +462,14 @@ def _apply_document_kind(reference, document, source):
         _set_extracted_field(reference, 'type', document.kind, reason)
     for field, value in document.fields.items():
         parsed = reference.get(field)
-        if not parsed:
-            _set_extracted_field(reference, field, value, reason)
-        elif _title_key(parsed) != _title_key(value):
+        # A parsed "mastersthesis" already names a degree that a "PhD thesis" marker contradicts.
+        admitted = SPECIFIC_THESIS_TYPES.get(current, ()) if field == 'thesis_type' and not parsed else ()
+        if admitted and value not in admitted:
+            _review_field(provenance, field, admitted[0], value)
+        elif parsed and _title_key(parsed) != _title_key(value):
             _review_field(provenance, field, parsed, value)
+        elif not parsed:
+            _set_extracted_field(reference, field, value, reason)
     if has_explicit_venue(reference):
         return
     venue = 'arXiv' if document.kind == 'arxiv' else ''

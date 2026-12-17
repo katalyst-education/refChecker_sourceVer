@@ -29,6 +29,12 @@ describe('formatDocumentKindDetail', () => {
     [{ type: 'patent' }, ''],
     [{ type: 'arxiv', institution: 'Example University' }, ''],
     [{ type: 'article', institution: 'Example University', report_number: 'TR-42' }, ''],
+    // The extraction keeps a specific parsed type; it reads as its general kind.
+    [{ type: 'phdthesis', institution: 'Example University' }, 'Ph.D. thesis, Example University'],
+    [{ type: 'MastersThesis', institution: 'Example University' }, "Master's thesis, Example University"],
+    [{ type: 'mastersthesis', thesis_type: 'diploma' }, 'Diploma thesis'],
+    [{ type: 'dissertation', institution: 'Example University' }, 'Thesis, Example University'],
+    [{ type: 'techreport', institution: 'Example Lab', report_number: 'TR-42' }, 'Example Lab, Tech. Rep. TR-42'],
     [null, ''],
   ])('renders %j as %j like backend/export.py', (data, expected) => {
     expect(formatDocumentKindDetail(data)).toBe(expected)
@@ -76,6 +82,25 @@ describe('typed thesis, report and patent exports', () => {
 
   it('type wins over the venue heuristic', () => {
     expect(exportReferenceAsRIS({ ...report, venue: 'Proceedings of Examples' })).toContain('TY  - RPRT')
+  })
+
+  it('exports a specific parsed type like its general kind', () => {
+    const phd = { ...base, type: 'phdthesis', institution: 'Example University' }
+    expect(exportReferenceAsPlainText(phd)).toContain('A Synthetic Study. Ph.D. thesis, Example University.')
+    expect(exportReferenceAsBibtex(phd)).toMatch(/^@phdthesis\{/)
+    expect(exportReferenceAsBibtex(phd)).toContain('school = {Example University}')
+    const thes = exportReferenceAsRIS(phd)
+    expect(thes).toContain('TY  - THES')
+    expect(thes).toContain('M3  - Ph.D. thesis')
+    const master = { ...base, cited_metadata: { ...base, type: 'mastersthesis', institution: 'Example University' } }
+    expect(exportReferenceAsBibtex(master)).toMatch(/^@mastersthesis\{/)
+    expect(exportReferenceAsRIS(master)).toContain("M3  - Master's thesis")
+    const tech = { ...base, type: 'techreport', institution: 'Example Lab', report_number: 'TR-42', issue: 'TR-42' }
+    expect(exportReferenceAsBibtex(tech)).toMatch(/^@techreport\{/)
+    expect(exportReferenceAsBibtex(tech).match(/number = \{TR-42\}/g)).toHaveLength(1)
+    const rprt = exportReferenceAsRIS(tech)
+    expect(rprt).toContain('TY  - RPRT')
+    expect(rprt).toContain('M1  - TR-42')
   })
 })
 

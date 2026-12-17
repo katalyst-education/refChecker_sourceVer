@@ -415,6 +415,9 @@ DOCUMENT_KIND_TYPES = {
     'patent': frozenset({'patent'}),
     'arxiv': frozenset({'arxiv', 'preprint'}),
 }
+# The degrees a specific thesis type admits, the implied one first. BibTeX
+# knows two thesis entries, so "mastersthesis" also holds a diploma or bachelor thesis.
+SPECIFIC_THESIS_TYPES = {'phdthesis': ('phd',), 'mastersthesis': ('master', 'diploma', 'bachelor')}
 _KIND_END = r'(?=\s*(?:[,.;(]|$))'
 _THESIS_MARKER = re.compile(
     r'^[\s,.;]*(?:'

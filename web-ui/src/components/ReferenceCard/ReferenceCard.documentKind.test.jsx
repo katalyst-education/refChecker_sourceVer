@@ -16,6 +16,8 @@ describe('ReferenceCard document kind line', () => {
     [{ type: 'thesis', thesis_type: 'phd', institution: 'Example University' }, 'Ph.D. thesis, Example University'],
     [{ type: 'report', institution: 'Example Lab', report_number: 'TR-42' }, 'Example Lab, Tech. Rep. TR-42'],
     [{ type: 'patent', patent_number: 'US 1234567 B2' }, 'Patent US 1234567 B2'],
+    [{ type: 'phdthesis', institution: 'Example University' }, 'Ph.D. thesis, Example University'],
+    [{ type: 'techreport', institution: 'Example Lab', report_number: 'TR-42' }, 'Example Lab, Tech. Rep. TR-42'],
   ])('shows the detail when the venue is empty', (fields, detail) => {
     render(<ReferenceCard reference={{ ...base, ...fields }} index={0} />)
     expect(screen.getByText(detail)).toBeInTheDocument()
