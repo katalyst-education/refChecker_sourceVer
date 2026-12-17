@@ -1049,6 +1049,10 @@ function getCorrectedReferenceData(ref) {
     }
     corrected.type = _documentKind(kindData)
     corrected.documentDetail = documentDetail
+    // "Tech. Rep. No. 31": the report number is not also an issue.
+    if (corrected.type === 'report' && _trimmed(corrected.issue) === _trimmed(corrected.report_number)) {
+      corrected.issue = ''
+    }
   }
   return corrected
 }
@@ -1397,6 +1401,24 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   } else if (venue.includes('arxiv') || corrected.arxivUrl || ref.cited_url?.includes('arxiv')) {
     entryType = 'misc'
   }
+  // A typed thesis, report or patent uses its own entry, as in backend/export.py.
+  const kindLines = []
+  const kind = corrected.documentDetail ? _documentKind(corrected) : ''
+  if (kind === 'thesis') {
+    entryType = corrected.thesis_type === 'phd' ? 'phdthesis' : 'mastersthesis'
+    if (_trimmed(corrected.institution)) kindLines.push(`  school = {${escapeBibtex(_trimmed(corrected.institution))}},`)
+    if (['diploma', 'bachelor'].includes(corrected.thesis_type)) {
+      kindLines.push(`  type = {${_THESIS_LABELS[corrected.thesis_type]}},`)
+    }
+  } else if (kind === 'report') {
+    entryType = 'techreport'
+    for (const [field, bibtexField] of [['institution', 'institution'], ['report_number', 'number']]) {
+      if (_trimmed(corrected[field])) kindLines.push(`  ${bibtexField} = {${escapeBibtex(_trimmed(corrected[field]))}},`)
+    }
+  } else if (kind === 'patent') {
+    entryType = 'misc'
+    kindLines.push(`  note = {Patent ${escapeBibtex(_trimmed(corrected.patent_number))}},`)
+  }
   
   lines.push(`@${entryType}{${key},`)
   
@@ -1431,6 +1453,7 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   ]) {
     if (corrected[field]) lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
   }
+  lines.push(...kindLines)
   
   // Venue
   if (corrected.venue) {
@@ -2015,7 +2038,7 @@ function _risTypeFor(ref) {
   if (ref.isChapter) return 'CHAP'
   if (ref.edition || ref.isbn) return 'BOOK'
   const venue = (ref.venue || '').toLowerCase()
-  if (ref.arxiv_id || venue.includes('arxiv')) return 'GEN'
+  if (ref.arxivId || venue.includes('arxiv')) return 'GEN'
   if (venue.includes('proceedings') || venue.includes('workshop') || venue.includes('conference')) return 'CPAPER'
   if (venue.includes('thesis') || venue.includes('dissertation')) return 'THES'
   if (venue.includes('book')) return 'BOOK'
@@ -2064,7 +2087,8 @@ export function exportReferenceAsRIS(ref, index = 0) {
     if (_trimmed(number)) lines.push(`M1  - ${_trimmed(number)}`)
   }
   if (corrected.doi) lines.push(`DO  - ${corrected.doi}`)
-  if (corrected.arxiv_id) lines.push(`AN  - arXiv:${corrected.arxiv_id}`)
+  // getCorrectedReferenceData names the cited or corrected identifier arxivId.
+  if (corrected.arxivId) lines.push(`AN  - arXiv:${String(corrected.arxivId).replace(/^arxiv:/i, '').trim()}`)
   const url = _preferredCitationUrl(corrected)
   if (url) lines.push(`UR  - ${url}`)
   // ID is what Rayyan/EndNote use for de-dup; index is a fine fallback

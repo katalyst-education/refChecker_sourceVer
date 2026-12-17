@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  exportReferenceAsBibtex,
   exportReferenceAsMarkdown,
   exportReferenceAsPlainText,
   exportReferenceAsRIS,
@@ -100,5 +101,57 @@ describe('rows without a document kind export unchanged', () => {
   it('keeps the venue heuristic for untyped theses', () => {
     expect(exportReferenceAsRIS({ ...base, venue: 'PhD dissertation' })).toContain('TY  - THES')
     expect(exportReferenceAsRIS({ ...base, venue: 'Proceedings of Examples' })).toContain('TY  - CPAPER')
+  })
+})
+
+// Same rows as tests/unit/test_document_kind_exports.py, so both BibTeX
+// exporters are checked against one expectation.
+const backendRow = { errors: [], warnings: [] }
+const THESIS = { ...backendRow, title: 'Quiet flows in lunar dust', authors: ['A. Bexter'], year: 2003, venue: '',
+  type: 'thesis', thesis_type: 'phd', institution: 'Univ. of Nordstadt' }
+const MASTER = { ...THESIS, title: 'Stille Strömungen im Mondstaub', year: 2019, thesis_type: 'master',
+  institution: 'Hochschule Südfeld' }
+const DIPLOMA = { ...MASTER, thesis_type: 'diploma' }
+const REPORT = { ...backendRow, title: 'Tables of zorp constants', authors: ['C. Dorn'], year: 1970, venue: '',
+  type: 'report', institution: 'National Office of Zorps (U.S.)', report_number: '31' }
+const PATENT = { ...backendRow, title: 'A spinning gadget', authors: ['E. Fanz'], year: 1993, venue: '',
+  type: 'patent', patent_number: 'US 5,232,871' }
+
+describe('BibTeX document kinds like backend/export.py', () => {
+  it.each([
+    [THESIS, '@phdthesis', ['school = {Univ. of Nordstadt}']],
+    [MASTER, '@mastersthesis', ['school = {Hochschule Südfeld}']],
+    [DIPLOMA, '@mastersthesis', ['school = {Hochschule Südfeld}', 'type = {Diploma thesis}']],
+    [REPORT, '@techreport', ['institution = {National Office of Zorps (U.S.)}', 'number = {31}']],
+    [PATENT, '@misc', ['note = {Patent US 5,232,871}']],
+  ])('exports %#', (row, entry, fields) => {
+    const text = exportReferenceAsBibtex(row)
+    expect(text.startsWith(entry + '{')).toBe(true)
+    for (const field of fields) expect(text).toContain(field)
+  })
+
+  it('exports a report number once', () => {
+    const text = exportReferenceAsBibtex({ ...REPORT, issue: '31' })
+    expect(text.match(/number = \{31\}/g)).toHaveLength(1)
+  })
+
+  it('keeps other rows unchanged', () => {
+    const row = { ...REPORT, type: 'other', venue: 'Zorp Letters' }
+    const text = exportReferenceAsBibtex(row)
+    expect(text.startsWith('@article{')).toBe(true)
+    expect(text).not.toContain('number = {31}')
+  })
+})
+
+describe('RIS arXiv accession number', () => {
+  it('writes the cited arXiv identifier', () => {
+    const preprint = { ...base, venue: 'arXiv', arxiv_id: '2501.01234' }
+    const ris = exportReferenceAsRIS(preprint)
+    expect(ris).toContain('AN  - arXiv:2501.01234')
+    expect(ris).toContain('TY  - GEN')
+  })
+
+  it('types a row by its arXiv identifier alone', () => {
+    expect(exportReferenceAsRIS({ ...base, venue: '', arxiv_id: '2501.01234' })).toContain('TY  - GEN')
   })
 })
