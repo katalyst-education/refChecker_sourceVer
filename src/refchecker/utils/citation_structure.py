@@ -106,15 +106,25 @@ def validate_citation_structure(reference):
         if not (cited.get('url') or cited.get('cited_url') or cited.get('doi') or cited.get('arxiv_id') or cited.get('isbn')):
             add('citation_missing_title', 'title', 'The citation supplies neither a title nor a resolvable source identifier.', error=True, value=title)
 
+    bibtex_source = provenance.get('parser') == 'bib' and source.lstrip().startswith('@')
     for match in _IDENTIFIER_LABEL.finditer(tail):
         kind = match['kind'].casefold()
         value = match['value'].rstrip('.,;')
+        end = match.end()
+        cited_value = None
         field = 'doi' if 'doi' in kind else 'arxiv_id' if 'arxiv' in kind else 'isbn'
         if _PLACEHOLDER_VALUE.fullmatch(value):
             continue  # The labeled placeholder above carries the precise finding.
         if field == 'doi':
             valid = bool(re.fullmatch(r'10\.\d{4,9}/\S+', normalize_doi(value), re.I))
         elif field == 'arxiv_id':
+            if bibtex_source:
+                # A field's closing delimiter is not part of the printed identifier.
+                grouped = re.match(r'^\{([^{}"]*)\}(?=[}"]|$)', match['value'])
+                token = grouped[1] if grouped else re.split(r'[}"]', match['value'], maxsplit=1)[0]
+                value = token.rstrip('.,;')
+                end = match.start('value') + (grouped.end() if grouped else len(value))
+                cited_value = tail[match.start():match.start('value')] + value
             valid = bool(re.fullmatch(r'(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})(?:v\d+)?', value, re.I))
         else:
             # Spaced ISBNs are evaluated from the complete label suffix.
@@ -124,7 +134,7 @@ def validate_citation_structure(reference):
             valid = bool(re.fullmatch(r'(?:\d{9}[\dXx]|\d{13})', digits))
         if not valid:
             add('citation_incomplete_identifier', field, f'The printed {field.replace("_", " ")} identifier is incomplete or malformed.',
-                tail_start + match.start(), tail_start + match.end())
+                tail_start + match.start(), tail_start + end, value=cited_value)
 
     if parts and parts.authors:
         malformed = re.compile(r'(?<!\w)(?:[^\W\d_]\.\s*){2,}al\.(?!\w)|(?<!\w)(?:[A-Z]\.\s*)+e\.\s*a\.\s+[^\W\d_][\w\-\']+')

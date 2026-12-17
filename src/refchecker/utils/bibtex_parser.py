@@ -14,7 +14,7 @@ import re
 import logging
 from typing import List, Dict, Any
 
-from refchecker.utils.bibtex_latex import decode_latex_accents
+from refchecker.utils.bibtex_latex import decode_latex_accents, strip_case_protection
 
 logger = logging.getLogger(__name__)
 
@@ -266,11 +266,9 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
                   for name, value in entry['fields'].items()}
         
         # Extract required information
-        title = fields.get('title', '')
-        # Remove braces from BibTeX titles before cleaning
-        if title.startswith('{') and title.endswith('}'):
-            title = title[1:-1]
-        title = clean_title(title)
+        for name in (_TEXT_FIELDS - {'author', 'editor'}) & fields.keys():
+            fields[name] = strip_case_protection(fields[name])
+        title = clean_title(fields.get('title', ''))
         
         # Parse authors
         authors_raw = fields.get('author', '')
@@ -324,9 +322,6 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         
         # Extract journal/venue
         journal = fields.get('journal', fields.get('booktitle', fields.get('venue', '')))
-        # Remove braces from journal/venue names
-        if journal and journal.startswith('{') and journal.endswith('}'):
-            journal = journal[1:-1]
         
         # Extract DOI and construct URL
         doi = fields.get('doi', '')

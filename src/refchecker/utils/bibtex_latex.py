@@ -1,4 +1,4 @@
-r"""Decode LaTeX accent macros in BibTeX field values to Unicode.
+r"""Normalize LaTeX accents and case protection in BibTeX field values.
 
 BibTeX files spell non-ASCII names as accent macros: ``Ko{\v{s}}prdi{\'c}``,
 ``Gro{\ss}e``, ``{\o}stby``. Downstream parsers expect plain text, so the
@@ -10,7 +10,7 @@ macros and letter commands are rewritten; other LaTeX (``\cite{}``,
 import re
 import unicodedata
 
-__all__ = ['decode_latex_accents']
+__all__ = ['decode_latex_accents', 'strip_case_protection']
 
 # Accent mark -> combining character.
 _COMBINING = {
@@ -60,3 +60,31 @@ def decode_latex_accents(text):
     while previous != decoded:
         previous, decoded = decoded, _DECODED_GROUP_RE.sub(r'\1', decoded)
     return unicodedata.normalize('NFC', decoded)
+
+
+# Plain text groups protect case. A leading command or math subscript
+# marker instead makes the following group structural LaTeX syntax.
+_CASE_TEXT = r"(?:[^\W_]|[\s\-'.+:,!?()/&]|\\[&%#])"
+_CASE_GROUP_RE = re.compile(
+    r"(?P<prefix>\\[A-Za-z]+\s*|\\|[_^])?(?P<left>\{+)"
+    rf"(?P<text>{_CASE_TEXT}+)(?P<right>\}}+)"
+)
+_TEXT_ESCAPE_RE = re.compile(r"(?<!\\)\\([&%#])")
+
+
+def strip_case_protection(text):
+    """Unwrap prose case groups without changing letters or command arguments."""
+    def unwrap(match):
+        if match['prefix']:
+            return match[0]
+        left, right = match['left'], match['right']
+        count = min(len(left), len(right))
+        return left[count:] + match['text'] + right[count:]
+
+    # Repeated passes handle groups containing smaller protected words.
+    for _ in range(8):
+        stripped = _CASE_GROUP_RE.sub(unwrap, text)
+        if stripped == text:
+            break
+        text = stripped
+    return _TEXT_ESCAPE_RE.sub(r'\1', text)
