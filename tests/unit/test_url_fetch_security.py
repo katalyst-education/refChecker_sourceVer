@@ -81,6 +81,15 @@ def test_nat64_ip_classification_checks_embedded_ipv4():
     url_utils._ensure_public_ip("64:ff9b::808:808")
 
 
+@pytest.mark.parametrize("status", [302, 307, 304])
+def test_public_fetch_rejects_a_3xx_response_without_location(monkeypatch, status):
+    fake = _FakeResponse(status_code=status)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("8.8.8.8", 443))])
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession([fake], []))
+    with pytest.raises(requests.HTTPError, match="Location"):
+        url_utils.get_public_url("https://public.example/paper")
+
+
 def test_validate_remote_fetch_url_rejects_private_dns_resolution(monkeypatch):
     def fake_getaddrinfo(host, port, type=0):
         assert host == "evil.example"

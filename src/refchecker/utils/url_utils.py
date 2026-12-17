@@ -135,8 +135,12 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
         for _ in range(_MAX_REDIRECTS + 1):
             adapter.address = _resolve_remote_fetch_url(current_url)
             response = session.get(current_url, timeout=timeout, headers=headers, allow_redirects=False)
-            location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
-            if not location:
+            location = (response.headers.get('location') or '').strip()
+            if 300 <= response.status_code < 400 and not location:
+                raise requests.HTTPError(
+                    f"HTTP {response.status_code} response has no Location header", response=response,
+                )
+            if not _is_redirect_response(response.status_code):
                 return response
             current_url = urljoin(current_url, location)
     raise requests.exceptions.TooManyRedirects(f"Too many redirects for URL: {url}")
