@@ -85,3 +85,65 @@ test('Keep original asks for a verdict, persists it across reload and supports u
   await expect(recheck(1)).toBeEnabled();
   expect(decisions).toEqual(['kept_verified', 'undo_kept', 'kept_unverified']);
 });
+
+test('Corrections overview asks for the same Keep original verdict and supports undo', async ({ page }) => {
+  const checkerReference = detailReferences().find(ref => ref.ref_uid === 'r12');
+  // The checker's finding the server keeps for Undo (backend/user_verdict.py).
+  const findingFields = ['status', 'errors', 'warnings', 'suggestions', 'corrected_reference'];
+  let reference = checkerReference;
+  const decisions = [];
+  const check = () => ({ ...detailCheck([reference]), processed_refs: 1, total_refs: 1 });
+  await page.route('**/api/**', route => {
+    const request = route.request();
+    const path = decodeURIComponent(new URL(request.url()).pathname);
+    if (path === '/api/auth/providers') return route.fulfill({ json: { providers: [] } });
+    if (path === '/api/history') return route.fulfill({ json: [check()] });
+    if (path === '/api/history/40') return route.fulfill({ json: check() });
+    if (path === '/api/history/40/reextract-errors') return route.fulfill({ json: { operations: [] } });
+    if (path === '/api/history/40/references/uid:r12/warning-decision' && request.method() === 'POST') {
+      const { decision } = request.postDataJSON();
+      decisions.push(decision);
+      if (decision === 'undo_kept') reference = checkerReference;
+      else if (['kept_verified', 'kept_unverified'].includes(decision)) {
+        const status = decision.slice('kept_'.length);
+        const original = Object.fromEntries(findingFields.filter(field => field in checkerReference).map(field => [field, checkerReference[field]]));
+        reference = { ...checkerReference, status, errors: [], warnings: [], suggestions: [], corrected_reference: null,
+          user_verdict: { status, original } };
+      } else return route.fulfill({ status: 400 });
+      return route.fulfill({ json: { decision, reference } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+
+  await page.goto('/check/40');
+  const main = page.getByRole('main', { name: 'SourceVerifier check workspace', exact: true });
+  await main.getByRole('button', { name: 'More views', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Corrections overview', exact: true }).click();
+  const overview = main.getByRole('region', { name: 'Corrections overview', exact: true });
+  const keep = overview.getByRole('button', { name: 'Keep original', exact: true });
+  const prompt = overview.getByRole('group', { name: 'Keep the reference as cited and mark it as', exact: true });
+  const undo = overview.getByRole('button', { name: 'Undo decision', exact: true });
+
+  await keep.click();
+  await expect(prompt.getByRole('button', { name: 'Verified', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(prompt).toHaveCount(0);
+  await expect(keep).toBeFocused();
+  expect(decisions).toEqual([]);
+
+  await keep.click();
+  await prompt.getByRole('button', { name: 'Unverified', exact: true }).click();
+  await expect(overview.getByText('Marked unverified by you', { exact: true })).toBeVisible();
+  await expect(undo).toBeFocused();
+  await expect(keep).toHaveCount(0);
+
+  await undo.click();
+  await expect(keep).toBeFocused();
+  await expect(overview.getByText('Marked unverified by you', { exact: true })).toHaveCount(0);
+
+  await keep.click();
+  await prompt.getByRole('button', { name: 'Verified', exact: true }).click();
+  await expect(overview.getByText('Verified by you', { exact: true })).toBeVisible();
+  await expect(undo).toBeFocused();
+  expect(decisions).toEqual(['kept_unverified', 'undo_kept', 'kept_verified']);
+});
