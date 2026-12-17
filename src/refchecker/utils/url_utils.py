@@ -89,6 +89,26 @@ def _is_redirect_response(status_code: int) -> bool:
     return status_code in {301, 302, 303, 307, 308}
 
 
+def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> requests.Response:
+    """GET *url* and follow redirects by hand, validating every hop.
+
+    Each URL — the first one and every redirect target — must pass
+    validate_remote_fetch_url, so a public host cannot bounce the request to
+    a private or metadata address. Raises ValueError for a refused hop and
+    requests.exceptions.TooManyRedirects after _MAX_REDIRECTS hops.
+    """
+    current_url = url
+    with requests.Session() as session:
+        for _ in range(_MAX_REDIRECTS + 1):
+            validate_remote_fetch_url(current_url)
+            response = session.get(current_url, timeout=timeout, headers=headers, allow_redirects=False)
+            location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
+            if not location:
+                return response
+            current_url = urljoin(current_url, location)
+    raise requests.exceptions.TooManyRedirects(f"Too many redirects for URL: {url}")
+
+
 def _build_pdf_candidate_urls(url: str) -> List[str]:
     """Build a list of candidate PDF download URLs for a given URL."""
     candidates = [url]
@@ -132,25 +152,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                 )
                 break  # try next candidate URL
             try:
-                current_url = candidate_url
-                with requests.Session() as session:
-                    for _ in range(_MAX_REDIRECTS + 1):
-                        validate_remote_fetch_url(current_url)
-                        response = session.get(
-                            current_url,
-                            timeout=(connect_timeout, timeout),
-                            headers=headers,
-                            allow_redirects=False,
-                        )
-                        if _is_redirect_response(response.status_code):
-                            location = response.headers.get('location')
-                            if not location:
-                                response.raise_for_status()
-                            current_url = urljoin(current_url, location)
-                            continue
-                        break
-                    else:
-                        raise requests.exceptions.TooManyRedirects(f"Too many redirects for URL: {candidate_url}")
+                response = get_public_url(candidate_url, headers=headers, timeout=(connect_timeout, timeout))
 
                 # Retry on 403/429 with exponential backoff
                 if response.status_code in (403, 429):
@@ -288,8 +290,10 @@ _BARE_ARXIV_ID = re.compile(r'(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:
 def paper_source_problem(value: str) -> Optional[str]:
     """Explain why a bulk entry is neither an HTTP(S) URL nor an arXiv identifier.
 
-    Returns None for an acceptable entry. This is a syntax check only; the
-    fetch itself still applies the SSRF rules of validate_remote_fetch_url.
+    Returns None for an acceptable entry. This is a syntax check only and
+    gives no SSRF protection: callers must still run validate_remote_fetch_url
+    on HTTP(S) entries (start_batch_check does), and fetches must use
+    get_public_url so that redirect targets are validated too.
     """
     entry = (value or '').strip()
     if not entry:

@@ -84,10 +84,10 @@ def test_pasted_manuscript_with_bibtex_appendix_keeps_body_contexts(monkeypatch)
 
 @pytest.mark.parametrize("cached", [False, True])
 def test_bibtex_url_gets_no_citation_contexts(monkeypatch, cached):
-    import requests
+    from refchecker.utils import url_utils
 
     response = SimpleNamespace(text=BIB, headers={"Content-Type": "application/x-bibtex"}, raise_for_status=lambda: None)
-    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+    monkeypatch.setattr(url_utils, "get_public_url", Mock(return_value=response))
     refs, checker = _run("https://example.org/synthetic.bib", "url", monkeypatch, cached=cached, kind="html")
     for ref in refs:
         assert not ref.get("citation_contexts"), ref

@@ -5221,6 +5221,27 @@ async def cancel_check(
 
 # ============ Batch Operations ============
 
+async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dict[str, Any]]:
+    """Apply the SSRF rules to every HTTP(S) entry of a bulk submission.
+
+    The syntax check accepts any host; this resolves each one in a worker
+    thread and reports private, loopback, metadata or unresolvable hosts in
+    the same shape as the syntax errors. arXiv IDs need no check.
+    """
+    async def problem(index: int, url: str):
+        entry = url.strip()
+        if index in skip or not entry or (urlparse(entry).scheme or "").lower() not in {"http", "https"}:
+            return None
+        try:
+            await asyncio.to_thread(validate_remote_fetch_url, entry)
+        except ValueError as exc:
+            return {"index": index, "value": url, "reason": str(exc)}
+        return None
+
+    results = await asyncio.gather(*(problem(index, url) for index, url in enumerate(urls)))
+    return [item for item in results if item]
+
+
 @app.post("/api/check/batch")
 async def start_batch_check(
     request: BatchUrlsRequest,
@@ -5250,6 +5271,9 @@ async def start_batch_check(
             for index, url in enumerate(request.urls)
             if url.strip() and (reason := paper_source_problem(url))
         ]
+        syntax_rejected = {item["index"] for item in invalid}
+        invalid += await _remote_source_problems(request.urls, skip=syntax_rejected)
+        invalid.sort(key=lambda item: item["index"])
         if invalid:
             raise HTTPException(
                 status_code=422,

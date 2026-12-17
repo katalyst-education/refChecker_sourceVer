@@ -63,17 +63,47 @@ def test_batch_rejects_entries_that_are_neither_url_nor_arxiv_id(api_main):
     assert api_main._test_created == []
 
 
-def test_batch_accepts_urls_and_arxiv_identifiers(api_main):
+def test_batch_accepts_urls_and_arxiv_identifiers(api_main, monkeypatch):
+    from refchecker.utils import url_utils
+    _public_dns(monkeypatch, url_utils)
     urls = [
         "2401.12345",
         "2309.12345v2",
         "arXiv:2303.18223",
         "hep-th/9901001",
         "https://arxiv.org/abs/2312.00001",
-        "https://example.org/paper.pdf",
+        "https://public.example/paper.pdf",
     ]
 
     result = _start(api_main, urls)
 
     assert result["total_papers"] == len(urls)
     assert api_main._test_created == urls
+
+
+
+def _public_dns(monkeypatch, url_utils):
+    import socket
+
+    def fake_getaddrinfo(host, port, type=0):
+        if host in {"public.example", "arxiv.org"}:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+        raise AssertionError(f"unexpected DNS lookup for {host}")
+
+    monkeypatch.setattr(url_utils.socket, "getaddrinfo", fake_getaddrinfo)
+
+
+@pytest.mark.parametrize("url", [
+    "http://169.254.169.254/latest/meta-data/",
+    "http://127.0.0.1:8000/admin",
+    "http://localhost/paper.pdf",
+])
+def test_batch_rejects_internal_addresses_before_creating_checks(api_main, url):
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, ["2401.12345", url])
+
+    assert exc.value.status_code == 422
+    invalid = exc.value.detail["invalid"]
+    assert [(item["index"], item["value"]) for item in invalid] == [(1, url)]
+    assert invalid[0]["reason"]
+    assert api_main._test_created == []

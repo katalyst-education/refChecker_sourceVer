@@ -2097,10 +2097,12 @@ class ProgressRefChecker:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
+                        from refchecker.utils.url_utils import get_public_url
                         try:
+                            # get_public_url validates the URL and every
+                            # redirect target against the SSRF rules.
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public_url,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -2115,7 +2117,6 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
@@ -2686,9 +2687,9 @@ class ProgressRefChecker:
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "paper_body.pdf", create_dir=True)
             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
+                from refchecker.utils.url_utils import get_public_url
                 resp = await asyncio.to_thread(
-                    _req.get, src,
+                    get_public_url, src,
                     headers={
                         # Some publishers (Springer/BMC) 403 a bare UA; send a
                         # realistic browser UA while still identifying ourselves.
@@ -2700,7 +2701,6 @@ class ProgressRefChecker:
                         "Accept": "application/pdf,*/*",
                     },
                     timeout=60,
-                    allow_redirects=True,
                 )
                 if resp.status_code != 200:
                     return ""

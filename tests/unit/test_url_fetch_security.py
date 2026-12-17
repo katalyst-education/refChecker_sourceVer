@@ -100,3 +100,97 @@ def test_download_pdf_bytes_allows_public_pdf(monkeypatch):
 
     assert content == b'pdf-bytes'
     assert seen_urls == ["https://public.example/paper.pdf"]
+
+
+def test_get_public_url_blocks_redirect_to_metadata_service(monkeypatch):
+    seen_urls = []
+
+    def fake_getaddrinfo(host, port, type=0):
+        assert host == 'public.example'
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(
+        url_utils.requests,
+        'Session',
+        lambda: _FakeSession([
+            _FakeResponse(status_code=301, headers={'location': '/moved'}),
+            _FakeResponse(status_code=302, headers={'location': 'http://169.254.169.254/latest/meta-data/'}),
+        ], seen_urls),
+    )
+
+    with pytest.raises(ValueError, match="non-public address"):
+        url_utils.get_public_url("https://public.example/article")
+
+    assert seen_urls == ["https://public.example/article", "https://public.example/moved"]
+
+
+def test_html_article_fetch_refuses_redirect_to_internal_address(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from backend import refchecker_wrapper as wrapper
+    from backend.check_failures import SourceUnavailableError
+
+    seen_urls = []
+
+    def fake_getaddrinfo(host, port, type=0):
+        assert host == 'public.example'
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]
+
+    def unvalidated_get(url, **kwargs):
+        raise AssertionError(f"unvalidated fetch of {url} with {kwargs.get('allow_redirects')}")
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(requests, 'get', unvalidated_get)
+    monkeypatch.setattr(
+        url_utils.requests,
+        'Session',
+        lambda: _FakeSession([
+            _FakeResponse(status_code=302, headers={'location': 'http://127.0.0.1/internal'}),
+        ], seen_urls),
+    )
+    checker = wrapper.ProgressRefChecker.__new__(wrapper.ProgressRefChecker)
+    checker.check_id = None
+    checker.llm = None
+    checker.extraction_mode = "cascade"
+    checker.cache_dir = None
+    checker.emit_progress = AsyncMock()
+    checker._check_cancelled = AsyncMock()
+
+    with pytest.raises(SourceUnavailableError, match="non-public address"):
+        asyncio.run(checker.check_paper("https://public.example/article", "url"))
+
+    assert seen_urls == ["https://public.example/article"]
+
+
+
+def test_body_pdf_download_refuses_redirect_to_internal_address(monkeypatch, tmp_path):
+    import asyncio
+
+    from backend import refchecker_wrapper as wrapper
+
+    seen_urls = []
+
+    def fake_getaddrinfo(host, port, type=0):
+        assert host == 'public.example'
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', port))]
+
+    def unvalidated_get(url, **kwargs):
+        raise AssertionError(f"unvalidated fetch of {url}")
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(requests, 'get', unvalidated_get)
+    monkeypatch.setattr(
+        url_utils.requests,
+        'Session',
+        lambda: _FakeSession([
+            _FakeResponse(status_code=307, headers={'location': 'http://169.254.169.254/paper.pdf'}),
+            _FakeResponse(content=b'%PDF-1.4 secret'),
+        ], seen_urls),
+    )
+    checker = wrapper.ProgressRefChecker.__new__(wrapper.ProgressRefChecker)
+    checker.cache_dir = str(tmp_path)
+
+    assert asyncio.run(checker._download_and_extract_pdf_body("https://public.example/paper.pdf")) == ""
+    assert seen_urls == ["https://public.example/paper.pdf"]
