@@ -369,6 +369,29 @@ def test_spaced_and_wrapped_phd_labels_name_the_thesis_type(content):
         assert row['title'] == 'Quiet flows in lunar dust'
 
 
+@pytest.mark.parametrize('llm_title', [
+    'Quiet flows in lunar dust (ph. d. thesis)',
+    'Quiet flows in lunar dust (Ph.D. thesis)',
+])
+def test_llm_title_drops_the_thesis_label_the_source_prints(llm_title):
+    content = 'A. Bexter, “Quiet flows in lunar dust (ph. d. thesis),” Quellbach Institute, 2007.'
+    row = _llm_row(13, content, title=llm_title, year=2007, type='other')
+
+    assert row['title'] == 'Quiet flows in lunar dust'
+    assert row['thesis_type'] == 'phd'
+    assert [repair['before'] for repair in _repaired(row, 'title')] == [llm_title]
+    assert 'title' not in row['extraction_provenance'].get('review', {})
+    assert row['extraction_provenance']['source_text'] == f'[13] {content}'
+
+
+def test_llm_title_keeps_a_label_the_source_does_not_print():
+    content = 'A. Bexter, “Quiet flows in lunar dust,” Quellbach Institute, 2007.'
+    row = _llm_row(14, content, title='Quiet flows in lunar dust (Ph.D. thesis)', year=2007, type='other')
+
+    assert row['title'] == 'Quiet flows in lunar dust (Ph.D. thesis)'
+    assert not _repaired(row, 'title')
+
+
 def test_wrapped_title_label_is_split_from_the_title():
     assert title_thesis_type('Quiet flows (ph. d. the-\nsis)') == 'phd'
     assert split_title_work_notes('Quiet flows (ph. d. the-\nsis)') == ('Quiet flows', '')

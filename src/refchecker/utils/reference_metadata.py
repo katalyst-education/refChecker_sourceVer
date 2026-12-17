@@ -620,6 +620,14 @@ def reconcile_reference_source(reference, *, layout_text=None):
     # "Title (Ph.D. thesis)": the stripped label still names the kind of work.
     thesis_type = title_thesis_type(title)
     title = split_title_work_notes(title)[0]
+    parsed_title = reference.get('title') or ''
+    if thesis_type and title_thesis_type(parsed_title):
+        # A parser may copy the printed label into the title; drop it only
+        # when the remaining title is the source title.
+        bare_title = split_title_work_notes(parsed_title)[0]
+        if _title_key(bare_title) == _title_key(title):
+            reference['title'] = bare_title
+            record_extraction_change(reference, 'title', parsed_title, bare_title, 'bibliography_title')
     if not title:
         parsed_title = reference.get('title') or ''
         book_title, edition = split_title_edition(parsed_title)
