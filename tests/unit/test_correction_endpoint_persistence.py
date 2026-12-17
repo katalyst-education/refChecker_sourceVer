@@ -39,6 +39,8 @@ def endpoint(tmp_path, monkeypatch):
         **ORIGINAL_FIELDS,
     }
     asyncio.run(database.replace_check_references(check_id, [row]))
+    # References are edited after the scan; a running check refuses single-row edits.
+    asyncio.run(database.update_check_status(check_id, 'completed'))
     monkeypatch.setattr(main, 'db', database)
     for name in ('_resolve_semantic_scholar_api_key', '_resolve_google_books_api_key', '_resolve_paperclip_api_key'):
         monkeypatch.setattr(main, name, AsyncMock(return_value=None))
@@ -133,6 +135,7 @@ def test_corrected_survives_history_reload_and_same_citation_reverify(endpoint, 
         other_id = await database.create_pending_check('Same citation in another check', 'other', source_type='text')
         other_row = {**row, 'volume': '13', 'corrected_reference': None}
         await database.replace_check_references(other_id, [other_row])
+        await database.update_check_status(other_id, 'completed')
         if cache_hit:
             cached_row = project_verification_result(other_row, {**other_row, '_matched_database': 'CrossRef'},
                                                      [], 'https://example.test/cached', enrich_enabled=False)

@@ -240,3 +240,31 @@ def test_restore_after_its_list_was_deleted_returns_the_reference_to_unverified(
     verdict = client.post(f"{path}/references/uid:ref-1/warning-decision", json={"decision": "kept_verified"})
     assert verdict.status_code == 200, verdict.text
     assert client.get(path).json()["unverified_count"] == 0
+
+
+def test_filing_a_reference_waits_until_the_running_check_has_finished(saved_check):
+    """The scan rewrites the whole list on its next write, so the move would be lost."""
+    client, create = saved_check
+    check_id = create(3, 3, status="in_progress")
+    database = main.db
+
+    def stored():
+        return asyncio.run(database.get_check_references(check_id, user_id=7))
+
+    def move():
+        return client.patch(
+            f"/api/history/{check_id}/references/uid:ref-1/review-list", json={"destination": "further_checks"},
+        )
+
+    scanned = stored()
+    running = move()
+    assert running.status_code == 409, running.text
+    assert running.json()["detail"] == "Wait for the check to finish, then try again."
+    assert stored() == scanned
+    # The scan's own progress and completion writes are not affected.
+    assert asyncio.run(database.update_check_progress(check_id, 3, 0, 1, 0, 0, refs_verified=2, results=scanned))
+    assert asyncio.run(database.update_check_results(check_id, None, 3, 0, 1, 0, 0, 0, 1, 2, scanned))
+    assert stored() == scanned
+
+    assert move().status_code == 200
+    assert stored()[1]["review_list"] == "further_checks"

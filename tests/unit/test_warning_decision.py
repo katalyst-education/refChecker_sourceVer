@@ -210,3 +210,29 @@ def test_dismiss_conflicts_when_the_same_reference_changed_meanwhile(stored_chec
     changed = stored()[0]
     assert changed["year"] == 2025
     assert changed["warnings"] and not changed.get("dismissed_warnings")
+
+
+def test_dismiss_waits_until_the_running_check_has_finished(stored_check):
+    import asyncio
+    import sqlite3
+
+    client, database, check_id, _, stored = stored_check
+    with sqlite3.connect(database.db_path) as conn:
+        conn.execute("UPDATE check_history SET status = 'in_progress' WHERE id = ?", (check_id,))
+    scanned = stored()
+
+    response = _dismiss(client, check_id)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "Wait for the check to finish, then try again."
+    assert stored() == scanned
+    # No caller has to ask for this: the single-row write itself refuses a running check.
+    assert asyncio.run(database.replace_check_reference_if_unchanged(
+        check_id, scanned[1], {**scanned[1], "year": 2025}, user_id=7,
+    )) == "check_running"
+    # The scan's own writes still land; afterwards the decision is accepted.
+    assert asyncio.run(database.update_check_progress(check_id, 2, 1, 1, 0, 0, results=scanned))
+    assert asyncio.run(database.update_check_results(check_id, None, 2, 1, 1, 0, 0, 1, 1, 0, scanned))
+    assert stored() == scanned
+    assert _dismiss(client, check_id).status_code == 200
+    assert stored()[0]["dismissed_warnings"][0]["user_decision"] == "dismissed"

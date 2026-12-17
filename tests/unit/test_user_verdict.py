@@ -189,8 +189,7 @@ def verdict_client(monkeypatch):
             return None
         return copy.deepcopy(state["refs"])
 
-    async def replace_ref(check_id, expected, updated, user_id=None, *, require_finished_check):
-        assert require_finished_check is True
+    async def replace_ref(check_id, expected, updated, user_id=None):
         assert user_id == state["user_ids"][-1]
         state["refs"][state["refs"].index(expected)] = copy.deepcopy(updated)
         state["saved"] += 1
@@ -240,7 +239,7 @@ def test_endpoint_does_not_overwrite_a_concurrently_edited_reference(verdict_cli
         state["refs"][0]["year"] = 2025  # same UID, newer content
         return refs
 
-    async def compare_and_swap(check_id, expected, updated, user_id=None, **_):
+    async def compare_and_swap(check_id, expected, updated, user_id=None):
         assert expected != state["refs"][0]
         return "changed"
 

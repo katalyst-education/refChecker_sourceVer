@@ -356,6 +356,7 @@ async def test_custom_lists_are_scoped_to_a_check_and_preserve_citations_on_dele
         {"index": 9, "entry_number": 9, "title": "Later citation", "status": "verified"},
     ]
     await database.replace_check_references(check_id, refs)
+    await database.update_check_status(check_id, "completed")
     before = await database.get_check_by_id(check_id)
     assert [item["name"] for item in before["reference_lists"]] == ["Further Checks", "Could not Find"]
     marked_id = f"uid:{before['results'][1]['ref_uid']}"

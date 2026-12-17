@@ -2978,12 +2978,13 @@ class Database:
             await conn.commit()
             return reference, position, len(results)
 
-    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None,
-                                                   *, require_finished_check=False):
+    async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None):
         """Replace one unchanged row while preserving concurrent edits to others.
 
-        With ``require_finished_check`` the check status is read under the same
-        write lock, so the edit cannot land in a still-running check.
+        Returns 'check_running' for an unfinished check: the scan rewrites the
+        whole list on its next progress or completion write, so the edit would
+        be lost. The status is read under the same write lock as the row. The
+        scan itself and Remove/Restore do not write through this method.
         """
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute('PRAGMA busy_timeout=5000')
@@ -2995,7 +2996,7 @@ class Database:
             row = await (await conn.execute(query, params)).fetchone()
             if row is None:
                 return 'not_found'
-            if require_finished_check and row[2] not in self._FINISHED_CHECK_STATUSES:
+            if row[2] not in self._FINISHED_CHECK_STATUSES:
                 return 'check_running'
             results = _sanitize_loaded_reference_results(json.loads(row[0] or '[]'))
             matches = [i for i, ref in enumerate(results) if ref.get('ref_uid') == expected.get('ref_uid')]

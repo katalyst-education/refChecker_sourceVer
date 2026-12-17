@@ -8383,6 +8383,15 @@ async def delete_reference_list(
     return await _update_reference_lists(check_id, current_user, list_id=list_id)
 
 
+_CHECK_RUNNING_DETAIL = 'Wait for the check to finish, then try again.'
+
+
+def _refuse_edit_of_running_check(outcome: str) -> None:
+    """Map the single-row write's refusal of an unfinished check to 409."""
+    if outcome == 'check_running':
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+
+
 class _ReferenceReviewListRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=64)
 
@@ -8408,6 +8417,7 @@ async def move_reference_to_review_list(
     decision = await db.replace_check_reference_if_unchanged(check_id, target, updated, user_id=user_id)
     if decision == "list_not_found":
         raise HTTPException(status_code=404, detail="Reference list not found.")
+    _refuse_edit_of_running_check(decision)
     if decision != "saved":
         raise HTTPException(status_code=409, detail="The reference changed. Reload the check and try the move again.")
     return {"reference": updated}
@@ -8611,6 +8621,7 @@ async def _run_reference_reextraction_job(
                                     decision = await db.replace_check_reference_if_unchanged(
                                         check_id, current, updated, user_id=owner_id,
                                     )
+                                    _refuse_edit_of_running_check(decision)
                                     if decision != 'saved':
                                         raise ValueError('The reference changed while re-extraction was running.')
                                     await emit(reference=updated, updated_reference_key=f'uid:{uid}')
@@ -8923,6 +8934,8 @@ async def _run_reference_search_job(
         )
         if saved == 'reference_changed':
             raise RuntimeError("reference_changed")
+        if saved == 'check_running':
+            raise RuntimeError(_CHECK_RUNNING_DETAIL)
         if saved != 'saved':
             raise RuntimeError("Failed to persist verified reference")
         screen_changed_doi(db, check_id, target, updated)
@@ -9212,14 +9225,10 @@ async def _decide_user_verdict(check_id, ref_id, body, current_user):
         updated = apply_user_verdict(original, verdict) if verdict else revert_user_verdict(original)
     except LookupError:
         raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
-    # The running checker rewrites the whole list, so a verdict saved now would be lost.
-    outcome = await db.replace_check_reference_if_unchanged(
-        check_id, original, updated, user_id=user_id, require_finished_check=True,
-    )
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, updated, user_id=user_id)
     if outcome == 'not_found':
         raise HTTPException(status_code=404, detail='Check not found')
-    if outcome == 'check_running':
-        raise HTTPException(status_code=409, detail='Wait for the check to finish, then try again.')
+    _refuse_edit_of_running_check(outcome)
     if outcome != 'saved':
         raise HTTPException(status_code=409, detail='The reference changed. Refresh and try again.')
     return {'decision': body.decision, 'reference': updated}
@@ -9268,6 +9277,7 @@ async def decide_reference_warning(
             check_id, refs[idx], updated, user_id=user_id,
             citation_choice=(current_user.id, choice_key(comparison['current_citation'], comparison['previous_citation']), choice),
         )
+        _refuse_edit_of_running_check(outcome)
         if outcome != 'saved':
             raise HTTPException(status_code=409, detail='Reference changed. Refresh and try again.')
         return {'decision': body.decision, 'reference': updated}
@@ -9338,6 +9348,7 @@ async def decide_reference_warning(
     outcome = await db.replace_check_reference_if_unchanged(check_id, original, target, user_id=user_id)
     if outcome == "not_found":
         raise HTTPException(status_code=404, detail="Check not found")
+    _refuse_edit_of_running_check(outcome)
     if outcome != "saved":
         raise HTTPException(status_code=409, detail="The reference changed. Refresh and try again.")
     return {"decision": "dismissed", "reference": target}
@@ -9582,6 +9593,7 @@ async def _verify_single_reference_impl(
         decision = await db.replace_check_reference_if_unchanged(
             check_id, original_reference, updated, user_id=user_id,
         )
+        _refuse_edit_of_running_check(decision)
         if decision != "saved":
             raise HTTPException(status_code=409, detail="The reference changed during verification; its newer data was preserved.")
         screen_changed_doi(db, check_id, original_reference, updated)
