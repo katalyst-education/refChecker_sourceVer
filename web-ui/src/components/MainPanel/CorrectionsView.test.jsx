@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
 // API layer — addReferenceToCheck is the only call the add form makes (plus a
@@ -29,6 +29,7 @@ const { historyState, checkState, styleState, mkStore } = vi.hoisted(() => {
       selectedCheck: null,
       selectCheck: vi.fn().mockResolvedValue(undefined),
       updateHistoryReference: vi.fn(),
+      replaceHistoryReference: vi.fn(),
       optimisticApplyCorrection: vi.fn(),
       optimisticRevertCorrection: vi.fn(),
       optimisticRemoveReference: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock('../../stores/useStyleStore', () => ({ useStyleStore: mkStore(styleState
 
 import CorrectionsView from './CorrectionsView'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
+import { useCorrectionDecisionsStore } from '../../stores/useCorrectionDecisionsStore'
 
 // One flagged reference so `categorized` is non-empty and the toolbar (which
 // hosts the "+ Add reference" toggle) renders instead of the empty state.
@@ -74,6 +76,7 @@ beforeEach(() => {
   checkState.revertCorrectionInStore.mockReset()
   historyState.selectedCheck = null
   historyState.updateHistoryReference.mockReset()
+  historyState.replaceHistoryReference.mockReset()
   historyState.optimisticApplyCorrection.mockReset()
   historyState.optimisticRevertCorrection.mockReset()
   alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
@@ -145,16 +148,15 @@ describe('CorrectionsView — speculative match confirmation', () => {
     expect(screen.getByRole('button', { name: 'Keep cited reference' })).toBeInTheDocument()
   })
 
-  it('keeps the cited metadata when the possible match is rejected', async () => {
+  it('asks for the verdict and saves it without dismissing the possible match separately', async () => {
     render(<CorrectionsView references={candidateRef} isCheckComplete={true} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep cited reference' }))
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Unverified', exact: true })))
 
-    await waitFor(() => expect(decideReferenceWarning).toHaveBeenCalledWith(
-      5,
-      'id:candidate-1',
-      expect.objectContaining({ decision: 'dismissed' }),
-    ))
+    expect(decideReferenceWarning.mock.calls.map(call => call[2].decision)).toEqual(['kept_unverified'])
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'id:candidate-1', expect.objectContaining({ decision: 'kept_unverified' }))
     expect(verifyReferenceInCheck).not.toHaveBeenCalled()
   })
 
@@ -174,16 +176,131 @@ describe('CorrectionsView — speculative match confirmation', () => {
       ref,
     ]
     decideReferenceWarning.mockResolvedValue({
-      data: { reference: { ...ref, status: 'unverified', warnings: [], match_decision: 'kept_cited' } },
+      data: { reference: { ...ref, status: 'unverified', warnings: [], user_verdict: { status: 'unverified' } } },
     })
     render(<CorrectionsView references={[ref]} isCheckComplete={true} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep cited reference' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unverified', exact: true }))
 
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ match_decision: 'kept_cited' }),
+      expect.objectContaining({ user_verdict: { status: 'unverified' } }),
+      { replace: true },
     ))
+  })
+})
+
+// The overview asks the same question as the reference card and saves it the same way.
+describe('CorrectionsView — Keep original verdict', () => {
+  const flagged = {
+    ref_uid: 'keep-uid', index: 0, title: 'Reference kept as cited', status: 'error',
+    errors: [{ error_type: 'doi', error_details: 'DOI mismatch' }], warnings: [], suggestions: [],
+    corrected_reference: { doi: '10.1000/corrected' },
+  }
+  const judged = verdict => ({
+    ...flagged, status: verdict, errors: [], corrected_reference: null,
+    user_verdict: { status: verdict, original: { status: 'error', errors: flagged.errors, warnings: [], suggestions: [], corrected_reference: flagged.corrected_reference } },
+  })
+  const PROMPT = 'Keep the reference as cited and mark it as'
+  const keep = () => screen.getByRole('button', { name: 'Keep original', exact: true })
+  const prompt = () => screen.queryByRole('group', { name: PROMPT })
+  beforeEach(() => useCorrectionDecisionsStore.getState().reset())
+
+  it('asks Verified, Unverified or Cancel before saving anything', async () => {
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    expect(keep()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(keep())
+
+    expect(within(prompt()).getAllByRole('button').map(button => button.textContent)).toEqual(['Verified', 'Unverified', 'Cancel'])
+    await waitFor(() => expect(within(prompt()).getByRole('button', { name: 'Verified' })).toHaveFocus())
+    expect(keep()).toHaveAttribute('aria-expanded', 'true')
+    expect(keep()).toHaveAttribute('aria-controls', prompt().id)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+  })
+
+  it('closes the question with Cancel and with Escape and returns focus to Keep original', async () => {
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    fireEvent.click(within(prompt()).getByRole('button', { name: 'Cancel' }))
+    expect(prompt()).toBeNull()
+    await waitFor(() => expect(keep()).toHaveFocus())
+
+    fireEvent.click(keep())
+    fireEvent.keyDown(within(prompt()).getByRole('button', { name: 'Unverified' }), { key: 'Escape' })
+    expect(prompt()).toBeNull()
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Verified', 'verified', 'Verified by you'],
+    ['Unverified', 'unverified', 'Marked unverified by you'],
+  ])('saves %s, shows the decision and moves focus to Undo decision', async (choice, verdict, label) => {
+    checkState.currentCheckId = 5
+    checkState.references = [flagged]
+    decideReferenceWarning.mockResolvedValue({ data: { reference: judged(verdict) } })
+    const view = render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    await act(async () => fireEvent.click(within(prompt()).getByRole('button', { name: choice, exact: true })))
+
+    expect(decideReferenceWarning).toHaveBeenCalledTimes(1)
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'uid:keep-uid', {
+      decision: 'kept_' + verdict, expected_id: null, expected_index: 0, expected_title: flagged.title,
+    })
+    expect(checkState.updateReference).toHaveBeenCalledWith(0, judged(verdict), { replace: true })
+    expect(historyState.replaceHistoryReference).toHaveBeenCalledWith(5, judged(verdict), expect.any(Function))
+
+    view.rerender(<CorrectionsView references={[judged(verdict)]} isCheckComplete />)
+    expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo decision', exact: true })).toHaveFocus())
+    expect(screen.queryByRole('button', { name: 'Keep original' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+    expect(prompt()).toBeNull()
+  })
+
+  it('keeps a judged reference listed and undoes the decision on request', async () => {
+    decideReferenceWarning.mockResolvedValue({ data: { reference: flagged } })
+    const view = render(<CorrectionsView references={[judged('verified')]} isCheckComplete />)
+    expect(screen.getByText('Reference kept as cited', { exact: false })).toBeInTheDocument()
+    expect(screen.getByText('Verified by you', { exact: true })).toBeInTheDocument()
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo decision', exact: true })))
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'uid:keep-uid', expect.objectContaining({ decision: 'undo_kept' }))
+
+    view.rerender(<CorrectionsView references={[flagged]} isCheckComplete />)
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(screen.queryByText('Verified by you', { exact: true })).toBeNull()
+  })
+
+  it('reports a failed save, keeps the reference undecided and returns focus to Keep original', async () => {
+    decideReferenceWarning.mockRejectedValue({ response: { status: 409, data: { detail: 'The reference changed. Refresh and try again.' } } })
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    await act(async () => fireEvent.click(within(prompt()).getByRole('button', { name: 'Verified' })))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('The reference changed. Refresh and try again.')
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(screen.queryByText('Verified by you', { exact: true })).toBeNull()
+  })
+
+  it('does not apply a correction to a kept reference through Apply all visible', () => {
+    render(<CorrectionsView references={[judged('unverified')]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+
+    expect(verifyReferenceInCheck).not.toHaveBeenCalled()
+  })
+
+  it('offers the verdict only after an applied correction was restored', async () => {
+    const applied = { ...flagged, errors: [], corrected_reference: null, status: 'verified', _pre_correction: flagged }
+    verifyReferenceInCheck.mockResolvedValue({ data: { reference: applied } })
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByText('applied')).toBeInTheDocument()
+    expect(keep()).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeInTheDocument()
   })
 })
 
