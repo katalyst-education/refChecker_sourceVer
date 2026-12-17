@@ -29,7 +29,7 @@ def _run(coro):
 
 
 PLAIN = (
-    "\n\n   References  \n"
+    "\n\n"
     "[1]  Doe,   J. and Roe, R. (2021).  A synthetic study of\tfixture generation "
     "for offline tests. Journal of Examples 12(3):1-10.\n"
     "[2] Other, A. (2020). Another synthetic entry.\n"
@@ -60,6 +60,36 @@ def test_plain_text_uses_first_meaningful_line_truncated():
     assert "  " not in title and "\t" not in title
     assert len(title) <= 61
     assert title.endswith("\u2026")
+
+
+REFERENCE_LIST = (
+    "References\n"
+    "Vaswani, A., et al. Attention is all you need. NeurIPS 2017.\n"
+    "Devlin, J., et al. BERT. NAACL 2019.\n"
+    "Brown, T., et al. Language models are few-shot learners. NeurIPS 2020.\n"
+)
+
+
+def test_reference_list_under_a_heading_is_titled_by_its_size():
+    """V10: a paste starting with "References" is not titled by its first entry."""
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(REFERENCE_LIST) == "Pasted text \u00b7 3 references"
+    assert derive_pasted_text_title("  Literatur:\n\n[1] Doe, J. One.\n    continued.\n[2] Roe, R. Two.\n") == (
+        "Pasted text \u00b7 2 references"
+    )
+    assert derive_pasted_text_title(
+        "Bibliography\n\nDoe, J. One,\n  continued.\n\nRoe, R. Two.\n\nPoe, P. Three.\n"
+    ) == "Pasted text \u00b7 3 references"
+    assert derive_pasted_text_title("References\nDoe, J. Only one.\n") == "Pasted text \u00b7 1 reference"
+
+
+def test_heading_or_prose_before_the_references_still_names_the_paste():
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title("Seminar paper on transformers\n\nReferences\n" + REFERENCE_LIST) == (
+        "Seminar paper on transformers"
+    )
 
 
 def test_short_line_is_kept_verbatim():
