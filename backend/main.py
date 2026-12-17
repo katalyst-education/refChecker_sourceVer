@@ -5236,6 +5236,7 @@ async def cancel_check(
 _BATCH_DNS_WORKERS = 8
 _BATCH_DNS_TIMEOUT = 5.0
 _BATCH_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=_BATCH_DNS_WORKERS, thread_name_prefix="batch-dns")
+_BATCH_REMOTE_HOST_ERROR = "The host is not publicly reachable"
 
 
 async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dict[str, Any]]:
@@ -5251,7 +5252,8 @@ async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dic
                 continue
             host, _port = remote_fetch_endpoint(entry)
         except ValueError as exc:
-            problems[index] = str(exc)
+            logger.info("Batch remote source rejected at index %d: %s", index, exc)
+            problems[index] = _BATCH_REMOTE_HOST_ERROR
         else:
             hosts.setdefault(host, []).append(index)
 
@@ -5265,15 +5267,18 @@ async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dic
                 try:
                     await loop.run_in_executor(_BATCH_DNS_EXECUTOR, validate_remote_fetch_url, urls[indices[0]].strip())
                 except ValueError as exc:
-                    problems.update(dict.fromkeys(indices, str(exc)))
+                    logger.info("Batch DNS preflight rejected host %s: %s", host, exc)
+                    problems.update(dict.fromkeys(indices, _BATCH_REMOTE_HOST_ERROR))
                 completed.add(host)
 
         try:
             async with asyncio.timeout(_BATCH_DNS_TIMEOUT):
                 await asyncio.gather(*(resolve(host, indices) for host, indices in hosts.items()))
         except TimeoutError:
-            for host in hosts.keys() - completed:
-                problems.update(dict.fromkeys(hosts[host], "Host resolution timed out"))
+            unresolved = hosts.keys() - completed
+            logger.info("Batch DNS preflight timed out with %d unresolved hosts", len(unresolved))
+            for host in unresolved:
+                problems.update(dict.fromkeys(hosts[host], _BATCH_REMOTE_HOST_ERROR))
 
     return [{"index": index, "value": urls[index], "reason": problems[index]} for index in sorted(problems)]
 

@@ -154,3 +154,18 @@ def test_batch_fails_closed_on_dns_deadline(api_main, monkeypatch):
     monkeypatch.setattr(api_main, "validate_remote_fetch_url", lambda _url: threading.Event().wait(0.1))
     entries = ["https://public.example/first", "https://public.example/second"]
     assert [item["index"] for item in asyncio.run(api_main._remote_source_problems(entries))] == [0, 1]
+
+
+def test_batch_reports_dns_rejection_without_resolver_details(api_main, monkeypatch, caplog):
+    detail = "Synthetic resolver rejection for 192.0.2.17"
+
+    def reject(_url):
+        raise ValueError(detail)
+
+    monkeypatch.setattr(api_main, "validate_remote_fetch_url", reject)
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, ["https://public.example/paper"])
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail["invalid"][0]["reason"] == "The host is not publicly reachable"
+    assert detail in caplog.text
