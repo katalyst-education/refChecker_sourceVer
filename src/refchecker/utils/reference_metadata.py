@@ -678,8 +678,53 @@ def needs_pdf_layout_review(reference):
     return bool({'url', 'cited_url'} & review.keys() or ('authors' in review and _FUSED_INITIALS.search(prefix)))
 
 
+# Below this many distinct intact words, a missing spelling says too little.
+_MIN_WRAP_VOCABULARY = 2000
+_COMPOUND_PREFIXES = frozenset({
+    'self', 'non', 'co', 'multi', 'cross', 'inter', 'pre', 'post', 'anti', 'semi', 'sub', 'super',
+    'well', 'state', 'high', 'low', 'long', 'short', 'real', 'end',
+})
+
+
+def _undocumented_wraps(wraps, vocabulary):
+    """Split wraps without an intact document spelling into (joins, compounds).
+
+    Only for a large vocabulary. Fragments that are both words of the
+    document form a compound. A join needs lowercase fragments that are not
+    words of their own, except for at most one of up to two letters
+    ('in|tegrators'), and no compound prefix. Anything else stays as printed.
+    """
+    if len(vocabulary) < _MIN_WRAP_VOCABULARY:
+        return set(), set()
+    joins, compounds = set(), set()
+    for printed_left, printed_right in wraps:
+        left, right = printed_left.casefold(), printed_right.casefold()
+        if not (printed_left[-1].islower() and printed_right[0].islower()) or keeps_wrapped_hyphen(left, right):
+            continue
+        if left + right in vocabulary or f'{left}-{right}' in vocabulary:
+            continue
+        standalone = [part for part in (left, right) if part in vocabulary]
+        if len(standalone) == 2:
+            if min(len(left), len(right)) > 2:
+                compounds.add((left, right))
+        elif (printed_left[0].islower() and left not in _COMPOUND_PREFIXES
+              and (not standalone or len(standalone[0]) <= 2)):
+            joins.add((left, right))
+    return joins, compounds
+
+
+def _keeps_split(value, pairs):
+    """Pairs whose split form ('left-' plus 'right') is still in 'value'."""
+    return {(left, right) for left, right in pairs if re.search(
+        rf'(?<![\w-]){re.escape(left)}[-\u2010]\s*{re.escape(right)}(?![\w-])', value, re.IGNORECASE)}
+
+
 def repair_pdf_citation_wraps(references, paper_text):
-    """Resolve marked citation wraps using the source and intact document spellings."""
+    """Resolve marked citation wraps using the source and intact document spellings.
+
+    Wraps without a document spelling are resolved by _undocumented_wraps,
+    for LLM values only where the value still shows the printed split.
+    """
     vocabulary = None
     for reference in references:
         provenance = reference.get('extraction_provenance') or {}
@@ -709,17 +754,25 @@ def repair_pdf_citation_wraps(references, paper_text):
             (left, right) for left, right in pairs
             if f'{left}-{right}' in vocabulary and left + right not in vocabulary
         }
-        if not unhyphenated and not hyphenated and not tight_hyphens and not name_hyphens:
+        joins, compounds = _undocumented_wraps(wraps, vocabulary)
+        if not (unhyphenated or hyphenated or joins or compounds or tight_hyphens or name_hyphens):
             continue
+        from_llm = provenance.get('parser') == 'llm'
+
+        def align(value):
+            undocumented = _keeps_split(value, joins | compounds) if from_llm else joins | compounds
+            return align_supported_wraps(
+                value, unhyphenated | (joins & undocumented),
+                hyphenated, tight_hyphens=tight_hyphens | (compounds & undocumented),
+            )
+
         for field in ('title', 'journal', 'venue', 'booktitle', 'publisher'):
             value = reference.get(field)
             if isinstance(value, str) and value:
-                repaired = align_supported_wraps(value, unhyphenated, hyphenated, tight_hyphens=tight_hyphens)
-                _set_extracted_field(reference, field, repaired, 'pdf_layout')
+                _set_extracted_field(reference, field, align(value), 'pdf_layout')
         if reference.get('type') == 'book-chapter' and isinstance(host := reference.get('host_book'), dict):
             if isinstance(host.get('title'), str):
-                repaired = align_supported_wraps(host['title'], unhyphenated, hyphenated, tight_hyphens=tight_hyphens)
-                _set_extracted_field(reference, 'host_book', {**host, 'title': repaired}, 'pdf_layout')
+                _set_extracted_field(reference, 'host_book', {**host, 'title': align(host['title'])}, 'pdf_layout')
         authors = reference.get('authors')
         author_hyphens = tight_hyphens | name_hyphens
         if isinstance(authors, str):

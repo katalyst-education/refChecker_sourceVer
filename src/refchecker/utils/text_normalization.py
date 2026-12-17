@@ -140,9 +140,22 @@ def compose_spacing_accents(text: str) -> str:
     return _SPACING_ACCENT.sub(replace, text or '')
 
 
+def _mask_wrapped_words(text: str) -> str:
+    """Blank out words split at a marked line break, including their right fragment."""
+    parts, end = [], 0
+    for match in _WRAPPED_WORD.finditer(text):
+        if match.start() >= end:
+            parts.append(text[end:match.start()] + ' ')
+        end = max(end, match.end() + len(match['right']))
+    return ''.join(parts) + text[end:]
+
+
 def unbroken_words(text: str) -> set[str]:
-    """Collect spellings that occur intact in a source document."""
-    normalized = normalize_pdf_typography(text).casefold().translate(_HYPHEN_FORMS)
+    """Collect spellings that occur intact in a source document.
+
+    Line-break fragments are not intact spellings, so they are not collected.
+    """
+    normalized = _mask_wrapped_words(normalize_pdf_typography(text)).casefold().translate(_HYPHEN_FORMS)
     return set(_UNBROKEN_WORD.findall(normalized))
 
 
