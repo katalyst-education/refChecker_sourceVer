@@ -96,3 +96,67 @@ describe('CheckDetail keyboard: Escape closes the reference card (B32)', () => {
     expect(card()).toBeInTheDocument()
   })
 })
+
+describe('CheckDetail keyboard: the reference grid is one tab stop with arrow keys (B32/V6)', () => {
+  const COLUMNS = 6
+  let rect
+  beforeEach(() => {
+    // jsdom has no layout: lay the grid items out in rows of six.
+    rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      const item = this.closest?.('.sv-grid > li')
+      if (!item) return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }
+      const index = [...item.parentElement.children].indexOf(item)
+      const top = Math.floor(index / COLUMNS) * 30
+      const left = (index % COLUMNS) * 30
+      return { top, left, bottom: top + 28, right: left + 28, width: 28, height: 28 }
+    })
+  })
+  afterEach(() => rect.mockRestore())
+
+  const cells = () => [...within(side()).getByRole('list', { name: 'References by status' }).querySelectorAll('button')]
+  const tabStops = () => cells().filter(cell => cell.tabIndex === 0)
+
+  it('has exactly one tab stop, on the selected square', () => {
+    setup()
+    expect(tabStops()).toEqual([square(1)])
+    expect(cells().filter(cell => cell.tabIndex === -1)).toHaveLength(cells().length - 1)
+  })
+
+  it('moves focus with the arrow keys by the column layout, and Home/End, without opening cards', () => {
+    setup()
+    const all = cells()
+    all[0].focus()
+    press(all[0], 'ArrowRight')
+    expect(all[1]).toHaveFocus()
+    expect(tabStops()).toEqual([all[1]])
+    press(all[1], 'ArrowLeft')
+    expect(all[0]).toHaveFocus()
+    press(all[0], 'ArrowDown')
+    expect(all[COLUMNS]).toHaveFocus()
+    press(all[COLUMNS], 'ArrowUp')
+    expect(all[0]).toHaveFocus()
+    press(all[0], 'ArrowUp')
+    expect(all[0]).toHaveFocus()
+    press(all[0], 'End')
+    expect(all[all.length - 1]).toHaveFocus()
+    press(all[all.length - 1], 'Home')
+    expect(all[0]).toHaveFocus()
+    // Moving focus does not select: the card of [1] stays open.
+    expect(square(1)).toHaveAttribute('aria-pressed', 'true')
+    expect(all[1]).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('skips squares dimmed by the status filter', () => {
+    setup()
+    fireEvent.click(within(side()).getByRole('button', { name: /^Warning/ }))
+    const enabled = cells().filter(cell => !cell.disabled)
+    expect(enabled.length).toBeGreaterThan(1)
+    expect(tabStops()).toHaveLength(1)
+    expect(tabStops()[0].disabled).toBe(false)
+    enabled[0].focus()
+    press(enabled[0], 'ArrowRight')
+    expect(enabled[1]).toHaveFocus()
+    press(enabled[1], 'End')
+    expect(enabled[enabled.length - 1]).toHaveFocus()
+  })
+})
