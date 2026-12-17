@@ -31,8 +31,10 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('the first tab stop is the skip link, the rail comes after the page', async ({ page }) => {
-  await page.keyboard.press('Tab');
   const skip = page.getByRole('link', { name: 'Skip to content' });
+  // Navigation can finish before React mounts the shell. Do not focus it ourselves.
+  await expect(skip).toBeAttached();
+  await page.keyboard.press('Tab');
   await expect(skip).toBeFocused();
   await expect(skip).toBeInViewport();
   await page.keyboard.press('Tab');
