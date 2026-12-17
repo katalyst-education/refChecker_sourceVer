@@ -3294,14 +3294,15 @@ class Database:
         return None
 
     @classmethod
-    def _report_base_title(cls, title: Optional[str]) -> str:
-        """Normalized title without a printed report designation or work note."""
+    def _report_title_parts(cls, title: Optional[str]) -> tuple[str, str]:
+        """Normalized base title and any printed report designation."""
         from refchecker.utils.text_normalization import (
             split_title_report_designation, split_title_work_notes,
         )
 
         title = split_title_work_notes(title or "")[0]
-        return cls._normalize_title(split_title_report_designation(title)[0])
+        base, designation = split_title_report_designation(title)
+        return cls._normalize_title(base), cls._normalize_title(designation)
 
     async def _report_designation_identity(self, db, ref: Dict[str, Any], ident: str) -> str:
         """Reuse the library row of the same report cited with or without its designation.
@@ -3309,14 +3310,15 @@ class Database:
         A title+year key differs when one citation appends the report series
         and number ("... Technical Report ABC-2007-01") and another does not.
         Such rows describe one work only when the titles agree without the
-        designation and year and first author match, so only then is the
+        designation, year and first author match, and any two explicit
+        designations agree. Only then is the
         existing row's key returned. Every other reference keeps its own key;
         existing rows are not rewritten.
         """
         match = re.fullmatch(r"title:(.+):(\d{4})", ident or "")
         if not match:
             return ident
-        base = self._report_base_title(ref.get("title") or ref.get("verified_title"))
+        base, designation = self._report_title_parts(ref.get("title") or ref.get("verified_title"))
         surname = self._first_author_surname(self._author_names(ref.get("authors")))
         if len(base) < 12 or not surname:
             return ident
@@ -3333,8 +3335,10 @@ class Database:
         if any(key == ident for key, _title, _authors in rows):
             return ident
         for key, title, authors in rows:
+            stored_base, stored_designation = self._report_title_parts(title)
             if (
-                self._report_base_title(title) == base
+                stored_base == base
+                and (not designation or not stored_designation or designation == stored_designation)
                 and self._first_author_surname(self._author_names(authors)) == surname
             ):
                 return key

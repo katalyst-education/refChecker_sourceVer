@@ -102,6 +102,14 @@ def test_title_that_ends_in_report_is_not_shortened():
     assert _count_after(dict(DOCX, title='Sensor archive status'), report)[0] == 2
 
 
+@pytest.mark.parametrize("second, expected", [("Technical Report 2", 2), ("technical report 1", 1)])
+def test_explicit_report_designations_must_agree(second, expected):
+    first = dict(BIB, title=SHORT + ". Technical Report 1")
+    other = dict(BIB, title=SHORT + ". " + second)
+    assert _count_after(first, other)[0] == expected
+    assert _count_after(other, first)[0] == expected
+
+
 @pytest.mark.parametrize('title, expected', [
     (LONG, (SHORT, 'QRL Technical Report QRL-2019-04')),
     (SHORT + '. Tech. Rep. 17', (SHORT, 'Tech. Rep. 17')),
