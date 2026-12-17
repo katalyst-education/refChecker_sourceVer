@@ -11,6 +11,7 @@ import {
   copyToClipboard,
   displayReferenceValue,
   countLabel,
+  citedDocumentKindData,
   formatDocumentKindDetail,
 } from '../../utils/formatters'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
@@ -602,7 +603,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const displayVenue = displayReferenceValue(reference.venue)
   // Typed theses, reports and patents name their issuing body instead of a venue.
   const hasVenue = Boolean(displayVenue) && displayVenue !== '0'
-  const documentKindDetail = hasVenue ? '' : formatDocumentKindDetail(reference)
+  const documentKindDetail = hasVenue ? '' : formatDocumentKindDetail(citedDocumentKindData(reference))
   const displayYear = displayReferenceValue(reference.year)
 
   return (
@@ -1273,13 +1274,15 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const next = nextProps.reference
   if (prev === next) return true
   if (!prev || !next) return false
+  const prevKind = citedDocumentKindData(prev)
+  const nextKind = citedDocumentKindData(next)
   return (
     prev.status === next.status &&
     prev.title === next.title &&
     prev.authors === next.authors &&
     prev.year === next.year &&
     prev.venue === next.venue &&
-    ['type', 'thesis_type', 'institution', 'report_number', 'patent_number'].every(field => prev[field] === next[field]) &&
+    Object.keys(prevKind).every(field => prevKind[field] === nextKind[field]) &&
     prev.errors === next.errors &&
     prev.warnings === next.warnings &&
     prev.infos === next.infos &&

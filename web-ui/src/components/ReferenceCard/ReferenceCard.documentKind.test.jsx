@@ -33,4 +33,13 @@ describe('ReferenceCard document kind line', () => {
     render(<ReferenceCard reference={{ ...base, institution: 'Example University' }} index={0} />)
     expect(screen.queryByText(/Example University/)).not.toBeInTheDocument()
   })
+
+  it('reads the detail from the cited snapshot the API delivers', () => {
+    // project_verification_result keeps the type fields in cited_metadata only.
+    const cited = { type: 'thesis', thesis_type: 'phd', institution: 'Example University' }
+    const { rerender } = render(<ReferenceCard reference={{ ...base, cited_metadata: cited }} index={0} />)
+    expect(screen.getByText('Ph.D. thesis, Example University')).toBeInTheDocument()
+    rerender(<ReferenceCard reference={{ ...base, cited_metadata: { ...cited, thesis_type: 'master' } }} index={0} />)
+    expect(screen.getByText("Master's thesis, Example University")).toBeInTheDocument()
+  })
 })

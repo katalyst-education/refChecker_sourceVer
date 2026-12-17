@@ -826,6 +826,11 @@ const _documentKind = data => _SPECIFIC_KINDS[_parsedType(data)]?.[0] || _parsed
 const _thesisType = data => data?.thesis_type || _SPECIFIC_KINDS[_parsedType(data)]?.[1]
 const _trimmed = value => String(value ?? '').trim()
 
+// The API delivers these fields in the cited snapshot; a row without one carries them itself.
+export const citedDocumentKindData = ref => Object.fromEntries(_DOCUMENT_KIND_FIELDS.map(field => [
+  field, Object.prototype.hasOwnProperty.call(ref?.cited_metadata || {}, field) ? ref.cited_metadata[field] : ref?.[field],
+]))
+
 export function formatDocumentKindDetail(data) {
   const kind = _documentKind(data)
   const institution = _trimmed(data?.institution)
@@ -1044,10 +1049,7 @@ function getCorrectedReferenceData(ref) {
   }
   // Only typed theses, reports and patents carry these fields, so every
   // other row keeps its previous export shape.
-  const kindValue = field => (
-    Object.prototype.hasOwnProperty.call(ref.cited_metadata || {}, field) ? ref.cited_metadata[field] : ref[field]
-  )
-  const kindData = Object.fromEntries(_DOCUMENT_KIND_FIELDS.map(field => [field, kindValue(field)]))
+  const kindData = citedDocumentKindData(ref)
   const documentDetail = formatDocumentKindDetail(kindData)
   if (documentDetail) {
     for (const field of _DOCUMENT_KIND_FIELDS) {
