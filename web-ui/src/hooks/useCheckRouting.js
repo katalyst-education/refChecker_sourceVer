@@ -100,7 +100,9 @@ export function useCheckRouting(enabled) {
         if (settings && (!isSettingsOpen || initialSection !== settings.settingsSection)) openSettings(settings.settingsSection)
         else if (!settings && isSettingsOpen) closeSettings()
 
-        if (!initial && base.pathname === previousBase.pathname && base.batchId === previousBase.batchId) return
+        // A selection changed in the background below a page must still follow the restored URL.
+        if (!initial && base.pathname === previousBase.pathname && base.batchId === previousBase.batchId &&
+            selectionRoute(historyStore.getState()).pathname === base.pathname) return
         const id = checkIdFromPath(base.pathname)
         const batchId = batchIdFromPath(base.pathname)
         if (id !== null) void selectCheck(id, { verifyAccess: true, batchId: base.batchId })

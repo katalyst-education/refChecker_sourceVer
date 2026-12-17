@@ -3,11 +3,13 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useCheckRouting } from './useCheckRouting'
 import { useHistoryStore } from '../stores/useHistoryStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
 import * as api from '../utils/api'
 
 vi.mock('../utils/api', () => ({ getCheckDetail: vi.fn(), getBatch: vi.fn() }))
 
 afterEach(() => {
+  useSettingsStore.setState({ isSettingsOpen: false, initialSection: null })
   useHistoryStore.getState().clearSelection()
   window.history.replaceState(null, '', '/')
   vi.resetAllMocks()
@@ -46,4 +48,23 @@ it('gives a selected batch a URL and preserves confirmed batch context on the ch
   await waitFor(() => expect(useHistoryStore.getState().selectedCheck).toMatchObject({ id: 41, batch_id: batchId }))
   expect(window.location.pathname).toBe('/check/41')
   expect(useHistoryStore.getState().selectedBatchId).toBe(batchId)
+})
+
+it.each([
+  ['a new check', (store) => store.selectCheck(-1)],
+  ['a cleared selection', (store) => store.clearSelection()],
+])('restores the URL check after Settings closes over %s made in the background', async (_, clear) => {
+  api.getCheckDetail.mockResolvedValue({ data: { id: 5, status: 'completed' } })
+  window.history.replaceState(null, '', '/check/5')
+  renderHook(() => useCheckRouting(true))
+  await waitFor(() => expect(useHistoryStore.getState().selectedCheck).toMatchObject({ id: 5 }))
+  act(() => { useSettingsStore.getState().openSettings() })
+  expect(window.location.pathname).toBe('/settings')
+  await act(() => clear(useHistoryStore.getState()))
+  expect(window.location.pathname).toBe('/settings')
+  act(() => { useSettingsStore.getState().closeSettings() })
+  await waitFor(() => expect(window.location.pathname).toBe('/check/5'))
+  // The page shown below Settings follows its URL, not the stale background selection.
+  await waitFor(() => expect(useHistoryStore.getState().selectedCheckId).toBe(5))
+  expect(api.getCheckDetail).toHaveBeenCalledTimes(2)
 })
