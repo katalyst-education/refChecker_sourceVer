@@ -95,6 +95,7 @@ from .reference_result import (
     safe_correction_candidate,
 )
 from .reference_matching import find_reextracted_reference_index
+from .user_verdict import apply_user_verdict, revert_user_verdict
 from .retraction_screening import schedule_retraction_screening, screen_changed_doi
 from refchecker.core.retraction import retraction_dois, retraction_report
 from .reference_editing import (
@@ -8470,6 +8471,16 @@ async def _create_document_reextractor(check_id, check, user_id, **kwargs):
     )
 
 
+def _open_reference_positions(refs):
+    """Rows "Re-check open references" works on: automated error/unverified rows.
+
+    A row the user verified after "Keep original" carries status ``verified``
+    and is therefore not reopened; one marked unverified stays open.
+    """
+    return [i for i, ref in enumerate(refs)
+            if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
+
+
 async def _run_reference_reextraction_job(
     *, operation_id, session_id, check_id, current_user, cancel_event,
 ):
@@ -8507,8 +8518,7 @@ async def _run_reference_reextraction_job(
                 refs = await db.get_check_references(check_id, user_id=owner_id)
                 if check is None or refs is None:
                     raise ValueError('Check not found')
-                targets = [(i, dict(ref)) for i, ref in enumerate(refs)
-                           if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
+                targets = [(i, dict(refs[i])) for i in _open_reference_positions(refs)]
                 source_numbers = [ref.get('entry_number') or ref.get('index') for ref in refs]
                 progress.update(status='running', total=len(targets), message='Reading the original document…')
                 await db.update_reference_search_operation(operation_id, status='running', progress=progress)
@@ -9134,7 +9144,8 @@ async def cancel_reference_search(operation_id: str, current_user: UserInfo = De
 
 
 class _WarningDecisionRequest(BaseModel):
-    warning_type: str
+    # Required for warning decisions; unused for the Keep-original verdicts.
+    warning_type: Optional[str] = None
     decision: str
     expected_id: Optional[Any] = None
     expected_index: Optional[int] = None
@@ -9154,6 +9165,35 @@ async def get_citation_comparison(check_id: int, ref_id: str, current_user: User
             if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency']
 
 
+_USER_VERDICT_DECISIONS = {'kept_verified': 'verified', 'kept_unverified': 'unverified', 'undo_kept': None}
+
+
+async def _decide_user_verdict(check_id, ref_id, body, current_user):
+    """Persist or undo the user's verdict, scoped like the other decisions."""
+    if body.decision not in _USER_VERDICT_DECISIONS:
+        raise HTTPException(status_code=400, detail='Unsupported decision')
+    user_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail='Check not found')
+    idx = _find_ref_index_precise(
+        refs, ref_id, expected_id=body.expected_id,
+        expected_index=body.expected_index, expected_title=body.expected_title,
+    )
+    if idx is None:
+        raise HTTPException(status_code=404, detail='Reference not found in check')
+    verdict = _USER_VERDICT_DECISIONS[body.decision]
+    try:
+        updated = apply_user_verdict(refs[idx], verdict) if verdict else revert_user_verdict(refs[idx])
+    except LookupError:
+        raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
+    expected_uids = [r.get('ref_uid') for r in refs]
+    refs[idx] = updated
+    if not await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=expected_uids):
+        raise HTTPException(status_code=409, detail='The reference list changed. Refresh and try again.')
+    return {'decision': body.decision, 'reference': updated}
+
+
 @app.post("/api/history/{check_id}/references/{ref_id}/warning-decision")
 async def decide_reference_warning(
     check_id: int,
@@ -9166,7 +9206,14 @@ async def decide_reference_warning(
     Approval is handled by the existing apply-correction + reverify route.
     This endpoint records dismissal of a speculative candidate while keeping
     the warning in an audit list rather than silently losing it.
+
+    ``kept_verified`` / ``kept_unverified`` record the user's verdict after
+    "Keep original" and ``undo_kept`` reverts it (backend/user_verdict.py).
     """
+    if body.decision in _USER_VERDICT_DECISIONS or body.decision.startswith('kept_'):
+        return await _decide_user_verdict(check_id, ref_id, body, current_user)
+    if not body.warning_type:
+        raise HTTPException(status_code=400, detail='warning_type is required')
     if body.warning_type == 'cache_inconsistency':
         from refchecker.utils.citation_choices import choice_key, resolve_citation_warning
         await _get_owned_check_or_404(check_id, current_user)

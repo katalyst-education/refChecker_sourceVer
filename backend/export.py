@@ -33,6 +33,7 @@ from refchecker.utils.correction_patch import (
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
+from backend.user_verdict import user_verdict_label, user_verdict_original_status
 
 # Status / band colours are the SourceVerifier app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
@@ -426,6 +427,8 @@ def _ref_row_html(row: Dict[str, Any]) -> str:
         issues += f'<div class="issue warn">! {_e(detail)}</div>'
     for detail in row["minor"]:
         issues += f'<div class="issue minor">&middot; {_e(detail)} <span class="tag">minor</span></div>'
+    if row.get("decision"):
+        issues += f'<div class="issue minor">&#x270E; {_e(row["decision"])}</div>'
     if row.get("corrected"):
         issues += (f'<div class="fix"><span class="fix-lbl">was → should be:</span> '
                    f'{_diff_html(row.get("cited"), row["corrected"])}</div>')
@@ -682,6 +685,15 @@ def _authors_list(authors: Any) -> List[str]:
 
 
 
+def _decision_line(ref: Dict[str, Any]) -> Optional[str]:
+    """The user's Keep-original verdict with the checker's own result, if any."""
+    label = user_verdict_label(ref)
+    if not label:
+        return None
+    original = user_verdict_original_status(ref)
+    return f"{label} (checker result: {original})" if original else label
+
+
 def _effective_status(ref: Dict[str, Any]) -> str:
     """Return the observable final status used by the in-app summary."""
     base = (ref.get("status") or "").strip().lower()
@@ -796,6 +808,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
             "inline": bool(ref.get("is_inline_cited") or (ref.get("citation_contexts") or [])),
             "corrected": corrected,
             "cited": cited,
+            "decision": _decision_line(ref),
         })
 
     # Orphan / uncited detector: a bibliography entry never cited in the body.
@@ -1120,6 +1133,8 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
             out.append(f"  - ⚠ warning: {d}")
         for d in r["minor"]:
             out.append(f"  - minor note: {d}")
+        if r.get("decision"):
+            out.append(f"  - ✎ {r['decision']}")
         if r.get("corrected"):
             out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
     out.append("")
@@ -1191,6 +1206,8 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
             blocks.append(_docx_para(f"   !  {d}", size=18, color="F59E0B", space_after=20))
         for d in r["minor"]:
             blocks.append(_docx_para(f"   · {d} (minor)", size=18, color="9AA0AD", space_after=20))
+        if r.get("decision"):
+            blocks.append(_docx_para(f"   {r['decision']}", size=18, color="525252", space_after=20))
         if r.get("corrected"):
             if r.get("cited"):
                 blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
@@ -1326,6 +1343,8 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
             issues += f'<p style="margin:2px 0;color:#f59e0b;font-size:9pt">! {_e(detail)}</p>'
         for detail in row["minor"]:
             issues += f'<p style="margin:2px 0;color:#8e8ea0;font-size:8.5pt">· {_e(detail)} (minor)</p>'
+        if row.get("decision"):
+            issues += f'<p style="margin:2px 0;color:#525252;font-size:9pt">{_e(row["decision"])}</p>'
         if row.get("corrected"):
             issues += (f'<p style="margin:2px 0;font-size:9pt"><font color="#8e8ea0">'
                        f'was → should be: </font>{_diff_html(row.get("cited"), row["corrected"])}</p>')
