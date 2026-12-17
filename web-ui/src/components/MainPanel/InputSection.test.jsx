@@ -169,6 +169,22 @@ describe('InputSection bulk mode', () => {
     expect(mocks.startCheckApi.mock.calls[0][0].get('file').name).toBe(file.name)
   })
 
+  it('leaves empty files out of a bulk upload and says so', async () => {
+    mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'batch', batch_label: 'Batch', checks: [
+      { session_id: 'session-1', check_id: 42, source: 'first.txt' },
+    ] } })
+    const { container } = render(<InputSection uploadFolder={{ id: 8, name: 'Course' }} />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
+    const files = [new File(['paper'], 'first.txt'), new File([], 'empty.txt')]
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files } })
+
+    expect(screen.getByText('1 file ready')).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('Skipped 1 empty file: empty.txt')
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 file' }))
+    await waitFor(() => expect(mocks.startBatchFileCheck).toHaveBeenCalled())
+    expect(mocks.startBatchFileCheck.mock.calls[0][0].getAll('files').map((file) => file.name)).toEqual(['first.txt'])
+  })
+
   it('uses the existing batch file path with a folder destination', async () => {
     mocks.startBatchFileCheck.mockResolvedValue({ data: { batch_id: 'batch', batch_label: 'Batch', checks: [
       { session_id: 'session-1', check_id: 42, source: 'first.txt' },

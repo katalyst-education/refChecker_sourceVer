@@ -28,10 +28,14 @@ export default function BulkInputZone({
   const fileInputRef = useRef(null)
   const [showAll, setShowAll] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [emptySkipped, setEmptySkipped] = useState([])
   const problemsId = useId()
 
+  // A 0-byte file can only fail; the server skips it too (QA B24).
   const addFiles = useCallback((files) => {
-    setBulkFiles((previous) => [...previous, ...files.filter(supported)].slice(0, MAX_FILES))
+    const accepted = files.filter(supported)
+    setEmptySkipped(accepted.filter((file) => file.size === 0).map((file) => file.name))
+    setBulkFiles((previous) => [...previous, ...accepted.filter((file) => file.size > 0)].slice(0, MAX_FILES))
   }, [setBulkFiles])
   const handleDrop = useCallback((event) => {
     event.preventDefault()
@@ -115,6 +119,11 @@ export default function BulkInputZone({
             </button>
           )}
         </div>
+      )}
+      {emptySkipped.length > 0 && (
+        <p className="sv-bulk__count" role="status">
+          {'Skipped ' + emptySkipped.length + (emptySkipped.length === 1 ? ' empty file: ' : ' empty files: ') + emptySkipped.join(', ')}
+        </p>
       )}
       {folderField}
       {!filesOnly && (

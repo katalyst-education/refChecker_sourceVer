@@ -5477,6 +5477,9 @@ async def start_batch_check_files(
     Start a batch of reference checks from uploaded files.
     
     Accepts multiple files or a single ZIP file containing documents.
+    Empty (0-byte) files are not started: they are listed in
+    ``skipped_files`` and the other files start normally. A batch whose
+    files are all empty is refused with 422 "The files are empty.".
     """
     try:
         batch_label = _form_default_value(batch_label)
@@ -5508,6 +5511,10 @@ async def start_batch_check_files(
         
         files_to_process = []
         created_paths: list[Path] = []
+        # Empty files are skipped one by one (and reported) so they do not
+        # sink a batch that also holds valid files; only an all-empty batch
+        # is refused with 422.
+        skipped_files: list[dict[str, str]] = []
         
         # Check if single ZIP file
         if len(files) == 1 and files[0].filename.lower().endswith('.zip'):
@@ -5526,6 +5533,10 @@ async def start_batch_check_files(
                 safe_filename = file.filename.replace("/", "_").replace("\\", "_")
                 file_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{safe_filename}"
                 uploaded_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+                if uploaded_bytes == 0:
+                    file_path.unlink(missing_ok=True)
+                    skipped_files.append({"filename": file.filename, "reason": "The file is empty."})
+                    continue
                 total_uploaded_bytes += uploaded_bytes
                 if total_uploaded_bytes > MAX_BATCH_UPLOAD_TOTAL_BYTES:
                     if file_path.exists():
@@ -5541,6 +5552,8 @@ async def start_batch_check_files(
                     'filename': file.filename
                 })
         
+        if not files_to_process and skipped_files:
+            raise HTTPException(status_code=422, detail="The files are empty.")
         if not files_to_process:
             raise HTTPException(status_code=400, detail="No valid files found")
 
@@ -5694,7 +5707,8 @@ async def start_batch_check_files(
             "batch_id": batch_id,
             "batch_label": label,
             "total_papers": len(checks),
-            "checks": checks
+            "checks": checks,
+            "skipped_files": skipped_files,
         }
     
     except HTTPException:

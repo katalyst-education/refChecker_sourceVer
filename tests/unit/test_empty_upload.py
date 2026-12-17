@@ -83,3 +83,41 @@ def test_non_empty_file_still_starts_a_check(api_main):
 
     assert result["check_id"] == 1
     assert api_main._test_created[0]["input_bytes"] > 0
+
+
+def _start_batch(api_main, uploads):
+    user = api_main.UserInfo(id=1, email="user@example.com", name="User", provider="github", is_admin=False)
+
+    async def run():
+        result = await api_main.start_batch_check_files(
+            files=uploads, batch_label=None, llm_config_id=None, llm_provider="anthropic", llm_model=None,
+            use_llm=False, api_key=None, semantic_scholar_api_key=None, google_books_api_key=None,
+            paperclip_api_key=None, springer_nature_api_key=None, current_user=user, http_request=None,
+            target_folder_id=None,
+        )
+        await asyncio.sleep(0)
+        return result
+
+    return asyncio.run(run())
+
+
+def test_batch_skips_empty_files_and_starts_the_others(api_main, tmp_path):
+    result = _start_batch(api_main, [
+        _FakeUpload("empty.txt", b""),
+        _FakeUpload("refs.txt", b"[1] A. Author, Title, 2020."),
+    ])
+
+    assert [check["source"] for check in result["checks"]] == ["refs.txt"]
+    assert result["skipped_files"] == [{"filename": "empty.txt", "reason": "The file is empty."}]
+    assert [kwargs["original_filename"] for kwargs in api_main._test_created] == ["refs.txt"]
+    assert list(tmp_path.rglob("*empty.txt")) == []
+
+
+def test_batch_of_only_empty_files_is_refused(api_main, tmp_path):
+    with pytest.raises(HTTPException) as exc:
+        _start_batch(api_main, [_FakeUpload("a.txt", b""), _FakeUpload("b.txt", b"")])
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "The files are empty."
+    assert api_main._test_created == []
+    assert list(tmp_path.rglob("*.txt")) == []
