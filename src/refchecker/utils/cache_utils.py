@@ -48,8 +48,9 @@ from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
-# Re-extract cached rows for the venue, locator/date and wrapped-hyphen fixes.
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v14'
+# Re-extract cached rows for the venue, locator/date and wrapped-hyphen fixes. v15 also drops
+# rows cached under v14 while the thesis/report typing and the print variants still changed.
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v15'
 
 
 def cache_key_for_spec(input_spec: str) -> str:

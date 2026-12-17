@@ -65,6 +65,20 @@ def test_bibliography_cache_ignores_previous_extraction_version(tmp_path):
     assert cached_bibliography(str(tmp_path), input_spec, identity) is None
 
 
+def test_bibliography_cache_ignores_intermediate_document_kind_extraction_version(tmp_path):
+    # refparse-v14 rows were cached while the thesis, report and wrap handling still changed.
+    input_spec = 'workshop.pdf'
+    stale_bibliography = [{'title': 'Tables of zorp constants', 'type': 'report', 'institution': 'Nordstadt'}]
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v14:mode=cascade'
+
+    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, stale_identity)
+
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert identity == stale_identity.replace('refparse-v14', BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION)
+    assert identity != stale_identity
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+
+
 def test_bibliography_cache_reextracts_after_unicode_and_ditto_author_fix(tmp_path):
     input_spec = 'dissertation.pdf'
     stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v5:mode=cascade'

@@ -1,8 +1,9 @@
 # SourceVerifier: Extraktionsqualität nummerierter PDF-Bibliografien
 
 Stand des Branches `fix/sourceverifier-extraction-quality` (gestapelt auf `feat/sourceverifier-carbon`).
-Cache-Version: `refparse-v14`. Bereits gespeicherte Prüfergebnisse werden nicht neu geschrieben;
-neue bzw. neu extrahierte PDFs nutzen den neuen Stand.
+Cache-Version: `refparse-v15` (v14 trug Zwischenstände dieses Branches und wird nicht mehr gelesen).
+Bereits gespeicherte Prüfergebnisse werden nicht neu geschrieben; neue bzw. neu extrahierte PDFs
+nutzen den neuen Stand.
 
 ## Messung (nur Extraktion, keine Verifikation)
 
