@@ -188,6 +188,31 @@ describe('InputSection bulk mode', () => {
     expect(submitted.getAll('files').map((file) => file.name)).toEqual(['first.txt', 'second.txt'])
   })
 
+  it('flags bulk lines that are neither URLs nor arXiv IDs and does not start them', () => {
+    render(<InputSection />)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter URLs or arXiv IDs instead' }))
+    const textarea = screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i)
+    fireEvent.change(textarea, { target: { value: 'not a url\n2401.12345\nhttp://' } })
+
+    const hints = screen.getByRole('list', { name: 'Lines that cannot be checked' })
+    expect(hints).toHaveTextContent('Line 1: “not a url” – Not a URL (http:// or https://) or an arXiv ID')
+    expect(hints).toHaveTextContent('Line 3: “http://” – The URL has no valid host name')
+    expect(textarea).toHaveAttribute('aria-invalid', 'true')
+    expect(textarea).toHaveAttribute('aria-describedby', hints.id)
+    expect(screen.getByText('1 paper to check')).toBeVisible()
+    const submit = screen.getByRole('button', { name: 'Check 1 paper' })
+    expect(submit).toBeDisabled()
+    fireEvent.click(submit)
+    expect(mocks.startBatchCheck).not.toHaveBeenCalled()
+
+    fireEvent.change(textarea, { target: { value: '2401.12345\nhttps://example.org/paper' } })
+    expect(screen.queryByRole('list', { name: 'Lines that cannot be checked' })).toBeNull()
+    expect(textarea).not.toHaveAttribute('aria-invalid')
+    expect(screen.getByRole('button', { name: 'Check 2 papers' })).toBeEnabled()
+  })
+
   it('forwards browser-stored keys when starting a bulk URL batch', async () => {
     render(<InputSection />)
 

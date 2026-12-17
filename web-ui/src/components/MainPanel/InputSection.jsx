@@ -12,6 +12,7 @@ import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { preferredDroppedFile } from '../../utils/uploadFiles'
+import { parseBulkSources } from '../../utils/paperSources'
 
 function getConfigApiKey(keyStore, config) {
   if (!config) return null
@@ -234,9 +235,9 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const handleBulkSubmit = async () => {
     // Validate input
     if (bulkMode === 'urls') {
-      const urls = bulkUrls.split('\n').map(u => u.trim()).filter(Boolean)
-      if (urls.length === 0) {
-        logger.warn('InputSection', 'No URLs provided for bulk check')
+      const { sources, problems } = parseBulkSources(bulkUrls)
+      if (sources.length === 0 || problems.length > 0) {
+        logger.warn('InputSection', 'Bulk URL list is empty or has invalid lines')
         return
       }
     } else if (bulkMode === 'files' && bulkFiles.length === 0) {
@@ -256,8 +257,8 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       let response
       
       if (bulkMode === 'urls') {
-        const urls = bulkUrls.split('\n').map(u => u.trim()).filter(Boolean)
-        
+        const urls = parseBulkSources(bulkUrls).sources
+
         response = await api.startBatchCheck({
           urls,
           batch_label: urls.length === 1 ? urls[0] : `Batch of ${urls.length} papers`,
@@ -389,13 +390,14 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
     tabRefs.current[next.id]?.focus()
   }
   const config = getSelectedExtractionConfig?.() || getSelectedConfig?.()
-  const bulkUrlCount = bulkUrls.split('\n').filter(u => u.trim()).length
+  const bulkSources = parseBulkSources(bulkUrls)
+  const bulkUrlCount = bulkSources.sources.length
   const isBulk = inputMode === 'bulk'
   const submitLabel = !isBulk ? 'Check references'
     : bulkMode === 'urls' ? `Check ${bulkUrlCount} ${bulkUrlCount === 1 ? 'paper' : 'papers'}`
       : `Check ${bulkFiles.length} ${bulkFiles.length === 1 ? 'file' : 'files'}`
   const submitDisabled = isSubmitting || (isBulk
-    ? (bulkMode === 'urls' ? !bulkUrls.trim() : bulkFiles.length === 0)
+    ? (bulkMode === 'urls' ? bulkUrlCount === 0 || bulkSources.problems.length > 0 : bulkFiles.length === 0)
     : (inputMode === 'file' ? !fileUpload.file : !textValue.trim()))
   const folderField = (
     <FolderTarget value={targetFolderId} onChange={setTargetFolderId} lockedFolder={uploadFolder} disabled={isSubmitting} />

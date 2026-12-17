@@ -153,7 +153,7 @@ from .usage_tracking import (
     rotate_usage_log_if_oversized,
     utcnow_sqlite,
 )
-from refchecker.utils.url_utils import validate_remote_fetch_url, extract_arxiv_id_from_url
+from refchecker.utils.url_utils import validate_remote_fetch_url, extract_arxiv_id_from_url, paper_source_problem
 
 # Configure logging
 logging.basicConfig(
@@ -5235,7 +5235,20 @@ async def start_batch_check(
                 status_code=400, 
                 detail=f"Batch size exceeds maximum of {MAX_BATCH_SIZE} papers"
             )
-        
+
+        # Refuse the whole batch before creating checks: an entry that is no
+        # URL or arXiv ID can only end as an error check.
+        invalid = [
+            {"index": index, "value": url, "reason": reason}
+            for index, url in enumerate(request.urls)
+            if url.strip() and (reason := paper_source_problem(url))
+        ]
+        if invalid:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Some entries are not URLs or arXiv IDs", "invalid": invalid},
+            )
+
         # Generate unique batch ID
         batch_id = str(uuid.uuid4())
         batch_label = request.batch_label or f"Batch of {len(request.urls)} papers"

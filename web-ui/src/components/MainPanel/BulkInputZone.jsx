@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import { formatFileSize } from '../../utils/formatters'
+import { parseBulkSources } from '../../utils/paperSources'
 import { DocumentIcon } from '../Shell/ShellIcons'
 import { CloseIcon, LayersIcon } from '../Start/StartIcons'
 
@@ -27,6 +28,7 @@ export default function BulkInputZone({
   const fileInputRef = useRef(null)
   const [showAll, setShowAll] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const problemsId = useId()
 
   const addFiles = useCallback((files) => {
     setBulkFiles((previous) => [...previous, ...files.filter(supported)].slice(0, MAX_FILES))
@@ -47,7 +49,8 @@ export default function BulkInputZone({
   }, [setBulkFiles])
   const choose = () => { if (!disabled) fileInputRef.current?.click() }
 
-  const urlCount = bulkUrls.split('\n').filter((url) => url.trim()).length
+  const { sources, problems } = parseBulkSources(bulkUrls)
+  const urlCount = sources.length
   const visible = showAll ? bulkFiles : bulkFiles.slice(0, PREVIEW_FILES)
 
   if (bulkMode === 'urls' && !filesOnly) {
@@ -57,8 +60,14 @@ export default function BulkInputZone({
           <span className="sv-field__label">URLs or arXiv IDs, one per line</span>
           <textarea className="sv-textarea sv-textarea--mono" value={bulkUrls} onChange={(event) => setBulkUrls(event.target.value)}
             placeholder={'Enter one URL or ArXiv ID per line:\n\n2401.12345\nhttps://arxiv.org/abs/2312.00001\n2309.12345v2\n...'}
+            aria-invalid={problems.length > 0 || undefined} aria-describedby={problems.length > 0 ? problemsId : undefined}
             disabled={disabled} rows={6} />
         </label>
+        {problems.length > 0 && (
+          <ul id={problemsId} className="sv-input__error sv-bulk__problems" aria-label="Lines that cannot be checked">
+            {problems.map(({ line, value, reason }) => <li key={line}>Line {line}: “{value}” – {reason}</li>)}
+          </ul>
+        )}
         <div className="sv-input__info">
           {urlCount > 0 && <span>{urlCount} paper{urlCount !== 1 ? 's' : ''} to check{urlCount > 1000 && ' (max 1000, will be truncated)'}</span>}
           <span className="sv-input__spacer" />

@@ -280,6 +280,28 @@ def extract_arxiv_id_from_url(url: str) -> Optional[str]:
     return None
 
 
+# A bare arXiv identifier: new style (2401.12345, optional version) or old
+# style with archive and optional subject class (hep-th/9901001, math.GT/0309136).
+_BARE_ARXIV_ID = re.compile(r'(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?', re.IGNORECASE)
+
+
+def paper_source_problem(value: str) -> Optional[str]:
+    """Explain why a bulk entry is neither an HTTP(S) URL nor an arXiv identifier.
+
+    Returns None for an acceptable entry. This is a syntax check only; the
+    fetch itself still applies the SSRF rules of validate_remote_fetch_url.
+    """
+    entry = (value or '').strip()
+    if not entry:
+        return "The entry is empty"
+    parsed = urlparse(entry)
+    if (parsed.scheme or '').lower() in {'http', 'https'}:
+        return None if parsed.hostname else "The URL has no valid host name"
+    if extract_arxiv_id_from_url(entry) or _BARE_ARXIV_ID.fullmatch(entry):
+        return None
+    return "Not a URL (http:// or https://) or an arXiv ID"
+
+
 def construct_arxiv_url(arxiv_id: str, url_type: str = "abs") -> str:
     """
     Construct an ArXiv URL from an ArXiv ID.

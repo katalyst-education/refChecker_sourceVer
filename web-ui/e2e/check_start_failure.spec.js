@@ -71,6 +71,20 @@ test('a failed batch start leaves the bulk URL input ready to retry', async ({ p
   await expect(submit).toBeEnabled();
 });
 
+test('invalid bulk lines are named inline and never sent', async ({ page }) => {
+  let starts = 0;
+  await mockApi(page, route => { starts += 1; return route.fulfill({ status: 500 }); });
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Bulk', exact: true }).click();
+  await page.getByRole('button', { name: 'Enter URLs or arXiv IDs instead' }).click();
+  await page.getByPlaceholder(/Enter one URL or ArXiv ID per line/i).fill('not a url\nhttp://');
+  const hints = page.getByRole('list', { name: 'Lines that cannot be checked' });
+  await expect(hints).toContainText('Line 1: “not a url”');
+  await expect(hints).toContainText('Line 2: “http://” – The URL has no valid host name');
+  await expect(page.getByRole('button', { name: 'Check 0 papers' })).toBeDisabled();
+  expect(starts).toBe(0);
+});
+
 for (const outcome of ['rejects', 'succeeds']) {
   test(`does not replace a newer selection when a pending start ${outcome}`, async ({ page }) => {
     let finish;

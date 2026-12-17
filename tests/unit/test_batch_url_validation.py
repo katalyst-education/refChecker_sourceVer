@@ -1,0 +1,79 @@
+"""Bulk URL / arXiv-ID submissions are validated before any check is created."""
+import asyncio
+import importlib
+
+import pytest
+from fastapi import HTTPException
+
+
+@pytest.fixture
+def api_main(monkeypatch):
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_batch_url_validation")
+    module = importlib.reload(importlib.import_module("backend.main"))
+    created = []
+
+    async def resolve_llm(**_kwargs):
+        return ("anthropic", None, None, None, None, None, None, None)
+
+    async def no_key(value):
+        return value
+
+    async def allow(_user_id):
+        return True
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    async def create_pending_check(**kwargs):
+        created.append(kwargs["paper_source"])
+        return len(created)
+
+    monkeypatch.setattr(module, "_resolve_llm_config_for_request", resolve_llm)
+    monkeypatch.setattr(module, "_resolve_semantic_scholar_api_key", no_key)
+    monkeypatch.setattr(module, "_resolve_paperclip_api_key", no_key)
+    monkeypatch.setattr(module, "_acquire_user_check_slot", allow)
+    monkeypatch.setattr(module, "_release_user_check_slot", noop)
+    monkeypatch.setattr(module, "_log_usage_event_safe", noop)
+    monkeypatch.setattr(module, "run_check", noop)
+    monkeypatch.setattr(module.db, "create_pending_check", create_pending_check)
+    module._test_created = created
+    return module
+
+
+def _start(api_main, urls):
+    user = api_main.UserInfo(id=1, email="user@example.com", name="User", provider="github", is_admin=False)
+
+    async def run():
+        result = await api_main.start_batch_check(api_main.BatchUrlsRequest(urls=urls), current_user=user)
+        # Let the scheduled no-op tasks finish inside this loop.
+        await asyncio.sleep(0)
+        return result
+
+    return asyncio.run(run())
+
+
+def test_batch_rejects_entries_that_are_neither_url_nor_arxiv_id(api_main):
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, ["2401.12345", "not a url", "http://"])
+
+    assert exc.value.status_code == 422
+    invalid = exc.value.detail["invalid"]
+    assert [(item["index"], item["value"]) for item in invalid] == [(1, "not a url"), (2, "http://")]
+    assert all(item["reason"] for item in invalid)
+    assert api_main._test_created == []
+
+
+def test_batch_accepts_urls_and_arxiv_identifiers(api_main):
+    urls = [
+        "2401.12345",
+        "2309.12345v2",
+        "arXiv:2303.18223",
+        "hep-th/9901001",
+        "https://arxiv.org/abs/2312.00001",
+        "https://example.org/paper.pdf",
+    ]
+
+    result = _start(api_main, urls)
+
+    assert result["total_papers"] == len(urls)
+    assert api_main._test_created == urls
