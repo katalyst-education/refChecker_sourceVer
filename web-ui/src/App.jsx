@@ -32,9 +32,9 @@ import { appPageFromPath } from './utils/checkRoute'
  * mounted (see below), so the first <main> outside a hidden wrapper wins.
  */
 function skipToContent(event) {
+  event.preventDefault()
   const main = [...document.querySelectorAll('main')].find(element => !element.closest('[hidden], .hidden'))
   if (!main) return
-  event.preventDefault()
   if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1')
   main.focus()
 }

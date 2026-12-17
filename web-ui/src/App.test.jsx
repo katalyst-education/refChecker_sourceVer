@@ -286,6 +286,12 @@ describe('App shell keyboard order (B32/V6)', () => {
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('suppresses fragment navigation when no main is visible', () => {
+    render(<App />)
+    for (const main of document.querySelectorAll('main')) main.hidden = true
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))).toBe(false)
+  })
+
   it('moves focus to the visible page with the skip link', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
