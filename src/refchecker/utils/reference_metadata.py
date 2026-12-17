@@ -10,7 +10,8 @@ from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, cont
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
-    PUBLICATION_FIELDS, parse_publication_tail, publication_tail, publication_value_key,
+    DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, classify_document_tail,
+    parse_publication_tail, publication_tail, publication_value_key,
 )
 from refchecker.utils.text_normalization import (
     align_supported_wraps,
@@ -36,7 +37,7 @@ _CITATION_IDENTITY_FIELDS = (
     'DOI', 'arxiv', 'ArXiv', 'PMID', 'PubMed', 'pubmed', 'ISBN', 'ISSN',
     'pmcid', 'PMCID', 'paperId', 'corpus_id', 'CorpusId', 'openalex_id',
     'ppn', 'tibkat_id', 'TIBKAT', 'idn', 'zdb_id', 'urn', 'handle',
-    'patent_number', 'patent_id', 'report_number',
+    'patent_number', 'patent_id', 'report_number', 'thesis_type', 'institution',
     'edition-number', 'edition_number', 'edition_name', 'number', 'page', 'pagination',
     'article-number', 'articleNumber', 'article_id',
     'publisher_values', 'publishers', 'series_values', 'series_title', 'series-title',
@@ -372,6 +373,62 @@ def _reconcile_citation_urls(reference, source, layout_source=''):
             record_extraction_change(reference, 'doi', previous_doi, doi, reason)
 
 
+def _document_kind_venue(value, document):
+    """Whether a venue value only repeats the document type and its issuing body."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    printed = classify_document_tail(value)
+    if printed and printed.kind == document.kind and printed.type_only:
+        return True
+    institution = document.fields.get('institution')
+    return bool(institution) and _title_key(value) == _title_key(institution)
+
+
+def _reconcile_document_kind(reference, tail, source):
+    """Type a thesis, report, patent or arXiv preprint from its printed marker.
+
+    The source tail decides; a parsed venue that consists only of such a
+    marker is used when the tail carries none. A specific parsed type is
+    never replaced; a conflicting marker is kept for review instead.
+    """
+    provenance = reference['extraction_provenance']
+    document = classify_document_tail(tail)
+    if document is None:
+        document = next((printed for field in ('venue', 'journal')
+                         if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
+                        None)
+    if document is None:
+        return
+    if document.kind == 'arxiv' and not (
+            reference.get('arxiv_id') or re.search(r'arxiv\.org/(?:abs|pdf)/', source, re.IGNORECASE)):
+        return
+    parsed_type = reference.get('type')
+    current = str(parsed_type or '').casefold()
+    if current not in GENERIC_REFERENCE_TYPES and current not in DOCUMENT_KIND_TYPES[document.kind]:
+        _review_field(provenance, 'type', parsed_type, document.kind)
+        return
+    reason = 'bibliography_document_type'
+    # Verification reads an 'arxiv' work's identifier from its URL.
+    typed = document.kind != 'arxiv' or re.search(r'arxiv\.org/', str(reference.get('url') or ''), re.IGNORECASE)
+    if current in GENERIC_REFERENCE_TYPES and typed:
+        _set_extracted_field(reference, 'type', document.kind, reason)
+    for field, value in document.fields.items():
+        parsed = reference.get(field)
+        if not parsed:
+            _set_extracted_field(reference, field, value, reason)
+        elif _title_key(parsed) != _title_key(value):
+            _review_field(provenance, field, parsed, value)
+    if has_explicit_venue(reference):
+        return
+    venue = 'arXiv' if document.kind == 'arxiv' else ''
+    for field in ('venue', 'journal'):
+        if _document_kind_venue(reference.get(field), document):
+            _set_extracted_field(reference, field, venue, reason)
+            provenance.get('review', {}).pop(field, None)
+    if venue and not reference.get('venue'):
+        _set_extracted_field(reference, 'venue', venue, reason)
+
+
 def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     fields, ambiguous = parse_publication_tail(tail, quoted=quoted)
     provenance = reference['extraction_provenance']
@@ -387,6 +444,10 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
             record_extraction_change(reference, field, parsed, source, 'bibliography_publication')
         elif publication_value_key(field, parsed) != publication_value_key(field, source):
             _review_field(provenance, field, parsed, source)
+    if (printed := classify_document_tail(fields.get('venue', ''))) and printed.type_only:
+        # "PhD thesis, 2003" names the kind of work, not a container.
+        fields.pop('venue')
+    _reconcile_document_kind(reference, tail, provenance.get('source_text') or reference.get('raw_text') or '')
 
     title_key = _title_key(title)
     venue = _strip_venue_prefix(fields.get('venue', ''))

@@ -1,0 +1,189 @@
+"""Thesis, report, patent and preprint markers in a citation tail describe the work."""
+
+import pytest
+
+from refchecker.utils.biblatex_parser import parse_biblatex_entry_content
+from refchecker.utils.extraction_quality import ground_pdf_references
+
+
+def _regex_row(number, content):
+    row = parse_biblatex_entry_content(str(number), content)
+    ground_pdf_references([row], '', bibliography_text=f'[{number}] {content}')
+    return row
+
+
+def _llm_row(number, content, **fields):
+    row = {'entry_number': number, 'authors': ['A. Bexter'], **fields}
+    ground_pdf_references([row], '', bibliography_text=f'[{number}] {content}', extraction_mode='llm-only')
+    return row
+
+
+def _repaired(row, field):
+    return [repair for repair in row['extraction_provenance'].get('repairs', []) if repair['field'] == field]
+
+
+THESES = [
+    ('A. Bexter, “Quiet flows in lunar dust,” Ph.D. dissertation, Univ. of Nordstadt, Nordstadt, 2003.',
+     'Quiet flows in lunar dust', 'phd', 'Univ. of Nordstadt', 'Ph.D. dissertation, Univ. of Nordstadt'),
+    ('A. Bexter, “Stille Strömungen im Mondstaub,” Dissertation, Universität Nordstadt, 2003. '
+     'https://example.org/diss/17', 'Stille Strömungen im Mondstaub', 'phd', 'Universität Nordstadt',
+     'Dissertation, Universität Nordstadt'),
+    ("A. Bexter, “Quiet flows in lunar dust,” Master's thesis, Quellbach Institute of Zorps, 2019, unpublished.",
+     'Quiet flows in lunar dust', 'master', 'Quellbach Institute of Zorps', "Master's thesis, Quellbach Institute of Zorps"),
+    ('A. Bexter, “Stille Strömungen im Mondstaub,” Masterarbeit, Hochschule Südfeld, Südfeld, 2019, unveröffentlicht.',
+     'Stille Strömungen im Mondstaub', 'master', 'Hochschule Südfeld', 'Masterarbeit, Hochschule Südfeld'),
+    ('A. Bexter, “Stille Strömungen im Mondstaub,” Diplomarbeit, Technische Hochschule Ostfeld, 1998.',
+     'Stille Strömungen im Mondstaub', 'diploma', 'Technische Hochschule Ostfeld', 'Diplomarbeit'),
+    ('A. Bexter, “Stille Strömungen im Mondstaub,” Bachelorarbeit, Hochschule Südfeld, 2021.',
+     'Stille Strömungen im Mondstaub', 'bachelor', 'Hochschule Südfeld', 'Bachelorarbeit, Hochschule Südfeld'),
+]
+
+
+@pytest.mark.parametrize('content, title, thesis_type, institution, _', THESES)
+def test_regex_thesis_tail_sets_type_and_institution(content, title, thesis_type, institution, _):
+    row = _regex_row(1, content)
+
+    assert row['title'] == title
+    assert row['type'] == 'thesis'
+    assert row['thesis_type'] == thesis_type
+    assert row['institution'] == institution
+    assert not row.get('venue') and not row.get('journal')
+    assert row['year'] in (1998, 2003, 2019, 2021)
+    assert row['raw_text'] == f'[1] {content}'
+    assert row['extraction_provenance']['source_text'] == f'[1] {content}'
+    assert _repaired(row, 'type') and _repaired(row, 'institution')
+
+
+@pytest.mark.parametrize('content, title, thesis_type, institution, llm_venue', THESES)
+def test_llm_thesis_venue_with_only_type_text_is_removed(content, title, thesis_type, institution, llm_venue):
+    row = _llm_row(1, content, title=title, venue=llm_venue, journal=llm_venue, year=2003, type='other')
+
+    assert row['type'] == 'thesis'
+    assert row['thesis_type'] == thesis_type
+    assert row['institution'] == institution
+    assert row['venue'] == '' and row['journal'] == ''
+    assert [repair['before'] for repair in _repaired(row, 'venue')] == [llm_venue]
+
+
+REPORTS = [
+    ('C. Dorn, “Tables of zorp constants,” National Office of Zorps (U.S.), Tech. Rep. 31, 1970.',
+     'National Office of Zorps (U.S.)', '31', 'National Office of Zorps (U.S.), Tech. Rep. 31'),
+    ('C. Dorn, “Tables of zorp constants,” Technical Report TR-2004-17, Quellbach Institute, 2004. '
+     '[Online]. Available: https://example.org/tr17', 'Quellbach Institute', 'TR-2004-17', 'Technical Report TR-2004-17'),
+    ('C. Dorn, “Tabellen der Zorpkonstanten,” Amt für Zorpwesen, Technischer Bericht Nr. 12, 1985.',
+     'Amt für Zorpwesen', '12', 'Amt für Zorpwesen, Technischer Bericht Nr. 12'),
+]
+
+
+@pytest.mark.parametrize('content, institution, number, _', REPORTS)
+def test_regex_report_tail_sets_type_institution_and_number(content, institution, number, _):
+    row = _regex_row(2, content)
+
+    assert row['type'] == 'report'
+    assert row['institution'] == institution
+    assert row['report_number'] == number
+    assert not row.get('venue') and not row.get('journal')
+    assert row['year'] in (1970, 1985, 2004)
+
+
+@pytest.mark.parametrize('content, institution, number, llm_venue', REPORTS)
+def test_llm_report_venue_with_only_type_text_is_removed(content, institution, number, llm_venue):
+    title = content.split('“')[1].split(',”')[0]
+    row = _llm_row(2, content, title=title, venue=llm_venue, year=1970)
+
+    assert row['type'] == 'report'
+    assert row['institution'] == institution
+    assert row['report_number'] == number
+    assert row['venue'] == ''
+
+
+PATENTS = [
+    ('E. Fanz, “A spinning gadget,” Aug. 3 1993, uS Patent 5,232,871.', 'US 5,232,871', 1993, 'US Patent 5,232,871'),
+    ('E. Fanz, “Drehvorrichtung für Zorps,” DE Patent 10 2004 012 345 B4, 12. Mai 2005. https://example.org/p1',
+     'DE 10 2004 012 345 B4', 2005, 'DE Patent 10 2004 012 345 B4'),
+]
+
+
+@pytest.mark.parametrize('content, number, year, _', PATENTS)
+def test_regex_patent_tail_sets_type_and_number(content, number, year, _):
+    row = _regex_row(3, content)
+
+    assert row['type'] == 'patent'
+    assert row['patent_number'] == number
+    assert row['year'] == year
+    assert not row.get('venue') and not row.get('journal')
+    assert 'Patent' in row['raw_text']
+
+
+@pytest.mark.parametrize('content, number, year, llm_venue', PATENTS)
+def test_llm_patent_venue_with_only_type_text_is_removed(content, number, year, llm_venue):
+    title = content.split('“')[1].split(',”')[0]
+    row = _llm_row(3, content, title=title, venue=llm_venue, year=year, type='non-arxiv')
+
+    assert row['type'] == 'patent'
+    assert row['patent_number'] == number
+    assert row['venue'] == ''
+
+
+PREPRINT = ('G. Hulm, “Learning blips,” arXiv preprint, 2025. [Online]. Available: '
+            'https://arxiv.org/abs/2501.01234')
+
+
+def test_regex_arxiv_preprint_tail_uses_arxiv_venue():
+    row = _regex_row(4, PREPRINT)
+
+    assert row['venue'] == 'arXiv'
+    assert row['type'] == 'arxiv'
+    assert row['arxiv_id'] == '2501.01234'
+
+
+def test_llm_arxiv_preprint_venue_is_normalized():
+    row = _llm_row(4, PREPRINT, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
+                   url='https://arxiv.org/abs/2501.01234')
+
+    assert row['venue'] == 'arXiv'
+    assert row['type'] == 'arxiv'
+    assert _repaired(row, 'venue')
+
+
+def test_arxiv_type_is_only_set_with_an_arxiv_url():
+    # Verification reads the arXiv identifier from reference['url'] for type 'arxiv'.
+    row = _llm_row(4, PREPRINT, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
+                   arxiv_id='2501.01234')
+
+    assert row['venue'] == 'arXiv'
+    assert row['type'] == 'other' or 'arxiv.org/' in (row.get('url') or '')
+
+
+def test_arxiv_preprint_without_identifier_keeps_printed_venue():
+    content = 'G. Hulm, “Learning blips,” arXiv preprint, 2025.'
+    row = _llm_row(4, content, title='Learning blips', venue='arXiv preprint', year=2025, type='other')
+
+    assert row['venue'] == 'arXiv preprint'
+    assert row['type'] == 'other'
+
+
+def test_specific_parsed_type_is_never_overwritten():
+    content = THESES[0][0]
+    row = _llm_row(1, content, title='Quiet flows in lunar dust', venue='Zorp Letters', year=2003, type='article')
+
+    assert row['type'] == 'article'
+    assert row['venue'] == 'Zorp Letters'
+    assert row['extraction_provenance']['review']['type'] == {'parsed': 'article', 'source': 'thesis'}
+
+
+@pytest.mark.parametrize('content, venue', [
+    ('H. Ivo, “A thesis on patent reports,” Journal of Zorp Studies, vol. 3, pp. 1–9, 2001.',
+     'Journal of Zorp Studies'),
+    ('H. Ivo, “Notes on zorps,” Journal of Patent Law, vol. 12, no. 2, pp. 5–9, 1999.', 'Journal of Patent Law'),
+    ('H. Ivo, “Zorp tables,” Proceedings of the Quellbach Workshop, Technical Report Series 5, pp. 3–8, 2001.',
+     'Proceedings of the Quellbach Workshop, Technical Report Series 5'),
+    ('H. Ivo, “Zorp tables,” Proceedings of the Quellbach Workshop, Tech. Rep. 12, 2001.', None),
+])
+def test_journal_and_proceedings_tails_are_not_document_types(content, venue):
+    row = _regex_row(5, content)
+
+    assert row['type'] in ('other', 'non-arxiv')
+    assert not {'thesis_type', 'institution', 'report_number', 'patent_number'} & row.keys()
+    if venue is not None:
+        assert (row.get('venue') or row.get('journal')) == venue

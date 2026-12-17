@@ -398,3 +398,104 @@ def parse_publication_tail(tail, *, quoted=False):
         if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
             fields['venue'] = venue
     return fields, ambiguous
+
+
+GENERIC_REFERENCE_TYPES = frozenset({'', 'other', 'unknown', 'misc', 'non-arxiv'})
+DOCUMENT_KIND_TYPES = {
+    'thesis': frozenset({'thesis', 'phdthesis', 'mastersthesis', 'dissertation'}),
+    'report': frozenset({'report', 'techreport'}),
+    'patent': frozenset({'patent'}),
+    'arxiv': frozenset({'arxiv', 'preprint'}),
+}
+_KIND_END = r'(?=\s*(?:[,.;(]|$))'
+_THESIS_MARKER = re.compile(
+    r'^[\s,.;]*(?:'
+    r"(?P<phd>(?:Ph\.?\s*D\.?|Doctoral|Doktor)\s*(?:dissertation|thesis)|Dissertation|Doktorarbeit)|"
+    r"(?P<master>Master(?:['’]?s)?\s+(?:thesis|dissertation)|Masterarbeit|Magisterarbeit)|"
+    r'(?P<diploma>Diplom(?:a)?\s+thesis|Diplomarbeit)|'
+    r"(?P<bachelor>Bachelor(?:['’]?s)?\s+thesis|Bachelorarbeit)"
+    r')' + _KIND_END,
+    re.IGNORECASE,
+)
+_REPORT_MARKER = re.compile(
+    r'^[\s,.;]*(?:(?P<org>[^,;\d]+?)\s*,\s*)?'
+    r'(?:Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht)'
+    r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9][\w./-]*?))?\.?' + _KIND_END,
+    re.IGNORECASE,
+)
+_NOT_REPORT_ORG = re.compile(
+    r'\b(?:Proc(?:eedings)?|Journal|Conference|Symposium|Transactions|Workshop|Letters|Review)\b', re.IGNORECASE,
+)
+_PATENT_MARKER = re.compile(
+    r'(?<![\w.])(?P<country>U\.?\s?S\.?|EP|DE|WO)\s+Patent(?:\s+(?:No\.|Nr\.|Number))?\s*'
+    r'(?P<number>\d+(?:(?:[,./]|[^\S\r\n](?=\d))\d+)*(?:[^\S\r\n]?(?-i:[A-Z]\d?))?)(?![\w/])',
+    re.IGNORECASE,
+)
+_PREPRINT_MARKER = re.compile(
+    r'^[\s,.;]*arXiv\s+preprint(?:\s+arXiv\s*:\s*[\w./-]+?)?' + _KIND_END, re.IGNORECASE,
+)
+_DATE_RESIDUE = re.compile(rf'(?i:\b(?:{_MONTH})\b)|\d|[\s,.;()]')
+
+
+class DocumentKind(NamedTuple):
+    """A work type printed in a citation tail with the details it names."""
+    kind: str
+    fields: dict
+    type_only: bool
+
+
+def _segments(text):
+    return [segment.strip(' .') for segment in re.split(r'[,;]', text) if segment.strip(' .')]
+
+
+def _is_date(segment):
+    return not _DATE_RESIDUE.sub('', segment)
+
+
+def _institution(segments):
+    """Read the issuing body from the segments after a type marker."""
+    if segments and not _is_date(segments[0]) and re.search(r'[^\W\d_]', segments[0]):
+        return segments[0], segments[1:]
+    return '', segments
+
+
+def _only_places_and_dates(segments, places=1):
+    names = [segment for segment in segments if not _is_date(segment)]
+    return len(names) <= places and all(re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name)
+                                        for name in names)
+
+
+def classify_document_tail(tail):
+    """Recognize a thesis, report, patent or arXiv preprint marker in a citation tail.
+
+    The marker must lead the tail (a report may follow its issuing body; a
+    patent may follow its date), so a title or a container that merely
+    contains such a word is not a document type. The type_only flag tells
+    whether the text consists only of the marker and its details, i.e.
+    carries no other container that could be the venue.
+    """
+    text = ' '.join(_TRAILING_LINK.split(tail or '', maxsplit=1)[0].split())
+    if match := _THESIS_MARKER.match(text):
+        institution, rest = _institution(_segments(text[match.end():]))
+        fields = {'thesis_type': match.lastgroup}
+        if institution:
+            fields['institution'] = institution
+        return DocumentKind('thesis', fields, _only_places_and_dates(rest))
+    if (match := _REPORT_MARKER.match(text)) and not _NOT_REPORT_ORG.search(match['org'] or ''):
+        rest = _segments(text[match.end():])
+        institution = (match['org'] or '').strip()
+        if not institution:
+            institution, rest = _institution(rest)
+        fields = {'institution': institution} if institution else {}
+        if match['number']:
+            fields['report_number'] = match['number']
+        return DocumentKind('report', fields, _only_places_and_dates(rest))
+    match = _PATENT_MARKER.search(text)
+    if match and _is_date(text[:match.start()]):
+        country = re.sub(r'[.\s]', '', match['country']).upper()
+        rest = _segments(text[match.end():])
+        return DocumentKind('patent', {'patent_number': country + ' ' + match['number']},
+                            _only_places_and_dates(rest, places=0))
+    if match := _PREPRINT_MARKER.match(text):
+        return DocumentKind('arxiv', {}, _only_places_and_dates(_segments(text[match.end():]), places=0))
+    return None
