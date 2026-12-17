@@ -212,22 +212,26 @@ def _strip_venue_prefix(value):
     return value[3:] if value.startswith('in ') and value[3:4].isupper() else value
 
 
+def has_explicit_venue(reference):
+    """Whether the current venue should take precedence over extraction heuristics."""
+    manual = reference.get('manual_edit')
+    if isinstance(manual, dict) and {'venue', 'journal'}.intersection(
+        (*manual.get('edited_fields', ()), *manual.get('resolved_source_fields', ()))
+    ):
+        return True
+    provenance = reference.get('extraction_provenance') or {}
+    for repair in reversed(provenance.get('repairs', ())):
+        if repair['field'] == 'venue':
+            return repair['reason'] == 'correction_patch' and repair['after'] == reference.get('venue')
+    return False
+
+
 def _normalize_chapter_venue(reference):
     host = reference.get('host_book')
     if reference.get('type') == 'book-chapter' and isinstance(host, dict) and (title := _text(host.get('title'))):
-        provenance = reference.get('extraction_provenance') or {}
-        manual = reference.get('manual_edit')
-        if (isinstance(manual, dict) and {'venue', 'journal'}.intersection(
-            (*manual.get('edited_fields', ()), *manual.get('resolved_source_fields', ()))
-        )):
+        if has_explicit_venue(reference):
             return
-        # A patch can set the cited venue independently of the scoped host title.
-        for repair in reversed(provenance.get('repairs', ())):
-            if repair['field'] == 'venue':
-                if repair['reason'] == 'correction_patch' and repair['after'] == reference.get('venue'):
-                    return
-                break
-        review = provenance.get('review', {})
+        review = (reference.get('extraction_provenance') or {}).get('review', {})
         for field in ('venue', 'journal'):
             _set_extracted_field(reference, field, title, 'bibliography_components')
             # A publication tail may include this same host plus edition or publisher details.

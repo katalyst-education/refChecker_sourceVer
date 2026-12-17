@@ -317,7 +317,13 @@ def apply_correction_patch(reference, patch, *, allow_empty=False, replace_compo
                 previous = result.get('host_book') if isinstance(result.get('host_book'), dict) else {}
                 result['host_book'] = deepcopy(value) if replace_components else {**deepcopy(previous), **_host_patch(value)}
                 for name, actual in _host_patch(value).items():
-                    aliases = ('booktitle', 'container_title', 'container-title', 'venue') if name == 'title' else (name,)
+                    aliases = (name,)
+                    if name == 'title':
+                        aliases = ('booktitle', 'container_title', 'container-title')
+                        if 'venue' not in patch:
+                            aliases += ('venue',)
+                            if isinstance(result.get('journal'), str):
+                                aliases += ('journal',)
                     for alias in aliases:
                         if alias in result and name != 'year' and name != 'doi':
                             result[alias] = _updated_alias_value(result[alias], actual)
@@ -369,13 +375,16 @@ def apply_correction_patch(reference, patch, *, allow_empty=False, replace_compo
     for field in ('doi', 'arxiv_id'):
         if patch.get(field):
             result[field] = patch[field]
-    if 'venue' in patch and result.get('venue') != (reference or {}).get('venue'):
+    venue_aliases = ('venue', 'journal', 'booktitle', 'container_title', 'container-title')
+    if ('venue' in patch or _host_patch(patch.get('host_book')).get('title')) and any(
+        result.get(field) != (reference or {}).get(field) for field in venue_aliases
+    ):
         from refchecker.utils.reference_metadata import record_extraction_change, record_extraction_source
 
         # Retain explicit venue selection when a saved chapter is verified again.
         if result.get('extraction_provenance') is None:
             result['extraction_provenance'] = record_extraction_source(dict(reference or {}), 'unknown')
-        for field in ('venue', 'journal', 'booktitle'):
+        for field in venue_aliases:
             record_extraction_change(result, field, (reference or {}).get(field), result.get(field), 'correction_patch')
     return result
 

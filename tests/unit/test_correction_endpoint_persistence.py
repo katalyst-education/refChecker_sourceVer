@@ -486,7 +486,14 @@ def test_endpoint_restore_updates_identifier_and_publication_aliases(endpoint, o
 
 
 @pytest.mark.parametrize('manual', [True, False])
-def test_edited_chapter_venue_survives_reverify(endpoint, manual):
+@pytest.mark.parametrize('patch, venue, host', [
+    ({'venue': 'Workshop on River Maps'}, 'Workshop on River Maps', 'Maps and Trails'),
+    ({'venue': 'Workshop on “River Maps”'}, 'Workshop on “River Maps”', 'Maps and Trails'),
+    ({'host_book': {'title': 'Atlas of Rivers'}}, 'Atlas of Rivers', 'Atlas of Rivers'),
+    ({'venue': 'Workshop on “River Maps”', 'host_book': {'title': 'Atlas of Rivers'}},
+     'Workshop on “River Maps”', 'Atlas of Rivers'),
+])
+def test_edited_chapter_venue_survives_reverify(endpoint, manual, patch, venue, host):
     from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 
     main, database, check_id, user, _inputs, verifier = endpoint
@@ -501,7 +508,6 @@ def test_edited_chapter_venue_survives_reverify(endpoint, manual):
 
     verifier.side_effect = verify
     raw = '[1] A. Rivers, “Axioms on river maps,” in Maps and Trails, 2nd ed., North Press, 2021.'
-    chosen = 'Workshop on River Maps'
 
     async def scenario():
         row = await _save_row(database, check_id, {
@@ -509,18 +515,18 @@ def test_edited_chapter_venue_survives_reverify(endpoint, manual):
             'type': 'book-chapter', 'venue': 'Maps and Trails', 'journal': 'Maps and Trails',
             'host_book': {'title': 'Maps and Trails', 'edition': '2nd ed.'},
             'raw_text': raw, 'extraction_provenance': {'source_text': raw},
-            'corrected_reference': {'venue': chosen},
+            'corrected_reference': patch,
         })
         route = f"uid:{row['ref_uid']}"
-        body = (main._VerifySingleRequest(manual_edit=True, overrides={'venue': chosen}) if manual
+        body = (main._VerifySingleRequest(manual_edit=True, overrides=patch) if manual
                 else main._VerifySingleRequest(apply_correction=True))
         for request in (body, main._VerifySingleRequest(force_all_databases=True)):
             await main._verify_single_reference_impl(check_id, route, request, user)
             stored = (await database.get_check_references(check_id))[0]
             checked = checker._verify_reference_core.call_args.args[0]
             for citation in (checked, stored['cited_metadata']):
-                assert citation['venue'] == citation['journal'] == chosen
-                assert citation['host_book']['title'] == 'Maps and Trails'
+                assert citation['venue'] == citation['journal'] == venue
+                assert citation['host_book']['title'] == host
             assert stored['raw_text'] == stored['extraction_provenance']['source_text'] == raw
             assert {repair['field'] for repair in stored['extraction_provenance']['repairs']
                     if repair['reason'] == 'correction_patch'} >= {'venue', 'journal'}
