@@ -85,6 +85,12 @@ for (const colorScheme of ['light', 'dark']) {
     await checkContrast(page, 'Check details');
     await page.getByRole('button', { name: 'Back to the document view' }).click();
     await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: 'Classic reference list' }).click();
+    await expect(page.getByRole('region', { name: 'Classic reference list' })
+      .getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+    await checkContrast(page, 'Classic reference list');
+    await page.getByRole('button', { name: 'Back to the document view' }).click();
+    await page.getByRole('button', { name: 'More views' }).click();
     await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
     await expect(page.getByText(reference.errors[0].error_details, { exact: false }).first()).toBeVisible();
     await checkContrast(page, 'Corrections');

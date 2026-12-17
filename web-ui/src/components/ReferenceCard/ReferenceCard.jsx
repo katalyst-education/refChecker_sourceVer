@@ -695,7 +695,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 <span
                   title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium"
-                  style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)' }}
+                  style={{ color: 'var(--sv-primary)', background: 'var(--sv-primary-tint)' }}
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
@@ -1084,7 +1084,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {reference.infos?.map((info, i) => {
             const sourceYears = Array.isArray(info.source_years) ? info.source_years : []
             return (
-              <div key={`info-${i}`} style={{ color: 'var(--color-accent)', wordBreak: 'break-word' }}>
+              <div key={`info-${i}`} style={{ color: 'var(--sv-primary)', wordBreak: 'break-word' }}>
                 <div className="flex items-start gap-2">
                   <span aria-hidden="true">ℹ️</span>
                   <span className="font-bold">{info.info_details || 'Metadata discrepancy'}</span>
@@ -1113,7 +1113,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             // "Unknown mismatch" that hides its real text. Normalize both.
             const wType = warning.error_type || warning.warning_type
             if (wType === 'cache_inconsistency') return (
-              <div key={`warning-${i}`} style={{ color: 'var(--color-warning)' }}>
+              <div key={`warning-${i}`} style={{ color: 'var(--sv-tag-yellow)' }}>
                 <strong>Warning</strong> This citation differs from an earlier check. Choose the correct version, or accept both. Your choice is remembered for future reference checks.
               </div>
             )
@@ -1139,7 +1139,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 : (baseText || '')
 
             return (
-                <div key={`warning-${i}`} style={{ color: 'var(--color-warning)', wordBreak: 'break-word' }}>
+                <div key={`warning-${i}`} style={{ color: 'var(--sv-tag-yellow)', wordBreak: 'break-word' }}>
                   <div className="flex items-start gap-2">
                     <span>⚠️</span>
                     <span><span className="font-bold">Warning</span>{' '}{warningText}</span>
@@ -1195,7 +1195,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             return (
               <div
                 key={`error-${i}`}
-                style={{ color: 'var(--color-error)', wordBreak: 'break-word' }}
+                style={{ color: 'var(--sv-tag-red)', wordBreak: 'break-word' }}
               >
                 <div className="flex items-start gap-2">
                   <span className="pt-0.5 inline-block flex-shrink-0">
@@ -1203,6 +1203,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                       className="w-4 h-4"
                       viewBox="0 0 24 24"
                       fill="currentColor"
+                      style={{ color: 'var(--color-error)' }}
                     >
                       <circle cx="12" cy="12" r="10" />
                       <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
@@ -1234,7 +1235,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {reference.suggestions?.map((suggestion, i) => (
             <div
               key={`suggestion-${i}`}
-              style={{ color: 'var(--color-suggestion)', wordBreak: 'break-word' }}
+              style={{ color: 'var(--sv-primary)', wordBreak: 'break-word' }}
             >
               <div className="flex items-start gap-2">
                 <span className="pt-0.5 inline-block flex-shrink-0">
@@ -1242,6 +1243,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                     className="w-4 h-4"
                     viewBox="0 0 24 24"
                     fill="currentColor"
+                    style={{ color: 'var(--color-suggestion)' }}
                   >
                     <circle cx="12" cy="12" r="10" />
                     <path d="M12 7v4m0 0l-2-2m2 2l2-2" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -1506,14 +1508,14 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
           beyond two rows (measured above) — short lists never get a button. */}
       {needsExpand && !expanded && (
         <button type="button" onClick={() => setExpanded(true)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
           title="Show the rest of this author list">
           {' '}show more
         </button>
       )}
       {needsExpand && expanded && (
         <button type="button" onClick={() => setExpanded(false)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}>show less</button>
       )}
       {/* Opt-in swap to the matched record's full author list. Kept explicit
           (and labelled) so the card never silently shows corrected data in
@@ -1527,7 +1529,7 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
             <button type="button"
               onClick={() => { setShowResolved(false); setExpanded(false) }}
               className="ml-1 underline hover:opacity-70 transition-opacity"
-              style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+              style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
               title="Show the authors exactly as they were cited in the paper">
               show as cited
             </button>
@@ -1537,7 +1539,7 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
         <button type="button"
           onClick={() => { setShowResolved(true); setExpanded(false) }}
           className="ml-1 underline hover:opacity-70 transition-opacity"
-          style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
           title="Show the full author list resolved from the matched record">
           {canExpandEnriched
             ? `show all ${enrichedNames.length} author${enrichedNames.length === 1 ? '' : 's'}`

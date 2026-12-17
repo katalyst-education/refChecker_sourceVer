@@ -43,7 +43,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
   const citationWarnings = (reference?.warnings || []).filter(w =>
     (w.warning_type || w.error_type) === 'cache_inconsistency')
   const comparisonAction = citationWarnings.length > 0 ? (
-    <Pill key="citations" color="var(--color-warning)" onClick={() => toggle('citations')}
+    <Pill key="citations" color="var(--sv-tag-yellow)" onClick={() => toggle('citations')}
       title="Compare citation versions and choose which to accept" aria-expanded={panel === 'citations'}>
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M10.3 3.9 2.1 18.1A2 2 0 0 0 3.8 21h16.4a2 2 0 0 0 1.7-2.9L13.7 3.9a2 2 0 0 0-3.4 0Z" />
@@ -69,7 +69,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
   // while this reference is actually queued or being checked.
   const refStatus = reference && reference.status
   const statusPill = refStatus === 'checking'
-    ? { label: 'Checking…', title: 'This reference is being verified', color: 'var(--color-accent)' }
+    ? { label: 'Checking…', title: 'This reference is being verified', color: 'var(--sv-primary)' }
     : refStatus === 'pending'
       ? { label: 'Pending', title: 'Waiting in the verification queue', color: 'var(--color-text-muted)' }
       : null
@@ -89,17 +89,17 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
   const badges = []
   if (statusPill) badges.push(<Pill key="st" title={statusPill.title} color={statusPill.color}>{statusPill.label}</Pill>)
   if (e.abstract) badges.push(<Pill key="ab" onClick={() => toggle('abstract')} title="Show the abstract">Abstract</Pill>)
-  if (e.tldr) badges.push(<Pill key="cl" onClick={() => toggle('tldr')} title="One-line claim (Semantic Scholar TL;DR)" color="var(--color-warning)">Claim</Pill>)
+  if (e.tldr) badges.push(<Pill key="cl" onClick={() => toggle('tldr')} title="One-line claim (Semantic Scholar TL;DR)" color="var(--sv-tag-yellow)">Claim</Pill>)
   const chatPosition = badges.length
-  if (e.is_preprint) badges.push(<Pill key="pp" title="Preprint / posted content (not yet a journal article)" color="var(--color-warning)">Preprint</Pill>)
+  if (e.is_preprint) badges.push(<Pill key="pp" title="Preprint / posted content (not yet a journal article)" color="var(--sv-tag-yellow)">Preprint</Pill>)
   if (topics.length > 0) badges.push(<Pill key="fos" title={`Fields of study (OpenAlex concepts): ${topics.join(', ')}`}>Topics: {topics.slice(0, 3).join(', ')}{topics.length > 3 ? ` +${topics.length - 3}` : ''}</Pill>)
   // Funding is an ACTIONABLE button (like Abstract / Claim): click to open a
   // panel listing the real funder/grant data. Real-data-gated — only shown when
   // OpenAlex actually returned funders; never fabricated.
-  if (funders.length > 0) badges.push(<Pill key="fund" onClick={() => toggle('funding')} title="Show the funding / grant data for this reference" color="var(--color-accent)">Funding</Pill>)
+  if (funders.length > 0) badges.push(<Pill key="fund" onClick={() => toggle('funding')} title="Show the funding / grant data for this reference" color="var(--sv-primary)">Funding</Pill>)
 
   const actions = []
-  if (oaUrl) actions.push(<Pill key="vp" href={oaUrl} title="Open the open-access full text / PDF" color="var(--color-accent)">View full text ↗</Pill>)
+  if (oaUrl) actions.push(<Pill key="vp" href={oaUrl} title="Open the open-access full text / PDF" color="var(--sv-primary)">View full text ↗</Pill>)
   if (comparisonAction) actions.push(comparisonAction)
   if (canRemoveFromLibrary) {
     if (rem === 'removed') {
@@ -121,7 +121,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
         <Pill key="rem"
           onClick={rem === 'removing' ? undefined : removeFromLibrary}
           title={remTitle}
-          color={rem === 'error' ? 'var(--color-error)' : 'var(--color-text-muted)'}>
+          color={rem === 'error' ? 'var(--sv-tag-red)' : 'var(--color-text-muted)'}>
           {remLabel}
         </Pill>
       )
