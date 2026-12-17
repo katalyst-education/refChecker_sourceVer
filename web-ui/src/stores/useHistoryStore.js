@@ -712,6 +712,19 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  // Reload the data of the shown batch without selecting anything. The late
+  // answer to a batch action must not bring the reader back to the overview.
+  refreshBatch: async (batchId) => {
+    if (!batchId || get().selectedBatchId !== batchId) return
+    const selectionVersion = batchSelectionVersion
+    try {
+      const resp = await api.getBatch(batchId)
+      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion) set({ selectedBatch: resp.data })
+    } catch (e) {
+      logger.warn('HistoryStore', 'Could not refresh batch', { batchId, error: e?.message })
+    }
+  },
+
   // Open a child of the currently-selected batch. Keeps selectedBatchId
   // set so the per-paper view can render "← Back to batch".
   openBatchChild: async (checkId) => {

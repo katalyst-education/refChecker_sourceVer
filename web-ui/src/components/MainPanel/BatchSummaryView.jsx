@@ -77,6 +77,7 @@ export default function BatchSummaryView() {
   const batchError = useHistoryStore(s => s.batchError)
   const selectedBatchId = useHistoryStore(s => s.selectedBatchId)
   const selectBatch = useHistoryStore(s => s.selectBatch)
+  const refreshBatch = useHistoryStore(s => s.refreshBatch)
   const openBatchChild = useHistoryStore(s => s.openBatchChild)
   const [isCancelling, setIsCancelling] = useState(false)
   const [filter, setFilter] = useState('all') // all | error | warning | unverified | in_progress | completed
@@ -137,15 +138,17 @@ export default function BatchSummaryView() {
     setShareBusy(true)
     try {
       await api.shareBatchWithTeam(batchId, teamId)
-      setSharedTeamId(teamId || null)
+      // The reader may have moved on meanwhile: update this batch's data
+      // only, never the selection.
+      if (useHistoryStore.getState().selectedBatchId === batchId) setSharedTeamId(teamId || null)
       // Refresh so the summary + child rows reflect the new team_id.
-      await selectBatch(batchId)
+      await refreshBatch(batchId)
     } catch (e) {
       logger.warning?.('BatchSummary', 'shareBatchWithTeam failed', e)
     } finally {
       setShareBusy(false)
     }
-  }, [batchId, selectBatch])
+  }, [batchId, refreshBatch])
 
   // v0.7.57: fan out a `refchecker:check-completed` window event
   // when a poll detects new completions. The 16-WS cap (v0.7.44)
@@ -184,7 +187,7 @@ export default function BatchSummaryView() {
     setIsCancelling(true)
     try {
       await api.cancelBatch(batchId)
-      await selectBatch(batchId)
+      await refreshBatch(batchId)
     } catch (e) {
       logger.error('BatchSummary', 'cancelBatch failed', e)
     } finally {
@@ -212,8 +215,11 @@ export default function BatchSummaryView() {
       for (const c of checks) {
         try { await api.deleteCheck(c.id) } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
       }
-      useHistoryStore.getState().clearSelection()
-      useHistoryStore.getState().fetchHistory?.()
+      // Leave the reader where they are, unless they still look at this
+      // batch or at one of its papers that no longer exist.
+      const history = useHistoryStore.getState()
+      if (history.selectedBatchId === batchId || checks.some(c => c.id === history.selectedCheckId)) history.clearSelection()
+      history.fetchHistory?.()
     } catch (e) {
       logger.error('BatchSummary', 'cancel+delete failed', e)
     } finally {
