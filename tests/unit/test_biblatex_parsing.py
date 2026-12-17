@@ -611,6 +611,14 @@ assisted question-answering with human feedback". In: arXiv preprint arXiv:2112.
             
             # Edge cases - prefixes that commonly form single words
             ('pre-\nprocessing', 'preprocessing'),  # Prefix + word (common prefix)
+            # A hanging prefix before a conjunction is a word of its own.
+            ('pre-\nand post-processing', 'pre- and post-processing'),
+            ('co-\nor post-hoc', 'co- or post-hoc'),
+            ('Vor-\nund Nachteile', 'Vor- und Nachteile'),
+            ('sub-\nbzw. Obergruppen', 'sub- bzw. Obergruppen'),
+            ('rock-\nand-roll', 'rock-and-roll'),
+            ('Second Auth-\nor, Third', 'Second Author, Third'),
+            ('Edm-\nund, R.', 'Edmund, R.'),
             # Note: "under-standing" and "over-fitting" are debatable, keeping as compound for safety
             ('under-\nstanding', 'under-standing'),  # Could be compound or single word
             ('over-\nfitting', 'over-fitting'),     # Could be compound or single word

@@ -94,6 +94,10 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
     """Unwrap word boundaries, keeping hard hyphens unless the join is supported."""
     def replace(match):
         left, right = match['left'], match['right']
+        if _HANGING_PREFIX.fullmatch(right) and _HANGING_PREFIX_CONTINUATION.match(match.string, match.end() + len(right)):
+            # "pre-\nand post-": a conjunction followed by another word leaves the
+            # prefix hanging; "Auth-\nor," and "Edm-\nund," are syllables of one word.
+            return left + match['hyphen'] + ' '
         if join and not keeps_wrapped_hyphen(left, right) and join(left, right):
             return left
         return left + match['hyphen']
@@ -104,6 +108,8 @@ def normalize_wrapped_hyphens(text: str, join=None) -> str:
 # A hanging prefix before a conjunction ('pre- and post-', 'Vor- und Nach-')
 # is a word of its own, also when the line breaks after its hyphen.
 _HANGING_PREFIX_CONJUNCTIONS = r'(?:and|or|nor|und|oder|bzw)(?![^\W\d_])'
+_HANGING_PREFIX = re.compile(_HANGING_PREFIX_CONJUNCTIONS, re.IGNORECASE)
+_HANGING_PREFIX_CONTINUATION = re.compile(rf'\.?[^\S\r\n]+{_LETTER}')
 _LINE_BREAK_FRAGMENTS = re.compile(
     rf'(?<={_LETTER}{_LETTER})[-\u2010][^\S\r\n]*\r?\n\s*'
     rf'(?={_LETTER})(?!{_HANGING_PREFIX_CONJUNCTIONS})',
