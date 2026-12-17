@@ -3,6 +3,7 @@ import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { plural } from '../../utils/formatters'
 import { Tile } from './StatisticsOverview'
 import { formatDuration, formatTime, num } from './statisticsModel'
+import { failureClassLabel } from '../../utils/failureClasses'
 
 // Users, papers, sessions and single checks of the Statistics page. These
 // views are not drawn in Figma; they keep their structure and take colours and
@@ -175,7 +176,7 @@ export function PapersTab({ data, onSelectCheck }) {
               <div className="text-xs mt-1 flex items-center gap-2 flex-wrap">
                 {p.status === 'failed' ? (
                   <span style={{ color: 'var(--color-error)' }}>
-                    failed{p.failure_class ? ` (${p.failure_class})` : ''}
+                    failed{p.failure_class ? ` (${failureClassLabel(p.failure_class)})` : ''}
                   </span>
                 ) : (
                   <>

@@ -73,6 +73,7 @@ from .database import (
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
 from .docx_text import extract_docx_text
+from .check_failures import classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -3372,10 +3373,11 @@ async def run_check(
         logger.error(f"Error in run_check: {e}", exc_info=True)
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
+        failure_class = classify_failure(e)
         status_saved = await db.update_check_status(
             check_id,
             'error',
-            failure_class=type(e).__name__,
+            failure_class=failure_class,
             completed_at=completed_at,
             duration_ms=duration_ms,
             only_in_progress=True,
@@ -3396,10 +3398,11 @@ async def run_check(
             source_type=source_type,
             source_value=paper_source if source_type == "url" else None,
             status_code=500,
-            reason_code=type(e).__name__.lower(),
+            reason_code=failure_class,
             payload={
                 "duration_ms": duration_ms,
-                "failure_class": type(e).__name__,
+                "failure_class": failure_class,
+                "exception": type(e).__name__,
             },
         )
         await manager.send_message(session_id, "error", error_event or {

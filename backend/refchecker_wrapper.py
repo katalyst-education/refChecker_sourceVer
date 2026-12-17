@@ -27,6 +27,7 @@ _src_path = str(Path(__file__).parent.parent / "src")
 if _src_path not in sys.path and os.path.exists(_src_path):
     sys.path.insert(0, _src_path)
 
+from backend.check_failures import SourceUnavailableError, UnreadableFileError
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
@@ -2120,7 +2121,7 @@ class ProgressRefChecker:
                             resp.raise_for_status()
                             html_text = resp.text
                         except Exception as _fetch_err:
-                            raise ValueError(f"Could not fetch URL: {_fetch_err}")
+                            raise SourceUnavailableError(f"Could not fetch URL: {_fetch_err}") from _fetch_err
                         try:
                             from bs4 import BeautifulSoup
                             soup = BeautifulSoup(html_text, "html.parser")
@@ -2192,7 +2193,7 @@ class ProgressRefChecker:
                     
                     paper = await asyncio.to_thread(fetch_arxiv)
                     if not paper:
-                        raise ValueError(f"ArXiv paper not found: {arxiv_id}")
+                        raise SourceUnavailableError(f"ArXiv paper not found: {arxiv_id}")
                     paper_title = paper.title
                     await update_title_if_needed(paper_title)
 
@@ -2304,7 +2305,11 @@ class ProgressRefChecker:
                             set_extraction_method('text')
                             logger.info(f"Extracted {len(arxiv_source_references)} references from .txt file")
                 else:
-                    raise ValueError(f"Unsupported file type: {paper_source}")
+                    # Office/markup uploads arrive here only when their text
+                    # conversion failed, e.g. a damaged DOCX.
+                    raise UnreadableFileError(
+                        "The file could not be read. It may be damaged or not match its file type."
+                    )
             elif source_type == "text":
                 await self.emit_progress("extracting", {
                     "message": "Preparing pasted text..."

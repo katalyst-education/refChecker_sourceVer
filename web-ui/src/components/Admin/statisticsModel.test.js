@@ -33,6 +33,15 @@ describe('statisticsModel', () => {
     expect(breakdownRows('models', undefined)).toEqual([])
   })
 
+  it('shows readable failure classes and folds legacy exception names into Other', () => {
+    expect(breakdownRows('failure_classes', [
+      { name: 'unreadable_file', count: 4 }, { name: 'ValueError', count: 2 }, { name: 'HTTPError', count: 1 },
+    ])).toEqual([
+      { key: 'unreadable_file', label: 'Unreadable file', count: 4, percent: 57 },
+      { key: 'other', label: 'Other', count: 3, percent: 43 },
+    ])
+  })
+
   it('finds the busiest day and describes the window', () => {
     expect(busiestDay([{ day: 'a', checks: 3 }, { day: 'b', checks: 19 }, { day: 'c', checks: 7 }])).toMatchObject({ day: 'b', checks: 19 })
     expect(busiestDay([{ day: 'a', checks: 0 }])).toBeNull()

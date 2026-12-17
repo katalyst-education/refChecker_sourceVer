@@ -89,7 +89,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
   })
 })
 
-function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in_progress' : 'completed' }) {
+function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in_progress' : 'completed', failureClass = null }) {
   actions.current = {
     refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
     corrections: { decisions: {} },
@@ -99,7 +99,7 @@ function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in
   render(
     <CheckDetail checkId={41} references={[]} stats={{ total_refs: 0, processed_refs: 0 }}
       isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="fresh.pdf" sourceType="file" paperSource={null}
-      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} status={status} />,
+      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} status={status} failureClass={failureClass} />,
   )
 }
 
@@ -153,6 +153,16 @@ describe('CheckDetail without any reference entries', () => {
 
   it('names an error that stopped the check before extraction', () => {
     renderEmpty({ inProgress: false, status: 'error' })
+    expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()
+  })
+
+  it('explains the cause when the stored failure class is known', () => {
+    renderEmpty({ inProgress: false, status: 'error', failureClass: 'unreadable_file' })
+    expect(within(paper()).getByText(/^The check stopped before any references were extracted\. The file could not be read\./)).toBeInTheDocument()
+  })
+
+  it('keeps the generic error text for legacy exception names', () => {
+    renderEmpty({ inProgress: false, status: 'error', failureClass: 'ValueError' })
     expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()
   })
 

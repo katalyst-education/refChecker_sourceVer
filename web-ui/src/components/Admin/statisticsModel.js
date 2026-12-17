@@ -1,3 +1,5 @@
+import { failureClassKey, failureClassLabel } from '../../utils/failureClasses'
+
 // Formatting and small calculations for the Statistics page (admin insights API).
 
 export const WINDOWS = [
@@ -78,20 +80,28 @@ export const windowLabel = (days) => (days ? 'last ' + days + ' days' : 'all tim
 const BREAKDOWN_LABELS = {
   source_types: { file: 'Uploaded file', upload: 'Uploaded file', text: 'Pasted text', url: 'URL', batch: 'Bulk', bulk: 'Bulk' },
   extraction_methods: { regex: 'Regex', llm: 'Language model', cascade: 'Cascade', bibtex: 'BibTeX' },
-  failure_classes: { timeout: 'Timeout', unreadable_file: 'Unreadable file', other: 'Other' },
+}
+
+// Kinds whose raw keys fall into a fixed vocabulary: rows with the same key are merged.
+const BREAKDOWN_KEYS = {
+  failure_classes: { key: failureClassKey, label: failureClassLabel },
 }
 
 /** Breakdown rows with a readable label and their share of the total, largest first. */
 export function breakdownRows(kind, rows) {
   const list = (rows || []).filter(row => row && row.count > 0)
   const total = list.reduce((sum, row) => sum + row.count, 0)
-  return list
-    .map(row => ({
-      key: String(row.name),
-      label: BREAKDOWN_LABELS[kind]?.[String(row.name).toLowerCase()] || String(row.name),
-      count: row.count,
-      percent: Math.round((row.count / total) * 100),
-    }))
+  const vocabulary = BREAKDOWN_KEYS[kind]
+  const merged = new Map()
+  for (const row of list) {
+    const key = vocabulary ? vocabulary.key(row.name) : String(row.name)
+    const label = vocabulary ? vocabulary.label(key) : BREAKDOWN_LABELS[kind]?.[key.toLowerCase()] || key
+    const entry = merged.get(key) || { key, label, count: 0 }
+    entry.count += row.count
+    merged.set(key, entry)
+  }
+  return [...merged.values()]
+    .map(entry => ({ ...entry, percent: Math.round((entry.count / total) * 100) }))
     .sort((a, b) => b.count - a.count)
 }
 
