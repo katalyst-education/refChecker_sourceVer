@@ -29,6 +29,9 @@ function EmptyListHint() {
   return <>No references in this list yet. Add a reference to a list with the <BookmarkIcon size={15} className="sv-paper__empty-icon" /> Save button.</>
 }
 
+/** A finished check has no stored result for an unchecked row: Edit and Remove would end in 404. */
+const UNCHECKED_TOOLS = Object.freeze({ onEdit: undefined, onRemove: undefined })
+
 /**
  * The paper sheet (§4, §6, §14, §16): bibliography and on-demand removed-reference excerpt.
  */
@@ -82,7 +85,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
           return [
             row === firstUnchecked && <StillChecking key="still" uncheckedRows={uncheckedRows} />,
             <PaperEntry key={row.id} ref={node => { entryRefs.current[row.id] = node }} row={row} format={format}
-              selected={row.id === selectedId} onSelect={onSelectEntry} tools={inProgress ? null : tools}
+              selected={row.id === selectedId} onSelect={onSelectEntry} tools={inProgress ? null : row.status === 'not-checked' ? UNCHECKED_TOOLS : tools}
               popover={popover} inlineDetails={inlineDetails} />,
           ]
         })}

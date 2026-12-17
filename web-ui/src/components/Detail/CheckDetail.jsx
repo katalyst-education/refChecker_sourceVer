@@ -362,7 +362,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           setSheetOpen(false)
           sheetTrigger.current?.focus()
         }}
-          details={<LegacyReferenceDetails row={selectedRow} refs={refs} lists={lists} canMove={canMove} isComplete={isComplete} total={rows.length} />} />
+          details={<LegacyReferenceDetails row={selectedRow} refs={refs} lists={lists} canMove={canMove} isComplete={isComplete} inProgress={inProgress} total={rows.length} />} />
       )} />
   )
 

@@ -151,6 +151,30 @@ describe('CheckDetail without any reference entries', () => {
     expect([...paper().querySelectorAll('.sv-entry--not-checked')].map(entry => entry.dataset.refId)).toHaveLength(1)
   })
 
+  it('offers no Edit or Remove for references a cancelled check never checked (they have no stored result)', () => {
+    actions.current = {
+      refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
+      corrections: { decisions: {} },
+      forRow: () => ({ canApply: false, decision: null, on: new Proxy({}, { get: () => () => {} }) }),
+      remove: vi.fn(),
+    }
+    const [checked, unchecked] = detailReferences()
+    render(
+      <CheckDetail checkId={42} references={[checked, { ...unchecked, status: 'pending', errors: [], warnings: [] }]}
+        stats={{ total_refs: 2, processed_refs: 1 }} isComplete inProgress={false} lists={[]} fileName="cut.pdf"
+        sourceType="file" paperSource={null} canReviewDocument={false} notices={null} legacy={{}} status="cancelled" />,
+    )
+    const uncheckedEntry = paper().querySelector('.sv-entry--not-checked')
+    fireEvent.click(uncheckedEntry.querySelector('.sv-entry__text'))
+    expect(within(uncheckedEntry).getByRole('button', { name: 'Edit original text' })).toBeDisabled()
+    expect(within(uncheckedEntry).getByRole('button', { name: 'Remove reference' })).toBeDisabled()
+
+    const checkedEntry = [...paper().querySelectorAll('.sv-entry')].find(node => node !== uncheckedEntry)
+    fireEvent.click(checkedEntry.querySelector('.sv-entry__text'))
+    expect(within(checkedEntry).getByRole('button', { name: 'Edit original text' })).toBeEnabled()
+    expect(within(checkedEntry).getByRole('button', { name: 'Remove reference' })).toBeEnabled()
+  })
+
   it('names an error that stopped the check before extraction', () => {
     renderEmpty({ inProgress: false, status: 'error' })
     expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()

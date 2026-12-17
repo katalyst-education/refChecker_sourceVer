@@ -16,6 +16,8 @@ import {
   ReferenceRowActions,
 } from './ReferenceActionsBar'
 
+const UNSTORED_STATUSES = new Set(['pending', 'checking', 'unchecked'])
+
 /**
  * Derive status from reference data, trusting backend final statuses
  * @param {Object} ref - Reference object
@@ -262,20 +264,23 @@ export default function ReferenceList({
                 />
                 {selectedCheckId && (() => {
                   const ident = referenceRowIdentity(ref, displayIndex)
+                  // A terminal check stores no result for its unchecked rows:
+                  // editing or removing them could only end in 404.
+                  const stored = !(isCheckComplete && UNSTORED_STATUSES.has(String(ref.status || '').toLowerCase()))
                   return (
                       <ReferenceRowActions
                           reference={ref}
                           displayIndex={displayIndex}
                           selectedCheckId={selectedCheckId}
                           onSuggest={handleSuggestAlt}
-                          onRemove={canRemoveOrRestore ? handleRemoveRef : undefined}
+                          onRemove={stored && canRemoveOrRestore ? handleRemoveRef : undefined}
                           onReverify={handleReverify}
                           onReverifyAllDatabases={handleReverifyAllDatabases}
                           onMoveReviewList={canMoveReference ? handleMoveReviewList : undefined}
                           referenceLists={referenceLists}
                           searchOperation={getReferenceSearchOperation(ref, displayIndex)}
                           onCancelReferenceSearch={handleCancelReferenceSearch}
-                          onEditMetadata={handleEditMetadata}
+                          onEditMetadata={stored ? handleEditMetadata : undefined}
                           onRestoreExtractedMetadata={handleRestoreExtractedMetadata}
                           reverifyBusy={isReverifying(ident)}
                           reverifyAction={getReverifyAction(ident)}
