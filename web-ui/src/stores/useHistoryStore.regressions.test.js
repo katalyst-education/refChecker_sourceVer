@@ -245,3 +245,61 @@ describe('history mutations', () => {
     expect(store.getState().history[0].paper_title).toBe('Updated')
   })
 })
+
+describe('confirmed verdict during a detail request', () => {
+  const flagged = { ref_uid: 'r1', title: 'Cited paper', status: 'error', errors: [{ error_type: 'year' }] }
+  const kept = { ...flagged, status: 'verified', errors: [], user_verdict: { status: 'verified' } }
+
+  it.each([
+    ['Keep original', flagged, kept],
+    ['Undo', kept, flagged],
+  ])('shows the result of %s when an older detail response arrives afterwards', async (_action, before, after) => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const saved = check(5, { results: [before] })
+    store.setState({ history: [saved], selectedCheckId: 5, selectedCheck: saved })
+    const older = deferred()
+    api.getCheckDetail.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ data: check(5, { results: [after] }) })
+    const loading = store.getState().selectCheck(5, { force: true })
+
+    store.getState().replaceHistoryReference(5, after, () => 0)
+    older.resolve({ data: check(5, { results: [before] }) })
+    await loading
+
+    expect(store.getState().selectedCheck.results).toEqual([after])
+    expect(store.getState().history[0].results).toEqual([after])
+    expect(store.getState().detailCache[5].check.results).toEqual([after])
+    expect(api.getCheckDetail).toHaveBeenCalledTimes(2)
+  })
+
+  it('applies a detail response that was requested after the verdict', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const saved = check(5, { results: [flagged] })
+    store.setState({ history: [saved], selectedCheckId: 5, selectedCheck: saved })
+    store.getState().replaceHistoryReference(5, kept, () => 0)
+    api.getCheckDetail.mockResolvedValueOnce({ data: check(5, { results: [kept], paper_title: 'Fresh' }) })
+
+    await store.getState().selectCheck(5, { force: true })
+
+    expect(store.getState().selectedCheck.paper_title).toBe('Fresh')
+    expect(api.getCheckDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reload a check the user has left in the meantime', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const saved = check(5, { results: [flagged] })
+    store.setState({ history: [saved, check(6)], selectedCheckId: 5, selectedCheck: saved })
+    const older = deferred()
+    api.getCheckDetail.mockReturnValueOnce(older.promise)
+    const loading = store.getState().selectCheck(5, { force: true })
+    store.getState().replaceHistoryReference(5, kept, () => 0)
+    await store.getState().selectCheck(6)
+    older.resolve({ data: check(5, { results: [flagged] }) })
+    await loading
+
+    expect(store.getState().selectedCheckId).toBe(6)
+    expect(api.getCheckDetail).toHaveBeenCalledTimes(1)
+  })
+})

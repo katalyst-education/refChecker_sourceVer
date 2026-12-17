@@ -11,6 +11,10 @@ const DETAIL_CACHE_TTL_MS = 30 * 1000
 let checkSelectionVersion = 0
 let batchSelectionVersion = 0
 const terminalRefreshVersions = new Map()
+// Counts server-confirmed reference changes per check. A detail response that
+// was requested before such a change may still describe the earlier state.
+const referenceMutationVersions = new Map()
+const referenceMutationVersion = checkId => referenceMutationVersions.get(String(checkId)) || 0
 const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
 const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
 
@@ -523,11 +527,16 @@ export const useHistoryStore = create((set, get) => ({
     }))
     try {
       logger.info('HistoryStore', `Loading check details for ${id}`)
-      const response = await api.getCheckDetail(id)
-      const check = response.data
-      // A slower response must respect a newer selection, including a return
-      // to the same check while its earlier request is still pending.
-      if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
+      let check
+      let mutationVersion
+      do {
+        mutationVersion = referenceMutationVersion(id)
+        check = (await api.getCheckDetail(id)).data
+        // A slower response must respect a newer selection, including a return
+        // to the same check while its earlier request is still pending.
+        if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
+        // A verdict confirmed meanwhile is newer than this response: load again.
+      } while (mutationVersion !== referenceMutationVersion(id))
 
       // Only adopt session if this is a reconnection (not the session we just started)
       // Don't adopt if we're already checking (means we just started a new check)
@@ -961,6 +970,7 @@ export const useHistoryStore = create((set, get) => ({
       return { ...item, results }
     }
 
+    referenceMutationVersions.set(String(checkId), referenceMutationVersion(checkId) + 1)
     set(state => {
       const detailCache = { ...state.detailCache }
       delete detailCache[checkId]
