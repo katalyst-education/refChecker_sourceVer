@@ -505,6 +505,28 @@ def _only_places_and_dates(segments, places=1):
         re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name) for name in names)
 
 
+_INSTITUTION = re.compile(
+    r'(?<!\w)(?:Univ\.|Universit\w*|Hochschule|Institut\w*|College|School|Acad[eé]m\w*|Akademie|'
+    r'Polytechni\w*|Lab\.|Laborator\w*)(?!\w)',
+    re.IGNORECASE,
+)
+
+
+def thesis_institution(tail):
+    """Read the issuing body of a thesis whose type is printed in its title only.
+
+    The tail must name exactly one university or institute and otherwise only
+    a place and dates ("Univ. of Nordstadt, Nordstadt, 2003"); anything else
+    may be a container or publisher, so nothing is returned.
+    """
+    text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
+    segments = _segments(text)
+    bodies = [segment for segment in segments if _INSTITUTION.search(segment) and not names_container(segment)]
+    if len(bodies) != 1 or not _only_places_and_dates([segment for segment in segments if segment != bodies[0]]):
+        return ''
+    return bodies[0]
+
+
 def classify_document_tail(tail):
     """Recognize a thesis, report, patent or arXiv preprint marker in a citation tail.
 

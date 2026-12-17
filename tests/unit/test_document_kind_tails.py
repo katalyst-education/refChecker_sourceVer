@@ -373,3 +373,35 @@ def test_wrapped_title_label_is_split_from_the_title():
     assert title_thesis_type('Quiet flows (ph. d. the-\nsis)') == 'phd'
     assert split_title_work_notes('Quiet flows (ph. d. the-\nsis)') == ('Quiet flows', '')
     assert split_title_work_notes('Quiet flows (Ph.D. the- sis)') == ('Quiet flows', '')
+
+
+@pytest.mark.parametrize('content, institution', [
+    ('A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Univ. of Nordstadt, 2003.', 'Univ. of Nordstadt'),
+    ('A. Bexter, “Quiet flows in lunar dust (ph. d. thesis),” Quellbach Institute, Nordstadt, 2007.',
+     'Quellbach Institute'),
+    ('A. Bexter, “Stille Strömungen im Mondstaub (Masterarbeit),” Hochschule Südfeld, 2019.', 'Hochschule Südfeld'),
+])
+def test_title_label_thesis_takes_the_institution_from_the_tail(content, institution):
+    title = split_title_work_notes(content.split('“')[1].split(',”')[0])[0]
+    llm = _llm_row(12, content, title=title, venue=institution, year=2003, type='other')
+    for row in (_regex_row(12, content), llm):
+        assert row['type'] == 'thesis'
+        assert row['institution'] == institution
+        assert not row.get('venue') and not row.get('journal')
+    # The cleared venue is recorded.
+    assert [repair['before'] for repair in _repaired(llm, 'venue')][-1:] == [institution]
+
+
+@pytest.mark.parametrize('content, venue', [
+    ('A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Journal of Zorp Studies, 2003.',
+     'Journal of Zorp Studies'),
+    ('A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Univ. of Nordstadt, Quellbach Institute, 2003.',
+     'Univ. of Nordstadt, Quellbach Institute'),
+    ('A. Bexter, “Quiet flows in lunar dust (Ph.D. thesis),” Zorp Press, 2003.', 'Zorp Press'),
+])
+def test_title_label_thesis_without_a_unique_institution_keeps_the_venue(content, venue):
+    row = _llm_row(12, content, title='Quiet flows in lunar dust', venue=venue, year=2003, type='other')
+
+    assert row['type'] == 'thesis'
+    assert 'institution' not in row
+    assert row['venue'] == venue

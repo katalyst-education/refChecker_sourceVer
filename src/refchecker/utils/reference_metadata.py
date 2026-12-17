@@ -11,7 +11,7 @@ from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
 from refchecker.utils.publication_fields import (
     DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, DocumentKind, classify_document_tail,
-    names_container, parse_publication_tail, publication_tail, publication_value_key,
+    names_container, parse_publication_tail, publication_tail, publication_value_key, thesis_institution,
 )
 from refchecker.utils.text_normalization import (
     align_supported_wraps,
@@ -382,18 +382,29 @@ def _document_kind_venue(value, document):
     if printed and printed.kind == document.kind and printed.type_only:
         return True
     institution = document.fields.get('institution')
-    return bool(institution) and _title_key(value) == _title_key(institution)
+    # "Univ. of X" or "Univ. of X, Nordstadt": the issuing body with its place.
+    return bool(institution) and _title_key(institution) in (_title_key(value), _title_key(thesis_institution(value)))
 
 
-def _reconcile_document_kind(reference, tail, source, printed_venue=''):
+def _title_label_thesis(thesis_type, tail):
+    """A thesis typed by its title label ("Title (Ph.D. thesis)") with its tail institution."""
+    institution = thesis_institution(tail)
+    fields = {'thesis_type': thesis_type, **({'institution': institution} if institution else {})}
+    return DocumentKind('thesis', fields, True)
+
+
+def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_type=''):
     """Type a thesis, report, patent or arXiv preprint from its printed marker.
 
-    The source tail decides; a parsed venue that consists only of such a
+    The source tail decides; a thesis label stripped from the title
+    (thesis_type) comes next. A parsed venue that consists only of such a
     marker is used when the tail carries none and names no other container
     (printed_venue is the venue read from the tail). A specific parsed type
     is never replaced; a conflicting marker is kept for review instead.
     """
     document = classify_document_tail(tail)
+    if document is None and thesis_type:
+        document = _title_label_thesis(thesis_type, tail)
     if document is None and not (printed_venue or names_container(tail)):
         document = next((printed for field in ('venue', 'journal')
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
@@ -435,7 +446,7 @@ def _apply_document_kind(reference, document, source):
         _set_extracted_field(reference, 'venue', venue, reason)
 
 
-def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
+def _reconcile_publication_fields(reference, tail, title, *, quoted=False, thesis_type=''):
     fields, ambiguous = parse_publication_tail(tail, quoted=quoted)
     provenance = reference['extraction_provenance']
     for field, values in ambiguous.items():
@@ -453,8 +464,11 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False):
     if (printed := classify_document_tail(fields.get('venue', ''))) and printed.type_only:
         # "PhD thesis, 2003" names the kind of work, not a container.
         fields.pop('venue')
+    elif thesis_type and fields.get('venue') and _title_key(fields['venue']) == _title_key(thesis_institution(tail)):
+        # "Title (Ph.D. thesis)," Univ. of X, 2003: the university issued the thesis.
+        fields.pop('venue')
     _reconcile_document_kind(reference, tail, provenance.get('source_text') or reference.get('raw_text') or '',
-                             fields.get('venue', ''))
+                             fields.get('venue', ''), thesis_type)
 
     title_key = _title_key(title)
     venue = _strip_venue_prefix(fields.get('venue', ''))
@@ -589,11 +603,9 @@ def reconcile_reference_source(reference, *, layout_text=None):
     prefix, title, tail = (span.text if span else '' for span in (
         parts.authors, parts.title, parts.publication_tail,
     ))
+    # "Title (Ph.D. thesis)": the stripped label still names the kind of work.
     thesis_type = title_thesis_type(title)
     title = split_title_work_notes(title)[0]
-    if thesis_type:
-        # "Title (Ph.D. thesis)": the stripped label still names the kind of work.
-        _apply_document_kind(reference, DocumentKind('thesis', {'thesis_type': thesis_type}, True), raw_text)
     if not title:
         parsed_title = reference.get('title') or ''
         book_title, edition = split_title_edition(parsed_title)
@@ -679,7 +691,7 @@ def reconcile_reference_source(reference, *, layout_text=None):
         provenance['layout_text'] = layout_text
     _reconcile_citation_urls(reference, tail, layout_tail)
     _reconcile_identifiers(reference, raw_text, tail)
-    _reconcile_publication_fields(reference, tail, title, quoted=True)
+    _reconcile_publication_fields(reference, tail, title, quoted=True, thesis_type=thesis_type)
     return normalize_reference_components(reference)
 
 
