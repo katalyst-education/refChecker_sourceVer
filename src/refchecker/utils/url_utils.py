@@ -298,9 +298,13 @@ def paper_source_problem(value: str) -> Optional[str]:
     entry = (value or '').strip()
     if not entry:
         return "The entry is empty"
-    parsed = urlparse(entry)
+    try:
+        parsed = urlparse(entry)
+        hostname = parsed.hostname
+    except ValueError:  # e.g. an unclosed IPv6 bracket: 'http://[abc'
+        return "The URL has no valid host name"
     if (parsed.scheme or '').lower() in {'http', 'https'}:
-        return None if parsed.hostname else "The URL has no valid host name"
+        return None if hostname else "The URL has no valid host name"
     if extract_arxiv_id_from_url(entry) or _BARE_ARXIV_ID.fullmatch(entry):
         return None
     return "Not a URL (http:// or https://) or an arXiv ID"

@@ -63,6 +63,16 @@ def test_batch_rejects_entries_that_are_neither_url_nor_arxiv_id(api_main):
     assert api_main._test_created == []
 
 
+def test_batch_reports_an_unparseable_url_as_invalid_instead_of_failing(api_main):
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, ["2401.12345", "http://[abc"])
+
+    assert exc.value.status_code == 422
+    invalid = exc.value.detail["invalid"]
+    assert [(item["index"], item["reason"]) for item in invalid] == [(1, "The URL has no valid host name")]
+    assert api_main._test_created == []
+
+
 def test_batch_accepts_urls_and_arxiv_identifiers(api_main, monkeypatch):
     from refchecker.utils import url_utils
     _public_dns(monkeypatch, url_utils)
