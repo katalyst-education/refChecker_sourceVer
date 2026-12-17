@@ -109,3 +109,41 @@ def test_seen_refs_list_filters_by_status_and_counts_per_search():
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def test_library_page_and_its_counters_come_from_one_snapshot(tmp_path, monkeypatch):
+    """Checks add rows while the library is open; a page must not mix two states."""
+    import sqlite3
+
+    import aiosqlite
+    from fastapi.testclient import TestClient
+
+    from backend import main
+
+    database = Database(str(tmp_path / 'library.db'))
+    _run(database.init_db())
+    _run(database.upsert_verified_reference(
+        {'title': 'First verified study', 'authors': ['Jane Smith'], 'year': 2020,
+         'status': 'verified', 'doi': '10.1/first'}))
+    monkeypatch.setattr(main, 'db', database)
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: main.UserInfo(id=7, provider='test'))
+
+    execute = aiosqlite.Connection.execute
+    written = []
+
+    def execute_after_a_concurrent_check_wrote(connection, sql, *args, **kwargs):
+        # Another check commits a newly verified reference before each read of the library.
+        if 'FROM verified_reference_identity' in sql:
+            with sqlite3.connect(database.db_path, timeout=1) as writer:
+                writer.execute(
+                    "INSERT INTO verified_reference_identity (identity_key, title, status, times_seen, result_json) "
+                    "VALUES (?, ?, 'verified', 1, '{}')", (f'doi:10.9/new{len(written)}', f'New study {len(written)}'))
+            written.append(sql)
+        return execute(connection, sql, *args, **kwargs)
+
+    monkeypatch.setattr(aiosqlite.Connection, 'execute', execute_after_a_concurrent_check_wrote)
+    page = TestClient(main.app).get('/api/references/seen').json()
+
+    assert len(written) >= 4, 'the page, its total and both counters were read'
+    assert page['counts']['unverified'] == 0
+    assert page['counts']['all'] == page['counts']['verified'] == page['matched'] == page['total'] == len(page['items'])

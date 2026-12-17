@@ -3882,6 +3882,11 @@ class Database:
     async def list_verified_references(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
                                        status: Optional[str] = None) -> List[Dict[str, Any]]:
         """Page through the identity-keyed reference table for the Seen Refs tab."""
+        async with aiosqlite.connect(self.db_path) as db:
+            return await self._select_seen_references(db, limit, offset, q, status)
+
+    @classmethod
+    async def _select_seen_references(cls, db, limit, offset, q, status) -> List[Dict[str, Any]]:
         # Pull last_seen_check_id / last_seen_paper_title via safe column
         # references — the columns may not exist on very old DBs since
         # they were added in v0.7.27. SELECT lists them; the ALTER
@@ -3891,27 +3896,48 @@ class Database:
             "verified_url, matched_db, status, times_seen, "
             "first_seen, last_seen, last_seen_check_id, last_seen_paper_title"
         )
-        where, params = self._seen_references_filter(q, status)
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                f"""
-                SELECT {select_cols}
-                FROM verified_reference_identity{where}
-                ORDER BY last_seen DESC
-                LIMIT ? OFFSET ?
-                """,
-                (*params, limit, offset),
-            )
-            rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
+        where, params = cls._seen_references_filter(q, status)
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            f"""
+            SELECT {select_cols}
+            FROM verified_reference_identity{where}
+            ORDER BY last_seen DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, limit, offset),
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
 
     async def count_verified_references(self, q: Optional[str] = None, status: Optional[str] = None) -> int:
-        where, params = self._seen_references_filter(q, status)
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
-            row = await cursor.fetchone()
-            return int(row[0] if row else 0)
+            return await self._count_seen_references(db, q, status)
+
+    @classmethod
+    async def _count_seen_references(cls, db, q=None, status=None) -> int:
+        where, params = cls._seen_references_filter(q, status)
+        cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
+        row = await cursor.fetchone()
+        return int(row[0] if row else 0)
+
+    async def seen_references_page(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
+                                   status: Optional[str] = None) -> Dict[str, Any]:
+        """Read one library page with its counters from a single snapshot.
+
+        Checks add rows while the library is open. Separate reads could count a
+        row as verified that the total did not include yet.
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN")  # every read below sees the same committed state
+            items = await self._select_seen_references(db, limit, offset, q, status)
+            total = await self._count_seen_references(db)
+            matched = await self._count_seen_references(db, q)
+            verified = await self._count_seen_references(db, q, "verified")
+        return {
+            "items": items, "total": total,
+            "counts": {"all": matched, "verified": verified, "unverified": matched - verified},
+        }
 
     async def verified_references_recent_growth(self) -> Dict[str, int]:
         """Return how many NEW Seen-Refs rows landed in the last 24h / 7d.

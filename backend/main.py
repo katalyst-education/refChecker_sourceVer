@@ -10639,13 +10639,10 @@ async def list_seen_references(
     and counts gives the rows per status for the search."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    rows = await db.list_verified_references(limit=limit, offset=offset, q=q, status=status)
-    total = await db.count_verified_references()
-    counts = {
-        "all": await db.count_verified_references(q=q),
-        "verified": await db.count_verified_references(q=q, status="verified"),
-    }
-    counts["unverified"] = counts["all"] - counts["verified"]
+    # One snapshot: counters read separately from the page can disagree with it
+    # (even go negative) while a running check adds references.
+    page = await db.seen_references_page(limit=limit, offset=offset, q=q, status=status)
+    rows, total, counts = page["items"], page["total"], page["counts"]
     # v0.7.69: surface recent-growth so the FE chip can answer "is the
     # count actually stuck or just an old snapshot?" without forcing
     # users to dig through logs.
