@@ -7,7 +7,7 @@ import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 
 const api = vi.hoisted(() => ({
   getFolders: vi.fn(), moveFolderChecks: vi.fn(), createFolder: vi.fn(), recheck: vi.fn(), recheckBatch: vi.fn(),
-  cancelBatch: vi.fn(), cancelCheck: vi.fn(), updateBatchLabel: vi.fn(),
+  cancelBatch: vi.fn(), cancelCheck: vi.fn(), updateBatchLabel: vi.fn(), getBatch: vi.fn(),
 }))
 vi.mock('../../utils/api', async load => ({ ...await load(), ...api }))
 
@@ -180,6 +180,72 @@ describe('Recent checks overflow menu', () => {
     fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Delete check' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete check' })).getByRole('button', { name: 'Delete check' }))
     await waitFor(() => expect(actions.deleteCheck).toHaveBeenCalledWith(8))
+  })
+
+  // Recent checks load at most 50 rows; a batch can have many more documents.
+  describe('deleting a batch', () => {
+    const members = Array.from({ length: 60 }, (_, index) => child(21 + index))
+    const openDelete = () => {
+      fireEvent.click(within(openMenu('Semester theses')).getByRole('menuitem', { name: 'Delete check' }))
+      return screen.getByRole('dialog', { name: 'Delete check' })
+    }
+    const submit = dialog => within(dialog).getByRole('button', { name: 'Delete check' })
+
+    it('loads every document of the batch, states their number and deletes them all', async () => {
+      let loaded
+      api.getBatch.mockReturnValue(new Promise(resolve => { loaded = resolve }))
+      render(<RecentChecks />)
+      const dialog = openDelete()
+
+      expect(api.getBatch).toHaveBeenCalledWith('b1')
+      expect(within(dialog).getByRole('status')).toHaveTextContent('Loading the documents of this batch…')
+      expect(submit(dialog)).toBeDisabled()
+      await act(async () => loaded({ data: { batch_id: 'b1', total: 60, checks: members } }))
+      expect(within(dialog).getByText(/and all 60 documents/)).toBeVisible()
+
+      fireEvent.click(submit(dialog))
+      await waitFor(() => expect(actions.deleteCheck).toHaveBeenCalledTimes(60))
+      expect(actions.deleteCheck.mock.calls.map(call => call[0])).toEqual(members.map(member => member.id))
+      expect(await screen.findByText('Deleted “Semester theses”.')).toBeVisible()
+    })
+
+    it('cancels documents that still run, also outside the loaded rows', async () => {
+      api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: [child(21), child(22), { ...child(23), status: 'in_progress' }] } })
+      api.cancelBatch.mockResolvedValue({})
+      render(<RecentChecks />)
+      const dialog = openDelete()
+      await within(dialog).findByText(/and all 3 documents/)
+      fireEvent.click(submit(dialog))
+
+      await waitFor(() => expect(actions.deleteCheck).toHaveBeenCalledTimes(3))
+      expect(api.cancelBatch).toHaveBeenCalledWith('b1')
+    })
+
+    it('does not delete when the documents of the batch could not be loaded', async () => {
+      api.getBatch.mockRejectedValue(new Error('Network Error'))
+      render(<RecentChecks />)
+      const dialog = openDelete()
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('The documents of this batch could not be loaded.')
+      expect(submit(dialog)).toBeDisabled()
+      fireEvent.submit(dialog.querySelector('form'))
+      expect(actions.deleteCheck).not.toHaveBeenCalled()
+    })
+
+    it('ignores the documents of a batch whose dialog was closed in the meantime', async () => {
+      let loaded
+      api.getBatch.mockReturnValue(new Promise(resolve => { loaded = resolve }))
+      render(<RecentChecks />)
+      fireEvent.click(within(openDelete()).getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Delete check' }))
+      await act(async () => loaded({ data: { batch_id: 'b1', checks: members } }))
+
+      const dialog = screen.getByRole('dialog', { name: 'Delete check' })
+      expect(dialog).not.toHaveTextContent('documents')
+      fireEvent.click(submit(dialog))
+      await waitFor(() => expect(actions.deleteCheck).toHaveBeenCalledWith(8))
+      expect(actions.deleteCheck).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('starts the check again through the existing recheck endpoint', async () => {

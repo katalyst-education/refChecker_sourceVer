@@ -118,17 +118,36 @@ export default function RecentChecks({ onOpenCheck }) {
     setNotice({ tone: 'info', text: 'Cancellation requested for “' + row.title + '”.' })
   }, null, 'The check could not be cancelled.')
 
+  // Recent checks hold only the newest rows, so a batch row may know a part
+  // of its documents. "Delete … and all N documents" needs the whole batch:
+  // it is loaded before the user can confirm, and N is that number.
+  const askDelete = (row) => {
+    if (row.type !== 'batch') return setDialog({ type: 'delete', row })
+    setDialog({ type: 'delete', row, members: null })
+    const forThisDialog = (patch) => setDialog(current => (
+      current?.type === 'delete' && current.row.key === row.key && current.members === null ? { ...current, ...patch } : current
+    ))
+    api.getBatch(row.batchId).then(({ data }) => {
+      const known = new Set((data?.checks || []).map(check => check.id))
+      forThisDialog({ members: [...(data?.checks || []), ...row.checks.filter(check => !known.has(check.id))] })
+    }).catch(failed => {
+      logger.error('RecentChecks', 'Loading the batch before deleting it failed', failed)
+      forThisDialog({ error: failure(failed, 'The documents of this batch could not be loaded. Close this dialog and try again.') })
+    })
+  }
+
   const submitDialog = () => {
     const { row } = dialog
     if (dialog.type === 'delete') {
       perform(async () => {
         if (row.type === 'batch') {
+          const { members } = dialog
           // Cancel running children first, then delete them all (BatchGroup behaviour).
-          if (row.checks.some(check => check.status === 'in_progress')) {
+          if (members.some(check => check.status === 'in_progress')) {
             try { await api.cancelBatch(row.batchId) } catch (cancelError) { logger.warn?.('RecentChecks', 'cancelBatch before delete failed', cancelError) }
             await new Promise(resolve => setTimeout(resolve, 300))
           }
-          for (const check of row.checks) await store().deleteCheck(check.id)
+          for (const check of members) await store().deleteCheck(check.id)
         } else {
           await store().deleteCheck(row.item.id)
         }
@@ -168,7 +187,7 @@ export default function RecentChecks({ onOpenCheck }) {
       recheck: terminal ? () => recheck(row) : null,
       rename: () => setDialog({ type: 'rename', row, name: row.type === 'batch' ? row.label || row.title : row.title }),
       cancel: !terminal && (row.type === 'batch' || row.item.session_id) ? () => cancel(row) : null,
-      delete: () => setDialog({ type: 'delete', row }),
+      delete: () => askDelete(row),
     }
   }
 
@@ -203,8 +222,11 @@ export default function RecentChecks({ onOpenCheck }) {
         </ul>
       )}
       {dialog?.type === 'delete' && (
-        <StartDialog title="Delete check" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>
-          <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + dialog.row.checks.length + ' documents' : ''} from SourceVerifier? This cannot be undone.</p>
+        <StartDialog title="Delete check" danger busy={busy} error={dialog.error} canSubmit={dialog.row.type !== 'batch' || !!dialog.members}
+          onClose={() => setDialog(null)} onSubmit={submitDialog}>
+          {dialog.row.type === 'batch' && !dialog.members
+            ? !dialog.error && <p role="status">Loading the documents of this batch…</p>
+            : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + dialog.members.length + (dialog.members.length === 1 ? ' document' : ' documents') : ''} from SourceVerifier? This cannot be undone.</p>}
         </StartDialog>
       )}
       {(dialog?.type === 'rename' || dialog?.type === 'folder') && (
