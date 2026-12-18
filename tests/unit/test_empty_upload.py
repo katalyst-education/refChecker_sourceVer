@@ -232,3 +232,47 @@ def test_cancelled_upload_reclaims_files_after_worker_finishes(api_main, tmp_pat
     assert len(written) == 1
     assert api_main._test_created == []
     assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+
+
+@pytest.mark.parametrize("kind", ["docx", "zip"])
+def test_cancelled_upload_reclaims_the_upload_when_its_worker_fails(api_main, tmp_path, monkeypatch, kind):
+    source_was_readable = []
+    loop_errors = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+        entered = asyncio.Event()
+        release = threading.Event()
+
+        def fail_after_cancel(source, *_args):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5)
+            source_was_readable.append(source.read_bytes() == b"harmless stub input")
+            if kind == "docx":
+                raise api_main.DocxXmlBudgetExceeded("stub refusal")
+            raise HTTPException(status_code=413, detail="stub refusal")
+
+        upload = _FakeUpload(f"stub.{kind}", b"harmless stub input")
+        user = api_main.UserInfo(id=1, provider="test")
+        if kind == "docx":
+            monkeypatch.setattr(api_main, "_maybe_convert_to_text", fail_after_cancel)
+            request = api_main.start_check(source_type="file", file=upload, current_user=user, use_llm=False)
+        else:
+            monkeypatch.setattr(api_main, "_extract_zip_batch_files", fail_after_cancel)
+            request = api_main.start_batch_check_files(files=[upload], current_user=user, use_llm=False)
+        task = asyncio.create_task(request)
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(scenario())  # Drains the default executor before inspecting its outputs.
+    # The upload outlives the cancelled request while the worker still reads it.
+    assert source_was_readable == [True]
+    assert loop_errors == []
+    assert api_main._test_created == []
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
