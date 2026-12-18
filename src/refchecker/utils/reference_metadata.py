@@ -438,6 +438,27 @@ def _arxiv_url_identifier(url):
     return match['id'] if match else ''
 
 
+# A link to any rendering of a work (abstract, PDF, HTML) names its identifier.
+_ARXIV_LINK_PATH = re.compile(rf'/(?:abs|pdf|html)/(?P<id>{_ARXIV_ID})(?:v\d+)?(?:\.pdf)?/?', re.IGNORECASE)
+
+
+def _arxiv_identifier_key(identifier):
+    """Compare old identifiers without their subject class (math.GT/0309136 is math/0309136)."""
+    return re.sub(r'\.[a-z]{2}(?=/)', '', str(identifier).casefold())
+
+
+def _arxiv_link_identifier(url):
+    try:
+        parts = urlsplit(str(url or '').strip())
+    except ValueError:
+        return ''
+    host = (parts.hostname or '').casefold()
+    if host != 'arxiv.org' and not host.endswith('.arxiv.org'):
+        return ''
+    match = _ARXIV_LINK_PATH.fullmatch(parts.path)
+    return match['id'] if match else ''
+
+
 def _withhold_contradicting_arxiv_links(reference, source):
     """Keep an arXiv link that names another work than the entry prints out of lookups.
 
@@ -448,17 +469,19 @@ def _withhold_contradicting_arxiv_links(reference, source):
     printed = list(dict.fromkeys(match[1] for match in _PRINTED_ARXIV_ID.finditer(source)))
     if not printed:
         return
-    known = {identifier.casefold() for identifier in printed}
+    known = {_arxiv_identifier_key(identifier) for identifier in printed}
     target = printed[0] if len(printed) == 1 else ''
     for field in ('url', 'cited_url'):
         parsed = reference.get(field)
-        url_id = _arxiv_url_identifier(parsed)
-        if not url_id or url_id.casefold() in known:
+        url_id = _arxiv_link_identifier(parsed)
+        url_key = _arxiv_identifier_key(url_id)
+        # A line wrap can cut the printed identifier short; the link then completes it.
+        if not url_id or any(url_key.startswith(identifier) for identifier in known):
             continue
         _review_field(reference['extraction_provenance'], field, parsed, printed)
         _set_extracted_field(reference, field, f'https://arxiv.org/abs/{target}' if target else '',
                              'arxiv_identifier_conflict')
-        if target and str(reference.get('arxiv_id') or '').casefold() == url_id.casefold():
+        if _arxiv_identifier_key(reference.get('arxiv_id') or '') == url_key:
             _set_extracted_field(reference, 'arxiv_id', target, 'arxiv_identifier_conflict')
 
 

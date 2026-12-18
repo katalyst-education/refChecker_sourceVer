@@ -40,6 +40,36 @@ def detect_bibtex_format(text: str) -> bool:
     return bool(re.search(r'@\w+\s*\{', text))
 
 
+def _closing_brace(text: str, opening: int, *, escapes: bool) -> int:
+    """Index of the brace closing the group opened at ``opening``, or -1."""
+    depth = 0
+    i = opening
+    while i < len(text):
+        char = text[i]
+        if escapes and char == '\\':
+            i += 2  # An escaped brace is a literal character.
+            continue
+        if char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _group_end(text: str, opening: int) -> int:
+    """Close a group reading ``\\{`` as a literal; fall back to BibTeX's own plain count.
+
+    BibTeX counts braces without regard to backslashes, so ``{C:\\docs\\}`` is a
+    complete group there. The plain count applies when the escape-aware one
+    leaves the group open.
+    """
+    closing = _closing_brace(text, opening, escapes=True)
+    return closing if closing != -1 else _closing_brace(text, opening, escapes=False)
+
+
 def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
     """
     Parse BibTeX entries from text content
@@ -73,27 +103,11 @@ def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
             continue
         
         # Count braces to find the end of this entry
-        brace_count = 0
-        end_pos = brace_start
-        
-        i = brace_start
-        while i < len(bib_content):
-            char = bib_content[i]
-            if char == '\\':
-                i += 2  # An escaped brace is a literal character.
-                continue
-            if char == '{':
-                brace_count += 1
-            elif char == '}':
-                brace_count -= 1
-                if brace_count == 0:
-                    end_pos = i + 1
-                    break
-            i += 1
-        
-        if brace_count != 0:
+        closing = _group_end(bib_content, brace_start)
+        if closing == -1:
             logger.warning(f"Unbalanced braces in BibTeX entry starting at position {start_pos}")
             continue
+        end_pos = closing + 1
         
         # Extract the entry content (inside the outermost braces)
         entry_content = bib_content[brace_start+1:end_pos-1]
@@ -180,24 +194,13 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
                 i += 1  # Skip closing quote
         elif content[i] == '{':
             # Handle braced strings with proper nesting
-            brace_count = 0
             value_start = i + 1  # Skip opening brace
-            i += 1
-            while i < len(content):
-                if content[i] == '\\':
-                    i += 2  # An escaped brace is a literal character.
-                    continue
-                if content[i] == '{':
-                    brace_count += 1
-                elif content[i] == '}':
-                    if brace_count == 0:
-                        break
-                    brace_count -= 1
-                i += 1
-            
-            if i < len(content):
-                field_value = content[value_start:i]
-                i += 1  # Skip closing brace
+            closing = _group_end(content, i)
+            if closing == -1:
+                i = len(content)
+            else:
+                field_value = content[value_start:closing]
+                i = closing + 1  # Skip closing brace
         else:
             value_start = i
             while i < len(content) and content[i] not in ',}':

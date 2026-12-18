@@ -95,3 +95,15 @@ def test_other_latex_is_left_as_typed(typed, read):
     [row] = parse_bibtex_references('@article{k, author={Doe, Jane}, journal={' + typed + '}, title={T}, year={2020}}')
 
     assert row['journal'] == read
+
+
+# BibTeX itself counts braces without regard to backslashes, so such entries are balanced.
+@pytest.mark.parametrize('first', [
+    r'@misc{a, title={First}, note={Stored at C:\docs\}, year={2020}}',
+    r'@misc{a, title={First {\} x}, year={2020}}',
+    r'@article{a, title={First}, file={:C\:/lib/\}, year={2020}}',
+])
+def test_backslash_before_a_closing_brace_keeps_the_entry_and_the_next_one(first):
+    rows = parse_bibtex_references(first + '\n@misc{b, title={Second}, year={2021}}')
+
+    assert [(row['title'].split()[0], row['year']) for row in rows] == [('First', 2020), ('Second', 2021)]

@@ -121,7 +121,8 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
 - **BibTeX-Escapes behoben (18.12.).** Der Import liest maskierte Zeichen (`\&`, `\%`, `\#`, `\_`, `\$`,
   `\{`, `\}`, `\textbackslash{}`, `\textasciitilde{}`, `\textasciicircum{}`) in Textfeldern und in der
   Reportnummer als Zeichen. Eine maskierte Klammer zählt nicht mehr als Gruppe; ein unbalanciertes `\{`
-  verwirft weder den Eintrag noch den folgenden. Autoren, URLs, DOIs und übriges LaTeX (Mathematik,
+  verwirft weder den Eintrag noch den folgenden. Bleibt eine Gruppe so offen (`{C:\docs\}`), gilt
+  BibTeX' eigene Zählung ohne Rücksicht auf Backslashes. Autoren, URLs, DOIs und übriges LaTeX (Mathematik,
   Befehle, `\\&`) bleiben wie getippt; `raw_text` bleibt unverändert.
 - **L4 behoben (18.12.).** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
   Bisher erhielten der ArXiv-Citation-Checker, das Batch-Prefetch und die Semantic-Scholar-Suche die
@@ -129,7 +130,9 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
   eine gedruckte ID (`https://arxiv.org/abs/2501.01234`, Grund `arxiv_identifier_conflict`); druckt der
   Eintrag mehrere IDs und der Link passt zu keiner, bleibt das Feld leer. Der geparste Link steht weiter
   unter `review.url`, `source_text` bleibt unverändert. Ein im Eintrag selbst gedruckter Link gilt nicht
-  als Widerspruch. Cache bleibt `refparse-v15` (unveröffentlicht).
+  als Widerspruch; ebenso wenig eine durch Zeilenumbruch gekürzte gedruckte ID, die der Link ergänzt,
+  oder eine alte ID mit und ohne Subject-Class (`math.GT/0309136` = `math/0309136`). Auch `/html/`-Links
+  werden geprüft. Cache bleibt `refparse-v15` (unveröffentlicht).
 - **U5 bleibt offen.** Synthetisches `Daten-\nund Prozessmodelle` wird im Regex-Titel zu
   „Datenund Prozessmodelle“; der ungebrochene Ergänzungsstrich und der Fall „Ein- und Ausgabe“ bleiben
   erhalten. Ein ausnahmsloses Behalten vor „und“ würde aber auch echte Trennungen wie

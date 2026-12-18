@@ -84,7 +84,11 @@ def decode_text_escapes(text):
 
 
 def strip_case_protection(text):
-    """Unwrap prose case groups without changing letters or command arguments."""
+    """Unwrap prose case groups without changing letters or command arguments.
+
+    Apply once per value: the decoded result may hold literal braces
+    (``\\{a\\}`` becomes ``{a}``), which a second pass would read as a group.
+    """
     def unwrap(match):
         if match['prefix']:
             return match[0]

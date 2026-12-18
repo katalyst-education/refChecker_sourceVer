@@ -74,3 +74,43 @@ def test_consistent_or_non_arxiv_links_stay_as_cited(content, url):
     row = _llm_row(content, type='other', url=url)
 
     assert row['url'] == url
+
+
+def _url_repairs(row):
+    return [repair for repair in row['extraction_provenance'].get('repairs', []) if repair['field'] == 'url']
+
+
+@pytest.mark.parametrize('printed', [
+    'arXiv:2501.0123\n4', 'arXiv:2501.0123 4', 'arxiv.org/abs/2501.0123\n4',
+])
+def test_identifier_broken_by_a_line_wrap_does_not_contradict_the_complete_link(printed):
+    row = _llm_row(f'G. Hulm, “Learning blips,” arXiv preprint {printed}, 2025.', type='arxiv',
+                   url='https://arxiv.org/abs/2501.01234')
+
+    assert row['url'] == 'https://arxiv.org/abs/2501.01234'
+    assert not _url_repairs(row)
+
+
+@pytest.mark.parametrize('printed, url', [
+    ('arXiv:math.GT/0309136', 'https://arxiv.org/abs/math/0309136'),
+    ('arXiv:math/0309136', 'https://arxiv.org/abs/math.GT/0309136v2'),
+])
+def test_subject_class_of_an_old_identifier_is_not_a_contradiction(printed, url):
+    row = _llm_row(f'G. Hulm, “Learning blips,” {printed}, 2003.', type='arxiv', url=url, year=2003)
+
+    assert row['url'] == url
+    assert not _url_repairs(row)
+
+
+def test_html_rendering_link_of_another_work_is_replaced_too():
+    row = _llm_row(PRINTED, type='arxiv', url='https://arxiv.org/html/2502.05678v1')
+
+    assert row['url'] == 'https://arxiv.org/abs/2501.01234'
+
+
+def test_identifier_of_a_withheld_link_is_withheld_with_it():
+    content = 'G. Hulm, “Learning blips,” arXiv:2501.01234, see also arXiv:2503.04321, 2025.'
+    row = _llm_row(content, type='arxiv', url=FOREIGN, arxiv_id='2502.05678')
+
+    assert not row['url']
+    assert row.get('arxiv_id') != '2502.05678'
