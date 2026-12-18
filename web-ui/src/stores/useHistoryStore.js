@@ -11,7 +11,10 @@ import { computeReferenceStats } from '../utils/referenceStatus'
 const DETAIL_CACHE_TTL_MS = 30 * 1000
 let checkSelectionVersion = 0
 let batchSelectionVersion = 0
-let batchRefreshVersion = 0
+// Batch data requests in the order they were sent, and the newest one shown.
+// A load and a refresh of the same batch can overlap in either direction.
+let batchRequestVersion = 0
+let batchShownVersion = 0
 const terminalRefreshVersions = new Map()
 // Counts server-confirmed reference changes per check. A detail response that
 // was requested before such a change may still describe the earlier state.
@@ -720,6 +723,7 @@ export const useHistoryStore = create((set, get) => ({
     ++checkSelectionVersion
     set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null, detailBatchCandidate: null,
       selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null, isLoadingBatch: true, batchError: null }))
+    const requestVersion = ++batchRequestVersion
     let timeoutId
     try {
       // Hard ceiling so a slow/hung backend can never strand the panel on
@@ -737,7 +741,10 @@ export const useHistoryStore = create((set, get) => ({
       // even after `selectCheck` had nulled `selectedBatchId`,
       // leaving an orphan data object that the UI never showed.
       if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion) {
-        set({ selectedBatch: resp.data, isLoadingBatch: false, batchError: null })
+        // A refresh sent after this load may already show newer data.
+        const newest = requestVersion > batchShownVersion
+        if (newest) batchShownVersion = requestVersion
+        set({ ...(newest ? { selectedBatch: resp.data } : {}), isLoadingBatch: false, batchError: null })
       }
     } catch (e) {
       logger.error('HistoryStore', 'selectBatch failed', e)
@@ -759,12 +766,14 @@ export const useHistoryStore = create((set, get) => ({
   // Reload the data of the shown batch without selecting anything. The late
   // answer to a batch action must not bring the reader back to the overview.
   refreshBatch: async (batchId) => {
-    if (!batchId || get().selectedBatchId !== batchId || get().isLoadingBatch) return
+    if (!batchId || get().selectedBatchId !== batchId) return
     const selectionVersion = batchSelectionVersion
-    const refreshVersion = ++batchRefreshVersion
+    const requestVersion = ++batchRequestVersion
     try {
       const resp = await api.getBatch(batchId)
-      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion && refreshVersion === batchRefreshVersion) {
+      // Answers may arrive out of order: never go back behind a newer request.
+      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion && requestVersion > batchShownVersion) {
+        batchShownVersion = requestVersion
         set({ selectedBatch: resp.data })
       }
     } catch (e) {

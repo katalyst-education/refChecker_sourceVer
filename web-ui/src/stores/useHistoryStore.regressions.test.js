@@ -61,6 +61,43 @@ describe('URL-driven selection', () => {
   })
 })
 
+describe('batch data requests', () => {
+  const batch = label => ({ batch_id: 'b1', batch_label: label, checks: [] })
+  const shown = async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    store.setState({ selectedBatchId: 'b1', selectedBatch: batch('Shown') })
+    const first = deferred(), second = deferred()
+    api.getBatch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    return { api, store, first, second }
+  }
+
+  // Share and Cancel refresh the batch when they are done, also during a reload.
+  it.each(['load first', 'refresh first'])('shows the refresh sent after a running load (%s)', async order => {
+    const { api, store, first: load, second: refresh } = await shown()
+    const loading = store.getState().selectBatch('b1')
+    const refreshing = store.getState().refreshBatch('b1')
+    expect(api.getBatch).toHaveBeenCalledTimes(2)
+    const answers = [[load, loading, 'Before the action'], [refresh, refreshing, 'After the action']]
+    for (const [request, done, label] of order === 'load first' ? answers : answers.reverse()) {
+      request.resolve({ data: batch(label) })
+      await done
+    }
+    expect(store.getState()).toMatchObject({ selectedBatch: { batch_label: 'After the action' }, isLoadingBatch: false, batchError: null })
+  })
+
+  it('shows an older refresh when the newest one fails', async () => {
+    const { store, first, second } = await shown()
+    const older = store.getState().refreshBatch('b1')
+    const newest = store.getState().refreshBatch('b1')
+    second.reject(new Error('Network Error'))
+    await newest
+    first.resolve({ data: batch('Newer than shown') })
+    await older
+    expect(store.getState().selectedBatch.batch_label).toBe('Newer than shown')
+  })
+})
+
 describe('batch navigation', () => {
   it('deletes a selected child outside Recent without selecting an unrelated row', async () => {
     const api = await import('../utils/api')
