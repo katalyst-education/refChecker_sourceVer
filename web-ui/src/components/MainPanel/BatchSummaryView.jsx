@@ -45,6 +45,9 @@ const TONES = {
   muted: { text: 'var(--color-text-muted)' },
 }
 
+const isCleanPaper = (c) => c.status === 'completed' && c.total_refs > 0
+  && !c.errors_count && !c.warnings_count && !c.unverified_count
+
 // Hoisted to module scope: a pure presentational chip that reads everything
 // from props (no closure over component state). Defining it inside the render
 // body re-creates the component type every render — which React Compiler flags
@@ -245,7 +248,7 @@ export default function BatchSummaryView() {
     if (filter === 'all') return checks
     return checks.filter(c => {
       if (filter === 'in_progress') return c.status === 'in_progress'
-      if (filter === 'completed') return c.status === 'completed'
+      if (filter === 'completed') return isCleanPaper(c)
       if (filter === 'error') return (c.errors_count || 0) > 0 || c.status === 'error'
       if (filter === 'warning') return (c.warnings_count || 0) > 0
       if (filter === 'unverified') return (c.unverified_count || 0) > 0
@@ -435,7 +438,7 @@ export default function BatchSummaryView() {
         </div>
         <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
           {filteredChecks.map(c => {
-            const isVerifiedClean = (c.errors_count || 0) === 0 && (c.warnings_count || 0) === 0 && (c.unverified_count || 0) === 0 && c.status === 'completed'
+            const isEmptyPaper = c.status === 'completed' && c.total_refs === 0
             return (
               <div
                 key={c.id}
@@ -471,7 +474,8 @@ export default function BatchSummaryView() {
                     {(c.errors_count || 0) > 0 && <span style={{ color: TONES.error.text }}>{c.errors_count} err</span>}
                     {(c.warnings_count || 0) > 0 && <span style={{ color: TONES.warning.text }}>{c.warnings_count} warn</span>}
                     {(c.unverified_count || 0) > 0 && <span style={{ color: TONES.muted.text }}>{c.unverified_count} unv</span>}
-                    {isVerifiedClean && <span style={{ color: TONES.verified.text }}>✓ clean</span>}
+                    {isEmptyPaper && <span>No references found</span>}
+                    {isCleanPaper(c) && <span style={{ color: TONES.verified.text }}>✓ clean</span>}
                   </div>
                 </div>
                 {/* External view + Open buttons (v0.7.57). The

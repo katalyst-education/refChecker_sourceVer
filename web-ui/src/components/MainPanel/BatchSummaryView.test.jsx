@@ -81,6 +81,19 @@ describe('Batch summary text contrast', () => {
   })
 })
 
+it('distinguishes an empty completed paper from verified clean papers', () => {
+  historyState.selectedBatch = { ...batch, checks: [...batch.checks,
+    { id: 6, status: 'completed', paper_title: 'Empty paper', total_refs: 0 },
+  ] }
+  render(<BatchSummaryView />)
+  expect(screen.getByText('No references found')).toBeInTheDocument()
+  expect(screen.getAllByText('✓ clean')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /Verified clean/ }))
+  expect(screen.getByText('Clean paper')).toBeInTheDocument()
+  expect(screen.queryByText('Empty paper')).not.toBeInTheDocument()
+  expect(screen.queryByText('Flawed paper')).not.toBeInTheDocument()
+})
+
 // V2: the emoji box rendered as a missing-glyph box without an emoji font.
 describe('Batch summary header', () => {
   it('marks the batch with the Bulk layers icon of the recent checks, not an emoji', () => {
