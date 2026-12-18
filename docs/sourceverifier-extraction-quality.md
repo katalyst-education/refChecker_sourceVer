@@ -89,11 +89,35 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
   Snapshot bleibt autoritativ.
 - `2ec97b6e`: BibTeX-Import und Re-Export erhalten Reportnummer, Institution und Thesis-Grad.
   `article.number` bleibt das Issue.
-- Nachträge aus isoliertem Review: `0df1ce8a` – der Regex-Fallback liest nach `arXiv:` kein
-  Jahr außerhalb der Tail-Regel (z. B. nicht aus `arXiv:1401.2025.`); `f4b9e97b` – BibTeX
+- Nachträge aus isoliertem Review: `0df1ce8a` – der Regex-Fallback liest kein Jahr aus den
+  Ziffern einer arXiv-ID (z. B. nicht aus `arXiv:1401.2025.`); die dafür gewählte Sperre für jeden
+  Eintrag mit `arXiv:` hat die Nachprüfung ersetzt (siehe unten). `f4b9e97b` – BibTeX
   reserviert `number` bei Reports für die Reportnummer und schreibt ein Issue als `issue`, auch
   ohne Reportnummer; der Import liest beides getrennt.
   Ein RIS-Commit liest `publication_type` aus demselben zitierten Snapshot.
+- Nachprüfung der Commits `7aaba8ce` bis `3d5a8017`, Folgecommits:
+  - `203929b7`, `a4125723`: Die Sperre aus `0df1ce8a` verlor Jahre, die getrennt von der ID
+    gedruckt sind („(2025)“ nach den Autoren, ein Jahr im Venue, ein Jahr vor `[Online]` oder DOI),
+    und brach `test_parse_no_space_after_period`. Der Fallback überspringt jetzt nur das ID-Token
+    selbst (Label `arXiv:`, `arxiv.org`-Link, arXiv-DOI) mit den direkt angeklebten ID-Zeichen.
+    Getrennt gedruckte Jahre liest er wie vor #35, auch nach einer fehlerhaften ID
+    (`arXiv:2501.012345, 2025.`). Die Tail-Regel für LLM-Zeilen bleibt strenger.
+  - `faddf2ec`: Ein BibTeX-Report oder eine BibTeX-Thesis mit arXiv-Link behält `type=arxiv`, weil
+    Prefetch, lokale ID-Suche und ID-Prüfung nur für diesen Typ laufen. Institution, Reportnummer
+    und Grad werden trotzdem übernommen; der Re-Export schreibt sie für solche Einträge wie zuvor nicht.
+  - `217e22b5`: Ein geparstes Issue gleich der Reportnummer bleibt nur, wenn die Quelle genau
+    diesen Wert als Issue druckt. Bei „Tech. Rep. 31, no. 4“ wird die wiederholte 31 wie vor #35
+    entfernt; das gedruckte Issue 4 steht im Prüfhinweis.
+- Bekannte Grenzen aus der Nachprüfung, nicht behoben:
+  - Gespeicherte Zeilen mit `issue` gleich `report_number` aus Ständen vor `5d71b972` zeigen in
+    Textexporten jetzt beide Angaben, weil die Unterdrückung im Export entfallen ist.
+  - `issue` ist kein Standardfeld von `@techreport`. Gängige Stile ignorieren es; der Wert bleibt
+    in der Datei und im Re-Import erhalten.
+  - Regex-Fallback, unverändert gegenüber vor #35: `arXiv 1706.03762` ohne Doppelpunkt und eine
+    Jahreszahl im Titel werden als Jahr gelesen, wenn der Eintrag kein Jahr druckt.
+  - BibTeX-Import: Ein gedruckter `type`, der dem Eintragstyp widerspricht (`@phdthesis` mit
+    „Master's thesis“), wird ohne Prüfhinweis ignoriert. biblatex-Einträge `@thesis` und `@report`
+    liest der Parser wie bisher gar nicht.
 - **BibTeX-Escapes bleiben offen** (strikter `xfail`): Der Import behält LaTeX-Quelltext in allen
   Feldern, auch in Titel und Journal (`\&` bleibt `\&`). Ein maskiertes unbalanciertes `\{` ist kein
   gültiges BibTeX und verwirft den Eintrag. Ein Fix gehört in einen gemeinsamen Decoder für alle Felder
