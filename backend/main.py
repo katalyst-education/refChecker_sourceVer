@@ -3764,6 +3764,53 @@ async def get_citation_integrity(check_id: int, current_user: UserInfo = Depends
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _recompute_citation_order(check_id: int, check: dict, references: list) -> dict:
+    from backend.refchecker_wrapper import _audit_docx_citations
+    from refchecker.core.inline_citation_checker import audit_citation_numbering
+
+    source = check.get("paper_source") or ""
+    if check.get("source_type") == "file" and source.lower().endswith((".docx", ".docx.txt")):
+        docx = Path(source)
+        if docx.suffix.lower() == ".txt":
+            docx = docx.with_suffix("")
+        # A plain-text conversion can lose superscript markers; don't replace a
+        # saved Word verdict with one from lossy text if the source is missing.
+        return await asyncio.to_thread(_audit_docx_citations, docx, references)
+    text = await _extract_paper_text_for_check(check_id, check)
+    return await asyncio.to_thread(audit_citation_numbering, text, references)
+
+
+@app.post("/api/check/{check_id}/citation-integrity")
+async def recheck_citation_integrity(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """Recalculate citation numbering in place without re-verifying any references."""
+    check = await _get_owned_check_or_404(check_id, current_user)
+    try:
+        db._require_terminal_bibliography(check)
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    unchecked = check.get("unchecked_references") or []
+    report = await _recompute_citation_order(check_id, check, [*(check.get("results") or []), *unchecked])
+    if not report["has_text"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The document text is unavailable for re-checking citation numbering. The saved report was not changed.",
+        )
+
+    try:
+        saved = await db.save_check_citation_order(
+            check_id, report, user_id=get_user_id_filter(current_user),
+            expected_results_json=check.get("results_json"), expected_unchecked=unchecked,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not saved:
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    return report
+
+
 # --------------------------------------------------------------------------- #
 # EPIC-D: grounded Chat-with-PDF + Summarize                                   #
 # --------------------------------------------------------------------------- #

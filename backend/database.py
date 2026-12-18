@@ -1295,6 +1295,24 @@ class Database:
                     return result
                 return None
 
+    async def save_check_citation_order(
+        self, check_id: int, report: Dict[str, Any], *, user_id: Optional[int],
+        expected_results_json: Optional[str], expected_unchecked: List[Dict[str, Any]],
+    ) -> bool:
+        """Store only the citation report, provided its reference snapshot is still current."""
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            self._require_terminal_bibliography(row)
+            if (row["results_json"] != expected_results_json
+                    or json.loads(row["unchecked_references_json"] or "[]") != expected_unchecked):
+                return False
+            await conn.execute(
+                "UPDATE check_history SET citation_order_json = ? WHERE id = ?",
+                (json.dumps(report), check_id),
+            )
+            await conn.commit()
+            return True
+
     async def merge_check_retraction_lookup(self, check_id: int, lookup: Dict[str, Any]) -> None:
         """Merge DOI observations without touching the bibliography or check status."""
         async with aiosqlite.connect(self.db_path) as db:
