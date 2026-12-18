@@ -5,16 +5,16 @@ const auth = vi.hoisted(() => ({ state: null }))
 const history = vi.hoisted(() => ({ selectCheck: vi.fn(), clearSelection: vi.fn(), ensureNewRefcheckItem: vi.fn(), selectedCheckId: -1 }))
 
 vi.mock('@carbon/react/es/components/Theme/index.js', () => ({ Theme: ({ children, className }) => <div className={className}>{children}</div> }))
-vi.mock('./components/MainPanel/MainPanel', () => ({ default: ({ view }) => <main aria-label="check workspace" data-view={view ?? 'checks'} /> }))
-vi.mock('./components/Shell/MyFolders', () => ({ default: () => <main aria-label="My folders" /> }))
+vi.mock('./components/MainPanel/MainPanel', () => ({ default: ({ mainId, view }) => <main id={mainId} aria-label="check workspace" data-view={view ?? 'checks'} /> }))
+vi.mock('./components/Shell/MyFolders', () => ({ default: ({ mainId }) => <main id={mainId} aria-label="My folders" /> }))
 vi.mock('./components/Admin/AdminPanel', () => ({
-  default: ({ open, onClose }) => (open ? <main aria-label="Statistics"><button type="button" onClick={onClose}>Close statistics</button></main> : null),
+  default: ({ mainId, open, onClose }) => (open ? <main id={mainId} aria-label="Statistics"><button type="button" onClick={onClose}>Close statistics</button></main> : null),
 }))
 vi.mock('./components/Settings/SettingsPanel', async () => {
   const { useSettingsStore } = await import('./stores/useSettingsStore')
-  function SettingsPanel() {
+  function SettingsPanel({ mainId }) {
     const { isSettingsOpen, initialSection, closeSettings } = useSettingsStore()
-    return isSettingsOpen ? <main aria-label="Settings" data-section={initialSection ?? 'General'}><button type="button" onClick={closeSettings}>Close settings</button></main> : null
+    return isSettingsOpen ? <main id={mainId} aria-label="Settings" data-section={initialSection ?? 'General'}><button type="button" onClick={closeSettings}>Close settings</button></main> : null
   }
   return { default: SettingsPanel }
 })
@@ -290,6 +290,16 @@ describe('App shell keyboard order (B32/V6)', () => {
     render(<App />)
     for (const main of document.querySelectorAll('main')) main.hidden = true
     expect(fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))).toBe(false)
+  })
+
+  it('points to a unique visible main before and after route changes', async () => {
+    render(<App />)
+    const link = screen.getByRole('link', { name: 'Skip to content' })
+    const matches = () => document.querySelectorAll(link.getAttribute('href'))
+    expect([...matches()]).toEqual([screen.getByRole('main', { name: 'check workspace', ...any })])
+    fireEvent.click(tab('My folders'))
+    await waitFor(() => expect(shown('My folders')).toBe(true))
+    expect([...matches()]).toEqual([screen.getByRole('main', { name: 'My folders', ...any })])
   })
 
   it('moves focus to the visible page with the skip link', async () => {

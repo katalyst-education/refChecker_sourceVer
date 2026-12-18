@@ -37,7 +37,7 @@ function formatApiError(detail, fallback) {
  * inside the same frame. Opened and closed through useSettingsStore, so
  * every existing deep link (openSettings(section)) still works.
  */
-export default function SettingsPanel({ theme, onThemeChange }) {
+export default function SettingsPanel({ mainId, theme, onThemeChange }) {
   const {
     settings,
     isLoading,
@@ -1861,7 +1861,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   const activeLabel = navItems.find((n) => n.id === activeSection)?.label || activeSection
 
   return (
-    <main className="sv-page sv-settings" aria-labelledby="settings-heading">
+    <main id={mainId} className="sv-page sv-settings" aria-labelledby="settings-heading">
       <div className="sv-page__column">
         <div className="sv-page__head sv-settings__head">
           <h2 id="settings-heading" className="sv-page__title sv-page__heading" tabIndex={-1} ref={headingRef}>Settings</h2>

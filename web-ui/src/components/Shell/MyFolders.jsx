@@ -49,7 +49,7 @@ function FolderDocument({ entry, busy, onOpen, onUnlink, onDelete }) {
  * checks. One folder is open at a time; its documents are loaded on demand.
  * The page title is an h2 below the header's h1, like every section page.
  */
-export default function MyFolders({ onOpenCheck, onUpload, recentToFile }) {
+export default function MyFolders({ mainId, onOpenCheck, onUpload, recentToFile }) {
   const recent = useHistoryStore((state) => state.history)
   const deleteCheck = useHistoryStore((state) => state.deleteCheck)
   const style = useStyleStore((state) => state.format)
@@ -166,7 +166,7 @@ export default function MyFolders({ onOpenCheck, onUpload, recentToFile }) {
   )
 
   return (
-    <main className="sv-page my-folders" aria-labelledby="my-folders-heading">
+    <main id={mainId} className="sv-page my-folders" aria-labelledby="my-folders-heading">
       <div className="sv-page__column">
         <div className="sv-page__head my-folders__head">
           <div className="sv-page__heading">
