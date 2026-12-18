@@ -3,7 +3,7 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
-import { mergeScanReferences } from '../utils/scanReferences'
+import { mergeScanReferences, withFirstReferenceCheck } from '../utils/scanReferences'
 import { getCorrectionCandidate } from '../utils/formatters'
 import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 import { computeReferenceStats } from '../utils/referenceStatus'
@@ -1035,7 +1035,11 @@ export const useHistoryStore = create((set, get) => ({
     const replace = item => {
       if (String(item?.id) !== String(checkId) || !Array.isArray(item.results)) return item
       const position = findPosition(item.results)
-      if (position < 0) return item
+      if (position < 0) {
+        // The first result of a reference the cancelled check never checked.
+        const moved = withFirstReferenceCheck(item, reference)
+        return moved ? withReferenceCounts({ ...item, unchecked_references: moved.unchecked_references }, moved.results) : item
+      }
       const results = item.results.slice()
       results[position] = typeof reference === 'function' ? reference(results[position]) : reference
       return withReferenceCounts(item, results)

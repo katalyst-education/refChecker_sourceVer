@@ -1,3 +1,5 @@
+const byDocumentPosition = (a, b) => (a.index ?? Infinity) - (b.index ?? Infinity)
+
 /**
  * Stored references of a check in document order. A cancelled check keeps its
  * never-checked rows apart from its results so exports and counts stay exact.
@@ -5,8 +7,22 @@
 export function savedCheckReferences(check) {
   const unchecked = check?.unchecked_references
   if (!unchecked?.length) return check?.results
-  return [...(check.results || []), ...unchecked]
-    .sort((a, b) => (a.index ?? Infinity) - (b.index ?? Infinity))
+  return [...(check.results || []), ...unchecked].sort(byDocumentPosition)
+}
+
+/**
+ * The check after the first result of a reference its cancelled scan never
+ * reached: the row joins the results in document order, as the server saves
+ * it. Null when the reference is not one of the unchecked rows.
+ */
+export function withFirstReferenceCheck(check, reference) {
+  const unchecked = check?.unchecked_references
+  if (!reference?.ref_uid || !unchecked?.some(row => row.ref_uid === reference.ref_uid)) return null
+  return {
+    ...check,
+    results: [...(check.results || []), reference].sort(byDocumentPosition),
+    unchecked_references: unchecked.filter(row => row.ref_uid !== reference.ref_uid),
+  }
 }
 
 // Backend stream positions are one-based; citation labels are not identities.
