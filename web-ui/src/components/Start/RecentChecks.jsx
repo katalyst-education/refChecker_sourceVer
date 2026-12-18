@@ -18,7 +18,9 @@ import { DocumentTasksIcon } from './StartIcons'
 class ActionProblem extends Error {}
 const failure = (error, fallback) => error instanceof ActionProblem ? error.message
   : typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
-const documents = (count) => count + (count === 1 ? ' document' : ' documents')
+const documents = (count, kind = '') => count + ' ' + kind + (count === 1 ? 'document' : 'documents')
+// Check ids one folder request accepts (backend MAX_MOVE_IDS).
+const MOVE_REQUEST_LIMIT = 100
 const checkTitle = (item) => item.custom_label || item.paper_title || 'Untitled check'
 
 /**
@@ -71,12 +73,14 @@ export default function RecentChecks({ onOpenCheck }) {
     if (row.type === 'batch') store().selectBatch(row.batchId)
     else store().selectCheck(row.item.id)
   }
+  // An action may return its own notice, e.g. when it was only partly done.
   const perform = async (action, success, fallback) => {
     setBusy(true)
     try {
-      await action()
+      const outcome = await action()
       setDialog(null)
-      if (success) setNotice({ tone: 'info', text: success })
+      const result = outcome || (success && { tone: 'info', text: success })
+      if (result) setNotice(result)
     } catch (failed) {
       logger.error('RecentChecks', fallback, failed)
       const text = failure(failed, fallback)
@@ -86,10 +90,46 @@ export default function RecentChecks({ onOpenCheck }) {
       setBusy(false)
     }
   }
-  const completedIds = (row) => row.checks.filter(check => check.status === 'completed').map(check => check.id).slice(0, 100)
+  // Only completed checks can be filed. Recent checks hold the newest rows
+  // only, so a batch is asked for all of its documents, as before deleting it.
+  const movableChecks = async (row) => {
+    let members = row.checks
+    if (row.type === 'batch') {
+      try {
+        members = (await api.getBatch(row.batchId)).data?.checks || []
+      } catch (failed) {
+        logger.error('RecentChecks', 'Loading the batch before moving it failed', failed)
+        throw new ActionProblem(failure(failed, 'The documents of this batch could not be loaded. Try again.'))
+      }
+    }
+    const ids = members.filter(check => check.status === 'completed').map(check => check.id)
+    if (!ids.length) throw new ActionProblem('Only completed checks can be moved to a folder.')
+    return { ids, all: ids.length === members.length }
+  }
+  // Each request is all or nothing on the server; `moved` counts finished requests.
+  const moveInParts = async (folderId, ids) => {
+    let moved = 0
+    try {
+      for (; moved < ids.length; moved += MOVE_REQUEST_LIMIT) {
+        await api.moveFolderChecks(folderId, ids.slice(moved, moved + MOVE_REQUEST_LIMIT))
+      }
+    } catch (failed) {
+      logger.error('RecentChecks', 'Moving checks to a folder failed', failed)
+      return { moved, failed }
+    }
+    return { moved: ids.length }
+  }
+  const movedNotice = (row, { ids, all }, folderName) => ({ tone: 'info', text: all
+    ? 'Moved “' + row.title + '” to ' + folderName + '.'
+    : 'Moved the ' + documents(ids.length, 'completed ') + ' of “' + row.title + '” to ' + folderName + '.' })
   const moveTo = (row, folder) => perform(async () => {
-    await api.moveFolderChecks(folder.id, completedIds(row))
-  }, 'Moved “' + row.title + '” to ' + folder.name + '.', 'The check could not be moved.')
+    const movable = await movableChecks(row)
+    const { moved, failed } = await moveInParts(folder.id, movable.ids)
+    if (!failed) return movedNotice(row, movable, folder.name)
+    if (!moved) throw failed
+    return { tone: 'error', text: 'Moved ' + moved + ' of ' + documents(movable.ids.length) + ' of “' + row.title + '” to ' + folder.name
+      + '. The others could not be moved. Try again.' }
+  }, null, 'The check could not be moved.')
   const recheck = (row) => perform(async () => {
     const { registerSession } = useCheckStore.getState()
     if (row.type === 'batch') {
@@ -184,9 +224,16 @@ export default function RecentChecks({ onOpenCheck }) {
     } else if (dialog.type === 'folder') {
       const name = dialog.name.trim()
       perform(async () => {
+        // Asked first: a batch without completed documents creates no empty folder.
+        const movable = await movableChecks(row)
         const { data } = await api.createFolder({ name, term: null, note: null })
-        await api.moveFolderChecks(data.id, completedIds(row))
-      }, 'Moved “' + row.title + '” to ' + name + '.', 'The folder could not be created.')
+        const { moved, failed } = await moveInParts(data.id, movable.ids)
+        if (!failed) return movedNotice(row, movable, name)
+        // The folder exists now: the dialog closes, so it is not created again.
+        return { tone: 'error', text: 'Created the folder ' + name + ', but '
+          + (moved ? 'moved only ' + moved + ' of ' + documents(movable.ids.length) + ' of “' + row.title + '” to it'
+            : '“' + row.title + '” could not be moved to it') + '. Use Move to folder to try again.' }
+      }, null, 'The folder could not be created.')
     }
   }
 

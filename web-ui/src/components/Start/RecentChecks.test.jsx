@@ -156,8 +156,108 @@ describe('Recent checks overflow menu', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  // Recent checks load at most 50 rows and a folder request takes at most 100 checks.
+  describe('moving a batch to a folder', () => {
+    const members = Array.from({ length: 230 }, (_, index) => child(21 + index))
+    members[9] = { ...members[9], status: 'in_progress' }
+    members[10] = { ...members[10], status: 'error' }
+    const completed = members.filter(member => member.status === 'completed').map(member => member.id)
+    const openFolders = async () => {
+      fireEvent.click(within(openMenu('Semester theses')).getByRole('menuitem', { name: 'Move to folder' }))
+      return screen.getByRole('menu', { name: 'Move to folder' })
+    }
+    const moveToCourse = async () => fireEvent.click(await within(await openFolders()).findByRole('menuitem', { name: 'Course, 2 checks' }))
+    const createTheses = async () => {
+      fireEvent.click(await within(await openFolders()).findByRole('menuitem', { name: 'New folder…' }))
+      const dialog = screen.getByRole('dialog', { name: 'New folder' })
+      fireEvent.change(within(dialog).getByLabelText('Folder name'), { target: { value: 'Theses' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create and move' }))
+      return dialog
+    }
+    const notice = () => screen.getByRole('heading', { name: 'Recent checks' }).closest('section').querySelector('.sv-recent__notice')
+    // Braces: a function returned from beforeEach would run as its cleanup.
+    beforeEach(() => { api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: members } }) })
+
+    it('moves every completed document, also outside the loaded rows, in requests of at most 100', async () => {
+      render(<RecentChecks />)
+      await moveToCourse()
+
+      expect(await screen.findByText('Moved the 228 completed documents of “Semester theses” to Course.')).toBeVisible()
+      expect(api.getBatch).toHaveBeenCalledWith('b1')
+      expect(api.moveFolderChecks.mock.calls.map(([folder, ids]) => [folder, ids.length])).toEqual([[4, 100], [4, 100], [4, 28]])
+      expect(api.moveFolderChecks.mock.calls.flatMap(([, ids]) => ids)).toEqual(completed)
+    })
+
+    it('says how many documents were moved when a later request fails', async () => {
+      api.moveFolderChecks.mockResolvedValueOnce({ data: { moved: 100 } }).mockRejectedValueOnce(new Error('Network Error'))
+      render(<RecentChecks />)
+      await moveToCourse()
+
+      expect(await screen.findByText('Moved 100 of 228 documents of “Semester theses” to Course. The others could not be moved. Try again.')).toBeVisible()
+      expect(notice()).toHaveClass('sv-recent__notice--error')
+      expect(api.moveFolderChecks).toHaveBeenCalledTimes(2)
+    })
+
+    it('reports the reason of the server when nothing could be moved', async () => {
+      api.moveFolderChecks.mockRejectedValue({ response: { data: { detail: 'Checks must be owned and completed' } } })
+      render(<RecentChecks />)
+      await moveToCourse()
+
+      expect(await screen.findByText('Checks must be owned and completed')).toBeVisible()
+      expect(notice()).toHaveClass('sv-recent__notice--error')
+      expect(api.moveFolderChecks).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['no document of the batch is completed', () => api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: [members[9], members[10]] } }),
+        'Only completed checks can be moved to a folder.'],
+      ['the documents of the batch cannot be loaded', () => api.getBatch.mockRejectedValue(new Error('Network Error')),
+        'The documents of this batch could not be loaded. Try again.'],
+    ])('moves nothing and creates no folder when %s', async (_case, arrange, text) => {
+      arrange()
+      const { unmount } = render(<RecentChecks />)
+      await moveToCourse()
+      expect(await screen.findByText(text)).toBeVisible()
+      unmount()
+
+      render(<RecentChecks />)
+      const dialog = await createTheses()
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(text)
+      expect(api.createFolder).not.toHaveBeenCalled()
+      expect(api.moveFolderChecks).not.toHaveBeenCalled()
+    })
+
+    it('does not offer to create the new folder twice when its documents could not be moved', async () => {
+      api.createFolder.mockResolvedValue({ data: { id: 11, name: 'Theses' } })
+      api.moveFolderChecks.mockResolvedValueOnce({ data: { moved: 100 } }).mockRejectedValueOnce(new Error('Network Error'))
+      render(<RecentChecks />)
+      await createTheses()
+
+      expect(await screen.findByText('Created the folder Theses, but moved only 100 of 228 documents of “Semester theses” to it. Use Move to folder to try again.')).toBeVisible()
+      expect(notice()).toHaveClass('sv-recent__notice--error')
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(api.createFolder).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('keeps a single check out of a second new folder when it could not be moved', async () => {
+    api.createFolder.mockResolvedValue({ data: { id: 11, name: 'Theses' } })
+    api.moveFolderChecks.mockRejectedValue(new Error('Network Error'))
+    render(<RecentChecks />)
+    fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Move to folder' }))
+    fireEvent.click(await within(screen.getByRole('menu', { name: 'Move to folder' })).findByRole('menuitem', { name: 'New folder…' }))
+    const dialog = screen.getByRole('dialog', { name: 'New folder' })
+    fireEvent.change(within(dialog).getByLabelText('Folder name'), { target: { value: 'Theses' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create and move' }))
+
+    expect(await screen.findByText('Created the folder Theses, but “Fixture paper” could not be moved to it. Use Move to folder to try again.')).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.getBatch).not.toHaveBeenCalled()
+  })
+
   it('creates a new folder from the submenu and files the completed batch documents', async () => {
     api.createFolder.mockResolvedValue({ data: { id: 11, name: 'Theses' } })
+    api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: [child(21), child(22)] } })
     render(<RecentChecks />)
     const menu = openMenu('Semester theses')
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Move to folder' }))
