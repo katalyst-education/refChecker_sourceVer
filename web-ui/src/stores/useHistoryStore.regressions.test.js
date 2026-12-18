@@ -268,8 +268,11 @@ describe('confirmed verdict during a detail request', () => {
     refs_with_errors: row.errors.length, refs_verified: Number(!row.errors.length), ...extra,
   })
 
-  it.each([['Keep original', flagged, kept], ['Undo', kept, flagged]])(
-    'keeps %s and matching counts through a stale history list and reopening', async (_action, before, after) => {
+  it.each([
+    ['Keep original', flagged, kept, 'its older rows'], ['Undo', kept, flagged, 'its older rows'],
+    ['Keep original', flagged, kept, 'counts only'], ['Undo', kept, flagged, 'counts only'],
+  ])(
+    'keeps %s and matching counts through a stale history list (%s) and reopening', async (_action, before, after, shape) => {
       const api = await import('../utils/api')
       const { useHistoryStore: store } = await import('./useHistoryStore')
       const saved = withVerdict(before)
@@ -278,8 +281,10 @@ describe('confirmed verdict during a detail request', () => {
       api.getHistory.mockReturnValueOnce(older.promise)
       const loading = store.getState().fetchHistory()
       store.getState().replaceHistoryReference(5, after, () => 0)
-      // The list normally contains counts but not a full result array.
-      const { results: _results, ...listEntry } = saved
+      // /history sends each row with its results; a row without them must not
+      // drop the newer rows either.
+      const { results, ...counts } = saved
+      const listEntry = shape === 'counts only' ? counts : { ...counts, results }
       older.resolve({ data: [{ ...listEntry, custom_label: 'New label' }, check(6)] })
       await loading
 
@@ -289,6 +294,31 @@ describe('confirmed verdict during a detail request', () => {
       await store.getState().selectCheck(5)
       expect(store.getState().selectedCheck).toMatchObject(expected)
       expect(api.getCheckDetail).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([['Keep original', flagged, kept], ['Undo', kept, flagged]])(
+    'keeps %s when the history list of the app start answers afterwards', async (_action, before, after) => {
+      vi.useFakeTimers()
+      const api = await import('../utils/api')
+      const { useHistoryStore: store } = await import('./useHistoryStore')
+      const saved = withVerdict(before)
+      const list = deferred()
+      api.getHistory.mockReturnValueOnce(list.promise)
+      api.getCheckDetail.mockResolvedValueOnce({ data: saved })
+      const starting = store.getState().initializeWithPlaceholder()
+      await store.getState().selectCheck(5, { verifyAccess: true })
+      store.getState().replaceHistoryReference(5, after, () => 0)
+      list.resolve({ data: [saved, check(6)] })
+      await starting
+
+      const expected = withVerdict(after)
+      expect(store.getState().history.map(item => item.id)).toEqual([-1, 5, 6])
+      expect(store.getState().history[1]).toMatchObject(expected)
+      await store.getState().selectCheck(6)
+      await store.getState().selectCheck(5)
+      expect(store.getState().selectedCheck).toMatchObject(expected)
+      expect(api.getCheckDetail).toHaveBeenCalledTimes(1)
     },
   )
 

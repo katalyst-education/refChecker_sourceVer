@@ -37,6 +37,17 @@ const withReferenceCounts = (item, results) => {
   ]))
   return { ...item, ...counts, results }
 }
+// A history list requested before a confirmed reference change may still hold
+// the earlier rows. Its metadata is current; the newer rows and their counters
+// stay together, even if the list entry carries no results.
+const keepNewerReferenceState = (fetched, requestedVersions, { history, selectedCheck }) => {
+  if ((requestedVersions.get(String(fetched.id)) || 0) === referenceMutationVersion(fetched.id)) return fetched
+  const existing = history.find(item => item.id === fetched.id)
+  const current = Array.isArray(existing?.results) ? existing : selectedCheck?.id === fetched.id ? selectedCheck : existing
+  if (!current) return fetched
+  const fields = referenceStateFields.filter(field => Object.hasOwn(current, field))
+  return { ...fetched, ...Object.fromEntries(fields.map(field => [field, current[field]])) }
+}
 
 /**
  * Processed count for a history row reconciled with its detail. Prefers the
@@ -220,21 +231,13 @@ export const useHistoryStore = create((set, get) => ({
       // Merge fetched history with in-memory state, preserving WebSocket-provided updates
       // that are "more complete" (e.g., completed > in_progress)
       const statusPriority = { 'completed': 3, 'error': 2, 'cancelled': 2, 'in_progress': 1, 'idle': 0 }
-      const { history: currentHistory, selectedCheck: currentDetail } = get()
+      const currentState = get()
+      const currentHistory = currentState.history
 
       // First, merge fetched items with existing in-memory state
-      const mergedHistory = historyWithActive.map(fetched => {
-        const existing = currentHistory.find(h => h.id === fetched.id)
-        if ((requestedVersions.get(String(fetched.id)) || 0) !== referenceMutationVersion(fetched.id)) {
-          const current = Array.isArray(existing?.results) ? existing
-            : currentDetail?.id === fetched.id ? currentDetail : existing
-          if (current) {
-            // Metadata can still come from the list; keep the newer reference
-            // snapshot and its counters together, even if the list has no results.
-            const fields = referenceStateFields.filter(field => Object.hasOwn(current, field))
-            fetched = { ...fetched, ...Object.fromEntries(fields.map(field => [field, current[field]])) }
-          }
-        }
+      const mergedHistory = historyWithActive.map(listed => {
+        const existing = currentHistory.find(h => h.id === listed.id)
+        const fetched = keepNewerReferenceState(listed, requestedVersions, currentState)
         if (!existing) return fetched
 
         // If in-memory status is "more complete" than fetched, preserve in-memory data
@@ -339,6 +342,7 @@ export const useHistoryStore = create((set, get) => ({
             setTimeout(() => reject(new Error('Connection timeout')), 10000)
         )
 
+        const requestedVersions = new Map(referenceMutationVersions)
         const response = await Promise.race([
           api.getHistory(limit),
           timeoutPromise
@@ -418,7 +422,8 @@ export const useHistoryStore = create((set, get) => ({
         }
 
         set(state => ({
-          history: [placeholder, ...historyWorking],
+          // A check opened by its link may already carry a confirmed change.
+          history: [placeholder, ...historyWorking.map(item => keepNewerReferenceState(item, requestedVersions, state))],
           isLoading: false,
           error: null,
           // Bootstrap populates the list, but a check may already be open.
