@@ -43,6 +43,17 @@ def test_history_counters_and_reports_classify_a_reference_like_the_web_ui(class
     assert classify(reference) == expected
 
 
+def test_a_reference_without_a_result_is_not_checked_yet():
+    waiting = {'status': 'pending'}
+
+    assert database._get_effective_reference_status(waiting, False) == 'pending'
+    assert database._get_effective_reference_status({'status': 'in_progress'}, False) == 'checking'
+    # The check ended before this reference was verified.
+    assert database._get_effective_reference_status(waiting, True) == 'unchecked'
+    # A report has no such state and keeps listing the row as before.
+    assert export._effective_status(waiting) == 'verified'
+
+
 def _check_rows():
     return [
         _unfound_with_note(),
