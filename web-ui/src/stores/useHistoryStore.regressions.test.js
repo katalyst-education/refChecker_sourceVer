@@ -62,6 +62,19 @@ describe('URL-driven selection', () => {
 })
 
 describe('batch navigation', () => {
+  it('deletes a selected child outside Recent without selecting an unrelated row', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const child = check(52, { batch_id: 'batch' })
+    store.setState({ history: [check(7)], selectedCheckId: 52, selectedCheck: child,
+      selectedBatchId: 'batch', selectedBatch: { batch_id: 'batch', checks: [child] } })
+    api.deleteCheck.mockResolvedValueOnce({})
+    await expect(store.getState().deleteCheck(52)).resolves.toBeUndefined()
+    expect(store.getState()).toMatchObject({ selectedCheckId: null, selectedCheck: null, selectedBatchId: 'batch',
+      selectedBatch: { checks: [] }, history: [check(7)] })
+    expect(api.getCheckDetail).not.toHaveBeenCalled()
+  })
+
   it.each(['cached', 'local', 'fetched', 'outside recent history'])('clears the batch atomically when opening an independent check (%s)', async source => {
     const api = await import('../utils/api')
     const { useHistoryStore: store } = await import('./useHistoryStore')

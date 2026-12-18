@@ -1071,7 +1071,9 @@ export const useHistoryStore = create((set, get) => ({
         let newSelectedCheckId = wasSelected ? null : state.selectedCheckId
         let newSelectedCheck = wasSelected ? null : state.selectedCheck
 
-        if (wasSelected && newHistory.length > 0) {
+        // A check opened from its batch can lie outside the recent rows. It
+        // has no neighbour there: the selection is cleared, not moved.
+        if (wasSelected && deletedIndex >= 0 && newHistory.length > 0) {
           const hasPlaceholder = newHistory.some(h => h.id === -1)
           if (!hasPlaceholder) {
             // Select the item at the same position (next oldest), or last if at end
@@ -1083,11 +1085,15 @@ export const useHistoryStore = create((set, get) => ({
           }
         }
 
+        const batch = state.selectedBatch
         return {
           history: newHistory,
           detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(id))),
           selectedCheckId: newSelectedCheckId,
-          selectedCheck: newSelectedCheck
+          selectedCheck: newSelectedCheck,
+          // The shown batch must not offer the deleted document any longer.
+          ...(batch?.checks?.some(member => member.id === id)
+            ? { selectedBatch: { ...batch, checks: batch.checks.filter(member => member.id !== id) } } : {}),
         }
       })
 
