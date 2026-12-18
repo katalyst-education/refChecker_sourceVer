@@ -520,3 +520,74 @@ def test_endpoint_manual_edit_resolves_its_source_review_and_undo_restores_it(en
         assert 'manual_edit' not in restored
 
     asyncio.run(scenario())
+
+
+VERDICT_BLOCKS_CORRECTION = 'You kept this reference as cited. Undo that decision before applying a correction.'
+
+
+async def _keep_original(main, check_id, route, user, decision):
+    response = await main.decide_reference_warning(
+        check_id, route, main._WarningDecisionRequest(decision=decision), user,
+    )
+    return response['reference']
+
+
+@pytest.mark.parametrize('decision', ['kept_verified', 'kept_unverified'])
+@pytest.mark.parametrize('entry_point', ['verify_single_reference', 'start_single_reference_verification'])
+def test_apply_correction_is_refused_while_the_users_verdict_stands(endpoint, monkeypatch, decision, entry_point):
+    main, database, check_id, user, inputs, verifier = endpoint
+    monkeypatch.setattr(main, 'active_reference_searches', {})
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        judged = await _keep_original(main, check_id, route, user, decision)
+        # Keep original moved the checker's suggestion out of the active fields.
+        assert judged['corrected_reference'] is None
+        assert judged['user_verdict']['original']['corrected_reference'] == {'volume': '13'}
+        stored = await database.get_check_references(check_id)
+        assert stored[0]['user_verdict']['status'] == decision.removeprefix('kept_')
+
+        with pytest.raises(HTTPException) as refused:
+            await getattr(main, entry_point)(check_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        assert refused.value.status_code == 409
+        assert refused.value.detail == VERDICT_BLOCKS_CORRECTION
+        assert await database.get_check_references(check_id) == stored
+        assert await database.list_active_reference_search_operations() == []
+        assert main.active_reference_searches == {}
+        assert not inputs, 'a refused correction must not start a verification'
+
+        # The message names the way out: Undo restores the suggestion, which can then be applied.
+        await _keep_original(main, check_id, route, user, 'undo_kept')
+        applied = await main.verify_single_reference(check_id, route, main._VerifySingleRequest(apply_correction=True), user)
+        persisted = (await database.get_check_references(check_id))[0]
+        assert applied['reference']['volume'] == persisted['volume'] == '13'
+        assert persisted['correction_applied'] is True
+        assert 'user_verdict' not in persisted
+
+    asyncio.run(scenario())
+    verifier.assert_called_once()
+
+
+@pytest.mark.parametrize('request_body', [None, {}, {'force_all_databases': True}])
+def test_reverify_without_apply_still_supersedes_the_users_verdict(endpoint, request_body):
+    main, database, check_id, user, inputs, verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'corrected_reference': {'volume': '13'}})
+        route = f"uid:{row['ref_uid']}"
+        await _keep_original(main, check_id, route, user, 'kept_unverified')
+        body = None if request_body is None else main._VerifySingleRequest(**request_body)
+
+        verified = await main.verify_single_reference(check_id, route, body, user)
+
+        persisted = (await database.get_check_references(check_id))[0]
+        assert verified['from_cache'] is False
+        # A fresh verification judges the citation anew; the citation itself stays as the user kept it.
+        assert 'user_verdict' not in persisted
+        assert persisted['status'] == verified['reference']['status'] == 'verified'
+        assert persisted['volume'] == inputs[0]['volume'] == ORIGINAL_FIELDS['volume']
+        assert 'correction_applied' not in persisted
+
+    asyncio.run(scenario())
+    verifier.assert_called_once()

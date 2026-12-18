@@ -8436,6 +8436,21 @@ def _refuse_edit_of_running_check(outcome: str) -> None:
         raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
 
 
+_USER_VERDICT_BLOCKS_CORRECTION_DETAIL = 'You kept this reference as cited. Undo that decision before applying a correction.'
+
+
+def _refuse_correction_of_user_verdict(body, reference) -> None:
+    """Answer 409 when a correction is applied to a row the user kept as cited.
+
+    The verdict holds the checker's suggestion in ``user_verdict.original``, so the
+    request would apply nothing, re-verify the row and thereby discard the user's
+    decision. Re-verify without ``apply_correction`` stays the deliberate way to
+    supersede a verdict (backend/user_verdict.py).
+    """
+    if body and body.apply_correction and reference.get('user_verdict'):
+        raise HTTPException(status_code=409, detail=_USER_VERDICT_BLOCKS_CORRECTION_DETAIL)
+
+
 class _ReferenceReviewListRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=64)
 
@@ -9132,6 +9147,8 @@ async def start_single_reference_verification(
     )
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
+    # Refuse now instead of accepting a job that can only fail; the job checks again when it runs.
+    _refuse_correction_of_user_verdict(body, refs[idx])
     reference_key = f"uid:{refs[idx]['ref_uid']}"
 
     existing_ops = await db.list_active_reference_search_operations(owner_id)
@@ -9429,6 +9446,7 @@ async def _verify_single_reference_impl(
     original_reference = refs[idx]
     if expected_reference is not None and original_reference != expected_reference:
         raise HTTPException(status_code=409, detail="The reference changed before verification started.")
+    _refuse_correction_of_user_verdict(body, original_reference)
     expected_uids = [r.get("ref_uid") for r in refs]
     target = citation_verification_input(original_reference)
     # This provenance belongs to the saved citation, not to the verifier.
