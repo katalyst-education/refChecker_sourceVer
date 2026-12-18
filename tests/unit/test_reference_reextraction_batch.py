@@ -379,6 +379,37 @@ def test_batch_leaves_a_never_checked_row_unchecked_when_its_source_entry_is_not
     asyncio.run(scenario())
 
 
+def test_batch_leaves_ambiguous_unnumbered_source_unchecked(setup_batch, monkeypatch):
+    main, database, check_id, extractor, user = setup_batch
+    verifier = _stub_verifier(main, monkeypatch)
+    common = {'title': 'Same title', 'authors': ['A. Author'], 'year': 2024}
+    first = {**common, 'venue': 'Journal A', 'doi': '10.1000/a'}
+    second = {**common, 'venue': 'Journal B', 'doi': '10.1000/b'}
+    monkeypatch.setattr(extractor, '_extract_references_for_reverification', AsyncMock(
+        return_value=([first, second, {'title': 'Other work'}], []),
+    ))
+
+    async def scenario():
+        pending = {**common, 'venue': 'Journal A', 'index': 1, 'ref_uid': 'row-a', 'status': 'pending'}
+        finished = [
+            {**second, 'index': 2, 'ref_uid': 'row-b', 'status': 'verified'},
+            {'title': 'Other work', 'index': 3, 'ref_uid': 'row-c', 'status': 'verified'},
+        ]
+        await database.update_check_status(check_id, 'cancelled', cancelled_snapshot=(finished, [pending]))
+        operation = await _run_reextraction(main, database, check_id, user)
+        after = await database.get_check_by_id(check_id)
+        assert [(row['ref_uid'], row.get('doi')) for row in after['results']] == [
+            ('row-b', '10.1000/b'), ('row-c', None),
+        ]
+        assert after['unchecked_references'] == [pending]
+        assert operation['progress']['failures'] == [
+            {'index': 1, 'message': 'The source entry could not be matched safely.'},
+        ]
+        verifier.assert_not_called()
+
+    asyncio.run(scenario())
+
+
 def test_first_check_moves_one_unchecked_row_into_the_results_in_document_order(cancelled_partial):
     _main, database, check_id, _extractor, _user, uids = cancelled_partial
 

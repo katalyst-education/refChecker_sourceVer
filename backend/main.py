@@ -8652,9 +8652,9 @@ async def _run_reference_reextraction_job(
                                 and len(numbered) == 1 and source_numbers.count(number) == 1
                             )
                             candidates = numbered if anchored else fresh_refs
-                            match = 0 if anchored else find_reextracted_reference_index(
-                                candidates, target, preferred_index=position,
-                            )
+                            # The saved rows are grouped by check state, not
+                            # source order; never use their position to break a tie.
+                            match = 0 if anchored else find_reextracted_reference_index(candidates, target)
                             if match is None:
                                 raise ValueError('The source entry could not be matched safely.')
                             unchecked = position >= len(refs)
