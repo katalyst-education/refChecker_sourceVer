@@ -94,11 +94,17 @@ export const useHistoryStore = create((set, get) => ({
       if (currentItem && hasActiveCheck && currentItem.status !== 'in_progress') {
         logger.info('HistoryStore', 'Detected completed/non-in-progress state for current check, hydrating detail', { id: currentItem.id, status: currentItem.status })
         try {
+          const mutationVersion = referenceMutationVersion(currentItem.id)
           const detail = (await api.getCheckDetail(currentItem.id)).data
+          const live = useCheckStore.getState()
+          const stillCurrent = live.status === 'checking' && live.currentCheckId === currentItem.id
+            && live.sessionId === checkState.sessionId && detail?.id === currentItem.id
+            && (!detail.session_id || detail.session_id === live.sessionId)
+            && mutationVersion === referenceMutationVersion(currentItem.id)
 
           const verifiedCount = Math.max((detail.total_refs || 0) - (detail.errors_count || 0) - (detail.warnings_count || 0) - (detail.suggestions_count || 0) - (detail.unverified_count || 0), 0)
 
-          useCheckStore.setState({
+          if (stillCurrent) useCheckStore.setState({
             status: detail.status || 'completed',
             statusMessage: detail.status === 'completed' ? 'Check completed' : `Status: ${detail.status || ''}`,
             currentCheckId: detail.id,

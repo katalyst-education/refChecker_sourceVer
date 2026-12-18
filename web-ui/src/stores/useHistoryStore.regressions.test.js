@@ -353,3 +353,27 @@ describe('confirmed verdict during a detail request', () => {
     expect(api.getCheckDetail).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('terminal live hydration from history', () => {
+  it.each([22, 21])('does not replace a newly started session (check id %s)', async nextId => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: history } = await import('./useHistoryStore')
+    const { useCheckStore: live } = await import('./useCheckStore')
+    const detail = deferred()
+    const older = check(21, { session_id: 'session-A', paper_title: 'Paper A' })
+    live.setState({ currentCheckId: 21, sessionId: 'session-A', status: 'checking', paperTitle: 'Paper A' })
+    api.getHistory.mockResolvedValueOnce({ data: [older] })
+    api.getCheckDetail.mockReturnValueOnce(detail.promise)
+    const refreshing = history.getState().fetchHistory()
+    await Promise.resolve()
+    expect(api.getCheckDetail).toHaveBeenCalledWith(21)
+
+    const current = [{ ref_uid: 'b', status: 'pending' }]
+    live.setState({ currentCheckId: nextId, sessionId: 'session-B', status: 'checking', paperTitle: 'Paper B', references: current })
+    detail.resolve({ data: older })
+    await refreshing
+
+    expect(live.getState()).toMatchObject({ currentCheckId: nextId, sessionId: 'session-B', status: 'checking',
+      paperTitle: 'Paper B', references: current })
+  })
+})
