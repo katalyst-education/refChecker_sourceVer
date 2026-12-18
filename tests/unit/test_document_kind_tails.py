@@ -584,6 +584,24 @@ def test_specific_thesis_type_conflicting_with_the_marker_is_kept_for_review(par
     assert row['extraction_provenance']['source_text'] == f'[18] {content}'
 
 
+@pytest.mark.parametrize('parsed_type, thesis_type, thesis_index, conflict', [
+    ('phdthesis', 'master', 2, {'parsed': 'phd', 'source': 'master'}),
+    ('mastersthesis', 'phd', 0, {'parsed': 'master', 'source': 'phd'}),
+    ('mastersthesis', 'phd', 4, {'parsed': 'phd', 'source': 'diploma'}),
+    ('phdthesis', 'phd', 5, {'parsed': 'phd', 'source': 'bachelor'}),
+    ('mastersthesis', 'diploma', 4, None),
+    ('mastersthesis', 'bachelor', 5, None),
+])
+def test_specific_thesis_type_is_checked_even_when_a_degree_is_present(parsed_type, thesis_type, thesis_index, conflict):
+    content, title, _, institution, _ = THESES[thesis_index]
+    row = _llm_row(18, content, title=title, type=parsed_type, thesis_type=thesis_type)
+
+    assert row['type'] == parsed_type and row['thesis_type'] == thesis_type
+    assert row['institution'] == institution and not _repaired(row, 'thesis_type')
+    assert row['extraction_provenance'].get('review', {}).get('thesis_type') == conflict
+    assert row['extraction_provenance']['source_text'] == f'[18] {content}'
+
+
 @pytest.mark.parametrize('parsed_type, content, thesis_type', [
     ('phdthesis', THESES[0][0], 'phd'),
     ('mastersthesis', THESES[2][0], 'master'),

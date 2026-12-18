@@ -462,12 +462,12 @@ def _apply_document_kind(reference, document, source):
         _set_extracted_field(reference, 'type', document.kind, reason)
     for field, value in document.fields.items():
         parsed = reference.get(field)
-        # A parsed "mastersthesis" already names a degree that a "PhD thesis" marker contradicts.
-        admitted = SPECIFIC_THESIS_TYPES.get(current, ()) if field == 'thesis_type' and not parsed else ()
-        if admitted and value not in admitted:
-            _review_field(provenance, field, admitted[0], value)
-        elif parsed and _title_key(parsed) != _title_key(value):
+        # A "mastersthesis" can contradict a PhD marker even if the parsed degree agrees with the marker.
+        admitted = SPECIFIC_THESIS_TYPES.get(current, ()) if field == 'thesis_type' else ()
+        if parsed and _title_key(parsed) != _title_key(value):
             _review_field(provenance, field, parsed, value)
+        elif admitted and value not in admitted:
+            _review_field(provenance, field, admitted[0], value)
         elif not parsed:
             _set_extracted_field(reference, field, value, reason)
     number, issue = document.fields.get('report_number'), reference.get('issue')
