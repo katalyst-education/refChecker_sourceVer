@@ -14,7 +14,11 @@ import { StatusLegend } from './StatusStrip'
 import { describeCheck, groupHistory, summarizeBatch, summarizeCheck } from './checkSummary'
 import { DocumentTasksIcon } from './StartIcons'
 
-const failure = (error, fallback) => typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
+// Raised by an action with a text that is already written for the reader.
+class ActionProblem extends Error {}
+const failure = (error, fallback) => error instanceof ActionProblem ? error.message
+  : typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
+const documents = (count) => count + (count === 1 ? ' document' : ' documents')
 const checkTitle = (item) => item.custom_label || item.paper_title || 'Untitled check'
 
 /**
@@ -147,7 +151,21 @@ export default function RecentChecks({ onOpenCheck }) {
             try { await api.cancelBatch(row.batchId) } catch (cancelError) { logger.warn?.('RecentChecks', 'cancelBatch before delete failed', cancelError) }
             await new Promise(resolve => setTimeout(resolve, 300))
           }
-          for (const check of members) await store().deleteCheck(check.id)
+          // One failed delete must not keep the others from being deleted.
+          const left = []
+          for (const check of members) {
+            try {
+              await store().deleteCheck(check.id)
+            } catch (deleteError) {
+              logger.error('RecentChecks', 'A document of the batch could not be deleted', deleteError)
+              left.push(check)
+            }
+          }
+          if (left.length) {
+            // The dialog stays open for what is left; a second attempt deletes only that.
+            setDialog(current => current && { ...current, members: left, retry: true })
+            throw new ActionProblem('Could not delete ' + left.length + ' of ' + documents(members.length) + '. Try again.')
+          }
         } else {
           await store().deleteCheck(row.item.id)
         }
@@ -226,7 +244,9 @@ export default function RecentChecks({ onOpenCheck }) {
           onClose={() => setDialog(null)} onSubmit={submitDialog}>
           {dialog.row.type === 'batch' && !dialog.members
             ? !dialog.error && <p role="status">Loading the documents of this batch…</p>
-            : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + dialog.members.length + (dialog.members.length === 1 ? ' document' : ' documents') : ''} from SourceVerifier? This cannot be undone.</p>}
+            : dialog.retry
+              ? <p>Delete the remaining {documents(dialog.members.length)} of “{dialog.row.title}” from SourceVerifier? This cannot be undone.</p>
+              : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + documents(dialog.members.length) : ''} from SourceVerifier? This cannot be undone.</p>}
         </StartDialog>
       )}
       {(dialog?.type === 'rename' || dialog?.type === 'folder') && (

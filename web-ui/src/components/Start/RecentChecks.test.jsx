@@ -209,6 +209,23 @@ describe('Recent checks overflow menu', () => {
       expect(await screen.findByText('Deleted “Semester theses”.')).toBeVisible()
     })
 
+    it('reports partial deletion and retries failed children only', async () => {
+      api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: [child(21), child(22), child(23)] } })
+      actions.deleteCheck.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('Could not delete')).mockResolvedValueOnce({})
+      render(<RecentChecks />)
+      const dialog = openDelete()
+      await within(dialog).findByText(/and all 3 documents/)
+      fireEvent.click(submit(dialog))
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not delete 1 of 3 documents')
+      expect(actions.deleteCheck.mock.calls.map(([id]) => id)).toEqual([21, 22, 23])
+      expect(within(dialog).getByText(/Delete the remaining 1 document of “Semester theses”/)).toBeVisible()
+      expect(screen.queryByText('Deleted “Semester theses”.')).toBeNull()
+      fireEvent.click(submit(dialog))
+      expect(await screen.findByText('Deleted “Semester theses”.')).toBeVisible()
+      expect(actions.deleteCheck.mock.calls.map(([id]) => id)).toEqual([21, 22, 23, 22])
+    })
+
     it('cancels documents that still run, also outside the loaded rows', async () => {
       api.getBatch.mockResolvedValue({ data: { batch_id: 'b1', checks: [child(21), child(22), { ...child(23), status: 'in_progress' }] } })
       api.cancelBatch.mockResolvedValue({})
