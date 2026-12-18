@@ -6,6 +6,7 @@ from backend.inline_citation_checker import (
     inline_citation_report,
     renumber_preview,
 )
+from refchecker.core.inline_citation_checker import citation_numbering_summary
 
 
 # --------------------------------------------------------------------------- #
@@ -145,9 +146,9 @@ def test_out_of_order_detected():
     assert any(o["ref_index"] == 2 for o in ooo)
 
 
-def test_alphabetical_bibliography_suppresses_out_of_order():
+def test_alphabetical_bibliography_reports_out_of_order():
     # Reference list sorted by author surname (Adams, Brown, Clark, Davis, Evans);
-    # non-ascending first mention is CORRECT for alphabetical numbering.
+    # the first mentions must still ascend.
     refs = [
         {"index": 1, "title": "A", "authors": ["Adams, J"]},
         {"index": 2, "title": "B", "authors": ["Brown, K"]},
@@ -163,8 +164,11 @@ def test_alphabetical_bibliography_suppresses_out_of_order():
     )
     report = inline_citation_report(body, refs)
     assert report["abstained"] is False
-    # Out-of-order must be suppressed for alphabetical-by-author numbering.
-    assert "out_of_order" not in _types(report)
+    assert [(issue["ref_index"], issue["severity"]) for issue in _issues_of(report, "out_of_order")] == [
+        (1, "medium"), (2, "medium"), (4, "medium"),
+    ]
+    assert report["counts"]["out_of_order"] == 3
+    assert citation_numbering_summary(report) == "Citation numbering: 3 issues found"
 
 
 # --------------------------------------------------------------------------- #
@@ -491,12 +495,11 @@ def test_uncited_coverage_gate_suppresses_low_recall():
 
 
 # --------------------------------------------------------------------------- #
-# Ordering-consistency check (alphabetical vs order-of-appearance)            #
+# Ordering consistency by first occurrence                                   #
 # --------------------------------------------------------------------------- #
 
 def _nonalpha_refs(n):
-    # Surnames deliberately NOT in alphabetical order so _looks_alphabetical is
-    # False and the appearance-order convention can be judged.
+    # Include a bibliography whose first authors are not alphabetically sorted.
     names = ["Zegna", "Apexx", "Mintz", "Delos", "Yara", "Bronn", "Quill", "Ferro"]
     return [{"index": i + 1, "title": f"Ref {i + 1}", "authors": [f"{names[i % len(names)]} {chr(65 + i)}"]}
             for i in range(n)]
@@ -512,8 +515,7 @@ def test_ordering_appearance_ascending_is_consistent():
 
 
 def test_ordering_appearance_inversion_is_inconsistent():
-    # First-mention order 1,3,2,4 (not ascending) and the list is NOT alphabetical
-    # -> the numbering matches neither convention.
+    # First-mention order 1,3,2,4 is not ascending.
     body = "We use [1] and then [3], later [2], and finally [4] across the experiments here."
     rep = inline_citation_report(body, _nonalpha_refs(4))
     assert rep["abstained"] is False
@@ -522,15 +524,28 @@ def test_ordering_appearance_inversion_is_inconsistent():
     assert rep["counts"]["ordering_inconsistent"] == 1
 
 
-def test_ordering_alphabetical_is_consistent_and_suppresses_out_of_order():
+@pytest.mark.parametrize("first_mentions, consistent, out_of_order", [
+    ((3, 1, 4, 2, 5), False, 2),
+    ((5, 4, 3, 2, 1), False, 4),
+    ((1, 2, 3, 4, 5), True, 0),
+])
+def test_ordering_alphabetical_is_judged_by_first_occurrence(first_mentions, consistent, out_of_order):
     refs = [{"index": i + 1, "title": f"Ref {i + 1}", "authors": [f"{s} {chr(65 + i)}"]}
             for i, s in enumerate(["Adams", "Brown", "Clark", "Davis", "Evans"])]
-    body = "See [3] and [1], also [4], then [2], and finally [5] in the discussion section."
+    body = "See [{}] and [{}], also [{}], then [{}], and finally [{}] in the discussion section.".format(*first_mentions)
     rep = inline_citation_report(body, refs)
     assert rep["abstained"] is False
-    assert rep["ordering"]["convention"] == "alphabetical"
-    assert rep["ordering"]["consistent"] is True
-    assert all(i["type"] != "out_of_order" for i in rep["issues"])
+    assert rep["ordering"]["convention"] == "appearance"
+    assert rep["ordering"]["consistent"] is consistent
+    assert rep["counts"]["ordering_inconsistent"] == int(not consistent)
+    assert len(_issues_of(rep, "out_of_order")) == out_of_order
+
+
+def test_ordering_inversion_with_three_markers_is_inconsistent():
+    body = "We rely on [2], [1] and [3] throughout the analysis and the discussion of methods."
+    rep = inline_citation_report(body, _nonalpha_refs(3))
+    assert rep["ordering"]["consistent"] is False
+    assert rep["counts"]["ordering_inconsistent"] == 1
 
 
 def test_ordering_ambiguous_when_too_few_markers():
