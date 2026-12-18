@@ -61,7 +61,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, can
           <DetailButton kind="tertiary" size="lg" icon={CloseIcon} width={159} disabled={!canCancel} onClick={onCancelCheck}>Cancel check</DetailButton>
         ) : recheck && (
           <DetailButton kind="tertiary" size="lg" icon={RenewIcon} width={273} disabled={recheck.disabled} onClick={recheck.onClick}
-            title="Read the document once more and re-check the error and unverified references.">{recheck.label}</DetailButton>
+            title="Read the document once more and re-check the error and unverified references. References not checked yet get their first check.">{recheck.label}</DetailButton>
         )}
         <DetailButton kind="primary" size="lg" icon={ShareIcon} width={165} disabled={!canShare} onClick={onShare}>Share results</DetailButton>
         {more}

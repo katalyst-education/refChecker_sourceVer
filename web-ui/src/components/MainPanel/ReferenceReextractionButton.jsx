@@ -9,7 +9,7 @@ export default function ReferenceReextractionButton({ checkId, references, disab
     <div className="flex flex-wrap items-center gap-2">
       <Button type="button" variant="outline" size="pill" onClick={start}
         disabled={disabled || starting || active || recovering || !!recoveryError || count === 0}
-        title="Read the document once and re-extract error and unverified references. Changed citation data triggers a search across all databases; unchanged entries retain their current results.">
+        title="Read the document once and re-extract error and unverified references. Changed citation data triggers a search across all databases; unchanged entries retain their current results. References not checked yet get their first check.">
         {starting || active ? 'Re-checking open references…' : `Re-check open references (${count})`}
       </Button>
       {active && <Button type="button" variant="ghost" size="pill" onClick={cancel} disabled={operation.status === 'cancelling'}>
