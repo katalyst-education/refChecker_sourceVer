@@ -10,7 +10,7 @@ macros and letter commands are rewritten; other LaTeX (``\cite{}``,
 import re
 import unicodedata
 
-__all__ = ['decode_latex_accents', 'strip_case_protection']
+__all__ = ['decode_latex_accents', 'decode_text_escapes', 'strip_case_protection']
 
 # Accent mark -> combining character.
 _COMBINING = {
@@ -70,7 +70,17 @@ _CASE_GROUP_RE = re.compile(
     r"(?:(?P<prefix>\\[A-Za-z]+\s*|\\|[_^])|(?<!\}))(?P<left>\{+)"
     rf"(?P<text>{_CASE_TEXT}+)(?P<right>\}}+)"
 )
-_TEXT_ESCAPE_RE = re.compile(r"(?<!\\)\\([&%#])")
+# Escaped literal characters; a backslash pair before them is a line break, not an escape.
+_TEXT_ESCAPE_RE = re.compile(
+    r"(?<!\\)\\(?:(?P<name>textbackslash|textasciitilde|textasciicircum)(?![A-Za-z])(?:\{\})?|(?P<char>[&%#_${}]))")
+_NAMED_ESCAPES = {'textbackslash': '\\', 'textasciitilde': '~', 'textasciicircum': '^'}
+
+
+def decode_text_escapes(text):
+    """Return ``text`` with escaped literal characters (``\\&``, ``\\_``, ``\\{``) as typed characters."""
+    if not text or '\\' not in text:
+        return text
+    return _TEXT_ESCAPE_RE.sub(lambda match: match['char'] or _NAMED_ESCAPES[match['name']], text)
 
 
 def strip_case_protection(text):
@@ -88,4 +98,4 @@ def strip_case_protection(text):
         if stripped == text:
             break
         text = stripped
-    return _TEXT_ESCAPE_RE.sub(r'\1', text)
+    return decode_text_escapes(text)

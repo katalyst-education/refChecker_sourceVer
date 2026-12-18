@@ -14,7 +14,7 @@ import re
 import logging
 from typing import List, Dict, Any
 
-from refchecker.utils.bibtex_latex import decode_latex_accents, strip_case_protection
+from refchecker.utils.bibtex_latex import decode_latex_accents, decode_text_escapes, strip_case_protection
 from refchecker.utils.publication_fields import SPECIFIC_THESIS_TYPES, classify_document_tail
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,12 @@ def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
         brace_count = 0
         end_pos = brace_start
         
-        for i, char in enumerate(bib_content[brace_start:], brace_start):
+        i = brace_start
+        while i < len(bib_content):
+            char = bib_content[i]
+            if char == '\\':
+                i += 2  # An escaped brace is a literal character.
+                continue
             if char == '{':
                 brace_count += 1
             elif char == '}':
@@ -84,6 +89,7 @@ def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
                 if brace_count == 0:
                     end_pos = i + 1
                     break
+            i += 1
         
         if brace_count != 0:
             logger.warning(f"Unbalanced braces in BibTeX entry starting at position {start_pos}")
@@ -178,6 +184,9 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
             value_start = i + 1  # Skip opening brace
             i += 1
             while i < len(content):
+                if content[i] == '\\':
+                    i += 2  # An escaped brace is a literal character.
+                    continue
                 if content[i] == '{':
                     brace_count += 1
                 elif content[i] == '}':
@@ -295,6 +304,9 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         # Extract required information
         for name in (_TEXT_FIELDS - {'author', 'editor'}) & fields.keys():
             fields[name] = strip_case_protection(fields[name])
+        if fields.get('number'):
+            # A report number is typed text too ("TR\_31"); it has no case groups.
+            fields['number'] = decode_text_escapes(fields['number'])
         title = clean_title(fields.get('title', ''))
         
         # Parse authors

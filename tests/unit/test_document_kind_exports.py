@@ -203,9 +203,7 @@ def test_bibtex_report_or_thesis_on_arxiv_keeps_its_lookup_type(entry, fields, d
     assert expected_detail in export._citation_data_str(export._cited_ref_data(parsed))
 
 
-# Open: the importer keeps LaTeX source in every field (titles and journals too), and a
-# backslash-escaped brace is not balanced BibTeX. A fix belongs in a shared decoder for all fields.
-@pytest.mark.xfail(strict=True, reason='BibTeX import does not decode LaTeX escapes')
+# The exporter escapes literal characters; the importer reads them back, also an unbalanced brace.
 @pytest.mark.parametrize('row, fields', [
     ({**REPORT, 'institution': 'Research & Development', 'report_number': 'TR_31#2'},
      ('institution', 'report_number')),

@@ -118,10 +118,11 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
   - BibTeX-Import: Ein gedruckter `type`, der dem Eintragstyp widerspricht (`@phdthesis` mit
     „Master's thesis“), wird ohne Prüfhinweis ignoriert. biblatex-Einträge `@thesis` und `@report`
     liest der Parser wie bisher gar nicht.
-- **BibTeX-Escapes bleiben offen** (strikter `xfail`): Der Import behält LaTeX-Quelltext in allen
-  Feldern, auch in Titel und Journal (`\&` bleibt `\&`). Ein maskiertes unbalanciertes `\{` ist kein
-  gültiges BibTeX und verwirft den Eintrag. Ein Fix gehört in einen gemeinsamen Decoder für alle Felder
-  und betrifft auch den Titelabgleich.
+- **BibTeX-Escapes behoben (18.12.).** Der Import liest maskierte Zeichen (`\&`, `\%`, `\#`, `\_`, `\$`,
+  `\{`, `\}`, `\textbackslash{}`, `\textasciitilde{}`, `\textasciicircum{}`) in Textfeldern und in der
+  Reportnummer als Zeichen. Eine maskierte Klammer zählt nicht mehr als Gruppe; ein unbalanciertes `\{`
+  verwirft weder den Eintrag noch den folgenden. Autoren, URLs, DOIs und übriges LaTeX (Mathematik,
+  Befehle, `\\&`) bleiben wie getippt; `raw_text` bleibt unverändert.
 - **L4 behoben (18.12.).** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
   Bisher erhielten der ArXiv-Citation-Checker, das Batch-Prefetch und die Semantic-Scholar-Suche die
   fremde ID aus dem Feld `url`. Der gemeinsame Identifier-Abgleich ersetzt den Link jetzt durch die
