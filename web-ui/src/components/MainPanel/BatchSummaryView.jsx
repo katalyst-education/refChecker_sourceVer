@@ -176,10 +176,10 @@ export default function BatchSummaryView() {
   useEffect(() => {
     if (!batchId || agg.inProgress === 0) return
     const id = setInterval(() => {
-      selectBatch(batchId)
+      refreshBatch(batchId)
     }, 4000)
     return () => clearInterval(id)
-  }, [batchId, agg.inProgress, selectBatch])
+  }, [batchId, agg.inProgress, refreshBatch])
 
   const handleCancelAll = async () => {
     if (!batchId || isCancelling) return

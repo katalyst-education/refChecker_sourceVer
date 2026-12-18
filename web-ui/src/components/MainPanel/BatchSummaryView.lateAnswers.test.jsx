@@ -83,6 +83,38 @@ describe('Batch summary: answers that arrive after the reader moved on', () => {
     expect(selection()).toEqual({ selectedBatchId: null, selectedCheckId: 7 })
   })
 
+  it('commits only the latest refresh for the same batch during a drill-in', async () => {
+    const older = deferred(), latest = deferred()
+    api.getBatch.mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise)
+    const child = { ...finished, results: [] }
+    useHistoryStore.setState({ selectedBatchId: 'b1', selectedBatch: batchOf(finished), selectedCheckId: 2, selectedCheck: child })
+    const history = useHistoryStore.getState()
+    const first = history.refreshBatch('b1')
+    const second = history.refreshBatch('b1')
+    latest.resolve({ data: { ...batchOf(finished), batch_label: 'Latest' } })
+    await second
+    older.resolve({ data: { ...batchOf(finished), batch_label: 'Old' } })
+    await first
+    expect(useHistoryStore.getState().selectedBatch.batch_label).toBe('Latest')
+    expect(useHistoryStore.getState().selectedCheck).toBe(child)
+  })
+
+  it('polls without selecting the overview or clearing a drill-in', async () => {
+    vi.useFakeTimers()
+    try {
+      api.getBatch.mockResolvedValue({ data: batchOf(finished) })
+      open(batchOf(running, finished))
+      const child = { ...finished, results: [] }
+      act(() => useHistoryStore.setState({ selectedCheckId: 2, selectedCheck: child }))
+      await act(() => vi.advanceTimersByTimeAsync(4000))
+      expect(api.getBatch).toHaveBeenCalledWith('b1')
+      expect(useHistoryStore.getState().selectedCheck).toBe(child)
+      expect(selection()).toEqual({ selectedBatchId: 'b1', selectedCheckId: 2 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the check opened while Delete all was still running', async () => {
     const deleting = deferred()
     api.deleteCheck.mockReturnValue(deleting.promise)
