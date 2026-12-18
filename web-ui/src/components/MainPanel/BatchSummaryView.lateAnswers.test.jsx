@@ -115,6 +115,42 @@ describe('Batch summary: answers that arrive after the reader moved on', () => {
     }
   })
 
+  describe('Delete all with a paper that could not be deleted', () => {
+    const survives = { ...finished, id: 3, paper_title: 'Surviving paper' }
+    const deleteAll = () => fireEvent.click(screen.getByRole('button', { name: 'Delete all' }))
+    const failOnSecond = async opened => {
+      const deleting = deferred()
+      api.deleteCheck.mockReturnValueOnce(deleting.promise).mockRejectedValueOnce(new Error('Could not delete'))
+      open(batchOf(finished, survives))
+      deleteAll()
+      if (opened) act(() => useHistoryStore.setState({ selectedCheckId: opened.id, selectedCheck: opened }))
+      await act(async () => deleting.resolve({}))
+    }
+
+    // Only the deleted paper leaves the batch; a paper that still exists stays open.
+    it.each([['the overview', null, null], ['the surviving paper', survives, 3], ['the deleted paper', finished, null]])(
+      'keeps the batch and what is left of it while the reader looks at %s', async (_view, opened, selectedCheckId) => {
+        await failOnSecond(opened)
+
+        expect(api.deleteCheck.mock.calls).toEqual([[2], [3]])
+        expect(selection()).toEqual({ selectedBatchId: 'b1', selectedCheckId })
+        expect(useHistoryStore.getState().selectedBatch.checks).toEqual([survives])
+        expect(screen.getByRole('alert')).toHaveTextContent('Could not delete 1 of 2 papers')
+      },
+    )
+
+    it('tries only the remaining paper again and then leaves the deleted batch', async () => {
+      await failOnSecond(null)
+      api.deleteCheck.mockResolvedValueOnce({})
+      deleteAll()
+      await act(async () => {})
+
+      expect(api.deleteCheck.mock.calls).toEqual([[2], [3], [3]])
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(selection()).toEqual({ selectedBatchId: null, selectedCheckId: null })
+    })
+  })
+
   it('keeps the check opened while Delete all was still running', async () => {
     const deleting = deferred()
     api.deleteCheck.mockReturnValue(deleting.promise)

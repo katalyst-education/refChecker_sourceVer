@@ -1123,6 +1123,25 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  // Forget checks that a batch action has deleted on the server: their rows,
+  // cached details and batch membership, and an open check that is gone. A
+  // check that could not be deleted keeps its place and stays open.
+  discardChecks: (ids) => {
+    const gone = new Set(ids)
+    if (!gone.size) return
+    if (gone.has(get().selectedCheckId)) ++checkSelectionVersion
+    set(state => {
+      const batch = state.selectedBatch
+      return {
+        history: state.history.filter(item => !gone.has(item.id)),
+        detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => !gone.has(Number(key)))),
+        ...(batch?.checks ? { selectedBatch: { ...batch, checks: batch.checks.filter(member => !gone.has(member.id)) } } : {}),
+        ...(gone.has(state.selectedCheckId)
+          ? { selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null } : {}),
+      }
+    })
+  },
+
   addToHistory: (check) => {
     logger.info('HistoryStore', 'Adding check to history', { id: check.id })
     set(state => ({

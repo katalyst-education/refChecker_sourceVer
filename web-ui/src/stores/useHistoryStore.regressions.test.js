@@ -112,6 +112,22 @@ describe('batch navigation', () => {
     expect(api.getCheckDetail).not.toHaveBeenCalled()
   })
 
+  it('forgets the checks a batch action deleted and keeps the ones it could not delete', async () => {
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const gone = check(52, { batch_id: 'batch' }), left = check(53, { batch_id: 'batch' })
+    const cached = item => ({ check: item, fetchedAt: Date.now() })
+    store.setState({ history: [check(7), gone, left], selectedCheckId: 52, selectedCheck: gone, selectedBatchId: 'batch',
+      selectedBatch: { batch_id: 'batch', checks: [gone, left] }, detailCache: { 52: cached(gone), 53: cached(left) } })
+    store.getState().discardChecks([52])
+    expect(store.getState()).toMatchObject({ history: [check(7), left], selectedCheckId: null, selectedCheck: null,
+      selectedBatchId: 'batch', selectedBatch: { checks: [left] } })
+    expect(Object.keys(store.getState().detailCache)).toEqual(['53'])
+
+    store.setState({ selectedCheckId: 53, selectedCheck: left })
+    store.getState().discardChecks([7])
+    expect(store.getState()).toMatchObject({ history: [left], selectedCheckId: 53, selectedCheck: left, selectedBatchId: 'batch' })
+  })
+
   it.each(['cached', 'local', 'fetched', 'outside recent history'])('clears the batch atomically when opening an independent check (%s)', async source => {
     const api = await import('../utils/api')
     const { useHistoryStore: store } = await import('./useHistoryStore')

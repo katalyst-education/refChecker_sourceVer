@@ -80,6 +80,8 @@ export default function BatchSummaryView() {
   const refreshBatch = useHistoryStore(s => s.refreshBatch)
   const openBatchChild = useHistoryStore(s => s.openBatchChild)
   const [isCancelling, setIsCancelling] = useState(false)
+  // Papers a "Delete all" could not delete, for the batch it was started in.
+  const [deleteProblem, setDeleteProblem] = useState(null)
   const [filter, setFilter] = useState('all') // all | error | warning | unverified | in_progress | completed
   const [showShare, setShowShare] = useState(false)
   // R26: teams the current user can share this batch with, and the team the
@@ -205,6 +207,7 @@ export default function BatchSummaryView() {
       : `Delete all ${agg.total} papers in this batch? This can't be undone.`
     if (!window.confirm(confirmMsg)) return
     setIsCancelling(true)
+    setDeleteProblem(null)
     try {
       if (agg.inProgress > 0) {
         try { await api.cancelBatch(batchId) } catch (e) { logger.warning?.('BatchSummary', 'cancelBatch failed', e) }
@@ -212,13 +215,24 @@ export default function BatchSummaryView() {
       }
       // Deleting one-by-one is fine here; even 800 DELETE rows is
       // milliseconds with the timestamp index added in v0.7.46.
+      const deleted = []
       for (const c of checks) {
-        try { await api.deleteCheck(c.id) } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
+        try {
+          await api.deleteCheck(c.id)
+          deleted.push(c.id)
+        } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
       }
-      // Leave the reader where they are, unless they still look at this
-      // batch or at one of its papers that no longer exist.
+      const failed = checks.length - deleted.length
+      // Only papers that are really gone leave the view. The reader stays
+      // where they are, unless that is this batch after its last paper or
+      // one of the deleted papers.
       const history = useHistoryStore.getState()
-      if (history.selectedBatchId === batchId || checks.some(c => c.id === history.selectedCheckId)) history.clearSelection()
+      const inThisBatch = history.selectedBatchId === batchId
+      history.discardChecks(deleted)
+      if (failed) {
+        setDeleteProblem({ batchId, text: `Could not delete ${failed} of ${checks.length} ${checks.length === 1 ? 'paper' : 'papers'}. `
+          + `${failed === 1 ? 'It is' : 'They are'} still listed. Try again.` })
+      } else if (inThisBatch) history.clearSelection()
       history.fetchHistory?.()
     } catch (e) {
       logger.error('BatchSummary', 'cancel+delete failed', e)
@@ -503,7 +517,10 @@ export default function BatchSummaryView() {
       </div>
       {/* Destructive and rarely needed: a quiet text button below the list,
           confirmed in handleCancelAndDelete, instead of a red header action. */}
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-3">
+        {deleteProblem?.batchId === batchId && (
+          <p role="alert" className="text-xs" style={{ color: TONES.error.text }}>{deleteProblem.text}</p>
+        )}
         <button
           onClick={handleCancelAndDelete}
           disabled={isCancelling}
