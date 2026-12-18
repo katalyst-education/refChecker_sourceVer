@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.auth import UserInfo, require_user
+from backend.auth import UserInfo
 from backend.database import Database
 from refchecker.core.inline_citation_checker import audit_citation_numbering
 
@@ -21,7 +21,7 @@ def api(monkeypatch, tmp_path):
     asyncio.run(database.init_db())
     monkeypatch.setattr(main, "db", database)
     monkeypatch.setattr(main, "_get_configured_cache_dir", AsyncMock(return_value=str(tmp_path)))
-    monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=1, provider="test"))
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: UserInfo(id=1, provider="test"))
     return TestClient(main.app), database
 
 

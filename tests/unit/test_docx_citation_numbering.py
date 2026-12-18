@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main, refchecker_wrapper as wrapper
-from backend.auth import UserInfo, require_user
+from backend.auth import UserInfo
 from backend.database import Database
 from refchecker.core.inline_citation_checker import audit_citation_numbering
 
@@ -257,7 +257,7 @@ def test_pdf_keeps_the_normal_numbering_audit(tmp_path, monkeypatch):
 
 def _check_client(monkeypatch, check):
     monkeypatch.setattr(main, "_get_accessible_check_or_404", AsyncMock(return_value=check))
-    monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=1, provider="test"))
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: UserInfo(id=1, provider="test"))
     return TestClient(main.app)
 
 
@@ -326,7 +326,7 @@ def test_recheck_uses_original_docx_runs_and_refuses_a_lossy_fallback(tmp_path, 
         citation_order=audit_citation_numbering("", REFS),
     ))
     monkeypatch.setattr(main, "db", database)
-    monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=1, provider="test"))
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: UserInfo(id=1, provider="test"))
     client = TestClient(main.app)
     path = f"/api/check/{check_id}/citation-integrity"
 
