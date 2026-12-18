@@ -127,10 +127,11 @@ export default function RecentChecks({ onOpenCheck }) {
   // it is loaded before the user can confirm, and N is that number.
   const askDelete = (row) => {
     if (row.type !== 'batch') return setDialog({ type: 'delete', row })
-    setDialog({ type: 'delete', row, members: null })
-    const forThisDialog = (patch) => setDialog(current => (
-      current?.type === 'delete' && current.row.key === row.key && current.members === null ? { ...current, ...patch } : current
-    ))
+    // The answer belongs to this dialog only: the same batch may be asked
+    // again after closing, and the earlier answer must not fill the new dialog.
+    const request = Symbol('batch documents')
+    setDialog({ type: 'delete', row, members: null, request })
+    const forThisDialog = (patch) => setDialog(current => (current?.request === request ? { ...current, ...patch } : current))
     api.getBatch(row.batchId).then(({ data }) => {
       const known = new Set((data?.checks || []).map(check => check.id))
       forThisDialog({ members: [...(data?.checks || []), ...row.checks.filter(check => !known.has(check.id))] })

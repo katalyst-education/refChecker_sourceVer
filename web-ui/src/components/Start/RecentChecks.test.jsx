@@ -249,6 +249,26 @@ describe('Recent checks overflow menu', () => {
       expect(actions.deleteCheck).not.toHaveBeenCalled()
     })
 
+    // The same batch, asked twice: the first dialog was closed before its answer came.
+    it.each(['documents', 'failure'])('fills a reopened dialog only with its own request (earlier %s arrives first)', async earlier => {
+      const requests = []
+      api.getBatch.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })))
+      render(<RecentChecks />)
+      fireEvent.click(within(openDelete()).getByRole('button', { name: 'Cancel' }))
+      const dialog = openDelete()
+      expect(requests).toHaveLength(2)
+
+      await act(async () => (earlier === 'failure' ? requests[0].reject(new Error('Network Error'))
+        : requests[0].resolve({ data: { batch_id: 'b1', checks: [child(21), child(22)] } })))
+      expect(within(dialog).getByRole('status')).toHaveTextContent('Loading the documents of this batch…')
+      expect(within(dialog).queryByRole('alert')).toBeNull()
+      expect(submit(dialog)).toBeDisabled()
+
+      await act(async () => requests[1].resolve({ data: { batch_id: 'b1', checks: [child(21), child(22), child(23)] } }))
+      expect(within(dialog).getByText(/and all 3 documents/)).toBeVisible()
+      expect(within(dialog).queryByRole('alert')).toBeNull()
+    })
+
     it('ignores the documents of a batch whose dialog was closed in the meantime', async () => {
       let loaded
       api.getBatch.mockReturnValue(new Promise(resolve => { loaded = resolve }))
