@@ -212,6 +212,58 @@ def test_central_action_is_owner_scoped_and_recovers_duplicate_job(setup_batch, 
     asyncio.run(scenario())
 
 
+def test_concurrent_reextraction_starts_share_one_worker(setup_batch, monkeypatch):
+    main, database, check_id, _extractor, user = setup_batch
+    original_update = database.update_reference_search_operation
+    persisted = asyncio.Event()
+    release = asyncio.Event()
+    worker = AsyncMock()
+
+    async def hold_first_operation(operation_id, **kwargs):
+        if kwargs.get('progress') == {'operation_type': 'reextract-errors'} and not persisted.is_set():
+            persisted.set()
+            await release.wait()
+        return await original_update(operation_id, **kwargs)
+
+    monkeypatch.setattr(database, 'update_reference_search_operation', hold_first_operation)
+    monkeypatch.setattr(main, '_run_reference_reextraction_job', worker)
+
+    async def second_request():
+        await persisted.wait()
+        try:
+            return await main.start_reference_reextraction(check_id, user)
+        finally:
+            release.set()
+
+    async def scenario():
+        first, second = await asyncio.wait_for(asyncio.gather(
+            main.start_reference_reextraction(check_id, user), second_request(),
+        ), timeout=3)
+        await asyncio.gather(*(job['task'] for job in main.active_reference_searches.values()))
+        assert worker.await_count == 1
+        assert second['operation_id'] == first['operation_id']
+        operation = await database.get_reference_search_operation(first['operation_id'])
+        assert operation['error_code'] is None
+
+    asyncio.run(scenario())
+
+
+def test_reextraction_start_rejects_an_unfinished_scan(setup_batch, monkeypatch):
+    main, database, check_id, _extractor, user = setup_batch
+    worker = AsyncMock()
+    monkeypatch.setattr(main, '_run_reference_reextraction_job', worker)
+
+    async def scenario():
+        await database.update_check_status(check_id, 'in_progress')
+        with pytest.raises(HTTPException) as exc:
+            await main.start_reference_reextraction(check_id, user)
+        assert exc.value.status_code == 409
+        worker.assert_not_awaited()
+        assert await database.list_reference_search_operations_for_check(check_id, 'check:reextract-errors') == []
+
+    asyncio.run(scenario())
+
+
 def test_saved_reextraction_history_restores_active_and_completed_runs(setup_batch, monkeypatch):
     main, database, check_id, _extractor, user = setup_batch
 

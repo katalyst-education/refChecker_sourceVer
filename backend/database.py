@@ -2905,13 +2905,13 @@ class Database:
         )
 
     # While a check runs, the checker rewrites the whole reference list on each progress write.
-    _FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
+    FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
 
     @classmethod
     def _require_terminal_bibliography(cls, row):
         if row is None:
             raise LookupError("Check not found")
-        if row["status"] not in cls._FINISHED_CHECK_STATUSES:
+        if row["status"] not in cls.FINISHED_CHECK_STATUSES:
             raise CheckRunningError("Wait for the check to finish, then try again.")
 
     async def remove_check_reference(self, check_id, user_id, find_index):
@@ -2981,7 +2981,7 @@ class Database:
             row = await (await conn.execute(query, params)).fetchone()
             if row is None:
                 return 'not_found'
-            if row[2] not in self._FINISHED_CHECK_STATUSES:
+            if row[2] not in self.FINISHED_CHECK_STATUSES:
                 return 'check_running'
             results = _sanitize_loaded_reference_results(json.loads(row[0] or '[]'))
             matches = [i for i, ref in enumerate(results) if ref.get('ref_uid') == expected.get('ref_uid')]
@@ -3013,7 +3013,7 @@ class Database:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             if row is None:
                 return 'not_found'
-            if row["status"] not in self._FINISHED_CHECK_STATUSES:
+            if row["status"] not in self.FINISHED_CHECK_STATUSES:
                 return 'check_running'
             unchecked = _sanitize_loaded_reference_results(json.loads(row["unchecked_references_json"] or "[]"))
             if expected not in unchecked:
@@ -3125,7 +3125,7 @@ class Database:
             )]
             unchanged = len(matches) == 1 and results[matches[0]] == expected
             decision = 'reference_changed' if not unchanged else 'saved' if updated is not None else 'recorded'
-            if decision == 'saved' and row[1] not in self._FINISHED_CHECK_STATUSES:
+            if decision == 'saved' and row[1] not in self.FINISHED_CHECK_STATUSES:
                 decision = 'check_running'
             if decision == 'saved':
                 results[matches[0]] = updated

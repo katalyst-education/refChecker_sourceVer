@@ -8749,9 +8749,11 @@ async def get_reference_reextractions(check_id: int, current_user: UserInfo = De
 @app.post('/api/history/{check_id}/reextract-errors', status_code=202)
 async def start_reference_reextraction(check_id: int, current_user: UserInfo = Depends(require_user)):
     owner_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=owner_id)
-    if refs is None:
+    check = await db.get_check_by_id(check_id, user_id=owner_id)
+    if check is None:
         raise HTTPException(status_code=404, detail='Check not found')
+    if check['status'] not in db.FINISHED_CHECK_STATUSES:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
     reference_key = 'check:reextract-errors'
     for op in await db.list_active_reference_search_operations(owner_id):
         if op['check_id'] == check_id and op['reference_key'] == reference_key:
@@ -8762,26 +8764,30 @@ async def start_reference_reextraction(check_id: int, current_user: UserInfo = D
                 error_message='The server restarted before re-extraction completed.', terminal=True,
             )
     operation_id, session_id = str(uuid.uuid4()), f'reference-reextract-{uuid.uuid4()}'
+    cancel_event = threading.Event()
+    # SQLite serializes duplicate starts. Register before its insert is visible
+    # so another start or the active-job listing cannot mistake it for an orphan.
+    registration = active_reference_searches[session_id] = {
+        'cancel_event': cancel_event, 'check_id': check_id,
+        'user_id': owner_id, 'operation_id': operation_id,
+    }
     try:
         operation, created = await db.create_reference_search_operation(
             operation_id, session_id, check_id, reference_key, user_id=owner_id,
             max_active_per_user=MAX_REFERENCE_JOBS_PER_USER,
         )
+        if created:
+            await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
+            registration['task'] = asyncio.create_task(_run_reference_reextraction_job(
+                operation_id=operation_id, session_id=session_id, check_id=check_id,
+                current_user=current_user, cancel_event=cancel_event,
+            ))
+        return {**operation, 'operation_type': 'reextract-errors'}
     except ReferenceSearchLimitReached:
         raise HTTPException(status_code=429, detail='Too many queued reference operations')
-    if not created:
-        return {**operation, 'operation_type': 'reextract-errors'}
-    cancel_event = threading.Event()
-    await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
-    task = asyncio.create_task(_run_reference_reextraction_job(
-        operation_id=operation_id, session_id=session_id, check_id=check_id,
-        current_user=current_user, cancel_event=cancel_event,
-    ))
-    active_reference_searches[session_id] = {
-        'task': task, 'cancel_event': cancel_event, 'check_id': check_id,
-        'user_id': owner_id, 'operation_id': operation_id,
-    }
-    return {**operation, 'operation_type': 'reextract-errors'}
+    finally:
+        if 'task' not in registration:
+            active_reference_searches.pop(session_id, None)
 
 
 async def _run_single_reference_verify_job(
