@@ -15,6 +15,8 @@ import useReferenceActions from '../../hooks/useReferenceActions'
 import { SuggestAltPanel } from './ReferenceActionsBar'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useCorrectionDecisionsStore } from '../../stores/useCorrectionDecisionsStore'
 import {
   citedReferenceShell,
   classifyCorrectionReference,
@@ -23,6 +25,7 @@ import {
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
+import { savedCheckReferences } from '../../utils/scanReferences'
 import useCorrectionActions from '../../hooks/useCorrectionActions'
 import { referenceLabel } from '../../utils/correctionFields'
 import { originalCheckerRow, VERDICT_LABEL } from '../Detail/detailModel'
@@ -340,24 +343,49 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   }
 
   const applyAllVisible = async () => {
+    const currentRows = () => {
+      const history = useHistoryStore.getState()
+      if (history.selectedCheckId !== selectedCheckId) return null
+      const live = useCheckStore.getState()
+      const saved = history.selectedCheck?.id === selectedCheckId ? savedCheckReferences(history.selectedCheck) : null
+      const useLive = live.currentCheckId === selectedCheckId && ['checking', 'in_progress'].includes(live.status)
+      return (useLive && live.references?.length ? live.references : saved) || []
+    }
+    const initialRows = currentRows()
+    if (!initialRows) return
     // Capture the current target set and preserve user-edited rows.
     const targets = []
     filtered.forEach(({ ref, position: i }) => {
       const k = keyFor(ref, i)
-      if (decisions[k]?.status === 'edited') return
+      if (decisions[k]?.status) return
       // A possible alternative may be a completely different paper. Require
       // an explicit per-row decision; never accept it via the bulk action.
       if ((ref.warnings || []).some(w => w.requires_user_confirmation)) return
       // The user decided to keep this reference as cited.
       if (userVerdict(ref)) return
-      targets.push({ ref, i, k })
+      // The view may normalize indexes on copied rows. For legacy data retain
+      // the matching source object at this position instead of the view copy.
+      const original = initialRows[i]
+      if (!ref.ref_uid && (!original || original.ref_uid || original.id !== ref.id || original.title !== ref.title)) return
+      targets.push({ uid: ref.ref_uid, original, k })
     })
     if (targets.length) {
       // Re-verify the applied refs in parallel (cap 4) so the badge updates.
       const queue = targets.slice()
       const worker = async () => {
         while (queue.length) {
-          const { ref, i } = queue.shift()
+          const { uid, original, k } = queue.shift()
+          const rows = currentRows()
+          if (!rows) return
+          // Legacy rows without a durable identity are only safe while the exact
+          // observed row still exists. Never fall back for a known UID.
+          const i = rows.findIndex(row => uid ? String(row?.ref_uid ?? '') === String(uid) : row === original)
+          const ref = rows[i]
+          const currentDecisions = useCorrectionDecisionsStore.getState()
+          if (!ref || getReviewList(ref) !== 'automated' || userVerdict(ref) || ref._pre_correction
+            || (ref.warnings || []).some(w => w.requires_user_confirmation)
+            || !hasActionableCorrection(withStyleIssues(ref, format), format, i, effectiveOptions)
+            || (currentDecisions.checkId === selectedCheckId && (currentDecisions.decisions[k]?.status || currentDecisions.pending[k]))) continue
           await applyAndReverify(ref, i)
         }
       }
