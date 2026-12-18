@@ -289,7 +289,8 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
             {hasSelectedCheckData && displayStatus === 'completed' && (
               <>
                 <RetractionResults key={'ret-' + selectedCheckId} checkId={selectedCheckId} references={selectedCheck.results} />
-                <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order} />
+                <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order}
+                  onRechecked={report => useHistoryStore.getState().updateCheckCitationOrder(selectedCheckId, report)} />
               </>
             )}
           </>}

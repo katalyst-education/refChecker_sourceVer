@@ -1064,6 +1064,20 @@ export const useHistoryStore = create((set, get) => ({
     })
   },
 
+  updateCheckCitationOrder: (checkId, report) => {
+    const update = item => item?.id === checkId ? { ...item, citation_order: report } : item
+    set(state => {
+      const cached = state.detailCache[checkId]
+      return {
+        history: state.history.map(update),
+        selectedCheck: update(state.selectedCheck),
+        detailCache: cached
+          ? { ...state.detailCache, [checkId]: { ...cached, check: update(cached.check) } }
+          : state.detailCache,
+      }
+    })
+  },
+
   updateCheckReferenceLists: (checkId, referenceLists) => {
     const update = item => item?.id === checkId ? { ...item, reference_lists: referenceLists } : item
     set(state => {

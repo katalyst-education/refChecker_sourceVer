@@ -292,6 +292,24 @@ describe('batch navigation', () => {
 })
 
 describe('history mutations', () => {
+  it('keeps the rechecked citation report on the same check in the detail cache', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const paper = check(1, { citation_order: { ordering: { consistent: false } } })
+    const other = check(2)
+    store.setState({ history: [paper, other], selectedCheck: paper, selectedCheckId: 1,
+      detailCache: { 1: { check: paper, fetchedAt: Date.now() } } })
+    const updated = { ordering: { consistent: true } }
+
+    store.getState().updateCheckCitationOrder(1, updated)
+    expect(store.getState().selectedCheck).toEqual({ ...paper, citation_order: updated })
+    expect(store.getState().history[1]).toBe(other)
+    store.getState().clearSelection()
+    await store.getState().selectCheck(1)
+    expect(store.getState().selectedCheck.citation_order).toBe(updated)
+    expect(api.getCheckDetail).not.toHaveBeenCalled()
+  })
+
   it.each(['label', 'title'])('keeps the updated %s when returning through the detail cache', async (field) => {
     const api = await import('../utils/api')
     const { useHistoryStore: store } = await import('./useHistoryStore')

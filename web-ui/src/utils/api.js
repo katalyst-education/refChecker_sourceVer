@@ -290,6 +290,7 @@ export const exportBatchFile = (batchId, opts = {}) =>
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { params: { wait: false } })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
+export const recheckCitationIntegrity = (checkId) => api.post(`/check/${checkId}/citation-integrity`, null, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The
 // optional config carries {llm_config_id, provider, model, api_key}.
