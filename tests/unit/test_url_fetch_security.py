@@ -38,6 +38,27 @@ def test_public_fetch_uses_validated_address_and_original_authority(monkeypatch,
     assert lookups == [("public.example", 8443)]
 
 
+@pytest.mark.parametrize("variable", ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"])
+def test_pinned_tls_keeps_explicit_ca_bundle_without_environment_proxy(monkeypatch, tmp_path, variable):
+    bundle = tmp_path / "ca-stub.pem"
+    bundle.touch()  # The fake pool records the path without reading a certificate.
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.setenv(variable, str(bundle))
+    monkeypatch.setenv("https_proxy", "http://proxy.example:8080")
+    monkeypatch.setattr(url_utils, "_resolve_remote_fetch_addresses", lambda url: ["192.0.2.1"])
+
+    def fake_urlopen(pool, *_args, **_kwargs):
+        conn = pool._new_conn()
+        assert conn.host == "192.0.2.1"
+        assert conn.server_hostname == conn.assert_hostname == "public.example"
+        assert conn.cert_reqs == "CERT_REQUIRED"
+        assert conn.ca_certs == str(bundle)
+        return urllib3.response.HTTPResponse(body=BytesIO(b"page"), status=200, preload_content=False)
+
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
+    assert url_utils.get_public_url("https://public.example/article").content == b"page"
+
+
 class _FakeResponse:
     def __init__(self, status_code=200, headers=None, content=b'%PDF-1.4 test'):
         self.status_code = status_code

@@ -8,6 +8,7 @@ related to academic references.
 
 import logging
 import ipaddress
+import os
 import re
 import socket
 import time
@@ -173,6 +174,10 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
     with requests.Session() as session:
         # A proxy would choose the connection target instead of the adapter.
         session.trust_env = False
+        # A custom trust store changes certificate verification, not routing.
+        ca_bundle = os.environ.get('REQUESTS_CA_BUNDLE') or os.environ.get('CURL_CA_BUNDLE')
+        if ca_bundle:
+            session.verify = ca_bundle
         adapter = _PinnedAddressAdapter()
         session.mount('http://', adapter)
         session.mount('https://', adapter)
