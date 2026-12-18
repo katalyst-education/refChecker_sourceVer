@@ -27,7 +27,8 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
   // Nothing was matched: that is the headline. A drafting note or a malformed
   // author abbreviation stays listed on the row as a warning, but it must not
   // make a reference no database holds read as "found, minor issue". This
-  // mirrors the precedence in backend/reference_status.py.
+  // mirrors effective_reference_status in backend/reference_status.py, which
+  // the history counters and the reports use.
   if (baseStatus === 'unverified') return 'unverified'
   if (hasWarnings) return 'warning'
   if (hasSuggestions) return 'suggestion'
