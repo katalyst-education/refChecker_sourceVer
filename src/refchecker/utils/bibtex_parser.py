@@ -14,6 +14,8 @@ import re
 import logging
 from typing import List, Dict, Any
 
+from refchecker.utils.publication_fields import SPECIFIC_THESIS_TYPES, classify_document_tail
+
 logger = logging.getLogger(__name__)
 
 
@@ -210,6 +212,24 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
         'key': entry_key,
         'fields': fields
     }
+
+
+def _bibtex_document_kind(entry_type, fields):
+    if entry_type == 'techreport':
+        return {'type': entry_type, **{target: fields[source] for source, target in
+                (('institution', 'institution'), ('number', 'report_number')) if fields.get(source)}}
+
+    thesis_entry = 'mastersthesis' if entry_type == 'masterthesis' else entry_type
+    if thesis_entry not in SPECIFIC_THESIS_TYPES:
+        return {}
+    admitted = SPECIFIC_THESIS_TYPES[thesis_entry]
+    thesis_type = admitted[0]
+    if label := classify_document_tail(fields.get('type', '')):
+        printed = label.fields.get('thesis_type')
+        if printed in admitted:
+            thesis_type = printed
+    institution = fields.get('school') or fields.get('institution')
+    return {'type': thesis_entry, 'thesis_type': thesis_type, **({'institution': institution} if institution else {})}
 
 
 def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
@@ -417,7 +437,8 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         publication['issue'] = (reference.get('number') if entry_type == 'article' else None) or fields.get('issue')
         publication['article_number'] = fields.get('eid') or fields.get('articlenumber')
         reference.update({key: value for key, value in publication.items() if value})
-        
+        reference.update(_bibtex_document_kind(entry_type, fields))
+
         from refchecker.utils.reference_metadata import record_extraction_source
 
         record_extraction_source(reference, 'bib', source_text=entry['raw_text'])

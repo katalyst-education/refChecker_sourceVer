@@ -3,6 +3,7 @@
 import pytest
 
 from backend import export
+from refchecker.utils.bibtex_parser import parse_bibtex_references
 
 THESIS = {'title': 'Quiet flows in lunar dust', 'authors': ['A. Bexter'], 'year': 2003, 'venue': '',
           'type': 'thesis', 'thesis_type': 'phd', 'institution': 'Univ. of Nordstadt'}
@@ -141,3 +142,33 @@ def test_backend_type_fields_use_a_single_cited_snapshot(snapshots, detail, bibt
     row = {**THESIS, 'bibtex_type': 'phdthesis', **snapshots}
     assert export._document_kind_detail(export._cited_ref_data(row)) == (detail or '')
     assert export.serialize_reference_as_style(row, 'bibtex').startswith(f'@{bibtex_type}{{')
+
+
+@pytest.mark.parametrize('entry, fields, expected, exported_type', [
+    ('techreport', 'institution={Zorp Research Lab}, number={TR-31}',
+     {'type': 'techreport', 'institution': 'Zorp Research Lab', 'report_number': 'TR-31'}, 'techreport'),
+    ('phdthesis', 'school={Example University}',
+     {'type': 'phdthesis', 'institution': 'Example University', 'thesis_type': 'phd'}, 'phdthesis'),
+    ('mastersthesis', 'school={Example University}',
+     {'type': 'mastersthesis', 'institution': 'Example University', 'thesis_type': 'master'}, 'mastersthesis'),
+    ('mastersthesis', 'school={Example University}, type={Diploma thesis}',
+     {'type': 'mastersthesis', 'institution': 'Example University', 'thesis_type': 'diploma'}, 'mastersthesis'),
+    ('masterthesis', "institution={Example University}, type={Bachelor's thesis}",
+     {'type': 'mastersthesis', 'institution': 'Example University', 'thesis_type': 'bachelor'}, 'mastersthesis'),
+    ('article', 'journal={Journal of Examples}, number={31}', {'issue': '31', 'number': '31'}, 'article'),
+])
+def test_bibtex_structured_type_details_survive_import_and_export(entry, fields, expected, exported_type):
+    raw = f'@{entry}{{study, title={{A Synthetic Study}}, author={{Jane Doe}}, year={{2020}}, {fields}}}'
+    [parsed] = parse_bibtex_references(raw)
+
+    assert parsed['raw_text'] == parsed['extraction_provenance']['source_text'] == raw
+    assert parsed['bibtex_type'] == entry
+    assert {key: parsed.get(key) for key in expected} == expected
+    if entry != 'article':
+        assert not parsed.get('issue')
+    rendered = export.serialize_reference_as_style(parsed, 'bibtex')
+    assert rendered.startswith(f'@{exported_type}{{')
+    if entry in {'article', 'techreport'}:
+        assert rendered.count('number = ') == 1
+    [roundtrip] = parse_bibtex_references(rendered)
+    assert {key: roundtrip.get(key) for key in expected} == expected
