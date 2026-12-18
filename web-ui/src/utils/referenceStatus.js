@@ -17,6 +17,7 @@ export const isWebsiteVerifiedReference = (reference = {}) => {
 
 export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = false) => {
   const baseStatus = String(reference.status || '').trim().toLowerCase()
+  if (baseStatus === 'unchecked') return 'unchecked'
   const hasErrors = Array.isArray(reference.errors) && reference.errors.some(
     issue => String(issue?.error_type || '').toLowerCase() !== 'unverified'
   )
@@ -53,7 +54,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
 
   const processed = references.filter(reference => {
     const status = String(reference?.status || '').toLowerCase()
-    return status && !['pending', 'checking', 'in_progress', 'queued', 'processing', 'started'].includes(status)
+    return status && !['pending', 'checking', 'in_progress', 'queued', 'processing', 'started', 'unchecked'].includes(status)
   })
 
   let errorsCount = 0

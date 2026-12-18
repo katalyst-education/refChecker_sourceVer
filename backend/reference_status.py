@@ -252,6 +252,8 @@ def effective_reference_status(ref: Dict[str, Any], is_complete: bool = True) ->
     was matched, then warning, suggestion, verified.
     """
     base_status = str(ref.get('status') or '').strip().lower()
+    if base_status == 'unchecked':
+        return 'unchecked'
     if any(not _is_unverified_marker(issue) for issue in ref.get('errors') or []):
         return 'error'
     if base_status == 'unverified':

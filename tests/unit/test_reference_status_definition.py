@@ -50,8 +50,13 @@ def test_a_reference_without_a_result_is_not_checked_yet():
     assert database._get_effective_reference_status({'status': 'in_progress'}, False) == 'checking'
     # The check ended before this reference was verified.
     assert database._get_effective_reference_status(waiting, True) == 'unchecked'
-    # A report has no such state and keeps listing the row as before.
-    assert export._effective_status(waiting) == 'verified'
+    assert export._effective_status(waiting) == 'unchecked'
+
+
+def test_history_does_not_count_an_explicitly_unchecked_row_as_processed():
+    rows = [{'status': 'verified', 'index': 1}, {'status': 'unchecked', 'index': 2}]
+    counts = _compute_reference_buckets_from_results(rows, is_complete=True, stored_total_refs=2)
+    assert (counts['processed_refs'], counts['total_refs'], counts['refs_verified']) == (1, 2, 1)
 
 
 def _check_rows():

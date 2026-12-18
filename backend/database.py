@@ -337,7 +337,7 @@ def _compute_reference_buckets_from_results(
         if not isinstance(ref, dict):
             continue
         status = str(ref.get("status") or "").strip().lower()
-        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
+        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started", "unchecked"}:
             continue
         cited_identity = {
             key: ref.get(key)
