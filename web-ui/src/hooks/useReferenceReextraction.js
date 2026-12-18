@@ -7,9 +7,10 @@ import { getReviewList } from '../utils/referenceStatus'
  * Re-extract the error and unverified references of one check: start, cancel,
  * recover the running operation after a reload and list previous runs. The
  * references a cancelled check never checked ("pending") are open as well:
- * the same operation gives them their first check.
+ * the same operation gives them their first check. Those of an unfinished
+ * check are still to come and do not count.
  */
-export default function useReferenceReextraction({ checkId, references }) {
+export default function useReferenceReextraction({ checkId, references, finished = true }) {
   const operation = useReferenceSearchStore(s => s.operations[referenceSearchKey(checkId, 'check:reextract-errors')])
   const register = useReferenceSearchStore(s => s.register)
   const [starting, setStarting] = useState(false)
@@ -18,8 +19,9 @@ export default function useReferenceReextraction({ checkId, references }) {
   const [recoveryError, setRecoveryError] = useState('')
   const [recoveryAttempt, setRecoveryAttempt] = useState(0)
   const [recentRuns, setRecentRuns] = useState([])
+  const open = finished ? ['error', 'unverified', 'pending'] : ['error', 'unverified']
   const count = (references || []).filter(ref =>
-    getReviewList(ref) === 'automated' && ['error', 'unverified', 'pending'].includes(ref.status)
+    getReviewList(ref) === 'automated' && open.includes(ref.status)
   ).length
   const active = ['queued', 'running', 'cancelling'].includes(operation?.status)
   const progress = operation?.progress || operation || {}

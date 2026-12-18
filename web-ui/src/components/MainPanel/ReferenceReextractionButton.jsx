@@ -2,7 +2,8 @@ import Button from '../common/Button'
 import useReferenceReextraction from '../../hooks/useReferenceReextraction'
 
 export default function ReferenceReextractionButton({ checkId, references, disabled = false, children }) {
-  const state = useReferenceReextraction({ checkId, references })
+  // The action is disabled for as long as the check is unfinished.
+  const state = useReferenceReextraction({ checkId, references, finished: !disabled })
   const { count, active, operation, starting, recovering, recoveryError, start, cancel } = state
   if (!checkId || checkId < 1) return null
   const controls = (
