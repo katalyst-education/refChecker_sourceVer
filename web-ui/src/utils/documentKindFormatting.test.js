@@ -208,6 +208,17 @@ describe('RIS arXiv accession number', () => {
 })
 
 describe('RIS type of a confirmed journal article', () => {
+  it.each([
+    [{ cited_metadata: { publication_type: 'journal-article' } }, 'JOUR'],
+    [{ cited_metadata: { publication_type: 'preprint' }, publication_type: 'journal-article' }, 'GEN'],
+    [{ cited_metadata: {}, publication_type: 'journal-article' }, 'GEN'],
+    [{ cited_metadata: null, original_reference: { publication_type: 'journal-article' } }, 'JOUR'],
+    [{ publication_type: 'journal-article' }, 'JOUR'],
+  ])('selects one RIS publication type from %j', (snapshots, type) => {
+    const row = { ...base, venue: 'Zorp Letters', arxiv_id: '2501.01234', ...snapshots }
+    expect(exportReferenceAsRIS(row)).toContain(`TY  - ${type}`)
+  })
+
   it('keeps a confirmed journal article a journal record despite an arXiv identifier', () => {
     const row = { ...base, type: 'journal-article', venue: 'Zorp Letters', doi: '10.5555/zorp.1', arxiv_id: '2501.01234' }
     const ris = exportReferenceAsRIS(row)
