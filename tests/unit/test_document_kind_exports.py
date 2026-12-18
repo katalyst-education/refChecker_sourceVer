@@ -183,6 +183,24 @@ def test_bibtex_structured_type_details_survive_import_and_export(entry, fields,
     assert {key: roundtrip.get(key) for key in expected} == expected
 
 
+@pytest.mark.parametrize('entry, fields, details', [
+    ('techreport', 'institution={Zorp Research Lab}, number={TR-31}, url={https://arxiv.org/abs/2501.01234}',
+     {'institution': 'Zorp Research Lab', 'report_number': 'TR-31'}),
+    ('techreport', 'institution={Zorp Research Lab}, number={TR-31}, eprint={2501.01234}',
+     {'institution': 'Zorp Research Lab', 'report_number': 'TR-31'}),
+    ('phdthesis', 'school={Example University}, url={https://arxiv.org/abs/2501.01234}',
+     {'institution': 'Example University', 'thesis_type': 'phd'}),
+])
+def test_bibtex_report_or_thesis_on_arxiv_keeps_its_lookup_type(entry, fields, details):
+    raw = f'@{entry}{{study, title={{A Synthetic Study}}, author={{Jane Doe}}, year={{2020}}, {fields}}}'
+    [parsed] = parse_bibtex_references(raw)
+
+    # Verification reads the identifier of an 'arxiv' row from its URL.
+    assert parsed['type'] == 'arxiv' and parsed['url'] == 'https://arxiv.org/abs/2501.01234'
+    assert parsed['bibtex_type'] == entry
+    assert {key: parsed.get(key) for key in details} == details
+
+
 # Open: the importer keeps LaTeX source in every field (titles and journals too), and a
 # backslash-escaped brace is not balanced BibTeX. A fix belongs in a shared decoder for all fields.
 @pytest.mark.xfail(strict=True, reason='BibTeX import does not decode LaTeX escapes')

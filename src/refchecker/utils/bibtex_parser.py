@@ -437,7 +437,11 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         publication['issue'] = (reference.get('number') if entry_type == 'article' else None) or fields.get('issue')
         publication['article_number'] = fields.get('eid') or fields.get('articlenumber')
         reference.update({key: value for key, value in publication.items() if value})
-        reference.update(_bibtex_document_kind(entry_type, fields))
+        document_kind = _bibtex_document_kind(entry_type, fields)
+        if ref_type == 'arxiv':
+            # Verification reads the identifier of an 'arxiv' row from its URL, so the details join that type.
+            document_kind.pop('type', None)
+        reference.update(document_kind)
 
         from refchecker.utils.reference_metadata import record_extraction_source
 
