@@ -68,7 +68,7 @@ export const findReferencePosition = (list, target, fallbackPos = -1) => {
 }
 
 /**
- * Apply / restore / reject a suggested correction for one reference.
+ * Apply or restore a suggested correction and persist verdicts for one reference.
  * Shared by the Corrections overview and the check-detail reference card so
  * a decision made in one is visible (and undoable) in the other.
  */
@@ -226,49 +226,6 @@ export default function useCorrectionActions(selectedCheckId) {
     return true
   }
 
-  // Restore an accepted correction before recording a rejection.
-  const rejectCorrection = async (ref, i, k) => {
-    const prevStatus = decisions[k]?.status
-    if (prevStatus === 'applied' || prevStatus === 'edited') {
-      if (!await restoreOriginal(ref, i)) return
-    }
-    setDecision(k, { status: 'rejected' })
-
-    const confirmation = (ref.warnings || []).find(w => w.requires_user_confirmation)
-    if (confirmation && selectedCheckId) {
-      try {
-        const response = await decideReferenceWarning(
-          selectedCheckId,
-          toApiReferenceId(ref, i),
-          {
-            warning_type: confirmation.error_type || confirmation.warning_type,
-            decision: 'dismissed',
-            expected_id: ref?.id ?? null,
-            expected_index: ref?.index ?? null,
-            expected_title: ref?.title ?? null,
-          },
-        )
-        const updated = response?.data?.reference
-        if (updated) {
-          // The live rows and the open detail may belong to another check by
-          // now; their numbering says nothing about this check's reference.
-          const checkStore = useCheckStore.getState()
-          if (String(checkStore.currentCheckId) === String(selectedCheckId)) {
-            const currentPos = findReferencePosition(checkStore.references || [], ref)
-            if (currentPos >= 0) checkStore.updateReference(currentPos, updated)
-          }
-          const historyStore = useHistoryStore.getState()
-          if (String(historyStore.selectedCheck?.id) === String(selectedCheckId)) {
-            const historyPos = findReferencePosition(historyStore.selectedCheck.results || [], ref)
-            if (historyPos >= 0) historyStore.updateHistoryReference(selectedCheckId, historyPos, updated)
-          }
-        }
-      } catch {
-        // Keep the local decision visible; the user can retry after reopening.
-      }
-    }
-  }
-
   // Persist the user's verdict (kept_verified / kept_unverified / undo_kept).
   // The server replaces the whole row, so the stores replace it as well;
   // merging would keep a reverted user_verdict alive.
@@ -318,7 +275,7 @@ export default function useCorrectionActions(selectedCheckId) {
   return {
     decisions, setDecisions, originalSnapshots, setOriginalSnapshots,
     correctionPending, setCorrectionPending, correctionErrors, setCorrectionErrors,
-    keyFor, setDecision, applyAndReverify, restoreOriginal, rejectCorrection,
+    keyFor, setDecision, applyAndReverify, restoreOriginal,
     keepOriginal, undoKeepOriginal,
   }
 }
