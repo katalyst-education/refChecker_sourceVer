@@ -2788,18 +2788,25 @@ class Database:
             return cursor.rowcount > 0
 
     async def get_check_references(self, check_id: int, user_id: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+        return await self._read_reference_rows("results_json", check_id, user_id)
+
+    async def get_unchecked_references(self, check_id: int, user_id: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+        """Rows a cancelled scan never reached; they are kept apart from its results."""
+        return await self._read_reference_rows("unchecked_references_json", check_id, user_id)
+
+    async def _read_reference_rows(self, column: str, check_id: int, user_id: Optional[int]) -> Optional[List[Dict[str, Any]]]:
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             if user_id is None:
-                cursor = await db.execute("SELECT results_json FROM check_history WHERE id = ?", (check_id,))
+                cursor = await db.execute(f"SELECT {column} FROM check_history WHERE id = ?", (check_id,))
             else:
-                cursor = await db.execute("SELECT results_json FROM check_history WHERE id = ? AND user_id = ?", (check_id, user_id))
+                cursor = await db.execute(f"SELECT {column} FROM check_history WHERE id = ? AND user_id = ?", (check_id, user_id))
             row = await cursor.fetchone()
             if not row:
                 return None
             try:
                 return _sanitize_loaded_reference_results(
-                    json.loads(row["results_json"] or "[]")
+                    json.loads(row[column] or "[]")
                 )
             except Exception:
                 return []
@@ -2810,8 +2817,8 @@ class Database:
         await conn.execute("PRAGMA busy_timeout=5000")
         await conn.execute("BEGIN IMMEDIATE")
         conn.row_factory = aiosqlite.Row
-        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json, status "
-                 "FROM check_history WHERE id = ?")
+        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json, status, "
+                 "unchecked_references_json FROM check_history WHERE id = ?")
         params = [check_id]
         if user_id is not None:
             query += " AND user_id = ?"
@@ -2991,6 +2998,41 @@ class Database:
                     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP''',
                     (owner, key, json.dumps(choice)))
+            await conn.commit()
+            return 'saved'
+
+    async def save_first_reference_check(self, check_id, expected, updated, user_id=None):
+        """Move one never-checked row of a cancelled check into its results.
+
+        Decisions as in replace_check_reference_if_unchanged. A cancelled scan
+        saves its results in completion order; the results and the places of
+        removed rows are put in document order, as the reader sees them while
+        unchecked rows remain.
+        """
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                return 'not_found'
+            if row["status"] not in self._FINISHED_CHECK_STATUSES:
+                return 'check_running'
+            unchecked = _sanitize_loaded_reference_results(json.loads(row["unchecked_references_json"] or "[]"))
+            if expected not in unchecked:
+                return 'reference_changed'
+            unchecked.remove(expected)
+            index = self._stored_reference_index
+            results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
+            results = sorted([*results, updated], key=index)
+            removed = json.loads(row["removed_references_json"] or "[]")
+            for item in removed:
+                rows = [*results, *(other["reference"] for other in removed)]
+                item["position"] = sum(index(ref) < index(item["reference"]) for ref in rows)
+            if removed:
+                await self._write_removed_references(conn, check_id, removed)
+            await self._write_updated_reference_rows(conn, check_id, results)
+            await conn.execute(
+                "UPDATE check_history SET unchecked_references_json = ? WHERE id = ?",
+                (json.dumps(unchecked, default=str), check_id),
+            )
             await conn.commit()
             return 'saved'
 
