@@ -65,6 +65,7 @@ if (
 import aiosqlite
 from . import admin_insights, check_folders
 from .database import (
+    CheckRunningError,
     ReferenceSearchLimitReached,
     db,
     ensure_reference_uids,
@@ -8277,10 +8278,13 @@ async def add_reference_to_check(
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
     before_index = {r.get("id"): r.get("index") for r in refs if r.get("id") is not None}
-    inserted = await db.insert_check_reference(
-        check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
-        insert_at_index=payload.insert_at_index,
-    )
+    try:
+        inserted = await db.insert_check_reference(
+            check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
+            insert_at_index=payload.insert_at_index,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if inserted is None:
         raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
     refs, position = inserted
@@ -10222,6 +10226,7 @@ async def investigate_reference_suggestion(
             key: evidence[key] for key in ('id', 'retrieved_at', 'method', 'source_url', 'matched_database', 'retrieved_metadata', 'comparison', 'accepted_changes')
         }
     decision = await db.commit_reference_investigation(check_id, target, updated, evidence, user_id=owner_id)
+    _refuse_edit_of_running_check(decision)
     if decision == 'reference_changed':
         raise HTTPException(status_code=409, detail="The original reference changed during investigation; evidence was retained but the reference was not overwritten")
     if decision == 'not_found':

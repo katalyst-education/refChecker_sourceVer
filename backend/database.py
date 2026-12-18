@@ -437,6 +437,10 @@ def _compute_reference_buckets_from_results(
     }
 
 
+class CheckRunningError(ValueError):
+    """The scan still owns the bibliography rows."""
+
+
 class Database:
     """Handles SQLite database operations for check history and LLM configs"""
 
@@ -2871,6 +2875,7 @@ class Database:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             if row is None:
                 return None
+            self._require_terminal_bibliography(row)
             results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
             if expected_uids != [ref.get("ref_uid") for ref in results]:
                 return None
@@ -2925,7 +2930,7 @@ class Database:
         if row is None:
             raise LookupError("Check not found")
         if row["status"] not in cls._FINISHED_CHECK_STATUSES:
-            raise ValueError("Wait for the check to finish before removing or restoring references.")
+            raise CheckRunningError("Wait for the check to finish, then try again.")
 
     async def remove_check_reference(self, check_id, user_id, find_index):
         async with aiosqlite.connect(self.db_path) as conn:
@@ -3032,17 +3037,10 @@ class Database:
     async def update_reference_lists(self, check_id, user_id, *, list_id=None, name=None):
         """Create or rename a list, or remove a list and return its entries to Unverified."""
         async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute("PRAGMA busy_timeout=5000")
-            await conn.execute("BEGIN IMMEDIATE")
-            query = "SELECT reference_lists_json, results_json FROM check_history WHERE id = ?"
-            params = [check_id]
-            if user_id is not None:
-                query += " AND user_id = ?"
-                params.append(user_id)
-            row = await (await conn.execute(query, params)).fetchone()
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             if row is None:
                 raise LookupError("Check not found.")
-            lists = _read_reference_lists(row[0])
+            lists = _read_reference_lists(row["reference_lists_json"])
             current = next((item for item in lists if item["id"] == list_id), None)
             if list_id is not None and current is None:
                 raise LookupError("Reference list not found.")
@@ -3061,13 +3059,14 @@ class Database:
                 from backend.reference_result import mark_reference_unverified
 
                 lists.remove(current)
-                results = _sanitize_loaded_reference_results(json.loads(row[1] or "[]"))
+                results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
                 for position, reference in enumerate(results):
                     if reference.get("review_list") == list_id:
                         updated = mark_reference_unverified(reference)
                         results[position] = updated
                         changed_rows.append(updated)
                 if changed_rows:
+                    self._require_terminal_bibliography(row)
                     await self._write_updated_reference_rows(conn, check_id, results)
                 current = None
 
@@ -3091,7 +3090,7 @@ class Database:
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute("PRAGMA busy_timeout=5000")
             await conn.execute("BEGIN IMMEDIATE")
-            query = "SELECT results_json FROM check_history WHERE id = ?"
+            query = "SELECT results_json, status FROM check_history WHERE id = ?"
             params = [check_id]
             if user_id is not None:
                 query += " AND user_id = ?"
@@ -3109,6 +3108,8 @@ class Database:
             )]
             unchanged = len(matches) == 1 and results[matches[0]] == expected
             decision = 'reference_changed' if not unchanged else 'saved' if updated is not None else 'recorded'
+            if decision == 'saved' and row[1] not in self._FINISHED_CHECK_STATUSES:
+                decision = 'check_running'
             if decision == 'saved':
                 results[matches[0]] = updated
                 await self._write_updated_reference_rows(conn, check_id, results)

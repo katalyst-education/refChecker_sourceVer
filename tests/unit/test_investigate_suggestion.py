@@ -111,6 +111,7 @@ def test_promotion_compares_original_to_retrieved_record_not_suggestion(monkeypa
     (False, False, None), (True, False, None), (False, True, None),
     (False, False, {'status_code': 403, 'access_blocked': True}),
     (False, False, {'status_code': 200, 'content_type': 'application/pdf'}),
+    ('check_running', False, None),
 ])
 def test_confirmed_original_is_saved_without_overwriting_concurrent_edits(monkeypatch, changed, cache_failure, web_metadata):
     original = {'id': '1', 'title': 'Original citation', 'authors': ['An Author'], 'year': 2007}
@@ -120,7 +121,8 @@ def test_confirmed_original_is_saved_without_overwriting_concurrent_edits(monkey
     cache = AsyncMock(side_effect=RuntimeError('Cache unavailable')) if cache_failure else AsyncMock(return_value='identity')
     monkeypatch.setattr(main.db, 'replace_check_references', save)
     monkeypatch.setattr(main.db, 'upsert_verified_reference', cache)
-    commit = AsyncMock(return_value='reference_changed' if changed else 'recorded' if web_metadata else 'saved')
+    decision = 'check_running' if changed == 'check_running' else 'reference_changed' if changed else 'recorded' if web_metadata else 'saved'
+    commit = AsyncMock(return_value=decision)
     monkeypatch.setattr(main.db, 'commit_reference_investigation', commit)
     for name in ('_resolve_semantic_scholar_api_key', '_resolve_google_books_api_key', '_resolve_paperclip_api_key'):
         monkeypatch.setattr(main, name, AsyncMock(return_value=None))
@@ -133,6 +135,8 @@ def test_confirmed_original_is_saved_without_overwriting_concurrent_edits(monkey
         with pytest.raises(HTTPException) as error:
             asyncio.run(main.investigate_reference_suggestion(42, '1', request, UserInfo(id=1, provider='test')))
         assert error.value.status_code == 409
+        if decision == 'check_running':
+            assert 'finish' in error.value.detail
         save.assert_not_called()
         cache.assert_not_called()
     else:
