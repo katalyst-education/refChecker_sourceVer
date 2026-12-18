@@ -395,7 +395,7 @@ def _title_label_thesis(thesis_type, tail):
     return DocumentKind('thesis', fields, True)
 
 
-def _reconcile_document_kind(reference, tail, source, *, printed_venue='', thesis_type='', printed_issue=False):
+def _reconcile_document_kind(reference, tail, source, *, printed_venue='', thesis_type='', printed_issues=()):
     """Type a thesis, report, patent or arXiv preprint from its printed marker.
 
     The source tail decides; a thesis label stripped from the title
@@ -416,7 +416,7 @@ def _reconcile_document_kind(reference, tail, source, *, printed_venue='', thesi
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
                         None)
     if document is not None:
-        _apply_document_kind(reference, document, source, printed_issue=printed_issue)
+        _apply_document_kind(reference, document, source, printed_issues=printed_issues)
 
 
 _ARXIV_ID = r'\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7}'
@@ -437,7 +437,7 @@ def _arxiv_url_identifier(url):
     return match['id'] if match else ''
 
 
-def _apply_document_kind(reference, document, source, *, printed_issue=False):
+def _apply_document_kind(reference, document, source, *, printed_issues=()):
     """Refine a generic type and fill the details a printed document type names."""
     provenance = reference['extraction_provenance']
     if document.kind == 'arxiv' and not (
@@ -471,9 +471,10 @@ def _apply_document_kind(reference, document, source, *, printed_issue=False):
         elif not parsed:
             _set_extracted_field(reference, field, value, reason)
     number, issue = document.fields.get('report_number'), reference.get('issue')
-    if (number and issue and not printed_issue
-            and publication_value_key('issue', issue) == publication_value_key('issue', number)):
-        # The locator parser masks the report number; only a separate locator is an issue.
+    number_key = publication_value_key('issue', number)
+    if (number and issue and publication_value_key('issue', issue) == number_key
+            and all(publication_value_key('issue', printed) != number_key for printed in printed_issues)):
+        # The locator parser masks the report number; only a locator that prints this value is an issue.
         _set_extracted_field(reference, 'issue', '', reason)
     if has_explicit_venue(reference):
         return
@@ -510,7 +511,7 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False, thesi
     _reconcile_document_kind(
         reference, tail, provenance.get('source_text') or reference.get('raw_text') or '',
         printed_venue=fields.get('venue', ''), thesis_type=thesis_type,
-        printed_issue='issue' in fields or 'issue' in ambiguous,
+        printed_issues=(fields.get('issue'), *ambiguous.get('issue', ())),
     )
 
     title_key = _title_key(title)

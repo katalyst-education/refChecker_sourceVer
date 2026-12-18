@@ -328,6 +328,16 @@ def test_report_issue_requires_its_own_printed_locator(marker, issue):
         assert row['extraction_provenance']['source_text'] == f'[8] {content}'
 
 
+def test_parsed_issue_repeating_the_report_number_is_not_a_different_printed_issue():
+    content = 'C. Dorn, “Tables of zorp constants,” Quellbach Lab, Tech. Rep. 31, no. 4, 1970.'
+    llm = _llm_row(8, content, title='Tables of zorp constants', authors=['C. Dorn'], issue='31')
+
+    # The source prints issue 4; the parsed 31 only repeats the report number.
+    assert llm['report_number'] == '31' and not llm.get('issue')
+    assert llm['extraction_provenance']['review']['issue'] == {'parsed': '31', 'source': '4'}
+    assert _regex_row(8, content)['issue'] == '4'
+
+
 @pytest.mark.parametrize('tail, number', [
     (', Technical Report TR-12.34, 2004.', 'TR-12.34'),
     (', Quellbach Lab, Tech. Rep. 2004/17.3, 2004.', '2004/17.3'),
