@@ -13,6 +13,38 @@ const check = (id, extra = {}) => ({ id, status: 'completed', results: [{ title:
 beforeEach(() => { vi.resetModules(); vi.resetAllMocks() })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
+describe('continuing a cancelled check', () => {
+  const recent = { id: 42, status: 'cancelled', total_refs: 3, processed_refs: 1,
+    results: [{ index: 1, ref_uid: 'a', status: 'verified' }] }
+  const unchecked = [{ index: 2, ref_uid: 'b', status: 'pending' }, { index: 3, ref_uid: 'c', status: 'pending' }]
+  const detail = { ...recent, unchecked_references: unchecked }
+
+  it('hydrates unchecked rows when opened from Recent checks', async () => {
+    const api = await import('../utils/api')
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    api.getCheckDetail.mockResolvedValueOnce({ data: detail })
+    store.setState({ history: [recent] })
+    await store.getState().selectCheck(recent.id)
+    expect(api.getCheckDetail).toHaveBeenCalledWith(recent.id)
+    expect(store.getState().selectedCheck.unchecked_references).toEqual(unchecked)
+  })
+
+  it('advances processed_refs on the first live result without waiting for detail', async () => {
+    const { useHistoryStore: store } = await import('./useHistoryStore')
+    const { useReferenceSearchStore: searches } = await import('./useReferenceSearchStore')
+    store.setState({ selectedCheckId: recent.id, selectedCheck: detail, history: [detail] })
+    const operation = { operation_id: 'resume', check_id: recent.id, reference_key: 'check:reextract-errors', status: 'running' }
+    searches.getState().register(operation)
+    searches.getState().handleMessage({ ...operation, type: 'reference_reextract_progress', sequence: 1,
+      updated_reference_key: 'uid:b', reference: { ...unchecked[0], status: 'verified' } })
+    const state = store.getState()
+    expect(state.selectedCheck.results.map(ref => ref.ref_uid)).toEqual(['a', 'b'])
+    expect(state.selectedCheck.unchecked_references).toEqual([unchecked[1]])
+    expect(state.selectedCheck.processed_refs).toBe(2)
+    expect(state.history[0].processed_refs).toBe(2)
+  })
+})
+
 describe('URL-driven selection', () => {
   it('does not replace a deep link when initial history finishes later', async () => {
     vi.useFakeTimers()
