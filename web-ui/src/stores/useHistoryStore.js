@@ -1007,11 +1007,11 @@ export const useHistoryStore = create((set, get) => ({
 
   replaceHistoryReference: (checkId, reference, findPosition) => {
     const replace = item => {
-      if (item?.id !== checkId || !Array.isArray(item.results)) return item
+      if (String(item?.id) !== String(checkId) || !Array.isArray(item.results)) return item
       const position = findPosition(item.results)
       if (position < 0) return item
       const results = item.results.slice()
-      results[position] = reference
+      results[position] = typeof reference === 'function' ? reference(results[position]) : reference
       return withReferenceCounts(item, results)
     }
 

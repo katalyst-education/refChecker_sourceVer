@@ -104,21 +104,24 @@ export default function useCorrectionActions(selectedCheckId) {
   }
 
   const commitCorrectionResponse = (ref, updated, restoring = false) => {
+    const requestedUid = String(ref.ref_uid ?? '')
+    const returnedUid = String(updated.ref_uid ?? '')
+    if (requestedUid && returnedUid && requestedUid !== returnedUid) {
+      throw new CorrectionResponseError('The server returned a different reference. Please try again.')
+    }
+    const target = returnedUid ? { ...ref, ref_uid: returnedUid } : ref
+    const response = requestedUid && !returnedUid ? { ...updated, ref_uid: requestedUid } : updated
+    const findPosition = refs => findReferencePosition(refs, target)
     const checkStore = useCheckStore.getState()
     const currentRefs = checkStore.references || []
-    const currentPos = findReferencePosition(currentRefs, ref)
+    const currentPos = findPosition(currentRefs)
     const withUndo = previous => reconcileCorrectionResponse(
-      restoring ? previous : previewCorrection(previous, {}), updated, restoring,
+      restoring ? previous : previewCorrection(previous, {}), response, restoring,
     )
-    if (currentPos >= 0 && (!checkStore.currentCheckId || String(checkStore.currentCheckId) === String(selectedCheckId))) {
+    if (currentPos >= 0 && String(checkStore.currentCheckId) === String(selectedCheckId)) {
       checkStore.updateReference(currentPos, withUndo(currentRefs[currentPos]), { replace: true })
     }
-    const historyStore = useHistoryStore.getState()
-    const historyRefs = historyStore.selectedCheck?.results || []
-    const historyPos = findReferencePosition(historyRefs, ref)
-    if (historyPos >= 0 && String(historyStore.selectedCheck?.id) === String(selectedCheckId)) {
-      historyStore.updateHistoryReference(selectedCheckId, historyPos, withUndo(historyRefs[historyPos]), { replace: true })
-    }
+    useHistoryStore.getState().replaceHistoryReference(selectedCheckId, withUndo, findPosition)
   }
 
   // Show a server-confirmed reference in the live and the history view.
