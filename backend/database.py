@@ -3945,28 +3945,13 @@ class Database:
 
     @staticmethod
     async def _select_seen_references_recent_growth(db) -> Dict[str, int]:
+        """Count the rows first seen in the last 24 hours and 7 days for the growth chip."""
         cursor = await db.execute(
             "SELECT COUNT(CASE WHEN first_seen >= datetime('now', '-1 day') THEN 1 END), COUNT(*) "
             "FROM verified_reference_identity WHERE first_seen >= datetime('now', '-7 days')"
         )
         last_24h, last_7d = await cursor.fetchone()
         return {"last_24_hours": last_24h, "last_7_days": last_7d}
-
-    async def verified_references_recent_growth(self) -> Dict[str, int]:
-        """Return how many NEW Seen-Refs rows landed in the last 24h / 7d.
-
-        Powers the FE growth chip on the Seen References tab. Without this,
-        users staring at "120 unique references seen" can't tell whether
-        the count is genuinely stuck (identity-key collision bug upstream)
-        or whether new refs ARE flowing in and 120 is just an old snapshot.
-        Reads against existing `first_seen` column — no schema change.
-        """
-        try:
-            async with aiosqlite.connect(self.db_path) as db:
-                return await self._select_seen_references_recent_growth(db)
-        except Exception as e:
-            logger.warning("verified_references_recent_growth failed: %s", e)
-            return {"last_24_hours": 0, "last_7_days": 0}
 
     async def clear_verified_references(self) -> int:
         """Empty the global identity-keyed reference cache. Returns the

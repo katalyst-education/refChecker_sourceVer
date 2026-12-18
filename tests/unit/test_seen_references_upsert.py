@@ -54,7 +54,7 @@ def test_seen_refs_upsert_records_and_dedups():
              'year': 2020, 'status': 'verified', 'doi': '10.1/abc'})
         assert await db.count_verified_references() == 2
 
-        growth = await db.verified_references_recent_growth()
+        growth = (await db.seen_references_page())['recent_growth']
         assert growth.get('last_24_hours', 0) >= 2  # the growth chip will move
 
     try:
