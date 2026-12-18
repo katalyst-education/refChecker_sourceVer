@@ -60,9 +60,7 @@ def test_report_number_is_exported_once():
 
     bibtex = export.serialize_reference_as_style(row, 'bibtex')
     assert bibtex.count('number = {31}') == 1
-    assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')
-    # A different issue is still a detail of its own.
-    assert 'no. 4' in export.serialize_reference_as_style({**REPORT, 'issue': '4'}, 'ieee')
+    assert 'no. 31' not in export.serialize_reference_as_style(REPORT, 'ieee')
 
 
 def test_report_with_its_own_issue_has_one_number_field():
@@ -103,11 +101,15 @@ def test_specific_types_keep_the_document_kind_details(row, detail, entry, field
     assert bibtex.startswith(entry + '{') and field in bibtex
 
 
-def test_specific_report_type_exports_its_number_once():
-    row = {**REPORT, 'type': 'techreport', 'issue': '31'}
+@pytest.mark.parametrize('kind', ['report', 'techreport'])
+@pytest.mark.parametrize('issue', ['31', '4'])
+def test_report_text_exports_each_issue_even_when_it_equals_the_report_number(kind, issue):
+    row = {**REPORT, 'type': kind, 'issue': issue}
 
     assert export.serialize_reference_as_style(row, 'bibtex').count('number = {31}') == 1
-    assert 'no. 31' not in export.serialize_reference_as_style(row, 'ieee')
+    for style in ('plaintext', 'ieee'):
+        assert f'Tech. Rep. 31, no. {issue}' in export.serialize_reference_as_style(row, style)
+    assert f'Tech. Rep. 31, no. {issue}' in export._citation_data_str(export._cited_ref_data(row))
 
 
 @pytest.mark.parametrize('row, field', [

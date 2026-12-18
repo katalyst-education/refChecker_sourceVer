@@ -316,6 +316,18 @@ def test_regex_report_with_number_label_has_no_issue():
     assert not row.get('issue')
 
 
+@pytest.mark.parametrize('marker, issue', [('Tech. Rep. No. 31', None), ('Tech. Rep. 31, no. 31', '31')])
+def test_report_issue_requires_its_own_printed_locator(marker, issue):
+    content = f'C. Dorn, “Tables of zorp constants,” Quellbach Lab, {marker}, 1970.'
+    regex = _regex_row(8, content)
+    llm = _llm_row(8, content, title='Tables of zorp constants', authors=['C. Dorn'], issue='31')
+
+    for row in (regex, llm):
+        assert row['type'] == 'report' and row['report_number'] == '31'
+        assert (row.get('issue') or None) == issue
+        assert row['extraction_provenance']['source_text'] == f'[8] {content}'
+
+
 @pytest.mark.parametrize('tail, number', [
     (', Technical Report TR-12.34, 2004.', 'TR-12.34'),
     (', Quellbach Lab, Tech. Rep. 2004/17.3, 2004.', '2004/17.3'),

@@ -1058,10 +1058,6 @@ function getCorrectedReferenceData(ref) {
     corrected.type = _documentKind(kindData)
     if (_thesisType(kindData)) corrected.thesis_type = _thesisType(kindData)
     corrected.documentDetail = documentDetail
-    // "Tech. Rep. No. 31": the report number is not also an issue.
-    if (corrected.type === 'report' && _trimmed(corrected.issue) === _trimmed(corrected.report_number)) {
-      corrected.issue = ''
-    }
   }
   return corrected
 }

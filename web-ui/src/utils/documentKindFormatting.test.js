@@ -155,9 +155,14 @@ describe('BibTeX document kinds like backend/export.py', () => {
     for (const field of fields) expect(text).toContain(field)
   })
 
-  it('exports a report number once', () => {
-    const text = exportReferenceAsBibtex({ ...REPORT, issue: '31' })
-    expect(text.match(/number = \{31\}/g)).toHaveLength(1)
+  it.each(['31', '4'])('exports a report number once in BibTeX and keeps issue %s in text', issue => {
+    const row = { ...REPORT, issue }
+    const text = exportReferenceAsBibtex(row)
+    expect(text.match(/number = /g)).toHaveLength(1)
+    expect(text).toContain('number = {31}')
+    expect(exportReferenceAsPlainText(row)).toContain(`Tech. Rep. 31. no. ${issue}`)
+    expect(exportReferenceAsStyle(row, 'ieee')).toContain(`Tech. Rep. 31, no. ${issue}`)
+    expect(exportReferenceAsPlainText(REPORT)).not.toContain('no. 31')
   })
 
   it('keeps other rows unchanged', () => {

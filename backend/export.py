@@ -315,12 +315,6 @@ def _apply_corrections(cited: Dict[str, Any], fixes: Dict[str, Any]) -> Dict[str
     return apply_correction_patch(cited, fixes)
 
 
-def _repeats_report_number(data: Dict[str, Any], field: str) -> bool:
-    """Whether an issue only repeats the number of a typed report ("Tech. Rep. No. 31")."""
-    return (field == "issue" and _document_kind(data)[0] == "report"
-            and str(data.get("issue") or "").strip() == str(data.get("report_number") or "").strip())
-
-
 def _publication_details(data: Dict[str, Any]) -> str:
     data = citation_presentation_values(data)
     parts = [detail] if (detail := _document_kind_detail(data)) else []
@@ -330,7 +324,7 @@ def _publication_details(data: Dict[str, Any]) -> str:
         ("publisher", ""), ("series", ""), ("isbn", "ISBN "),
     ):
         value = data.get(field)
-        if value not in (None, "", []) and not _repeats_report_number(data, field):
+        if value not in (None, "", []):
             parts.append(f"{prefix}{value}")
     if data.get('host_editors'):
         parts.append('edited by ' + ', '.join(data['host_editors']))

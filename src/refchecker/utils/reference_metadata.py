@@ -395,7 +395,7 @@ def _title_label_thesis(thesis_type, tail):
     return DocumentKind('thesis', fields, True)
 
 
-def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_type=''):
+def _reconcile_document_kind(reference, tail, source, *, printed_venue='', thesis_type='', printed_issue=False):
     """Type a thesis, report, patent or arXiv preprint from its printed marker.
 
     The source tail decides; a thesis label stripped from the title
@@ -416,7 +416,7 @@ def _reconcile_document_kind(reference, tail, source, printed_venue='', thesis_t
                          if (printed := classify_document_tail(reference.get(field) or '')) and printed.type_only),
                         None)
     if document is not None:
-        _apply_document_kind(reference, document, source)
+        _apply_document_kind(reference, document, source, printed_issue=printed_issue)
 
 
 _ARXIV_ID = r'\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7}'
@@ -437,7 +437,7 @@ def _arxiv_url_identifier(url):
     return match['id'] if match else ''
 
 
-def _apply_document_kind(reference, document, source):
+def _apply_document_kind(reference, document, source, *, printed_issue=False):
     """Refine a generic type and fill the details a printed document type names."""
     provenance = reference['extraction_provenance']
     if document.kind == 'arxiv' and not (
@@ -471,8 +471,9 @@ def _apply_document_kind(reference, document, source):
         elif not parsed:
             _set_extracted_field(reference, field, value, reason)
     number, issue = document.fields.get('report_number'), reference.get('issue')
-    if number and issue and publication_value_key('issue', issue) == publication_value_key('issue', number):
-        # "Tech. Rep. 31" numbers the report; the same value is not also a journal issue.
+    if (number and issue and not printed_issue
+            and publication_value_key('issue', issue) == publication_value_key('issue', number)):
+        # The locator parser masks the report number; only a separate locator is an issue.
         _set_extracted_field(reference, 'issue', '', reason)
     if has_explicit_venue(reference):
         return
@@ -506,8 +507,11 @@ def _reconcile_publication_fields(reference, tail, title, *, quoted=False, thesi
     elif thesis_type and fields.get('venue') and _title_key(fields['venue']) == _title_key(thesis_institution(tail)):
         # "Title (Ph.D. thesis)," Univ. of X, 2003: the university issued the thesis.
         fields.pop('venue')
-    _reconcile_document_kind(reference, tail, provenance.get('source_text') or reference.get('raw_text') or '',
-                             fields.get('venue', ''), thesis_type)
+    _reconcile_document_kind(
+        reference, tail, provenance.get('source_text') or reference.get('raw_text') or '',
+        printed_venue=fields.get('venue', ''), thesis_type=thesis_type,
+        printed_issue='issue' in fields or 'issue' in ambiguous,
+    )
 
     title_key = _title_key(title)
     venue = _strip_venue_prefix(fields.get('venue', ''))
