@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import ReferenceCard from './ReferenceCard'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -10,8 +10,10 @@ const reference = {
 }
 
 afterEach(() => {
-  useDocViewerStore.getState().clearCitation()
-  useHistoryStore.setState({ selectedCheckId: null })
+  act(() => {
+    useDocViewerStore.getState().clearCitation()
+    useHistoryStore.setState({ selectedCheckId: null })
+  })
 })
 
 describe('ReferenceCard: View in document', () => {
@@ -22,7 +24,16 @@ describe('ReferenceCard: View in document', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View in document' }))
 
     expect(useDocViewerStore.getState().citation).toMatchObject({
-      checkId: 12, refId: '3', text: 'As shown before [3], the effect holds.',
+      checkId: 12, refId: 'id:3', text: 'As shown before [3], the effect holds.',
     })
+  })
+
+  it('uses the UID when a later result adds it to the same card', () => {
+    const { rerender } = render(<ReferenceCard reference={reference} index={2} isCheckComplete />)
+    fireEvent.click(screen.getByTitle('Show citation contexts'))
+    rerender(<ReferenceCard reference={{ ...reference, ref_uid: 'paper-three' }} index={2} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'View in document' }))
+
+    expect(useDocViewerStore.getState().citation.refId).toBe('uid:paper-three')
   })
 })

@@ -23,6 +23,7 @@ import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
+import { isTypedReferenceRowIdentity } from '../../utils/referenceIdentity'
 import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPhaseText } from './detailModel'
 import Paper from './paper/Paper'
 import { SelectedCitationContexts } from './paper/PaperBody'
@@ -235,8 +236,9 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const onFocus = event => {
       const refId = event.detail?.refId
       if (refId == null) return
-      const row = rows.find(item => item.id === String(refId))
-        || rows.find(item => String(item.ref.id ?? item.position) === String(refId))
+      const identity = String(refId)
+      const row = rows.find(item => item.id === identity)
+        || (!isTypedReferenceRowIdentity(identity) && rows.find(item => String(item.ref.id ?? item.position) === identity))
       if (!row) return
       setAltView(null)
       setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
