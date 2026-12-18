@@ -74,6 +74,32 @@ Tail-Muster mit Gegenproben.
 - Bei einem Datenbanktreffer „Thesis gegen Zeitschriftenartikel“ entsteht ein Prüfhinweis statt
   einer automatischen Korrektur.
 
+## Updatelog: Gegenreview zu #35
+
+Offline mit synthetischen Zitaten geprüft; Rohtexte und gespeicherte Prüfergebnisse bleiben unverändert.
+Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
+
+- `7aaba8ce`: Ein arXiv-Jahr braucht eine Grenze nach der vollständigen ID und Version.
+- `c9d88401`: Spezifischen Thesis-Typ auch bei vorhandenem Grad prüfen; Diplom und Bachelor
+  sind weiterhin zulässige `mastersthesis`-Varianten.
+- `f61810fd`: Separat gedrucktes Issue auch bei gleichem Wert wie die Reportnummer erhalten.
+  Textausgaben zeigen beide; BibTeX verwendet `number` einmal für die Reportnummer.
+- `a747f085`: Typdetails in ReferenceCard und Exporten aus einem einzigen Snapshot:
+  `cited_metadata`, sonst `original_reference`, sonst die Legacy-Zeile. Ein leerer
+  Snapshot bleibt autoritativ.
+- `2ec97b6e`: BibTeX-Import und Re-Export erhalten Reportnummer, Institution und Thesis-Grad.
+  `article.number` bleibt das Issue.
+- **L4 bleibt offen.** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
+  Der Fake-Fetch erhält im regulären ArXiv-Citation-Checker `2502.05678` trotz URL-Prüfhinweis;
+  bei geparstem `type=arxiv` erhält das Batch-Prefetch dieselbe falsche ID. Auch die lokale
+  und entfernte Semantic-Scholar-Suche leiten IDs aus der URL ab. Die Raw- und Review-Evidenz
+  bleibt erhalten. Nur die Typzuweisung oder einen Provider zu ändern, reicht daher nicht. Eine
+  gemeinsame Auswahl für Lookup-Ziele muss vom zitierten Link und von der Identitätsprüfung getrennt sein.
+- **U5 bleibt offen.** Synthetisches `Daten-\nund Prozessmodelle` wird im Regex-Titel zu
+  „Datenund Prozessmodelle“; der ungebrochene Ergänzungsstrich und der Fall „Ein- und Ausgabe“ bleiben
+  erhalten. Ein ausnahmsloses Behalten vor „und“ würde aber auch echte Trennungen wie
+  `Bef-\nund` beschädigen. Kein Fix ohne stärkere Evidenz aus dem Kontext oder Dokument.
+
 ## Grenzen
 
 - Offen (Review-Befund): Bei der LLM-Zuordnung matcht eine LLM-Zeile, die ein umbrochenes
