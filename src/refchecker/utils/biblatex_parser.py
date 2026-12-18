@@ -32,6 +32,10 @@ _NON_VENUE_TAIL = re.compile(
     r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
 )
 _TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
+# An arXiv identifier as a label, link or DOI, with everything printed up to the next delimiter.
+_ARXIV_IDENTIFIER_TOKEN = re.compile(
+    r'(?:\barXiv\s*:\s*|\barxiv\.org/|\b10\.48550/arXiv\.)[^\s,;]+', re.IGNORECASE,
+)
 
 
 def _venue_before_year(tail: str) -> str:
@@ -417,13 +421,13 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'\b(\d{4})\b',  # Any 4-digit number as fallback
     ]
     
-    has_arxiv_label = re.search(r'\barXiv\s*:', tail or content, re.IGNORECASE)
-    if 'year' in publication or has_arxiv_label:
-        # Only the tail parser distinguishes a date from digits within the identifier or its suffix.
-        year = publication.get('year')
+    if 'year' in publication:
+        year = publication['year']
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
-    for pattern in ([] if year or has_locators or has_arxiv_label else year_patterns):
-        year_match = re.search(pattern, content)
+    # The digits of an arXiv identifier, and digits glued to it, are not a date; a year printed apart is.
+    dated_text = _ARXIV_IDENTIFIER_TOKEN.sub(' ', content)
+    for pattern in ([] if year or has_locators else year_patterns):
+        year_match = re.search(pattern, dated_text)
         if year_match:
             try:
                 potential_year = int(year_match.group(1))

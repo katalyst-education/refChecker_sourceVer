@@ -730,10 +730,39 @@ def test_year_after_an_arxiv_identifier_is_read(tail, year):
     assert fields.get('year') == year and 'year' not in ambiguous
 
     content = f'G. Hulm, “Learning blips,” {tail}'
-    assert _regex_row(22, content).get('year') == year
+    if year:
+        # The regex row reads every year this rule reads; its fallback has its own cases below.
+        assert _regex_row(22, content).get('year') == year
     row = _llm_row(22, content, title='Learning blips', authors=['G. Hulm'], type='other')
     assert row.get('year') == year
     assert bool(_repaired(row, 'year')) == bool(year)
+    assert row['extraction_provenance']['source_text'] == f'[22] {content}'
+
+
+@pytest.mark.parametrize('content, year', [
+    # A year printed apart from the identifier dates the entry, wherever it stands.
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234, 2025.', 2025),
+    ('G. Hulm (2025). Learning blips. arXiv:2501.01234.', 2025),
+    ('G. Hulm, “Learning blips,” in Proceedings of the Zorp Conference 2024. arXiv:2501.01234.', 2024),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234v2 [cs.LG] 12 Jan 2025.', 2025),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234 [cs.LG], 2025. [Online]. Available: '
+     'https://arxiv.org/abs/2501.01234', 2025),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234, 2025. doi: 10.48550/arXiv.2501.01234.', 2025),
+    ('G. Hulm, “Learning blips,” arXiv:2501.012345, 2025.', 2025),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234, 2025 revised draft.', 2025),
+    # The digits of an identifier, and digits glued to it, do not.
+    ('G. Hulm, “Learning blips,” arXiv:1706.03762.', None),
+    ('G. Hulm, “Learning blips,” arXiv:1401.2025.', None),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234v12025.', None),
+    ('G. Hulm, “Learning blips,” arXiv:2501.012342025.', None),
+    ('G. Hulm, “Learning blips,” arXiv:zorp-th/99010012000.', None),
+    ('G. Hulm, “Learning blips,” arXiv:2001.01234. [Online]. Available: https://arxiv.org/abs/2001.01234', None),
+    ('G. Hulm, “Learning blips,” arXiv:2001.01234. doi: 10.48550/arXiv.2001.01234.', None),
+])
+def test_regex_year_fallback_skips_only_the_arxiv_identifier(content, year):
+    row = _regex_row(22, content)
+
+    assert row.get('year') == year
     assert row['extraction_provenance']['source_text'] == f'[22] {content}'
 
 
