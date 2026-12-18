@@ -826,10 +826,14 @@ const _documentKind = data => _SPECIFIC_KINDS[_parsedType(data)]?.[0] || _parsed
 const _thesisType = data => data?.thesis_type || _SPECIFIC_KINDS[_parsedType(data)]?.[1]
 const _trimmed = value => String(value ?? '').trim()
 
-// The API delivers these fields in the cited snapshot; a row without one carries them itself.
-export const citedDocumentKindData = ref => Object.fromEntries(_DOCUMENT_KIND_FIELDS.map(field => [
-  field, Object.prototype.hasOwnProperty.call(ref?.cited_metadata || {}, field) ? ref.cited_metadata[field] : ref?.[field],
-]))
+const _isSnapshot = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// As in backend/export.py, even an empty cited snapshot is authoritative.
+export function citedDocumentKindData(ref) {
+  const source = _isSnapshot(ref?.cited_metadata) ? ref.cited_metadata
+    : _isSnapshot(ref?.original_reference) ? ref.original_reference : ref
+  return Object.fromEntries([..._DOCUMENT_KIND_FIELDS, 'bibtex_type'].map(field => [field, source?.[field]]))
+}
 
 export function formatDocumentKindDetail(data) {
   const kind = _documentKind(data)
@@ -1050,6 +1054,8 @@ function getCorrectedReferenceData(ref) {
   // Only typed theses, reports and patents carry these fields, so every
   // other row keeps its previous export shape.
   const kindData = citedDocumentKindData(ref)
+  corrected.type = kindData.type
+  corrected.bibtex_type = kindData.bibtex_type
   const documentDetail = formatDocumentKindDetail(kindData)
   if (documentDetail) {
     for (const field of _DOCUMENT_KIND_FIELDS) {
@@ -1399,7 +1405,7 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   let entryType = 'article'
   if (corrected.isChapter) {
     entryType = 'incollection'
-  } else if (corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type)) {
+  } else if (corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(corrected.bibtex_type || corrected.type)) {
     entryType = 'book'
   } else if (venue.includes('conference') || venue.includes('proceedings') || venue.includes('workshop')) {
     entryType = 'inproceedings'
@@ -1424,7 +1430,7 @@ export function exportReferenceAsBibtex(ref, index = 0) {
     entryType = 'misc'
     kindLines.push(`  note = {Patent ${escapeBibtex(_trimmed(corrected.patent_number))}},`)
   }
-  if (['phdthesis', 'mastersthesis'].includes(ref.bibtex_type)) entryType = ref.bibtex_type
+  if (['phdthesis', 'mastersthesis'].includes(corrected.bibtex_type)) entryType = corrected.bibtex_type
   // A report's number field is its report number; an issue of its own is not a second number.
   const reportNumber = kind === 'report' && _trimmed(corrected.report_number)
   
@@ -1889,7 +1895,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   const opts = { ...(CITATION_STYLE_DEFAULTS[style] || {}), ...(options || {}) }
   const rawUrl = _preferredCitationUrl(corrected)
   const url = opts.include_url === false ? '' : rawUrl
-  const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type))
+  const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(corrected.bibtex_type || corrected.type))
   const mainVenue = isBook ? corrected.publisher || corrected.venue : corrected.venue || corrected.publisher
   const title = corrected.title || ''
   const year = corrected.year || ''
@@ -2068,7 +2074,7 @@ function _risAuthorList(authors) {
 
 export function exportReferenceAsRIS(ref, index = 0) {
   const corrected = getCorrectedReferenceData(ref)
-  const type = _risTypeFor(corrected, ref.publication_type || ref.type)
+  const type = _risTypeFor(corrected, ref.publication_type || corrected.type)
   const lines = [`TY  - ${type}`]
   if (corrected.title) lines.push(`TI  - ${corrected.title}`)
   for (const a of _risAuthorList(corrected.authors)) {

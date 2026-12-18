@@ -123,3 +123,21 @@ def test_bibtex_escapes_the_document_kind_fields_like_the_web_ui(row, field):
     assert field in export.serialize_reference_as_style(row, 'bibtex')
     # Text styles print the value as cited.
     assert '\\' not in export.serialize_reference_as_style(row, 'ieee')
+
+
+@pytest.mark.parametrize('snapshots, detail, bibtex_type', [
+    ({'cited_metadata': {'type': 'thesis'}}, 'Thesis', 'mastersthesis'),
+    ({'cited_metadata': {'type': 'thesis', 'thesis_type': None, 'institution': None}}, 'Thesis', 'mastersthesis'),
+    ({'cited_metadata': {}, 'original_reference': THESIS}, None, 'article'),
+    ({'cited_metadata': {'type': None}, 'original_reference': THESIS}, None, 'article'),
+    ({'original_reference': {'type': 'mastersthesis'}}, "Master's thesis", 'mastersthesis'),
+    ({'cited_metadata': None, 'original_reference': {'type': 'mastersthesis'}}, "Master's thesis", 'mastersthesis'),
+    ({'cited_metadata': [], 'original_reference': {'type': 'mastersthesis'}}, "Master's thesis", 'mastersthesis'),
+    ({'original_reference': {}, 'cited_metadata': None}, None, 'article'),
+    ({}, 'Ph.D. thesis, Univ. of Nordstadt', 'phdthesis'),
+    ({'cited_metadata': {'type': 'thesis', 'bibtex_type': 'mastersthesis'}}, 'Thesis', 'mastersthesis'),
+])
+def test_backend_type_fields_use_a_single_cited_snapshot(snapshots, detail, bibtex_type):
+    row = {**THESIS, 'bibtex_type': 'phdthesis', **snapshots}
+    assert export._document_kind_detail(export._cited_ref_data(row)) == (detail or '')
+    assert export.serialize_reference_as_style(row, 'bibtex').startswith(f'@{bibtex_type}{{')

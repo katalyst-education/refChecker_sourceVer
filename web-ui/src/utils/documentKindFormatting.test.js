@@ -65,6 +65,27 @@ describe('typed thesis, report and patent exports', () => {
     expect(exportReferenceAsPlainText(ref)).toContain('Ph.D. thesis, Example University')
   })
 
+  it.each([
+    [{ cited_metadata: { type: 'thesis' } }, 'Thesis', 'mastersthesis', 'THES'],
+    [{ cited_metadata: { type: 'thesis', thesis_type: null, institution: null } }, 'Thesis', 'mastersthesis', 'THES'],
+    [{ cited_metadata: {}, original_reference: thesis }, null, 'article', 'JOUR'],
+    [{ cited_metadata: { type: null }, original_reference: thesis }, null, 'article', 'JOUR'],
+    [{ original_reference: { type: 'mastersthesis' } }, "Master's thesis", 'mastersthesis', 'THES'],
+    [{ cited_metadata: null, original_reference: { type: 'mastersthesis' } }, "Master's thesis", 'mastersthesis', 'THES'],
+    [{ cited_metadata: [], original_reference: { type: 'mastersthesis' } }, "Master's thesis", 'mastersthesis', 'THES'],
+    [{ original_reference: {}, cited_metadata: null }, null, 'article', 'JOUR'],
+    [{}, 'Ph.D. thesis, Example University', 'phdthesis', 'THES'],
+    [{ cited_metadata: { type: 'thesis', bibtex_type: 'mastersthesis' } }, 'Thesis', 'mastersthesis', 'THES'],
+  ])('does not mix the type fields from %j with the row for exports', (snapshots, detail, bibtexType, risType) => {
+    const ref = { ...thesis, bibtex_type: 'phdthesis', ...snapshots }
+    const text = exportReferenceAsPlainText(ref)
+    if (detail) expect(text).toContain(`A Synthetic Study. ${detail}.`)
+    else expect(text).not.toMatch(/thesis/i)
+    if (detail !== 'Ph.D. thesis, Example University') expect(text).not.toContain('Example University')
+    expect(exportReferenceAsBibtex(ref)).toMatch(`@${bibtexType}{`)
+    expect(exportReferenceAsRIS(ref)).toMatch(`TY  - ${risType}`)
+  })
+
   it('maps typed rows to RIS thesis, report and patent records', () => {
     const thes = exportReferenceAsRIS(thesis)
     expect(thes).toContain('TY  - THES')
