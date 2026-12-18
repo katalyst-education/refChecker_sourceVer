@@ -3443,6 +3443,9 @@ class ProgressRefChecker:
             for issue in result.get('errors', [])
         )
         is_unverified = status == 'unverified' or has_unverified_error
+        # Nothing was matched: the reference counts as unverified only, whatever
+        # notes its entry carries (effective_reference_status).
+        found = status != 'unverified'
         is_verified = (
             status in {'verified', 'suggestion'}
             or (not is_unverified and num_errors == 0 and num_warnings == 0)
@@ -3455,9 +3458,9 @@ class ProgressRefChecker:
             'verified_count': int(is_verified),
             'refs_verified': int(is_verified),
             'refs_with_errors': int(num_errors > 0),
-            'refs_with_warnings_only': int(num_errors == 0 and num_warnings > 0),
+            'refs_with_warnings_only': int(found and num_errors == 0 and num_warnings > 0),
             'refs_with_suggestions_only': int(
-                num_errors == 0 and num_warnings == 0 and num_suggestions > 0
+                found and num_errors == 0 and num_warnings == 0 and num_suggestions > 0
             ),
         }
 

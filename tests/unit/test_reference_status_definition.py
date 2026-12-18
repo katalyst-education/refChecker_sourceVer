@@ -61,6 +61,20 @@ def test_history_counters_count_an_unfound_reference_once():
     assert buckets['warnings_count'] == 2
 
 
+def test_running_check_counts_an_unfound_reference_once():
+    """The live summary is saved with the check and must match the recount on read."""
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    live = [ProgressRefChecker._compute_ref_stats(row) for row in _check_rows()]
+    saved = _compute_reference_buckets_from_results(_check_rows(), is_complete=True)
+
+    for counter in ('refs_verified', 'refs_with_errors', 'refs_with_warnings_only',
+                    'refs_with_suggestions_only', 'unverified_count', 'warnings_count'):
+        assert sum(row[counter] for row in live) == saved[counter], counter
+    unfound_with_suggestion = {**_unfound_with_note(), 'warnings': [], 'suggestions': [{'suggestion_type': 'arxiv'}]}
+    assert ProgressRefChecker._compute_ref_stats(unfound_with_suggestion)['refs_with_suggestions_only'] == 0
+
+
 def test_report_summary_counts_an_unfound_reference_once():
     model = export._model({'references': _check_rows()}, corrections=False)
 
