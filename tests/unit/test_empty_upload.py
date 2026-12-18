@@ -192,3 +192,43 @@ def test_zip_of_only_empty_members_is_refused(api_main, tmp_path):
     assert exc.value.detail == "The files are empty."
     assert api_main._test_created == []
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize("kind", ["docx", "zip"])
+def test_cancelled_upload_reclaims_files_after_worker_finishes(api_main, tmp_path, monkeypatch, kind):
+    written = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+
+        def finish_after_cancel(source, *_args):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5)
+            output = source.with_suffix(source.suffix + ".txt")
+            output.write_text("reference", encoding="utf-8")
+            written.append(output)
+            return output if kind == "docx" else ([{"path": str(output), "filename": output.name}], [])
+
+        upload = _FakeUpload(f"stub.{kind}", b"harmless stub input")
+        user = api_main.UserInfo(id=1, provider="test")
+        if kind == "docx":
+            monkeypatch.setattr(api_main, "_maybe_convert_to_text", finish_after_cancel)
+            request = api_main.start_check(source_type="file", file=upload, current_user=user, use_llm=False)
+        else:
+            monkeypatch.setattr(api_main, "_extract_zip_batch_files", finish_after_cancel)
+            request = api_main.start_batch_check_files(files=[upload], current_user=user, use_llm=False)
+        task = asyncio.create_task(request)
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(scenario())  # Drains the default executor before inspecting its outputs.
+    assert len(written) == 1
+    assert api_main._test_created == []
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]

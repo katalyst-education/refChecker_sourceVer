@@ -1201,6 +1201,31 @@ def _require_admin(current_user: UserInfo) -> None:
         raise HTTPException(status_code=403, detail="Admin required")
 
 
+async def _run_upload_worker(worker, *args, cleanup_paths, produced_paths=None):
+    """Keep a cancelled request's files alive until the blocking worker stops."""
+    future = asyncio.get_running_loop().run_in_executor(None, worker, *args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        def cleanup(finished):
+            paths = list(cleanup_paths)
+            try:
+                result = finished.result()
+            except (asyncio.CancelledError, Exception):
+                pass  # The worker already cleans up its own partial extraction on failure.
+            else:
+                if produced_paths is not None:
+                    paths.extend(produced_paths(result))
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Could not clean up cancelled upload %s: %s", path.name, exc)
+
+        future.add_done_callback(cleanup)
+        raise
+
+
 async def _save_upload_file(upload: UploadFile, dest_path: Path, max_bytes: int) -> int:
     """Persist an uploaded file with a hard byte cap enforced while streaming."""
     total_bytes = 0
@@ -2836,7 +2861,10 @@ async def start_check(
             # generated .txt alongside it.
             if file_path.suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
                 try:
-                    converted = await asyncio.to_thread(_maybe_convert_to_text, file_path)
+                    converted = await _run_upload_worker(
+                        _maybe_convert_to_text, file_path,
+                        cleanup_paths=(file_path, file_path.with_suffix(file_path.suffix + ".txt")),
+                    )
                 except DocxXmlBudgetExceeded as exc:
                     file_path.unlink(missing_ok=True)
                     raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -5586,8 +5614,10 @@ async def start_batch_check_files(
             zip_path = uploads_dir / f"{batch_id}_{zip_name}"
             await _save_upload_file(files[0], zip_path, MAX_BATCH_ARCHIVE_BYTES)
             created_paths.append(zip_path)
-            files_to_process, skipped_files = await asyncio.to_thread(
+            files_to_process, skipped_files = await _run_upload_worker(
                 _extract_zip_batch_files, zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
+                cleanup_paths=(zip_path,),
+                produced_paths=lambda result: (Path(item['path']) for item in result[0]),
             )
             created_paths.extend(Path(file_info['path']) for file_info in files_to_process)
             zip_path.unlink(missing_ok=True)
