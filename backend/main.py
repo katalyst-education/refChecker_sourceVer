@@ -1361,8 +1361,12 @@ def _extract_zip_batch_files(
                 lower_name = name.lower()
                 if not lower_name.endswith(_SINGLE_UPLOAD_SUFFIXES):
                     continue
-                if len(files_to_process) >= max_batch_size:
+                if len(files_to_process) + len(skipped_files) >= max_batch_size:
                     break
+                filename = os.path.basename(name)
+                if member.file_size == 0:
+                    skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                    continue
                 if member.file_size > MAX_UPLOAD_FILE_BYTES:
                     raise HTTPException(
                         status_code=413,
@@ -1376,31 +1380,29 @@ def _extract_zip_batch_files(
                         detail=f"Extracted archive content exceeds maximum size of {MAX_BATCH_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB",
                     )
 
-                filename = os.path.basename(name)
                 dest_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{filename}"
                 extracted_bytes = 0
                 try:
-                    with zf.open(member, 'r') as src, open(dest_path, 'wb') as dest:
-                        while True:
-                            chunk = src.read(UPLOAD_CHUNK_SIZE)
-                            if not chunk:
-                                break
-                            extracted_bytes += len(chunk)
-                            if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
-                                )
-                            dest.write(chunk)
+                    with zf.open(member, 'r') as src:
+                        chunk = src.read(UPLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                            continue
+                        with open(dest_path, 'wb') as dest:
+                            while chunk:
+                                extracted_bytes += len(chunk)
+                                if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
+                                    raise HTTPException(
+                                        status_code=413,
+                                        detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
+                                    )
+                                dest.write(chunk)
+                                chunk = src.read(UPLOAD_CHUNK_SIZE)
                 except Exception:
                     if dest_path.exists():
                         dest_path.unlink()
                     raise
 
-                if extracted_bytes == 0:
-                    dest_path.unlink(missing_ok=True)
-                    skipped_files.append({"filename": filename, "reason": "The file is empty."})
-                    continue
                 created_paths.append(dest_path)
                 files_to_process.append({
                     'path': str(dest_path),
@@ -5576,8 +5578,8 @@ async def start_batch_check_files(
             zip_path = uploads_dir / f"{batch_id}_{zip_name}"
             await _save_upload_file(files[0], zip_path, MAX_BATCH_ARCHIVE_BYTES)
             created_paths.append(zip_path)
-            files_to_process, skipped_files = _extract_zip_batch_files(
-                zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
+            files_to_process, skipped_files = await asyncio.to_thread(
+                _extract_zip_batch_files, zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
             )
             created_paths.extend(Path(file_info['path']) for file_info in files_to_process)
             zip_path.unlink(missing_ok=True)
