@@ -14,7 +14,13 @@ import { StatusLegend } from './StatusStrip'
 import { describeCheck, groupHistory, summarizeBatch, summarizeCheck } from './checkSummary'
 import { DocumentTasksIcon } from './StartIcons'
 
-const failure = (error, fallback) => typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
+// Raised by an action with a text that is already written for the reader.
+class ActionProblem extends Error {}
+const failure = (error, fallback) => error instanceof ActionProblem ? error.message
+  : typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
+const documents = (count, kind = '') => count + ' ' + kind + (count === 1 ? 'document' : 'documents')
+// Check ids one folder request accepts (backend MAX_MOVE_IDS).
+const MOVE_REQUEST_LIMIT = 100
 const checkTitle = (item) => item.custom_label || item.paper_title || 'Untitled check'
 
 /**
@@ -67,12 +73,14 @@ export default function RecentChecks({ onOpenCheck }) {
     if (row.type === 'batch') store().selectBatch(row.batchId)
     else store().selectCheck(row.item.id)
   }
+  // An action may return its own notice, e.g. when it was only partly done.
   const perform = async (action, success, fallback) => {
     setBusy(true)
     try {
-      await action()
+      const outcome = await action()
       setDialog(null)
-      if (success) setNotice({ tone: 'info', text: success })
+      const result = outcome || (success && { tone: 'info', text: success })
+      if (result) setNotice(result)
     } catch (failed) {
       logger.error('RecentChecks', fallback, failed)
       const text = failure(failed, fallback)
@@ -82,10 +90,46 @@ export default function RecentChecks({ onOpenCheck }) {
       setBusy(false)
     }
   }
-  const completedIds = (row) => row.checks.filter(check => check.status === 'completed').map(check => check.id).slice(0, 100)
+  // Only completed checks can be filed. Recent checks hold the newest rows
+  // only, so a batch is asked for all of its documents, as before deleting it.
+  const movableChecks = async (row) => {
+    let members = row.checks
+    if (row.type === 'batch') {
+      try {
+        members = (await api.getBatch(row.batchId)).data?.checks || []
+      } catch (failed) {
+        logger.error('RecentChecks', 'Loading the batch before moving it failed', failed)
+        throw new ActionProblem(failure(failed, 'The documents of this batch could not be loaded. Try again.'))
+      }
+    }
+    const ids = members.filter(check => check.status === 'completed').map(check => check.id)
+    if (!ids.length) throw new ActionProblem('Only completed checks can be moved to a folder.')
+    return { ids, all: ids.length === members.length }
+  }
+  // Each request is all or nothing on the server; `moved` counts finished requests.
+  const moveInParts = async (folderId, ids) => {
+    let moved = 0
+    try {
+      for (; moved < ids.length; moved += MOVE_REQUEST_LIMIT) {
+        await api.moveFolderChecks(folderId, ids.slice(moved, moved + MOVE_REQUEST_LIMIT))
+      }
+    } catch (failed) {
+      logger.error('RecentChecks', 'Moving checks to a folder failed', failed)
+      return { moved, failed }
+    }
+    return { moved: ids.length }
+  }
+  const movedNotice = (row, { ids, all }, folderName) => ({ tone: 'info', text: all
+    ? 'Moved “' + row.title + '” to ' + folderName + '.'
+    : 'Moved the ' + documents(ids.length, 'completed ') + ' of “' + row.title + '” to ' + folderName + '.' })
   const moveTo = (row, folder) => perform(async () => {
-    await api.moveFolderChecks(folder.id, completedIds(row))
-  }, 'Moved “' + row.title + '” to ' + folder.name + '.', 'The check could not be moved.')
+    const movable = await movableChecks(row)
+    const { moved, failed } = await moveInParts(folder.id, movable.ids)
+    if (!failed) return movedNotice(row, movable, folder.name)
+    if (!moved) throw failed
+    return { tone: 'error', text: 'Moved ' + moved + ' of ' + documents(movable.ids.length) + ' of “' + row.title + '” to ' + folder.name
+      + '. The others could not be moved. Try again.' }
+  }, null, 'The check could not be moved.')
   const recheck = (row) => perform(async () => {
     const { registerSession } = useCheckStore.getState()
     if (row.type === 'batch') {
@@ -118,17 +162,51 @@ export default function RecentChecks({ onOpenCheck }) {
     setNotice({ tone: 'info', text: 'Cancellation requested for “' + row.title + '”.' })
   }, null, 'The check could not be cancelled.')
 
+  // Recent checks hold only the newest rows, so a batch row may know a part
+  // of its documents. "Delete … and all N documents" needs the whole batch:
+  // it is loaded before the user can confirm, and N is that number.
+  const askDelete = (row) => {
+    if (row.type !== 'batch') return setDialog({ type: 'delete', row })
+    // The answer belongs to this dialog only: the same batch may be asked
+    // again after closing, and the earlier answer must not fill the new dialog.
+    const request = Symbol('batch documents')
+    setDialog({ type: 'delete', row, members: null, request })
+    const forThisDialog = (patch) => setDialog(current => (current?.request === request ? { ...current, ...patch } : current))
+    api.getBatch(row.batchId).then(({ data }) => {
+      const known = new Set((data?.checks || []).map(check => check.id))
+      forThisDialog({ members: [...(data?.checks || []), ...row.checks.filter(check => !known.has(check.id))] })
+    }).catch(failed => {
+      logger.error('RecentChecks', 'Loading the batch before deleting it failed', failed)
+      forThisDialog({ error: failure(failed, 'The documents of this batch could not be loaded. Close this dialog and try again.') })
+    })
+  }
+
   const submitDialog = () => {
     const { row } = dialog
     if (dialog.type === 'delete') {
       perform(async () => {
         if (row.type === 'batch') {
+          const { members } = dialog
           // Cancel running children first, then delete them all (BatchGroup behaviour).
-          if (row.checks.some(check => check.status === 'in_progress')) {
+          if (members.some(check => check.status === 'in_progress')) {
             try { await api.cancelBatch(row.batchId) } catch (cancelError) { logger.warn?.('RecentChecks', 'cancelBatch before delete failed', cancelError) }
             await new Promise(resolve => setTimeout(resolve, 300))
           }
-          for (const check of row.checks) await store().deleteCheck(check.id)
+          // One failed delete must not keep the others from being deleted.
+          const left = []
+          for (const check of members) {
+            try {
+              await store().deleteCheck(check.id)
+            } catch (deleteError) {
+              logger.error('RecentChecks', 'A document of the batch could not be deleted', deleteError)
+              left.push(check)
+            }
+          }
+          if (left.length) {
+            // The dialog stays open for what is left; a second attempt deletes only that.
+            setDialog(current => current && { ...current, members: left, retry: true })
+            throw new ActionProblem('Could not delete ' + left.length + ' of ' + documents(members.length) + '. Try again.')
+          }
         } else {
           await store().deleteCheck(row.item.id)
         }
@@ -146,9 +224,16 @@ export default function RecentChecks({ onOpenCheck }) {
     } else if (dialog.type === 'folder') {
       const name = dialog.name.trim()
       perform(async () => {
+        // Asked first: a batch without completed documents creates no empty folder.
+        const movable = await movableChecks(row)
         const { data } = await api.createFolder({ name, term: null, note: null })
-        await api.moveFolderChecks(data.id, completedIds(row))
-      }, 'Moved “' + row.title + '” to ' + name + '.', 'The folder could not be created.')
+        const { moved, failed } = await moveInParts(data.id, movable.ids)
+        if (!failed) return movedNotice(row, movable, name)
+        // The folder exists now: the dialog closes, so it is not created again.
+        return { tone: 'error', text: 'Created the folder ' + name + ', but '
+          + (moved ? 'moved only ' + moved + ' of ' + documents(movable.ids.length) + ' of “' + row.title + '” to it'
+            : '“' + row.title + '” could not be moved to it') + '. Use Move to folder to try again.' }
+      }, null, 'The folder could not be created.')
     }
   }
 
@@ -168,7 +253,7 @@ export default function RecentChecks({ onOpenCheck }) {
       recheck: terminal ? () => recheck(row) : null,
       rename: () => setDialog({ type: 'rename', row, name: row.type === 'batch' ? row.label || row.title : row.title }),
       cancel: !terminal && (row.type === 'batch' || row.item.session_id) ? () => cancel(row) : null,
-      delete: () => setDialog({ type: 'delete', row }),
+      delete: () => askDelete(row),
     }
   }
 
@@ -203,8 +288,13 @@ export default function RecentChecks({ onOpenCheck }) {
         </ul>
       )}
       {dialog?.type === 'delete' && (
-        <StartDialog title="Delete check" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>
-          <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + dialog.row.checks.length + ' documents' : ''} from SourceVerifier? This cannot be undone.</p>
+        <StartDialog title="Delete check" danger busy={busy} error={dialog.error} canSubmit={dialog.row.type !== 'batch' || !!dialog.members}
+          onClose={() => setDialog(null)} onSubmit={submitDialog}>
+          {dialog.row.type === 'batch' && !dialog.members
+            ? !dialog.error && <p role="status">Loading the documents of this batch…</p>
+            : dialog.retry
+              ? <p>Delete the remaining {documents(dialog.members.length)} of “{dialog.row.title}” from SourceVerifier? This cannot be undone.</p>
+              : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + documents(dialog.members.length) : ''} from SourceVerifier? This cannot be undone.</p>}
         </StartDialog>
       )}
       {(dialog?.type === 'rename' || dialog?.type === 'folder') && (

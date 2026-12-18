@@ -23,6 +23,7 @@ import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
+import { isTypedReferenceRowIdentity } from '../../utils/referenceIdentity'
 import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPhaseText } from './detailModel'
 import Paper from './paper/Paper'
 import { SelectedCitationContexts } from './paper/PaperBody'
@@ -142,6 +143,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (filter && filter !== editorRow.status) setFilter(null)
     if (activeList && listId !== editorRow.listId) setTab('references')
   }
+  // Keep original and Undo decision change the status of the open reference.
+  // Its card, and the focus inside it, must not vanish under a status filter.
+  // Only a card that was shown under this filter releases it: a filter the
+  // reader chose while the answer was pending has hidden the card and stays.
+  const selectedVerdict = editorRow?.ref?.user_verdict?.status ?? null
+  const selectedStatus = editorRow?.status ?? null
+  const [shownVerdict, setShownVerdict] = useState({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+  if (shownVerdict.id !== selectedId || shownVerdict.verdict !== selectedVerdict || shownVerdict.status !== selectedStatus) {
+    setShownVerdict({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+    const decided = shownVerdict.id === selectedId && shownVerdict.verdict !== selectedVerdict
+    if (decided && editorRow && filter && filter === shownVerdict.status && filter !== selectedStatus) setFilter(null)
+  }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
   if (initialPending && (inProgress || rows.length > 0)) {
@@ -223,8 +236,9 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const onFocus = event => {
       const refId = event.detail?.refId
       if (refId == null) return
-      const row = rows.find(item => item.id === String(refId))
-        || rows.find(item => String(item.ref.id ?? item.position) === String(refId))
+      const identity = String(refId)
+      const row = rows.find(item => item.id === identity)
+        || (!isTypedReferenceRowIdentity(identity) && rows.find(item => String(item.ref.id ?? item.position) === identity))
       if (!row) return
       setAltView(null)
       setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
@@ -341,7 +355,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   ))
   const details = card && (
     <div className="sv-detail-slot">
-      <SelectedCitationContexts row={selectedRow} />
+      <SelectedCitationContexts row={selectedRow} checkId={checkId} />
       {card}
     </div>
   )

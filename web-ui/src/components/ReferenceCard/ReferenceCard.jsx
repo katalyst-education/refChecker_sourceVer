@@ -30,6 +30,7 @@ import AdditionalInfoBar from './AdditionalInfoBar'
 import ReferenceLinksList from './ReferenceLinksList'
 import ReferenceSourceDetails from './ReferenceSourceDetails'
 import { referenceLabel } from '../../utils/correctionFields'
+import { isTypedReferenceRowIdentity, referenceRowIdentity } from '../../utils/referenceIdentity'
 import { collectReferenceLinks } from '../../utils/referenceLinks'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
@@ -272,6 +273,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const status = getEffectiveReferenceStatus(reference, isCheckComplete)
 
   const label = referenceLabel(reference, labelPosition ?? numberToShow)
+  const citationRefId = referenceRowIdentity(reference, labelPosition ?? displayIndex ?? numberToShow)
+  const legacyRefId = String(reference.id ?? numberToShow)
 
   // Subscribe to the shared citation-style store so the card re-renders
   // when the user changes the style picker on the References tab.
@@ -304,8 +307,10 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       citationContext: { sentence, before: ctx?.before, after: ctx?.after },
       label: ctx?.marker || `Excerpt ${i + 1}`,
       status,
-      refId: String(reference.id ?? numberToShow),
+      refId: citationRefId,
       refTitle: reference.title || '',
+      // The check this card is shown in; its document viewer answers the request.
+      checkId: selectedCheckId,
     })
   }
 
@@ -313,9 +318,10 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // (the "hyperlink the highlighted text back to the reference" flow).
   const cardRef = useRef(null)
   useEffect(() => {
-    const myId = String(reference.id ?? numberToShow)
     const onFocus = (e) => {
-      if (String(e?.detail?.refId) !== myId) return
+      if (e.detail?.refId == null) return
+      const identity = String(e.detail.refId)
+      if (identity !== citationRefId && (isTypedReferenceRowIdentity(identity) || identity !== legacyRefId)) return
       const el = cardRef.current
       if (!el) return
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -324,7 +330,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [reference.id, numberToShow])
+  }, [citationRefId, legacyRefId])
 
   // Export menu state
   const [showExportMenu, setShowExportMenu] = useState(false)
@@ -1262,6 +1268,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // Custom comparator: skip re-render if reference data hasn't changed
   if (prevProps.index !== nextProps.index) return false
   if (prevProps.displayIndex !== nextProps.displayIndex) return false
+  if (prevProps.labelPosition !== nextProps.labelPosition) return false
   if (prevProps.totalRefs !== nextProps.totalRefs) return false
   if (prevProps.isCheckComplete !== nextProps.isCheckComplete) return false
   const prev = prevProps.reference
@@ -1269,6 +1276,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   if (prev === next) return true
   if (!prev || !next) return false
   return (
+    prev.id === next.id &&
+    prev.ref_uid === next.ref_uid &&
+    prev.index === next.index &&
     prev.status === next.status &&
     prev.title === next.title &&
     prev.authors === next.authors &&

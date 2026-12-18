@@ -23,33 +23,6 @@ import { useShallow } from 'zustand/react/shallow'
 import { savedCheckReferences } from '../../utils/scanReferences'
 
 /**
- * Segmented toggle for the panel-level view switch (Current check / Seen
- * References). Hover is applied via JS handlers rather than CSS `:hover`
- * because the themed colors are inline styles, which always beat a
- * stylesheet rule.
- */
-function ViewToggleButton({ active, onClick, title, children }) {
-  const [hover, setHover] = useState(false)
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      className="px-2 py-1 rounded border transition-colors"
-      style={{
-        borderColor: active || hover ? 'var(--color-accent, #3b82f6)' : 'var(--color-border)',
-        color: active || hover ? 'var(--color-accent, #3b82f6)' : 'var(--color-text-secondary)',
-        backgroundColor: active || hover ? 'var(--color-bg-secondary)' : 'transparent',
-        fontWeight: active ? 600 : 400,
-        cursor: 'pointer',
-      }}
-    >{children}</button>
-  )
-}
-
-/**
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
@@ -57,19 +30,15 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
-  // 'seen' | null — overrides per-check views. The shell header controls it
-  // when `view` is passed; otherwise the panel keeps its own toggle.
-  const viewControlled = view !== undefined
-  const [ownView, setOwnView] = useState(null)
-  const panelView = viewControlled ? view : ownView
-  const viewPropsRef = useRef({ viewControlled, view, onViewChange })
-  viewPropsRef.current = { viewControlled, view, onViewChange }
+  // 'seen' | null — the library overrides the per-check views. The shell
+  // header owns this switch; the panel only asks it to change the view.
+  const viewPropsRef = useRef({ view, onViewChange })
+  viewPropsRef.current = { view, onViewChange }
   const setGlobalView = useCallback((next) => {
     const current = viewPropsRef.current
-    if (!current.viewControlled) setOwnView(next)
-    else if (next !== current.view) current.onViewChange?.(next)
+    if (next !== (current.view ?? null)) current.onViewChange?.(next)
   }, [])
-  const globalView = uploadFolder ? null : panelView
+  const globalView = uploadFolder ? null : view ?? null
 
   const {
     status: checkStoreStatus,
@@ -269,13 +238,6 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   const showLibrary = globalView === 'seen'
   // "Last seen in" leaves the library and opens that check.
   const openLibraryCheck = (checkId) => { selectCheck?.(checkId, { force: true }); setGlobalView(null) }
-  const viewToggle = (
-    <div className="flex items-center gap-2 text-xs">
-      <ViewToggleButton active={globalView == null} onClick={() => setGlobalView(null)}>Current check</ViewToggleButton>
-      <ViewToggleButton active={globalView === 'seen'} onClick={() => setGlobalView('seen')}
-        title="Every reference SourceVerifier has ever verified, across all checks">Seen References (library)</ViewToggleButton>
-    </div>
-  )
 
   return (
     <main 
@@ -318,7 +280,6 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           paperSource={(hasSelectedCheckData && selectedCheck.original_filename) || displayPaperSource}
           canReviewDocument={canReviewDocument}
           notices={<>
-            {!viewControlled && viewToggle}
             {selectedBatchId && (
               <button type="button" onClick={backToBatch} className="no-hover-fx sv-title__back" title="Return to the batch summary">
                 ← Back to batch
@@ -346,13 +307,9 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
           }}
         />
       ) : showLibrary ? (
-        <>
-          {!viewControlled && <div className="max-w-4xl mx-auto px-4 pt-4 lg:px-6">{viewToggle}</div>}
-          <ReferenceLibrary onOpenCheck={openLibraryCheck} onStartCheck={onStartCheck ?? (() => setGlobalView(null))} />
-        </>
+        <ReferenceLibrary onOpenCheck={openLibraryCheck} onStartCheck={onStartCheck ?? (() => setGlobalView(null))} />
       ) : (
       <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
-        {!uploadFolder && !viewControlled && viewToggle}
         {isViewingBatch ? <BatchSummaryView /> : null}
       </div>
       )}

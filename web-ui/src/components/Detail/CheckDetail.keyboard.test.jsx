@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
 import { detailReferences } from '../../spikes/detail-fixture.mjs'
 
@@ -105,6 +105,101 @@ describe('CheckDetail keyboard: Escape closes the reference card (B32)', () => {
     event.preventDefault()
     square(2).dispatchEvent(event)
     expect(card()).toBeInTheDocument()
+  })
+})
+
+describe('CheckDetail keyboard: a verdict under a status filter keeps the card and focus', () => {
+  // Reference 12 is the fixture's error; with the user's verdict it counts as verified.
+  const flagged = detailReferences()[11]
+  const kept = { ...flagged, status: 'verified', errors: [], warnings: [], user_verdict: { status: 'verified', original: { status: 'error', errors: flagged.errors, warnings: [] } } }
+  const legend = name => within(side()).getByRole('button', { name: new RegExp('^' + name) })
+  const activate = button => { button.focus(); fireEvent.click(button) }
+
+  function open(reference) {
+    const references = detailReferences().map(item => (item.ref_uid === reference.ref_uid ? reference : item))
+    let finish
+    const decision = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    actions.current = {
+      refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn(),
+        handleEditMetadata: vi.fn(), isReverifying: () => false },
+      corrections: { decisions: {} },
+      forRow: () => ({ canApply: false, decision: null, on: new Proxy({ keep: decision, undoKeep: decision }, { get: (own, key) => own[key] || (() => {}) }) }),
+      remove: vi.fn(),
+    }
+    const props = { checkId: 40, stats: { total_refs: references.length, processed_refs: references.length }, isComplete: true,
+      inProgress: false, lists: [], fileName: 'paper.pdf', sourceType: 'file', paperSource: null, canReviewDocument: false, notices: null, legacy: {} }
+    const view = render(<CheckDetail {...props} references={references} />)
+    // The stores show the answered reference before the action reports its result.
+    const answer = async (shown, saved = true, { cardShown = true } = {}) => {
+      view.rerender(<CheckDetail {...props} references={references.map(item => (item.ref_uid === shown.ref_uid ? shown : item))} />)
+      expect(!!card()).toBe(cardShown)
+      await act(async () => finish(saved))
+    }
+    return { decision, answer }
+  }
+
+  it('releases the Error filter after Keep original and moves focus to Undo decision', async () => {
+    const { decision, answer } = open(flagged)
+    fireEvent.click(square(12))
+    fireEvent.click(legend('Error'))
+    activate(within(card()).getByRole('button', { name: 'Keep original' }))
+    const verified = within(card()).getByRole('button', { name: 'Verified' })
+    await waitFor(() => expect(verified).toHaveFocus())
+    activate(verified)
+    expect(decision).toHaveBeenCalledWith('verified')
+
+    await answer(kept)
+
+    await waitFor(() => expect(within(card()).getByRole('button', { name: 'Undo decision' })).toHaveFocus())
+    expect(legend('Error')).toHaveAttribute('aria-pressed', 'false')
+    expect(square(12)).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('releases the Verified filter after Undo decision and moves focus to Keep original', async () => {
+    const { decision, answer } = open(kept)
+    fireEvent.click(square(12))
+    fireEvent.click(legend('Verified'))
+    activate(within(card()).getByRole('button', { name: 'Undo decision' }))
+    expect(decision).toHaveBeenCalledTimes(1)
+
+    await answer(flagged)
+
+    await waitFor(() => expect(within(card()).getByRole('button', { name: 'Keep original' })).toHaveFocus())
+    expect(legend('Verified')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  // The answer keeps a card open that was shown under the filter. A filter the
+  // reader chose meanwhile has already hidden the card: it is theirs and stays.
+  it.each([
+    ['Keep original', flagged, kept, 'Error', ['Keep original', 'Verified']],
+    ['Undo decision', kept, flagged, 'Verified', ['Undo decision']],
+  ])('keeps a filter and the focus the reader moved to while %s was being saved', async (_action, before, after, shownUnder, buttons) => {
+    const { decision, answer } = open(before)
+    fireEvent.click(square(12))
+    fireEvent.click(legend(shownUnder))
+    for (const name of buttons) activate(within(card()).getByRole('button', { name }))
+    expect(decision).toHaveBeenCalledTimes(1)
+    activate(legend('Warning'))
+    expect(card()).not.toBeInTheDocument()
+
+    await answer(after, true, { cardShown: false })
+
+    expect(legend('Warning')).toHaveAttribute('aria-pressed', 'true')
+    expect(legend('Warning')).toHaveFocus()
+    expect(card()).not.toBeInTheDocument()
+  })
+
+  it('keeps the filter when the decision could not be saved', async () => {
+    const { answer } = open(flagged)
+    fireEvent.click(square(12))
+    fireEvent.click(legend('Error'))
+    activate(within(card()).getByRole('button', { name: 'Keep original' }))
+    activate(within(card()).getByRole('button', { name: 'Verified' }))
+
+    await answer(flagged, false)
+
+    await waitFor(() => expect(within(card()).getByRole('button', { name: 'Keep original' })).toHaveFocus())
+    expect(legend('Error')).toHaveAttribute('aria-pressed', 'true')
   })
 })
 

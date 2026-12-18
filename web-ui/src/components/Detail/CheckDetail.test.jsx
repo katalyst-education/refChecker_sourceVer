@@ -324,7 +324,7 @@ describe('CheckDetail: context in the reference details slot', () => {
       expect(view).toHaveAccessibleDescription(view.previousElementSibling.textContent)
       expect(view.previousElementSibling.textContent).not.toBe('')
       fireEvent.click(view)
-      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', text: expect.any(String) })
+      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', checkId: 40, text: expect.any(String) })
       expect(title).toHaveValue('Unsubmitted draft')
     } finally {
       useDocViewerStore.getState().clearCitation()
@@ -632,6 +632,28 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     act(() => { window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId: 18 } })) })
     expect(entry(18)).toHaveAttribute('aria-pressed', 'true')
     expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('returns from a legacy citation highlight to its UID, not another reference with the same numeric id', () => {
+    const [other, target] = detailReferences()
+    const uidOnly = { ...target, id: undefined, citation_contexts: [{ sentence: 'This result follows from [2].', marker: '[2]' }] }
+    render(<CheckDetail {...detailProps({ all: [other, uidOnly] })} />)
+    fireEvent.click(entry(2))
+    fireEvent.click(screen.getByRole('button', { name: /^About this paper/ }))
+    const sheet = within(screen.getByRole('dialog'))
+    fireEvent.click(sheet.getByRole('button', { name: 'Show all details and tools' }))
+    fireEvent.click(sheet.getByTitle('Show citation contexts'))
+    fireEvent.click(sheet.getByRole('button', { name: 'View in document' }))
+    const { refId } = useDocViewerStore.getState().citation
+    useDocViewerStore.getState().clearCitation()
+    fireEvent.click(sheet.getByRole('button', { name: 'Close additional information' }))
+    fireEvent.click(entry(1))
+
+    act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId } })))
+
+    expect(entry(2)).toHaveAttribute('aria-pressed', 'true')
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+    expect(refId).toBe('uid:' + target.ref_uid)
   })
 
   it('starts over for another check (MainPanel keys CheckDetail by check id)', () => {

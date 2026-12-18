@@ -192,7 +192,8 @@ export function correctedFields(ref) {
   return Object.keys(FIELD_NAMES).filter(field => field in before && !sameValue(before[field], now[field]))
 }
 
-const VERDICT_HEADLINE = { verified: 'Verified by you.', unverified: 'Marked unverified by you.' }
+/** The user's own verdict after Keep original, as shown wherever the decision appears. */
+export const VERDICT_LABEL = { verified: 'Verified by you', unverified: 'Marked unverified by you' }
 
 /**
  * The user's verdict after Keep original, with the checker's own finding
@@ -209,8 +210,9 @@ export function originalCheckerRow(ref) {
 }
 
 function verdictBanner(ref) {
-  const strong = VERDICT_HEADLINE[ref.user_verdict?.status]
-  if (!strong) return null
+  const label = VERDICT_LABEL[ref.user_verdict?.status]
+  if (!label) return null
+  const strong = label + '.'
   const original = originalCheckerRow(ref)
   if (!original) return { strong, text: '' }
   const { status } = original

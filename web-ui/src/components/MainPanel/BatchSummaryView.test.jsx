@@ -9,6 +9,7 @@ const historyState = vi.hoisted(() => ({
   batchError: null,
   selectedBatchId: 'b1',
   selectBatch: vi.fn(),
+  refreshBatch: vi.fn(),
   openBatchChild: vi.fn(),
   selectCheck: vi.fn(),
   ensureNewRefcheckItem: vi.fn(),
