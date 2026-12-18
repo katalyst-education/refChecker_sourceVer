@@ -147,3 +147,5 @@ def test_library_page_and_its_counters_come_from_one_snapshot(tmp_path, monkeypa
     assert len(written) >= 4, 'the page, its total and both counters were read'
     assert page['counts']['unverified'] == 0
     assert page['counts']['all'] == page['counts']['verified'] == page['matched'] == page['total'] == len(page['items'])
+    # All rows in this fixture are recent, including those from the writer.
+    assert page['recent_growth'] == {'last_24_hours': page['total'], 'last_7_days': page['total']}

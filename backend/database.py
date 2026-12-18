@@ -3935,10 +3935,21 @@ class Database:
             total = await self._count_seen_references(db)
             matched = await self._count_seen_references(db, q)
             verified = await self._count_seen_references(db, q, "verified")
+            recent_growth = await self._select_seen_references_recent_growth(db)
         return {
             "items": items, "total": total,
             "counts": {"all": matched, "verified": verified, "unverified": matched - verified},
+            "recent_growth": recent_growth,
         }
+
+    @staticmethod
+    async def _select_seen_references_recent_growth(db) -> Dict[str, int]:
+        cursor = await db.execute(
+            "SELECT COUNT(CASE WHEN first_seen >= datetime('now', '-1 day') THEN 1 END), COUNT(*) "
+            "FROM verified_reference_identity WHERE first_seen >= datetime('now', '-7 days')"
+        )
+        last_24h, last_7d = await cursor.fetchone()
+        return {"last_24_hours": last_24h, "last_7_days": last_7d}
 
     async def verified_references_recent_growth(self) -> Dict[str, int]:
         """Return how many NEW Seen-Refs rows landed in the last 24h / 7d.
@@ -3951,19 +3962,7 @@ class Database:
         """
         try:
             async with aiosqlite.connect(self.db_path) as db:
-                cur = await db.execute(
-                    "SELECT COUNT(*) FROM verified_reference_identity "
-                    "WHERE first_seen >= datetime('now', '-1 day')"
-                )
-                row = await cur.fetchone()
-                last_24h = int(row[0] if row else 0)
-                cur = await db.execute(
-                    "SELECT COUNT(*) FROM verified_reference_identity "
-                    "WHERE first_seen >= datetime('now', '-7 days')"
-                )
-                row = await cur.fetchone()
-                last_7d = int(row[0] if row else 0)
-                return {"last_24_hours": last_24h, "last_7_days": last_7d}
+                return await self._select_seen_references_recent_growth(db)
         except Exception as e:
             logger.warning("verified_references_recent_growth failed: %s", e)
             return {"last_24_hours": 0, "last_7_days": 0}
