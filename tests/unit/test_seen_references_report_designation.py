@@ -165,68 +165,74 @@ def test_strong_identifiers_still_take_precedence_over_the_report_number(field, 
     assert Database.reference_identity_key(dict(_structured_report('QRL-04'), **{field: value})) == key
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize('lookup', ['lookup_verified_reference', 'find_verified_by_fuzzy'])
-async def test_cache_does_not_replay_a_title_hit_with_another_report_number(tmp_path, lookup):
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    first = _structured_report('QRL-04')
-    await db.upsert_verified_reference(dict(first, status='verified'))
+def test_cache_does_not_replay_a_title_hit_with_another_report_number(tmp_path, lookup):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        first = _structured_report('QRL-04')
+        await db.upsert_verified_reference(dict(first, status='verified'))
 
-    replay = getattr(db, lookup)
-    cached = await replay(first)
-    assert cached is not None
-    assert cached['result']['cited_metadata']['report_number'] == 'QRL-04'
-    assert '_library_report_identity' not in cached['result']
-    assert await replay(_structured_report('QRL-05')) is None
-    assert await replay(DOCX) is None
+        replay = getattr(db, lookup)
+        cached = await replay(first)
+        assert cached is not None
+        assert cached['result']['cited_metadata']['report_number'] == 'QRL-04'
+        assert '_library_report_identity' not in cached['result']
+        assert await replay(_structured_report('QRL-05')) is None
+        assert await replay(DOCX) is None
 
-
-@pytest.mark.asyncio
-async def test_old_title_key_can_match_a_number_without_rekeying_or_erasing_it(tmp_path):
-    path = tmp_path / 'legacy.db'
-    db = Database(str(path))
-    await db.init_db()
-    legacy_key = 'title:field guide to auditing synthetic sensor archives:2019'
-    async with aiosqlite.connect(path) as conn:
-        await conn.execute(
-            "INSERT INTO verified_reference_identity"
-            " (identity_key, title, authors, year, status, result_json, times_seen)"
-            " VALUES (?, ?, ?, 2019, 'unverified', ?, 7)",
-            (legacy_key, SHORT, '["Mara Quell"]',
-             '{"cited_metadata": {"type": "techreport", "report_number": "QRL-2019-04"}}'),
-        )
-        await conn.commit()
-
-    db = Database(str(path))
-    await db.init_db()
-    assert [(row['identity_key'], row['times_seen']) for row in await db.list_verified_references()] == [(legacy_key, 7)]
-    assert (await db.lookup_reference_identity(_structured_report('QRL-2019-04')))['identity_key'] == legacy_key
-    assert await db.lookup_reference_identity(_structured_report('QRL-2019-05')) is None
-    assert await db.upsert_verified_reference(DOCX) == legacy_key
-    distinct_key = await db.upsert_verified_reference(_structured_report('QRL-2019-05'))
-    assert distinct_key != legacy_key
-    assert await db.upsert_verified_reference(BIB) == legacy_key
-    assert {row['identity_key']: row['times_seen'] for row in await db.list_verified_references()} == {
-        legacy_key: 9, distinct_key: 1,
-    }
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_remove_by_reference_uses_the_accepted_legacy_key(tmp_path, monkeypatch):
-    from backend import main
+def test_old_title_key_can_match_a_number_without_rekeying_or_erasing_it(tmp_path):
+    async def run():
+        path = tmp_path / 'legacy.db'
+        db = Database(str(path))
+        await db.init_db()
+        legacy_key = 'title:field guide to auditing synthetic sensor archives:2019'
+        async with aiosqlite.connect(path) as conn:
+            await conn.execute(
+                "INSERT INTO verified_reference_identity"
+                " (identity_key, title, authors, year, status, result_json, times_seen)"
+                " VALUES (?, ?, ?, 2019, 'unverified', ?, 7)",
+                (legacy_key, SHORT, '["Mara Quell"]',
+                 '{"cited_metadata": {"type": "techreport", "report_number": "QRL-2019-04"}}'),
+            )
+            await conn.commit()
 
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    monkeypatch.setattr(main, 'db', db)
-    legacy_key = await db.upsert_verified_reference(DOCX)
-    report = _structured_report('QRL-04')
-    assert await db.upsert_verified_reference(report) == legacy_key
-    distinct_key = await db.upsert_verified_reference(_structured_report('QRL-05'))
-    request = main._RemoveSeenReferenceRequest(reference=report)
-    result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
-    assert result == {'removed': True, 'identity_key': legacy_key}
-    assert [row['identity_key'] for row in await db.list_verified_references()] == [distinct_key]
+        db = Database(str(path))
+        await db.init_db()
+        assert [(row['identity_key'], row['times_seen']) for row in await db.list_verified_references()] == [(legacy_key, 7)]
+        assert (await db.lookup_reference_identity(_structured_report('QRL-2019-04')))['identity_key'] == legacy_key
+        assert await db.lookup_reference_identity(_structured_report('QRL-2019-05')) is None
+        assert await db.upsert_verified_reference(DOCX) == legacy_key
+        distinct_key = await db.upsert_verified_reference(_structured_report('QRL-2019-05'))
+        assert distinct_key != legacy_key
+        assert await db.upsert_verified_reference(BIB) == legacy_key
+        assert {row['identity_key']: row['times_seen'] for row in await db.list_verified_references()} == {
+            legacy_key: 9, distinct_key: 1,
+        }
+
+    asyncio.run(run())
+
+
+def test_remove_by_reference_uses_the_accepted_legacy_key(tmp_path, monkeypatch):
+    async def run():
+        from backend import main
+
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        monkeypatch.setattr(main, 'db', db)
+        legacy_key = await db.upsert_verified_reference(DOCX)
+        report = _structured_report('QRL-04')
+        assert await db.upsert_verified_reference(report) == legacy_key
+        distinct_key = await db.upsert_verified_reference(_structured_report('QRL-05'))
+        request = main._RemoveSeenReferenceRequest(reference=report)
+        result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
+        assert result == {'removed': True, 'identity_key': legacy_key}
+        assert [row['identity_key'] for row in await db.list_verified_references()] == [distinct_key]
+
+    asyncio.run(run())
 
 
 def test_old_bare_key_does_not_pick_a_number_once_two_are_known():
@@ -235,19 +241,21 @@ def test_old_bare_key_does_not_pick_a_number_once_two_are_known():
     assert sorted(row['times_seen'] for row in rows) == [1, 1, 2]
 
 
-@pytest.mark.asyncio
-async def test_removing_an_ambiguous_bare_citation_does_not_delete_a_numbered_legacy_row(tmp_path, monkeypatch):
-    from backend import main
+def test_removing_an_ambiguous_bare_citation_does_not_delete_a_numbered_legacy_row(tmp_path, monkeypatch):
+    async def run():
+        from backend import main
 
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    monkeypatch.setattr(main, 'db', db)
-    for ref in (DOCX, _structured_report('QRL-04'), _structured_report('QRL-05')):
-        await db.upsert_verified_reference(ref)
-    request = main._RemoveSeenReferenceRequest(reference=DOCX)
-    result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
-    assert result['removed'] is False
-    assert await db.count_verified_references() == 2
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        monkeypatch.setattr(main, 'db', db)
+        for ref in (DOCX, _structured_report('QRL-04'), _structured_report('QRL-05')):
+            await db.upsert_verified_reference(ref)
+        request = main._RemoveSeenReferenceRequest(reference=DOCX)
+        result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
+        assert result['removed'] is False
+        assert await db.count_verified_references() == 2
+
+    asyncio.run(run())
 
 
 def test_equal_local_numbers_from_different_printed_series_stay_separate():
@@ -257,43 +265,49 @@ def test_equal_local_numbers_from_different_printed_series_stay_separate():
     assert _count_after(second, first)[0] == 2
 
 
-@pytest.mark.asyncio
 # The old no-year key used the last token of 'Quell, Mara', not its surname.
 @pytest.mark.parametrize(('fields', 'suffix'), [({'year': None}, ':_:mara'), ({'authors': []}, ':2019')])
-async def test_exact_legacy_numbered_key_works_without_year_or_author(tmp_path, fields, suffix):
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    row = dict(BIB, **fields)
-    key = 'title:field guide to auditing synthetic sensor archives qrl technical report qrl 2019 04' + suffix
-    async with aiosqlite.connect(db.db_path) as conn:
-        await conn.execute(
-            'INSERT INTO verified_reference_identity (identity_key, title, result_json, times_seen) VALUES (?, ?, ?, 1)',
-            (key, LONG, '{}'),
-        )
-        await conn.commit()
-    assert (await db.lookup_reference_identity(row))['identity_key'] == key
-    assert await db.upsert_verified_reference(row) == key
-    assert await db.count_verified_references() == 1
+def test_exact_legacy_numbered_key_works_without_year_or_author(tmp_path, fields, suffix):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        row = dict(BIB, **fields)
+        key = 'title:field guide to auditing synthetic sensor archives qrl technical report qrl 2019 04' + suffix
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute(
+                'INSERT INTO verified_reference_identity (identity_key, title, result_json, times_seen) VALUES (?, ?, ?, 1)',
+                (key, LONG, '{}'),
+            )
+            await conn.commit()
+        assert (await db.lookup_reference_identity(row))['identity_key'] == key
+        assert await db.upsert_verified_reference(row) == key
+        assert await db.count_verified_references() == 1
+
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_cache_identity_evidence_does_not_fill_a_missing_number_in_the_last_verdict(tmp_path):
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    first = _structured_report('QRL-04')
-    key = await db.upsert_verified_reference(first)
-    assert await db.upsert_verified_reference(DOCX) == key
-    assert (await db.lookup_reference_identity(first))['times_seen'] == 2
-    assert await db.lookup_verified_reference(first) is None
-    assert await db.find_verified_by_fuzzy(first) is None
+def test_cache_identity_evidence_does_not_fill_a_missing_number_in_the_last_verdict(tmp_path):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        first = _structured_report('QRL-04')
+        key = await db.upsert_verified_reference(first)
+        assert await db.upsert_verified_reference(DOCX) == key
+        assert (await db.lookup_reference_identity(first))['times_seen'] == 2
+        assert await db.lookup_verified_reference(first) is None
+        assert await db.find_verified_by_fuzzy(first) is None
+
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_unidentified_report_does_not_fuzzy_hit_a_number_mismatch_in_a_doi_row(tmp_path):
-    db = Database(str(tmp_path / 'reports.db'))
-    await db.init_db()
-    await db.upsert_verified_reference(dict(_structured_report('QRL-04'), doi='10.1234/fixture'))
-    assert await db.find_verified_by_fuzzy(_structured_report('QRL-05')) is None
+def test_unidentified_report_does_not_fuzzy_hit_a_number_mismatch_in_a_doi_row(tmp_path):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        await db.upsert_verified_reference(dict(_structured_report('QRL-04'), doi='10.1234/fixture'))
+        assert await db.find_verified_by_fuzzy(_structured_report('QRL-05')) is None
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize('title, expected', [
