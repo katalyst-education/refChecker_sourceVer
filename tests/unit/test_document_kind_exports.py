@@ -199,6 +199,8 @@ def test_bibtex_report_or_thesis_on_arxiv_keeps_its_lookup_type(entry, fields, d
     assert parsed['type'] == 'arxiv' and parsed['url'] == 'https://arxiv.org/abs/2501.01234'
     assert parsed['bibtex_type'] == entry
     assert {key: parsed.get(key) for key in details} == details
+    expected_detail = 'Tech. Rep. TR-31' if entry == 'techreport' else 'Ph.D. thesis'
+    assert expected_detail in export._citation_data_str(export._cited_ref_data(parsed))
 
 
 # Open: the importer keeps LaTeX source in every field (titles and journals too), and a

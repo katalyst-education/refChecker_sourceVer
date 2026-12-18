@@ -274,6 +274,9 @@ def _bibtex_escape(value: Any) -> str:
 
 def _document_kind_detail(data: Dict[str, Any]) -> str:
     """Render the printed kind of a thesis, report or patent with its details."""
+    bibtex_type = str(data.get("bibtex_type") or "").casefold()
+    if str(data.get("type") or "").casefold() == "arxiv" and bibtex_type in _GENERAL_KINDS:
+        data = {**data, "type": bibtex_type}
     kind, thesis_type = _document_kind(data)
     institution = str(data.get("institution") or "").strip()
     if kind == "thesis":

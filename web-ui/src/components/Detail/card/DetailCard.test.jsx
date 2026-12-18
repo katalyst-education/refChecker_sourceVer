@@ -40,6 +40,13 @@ describe('DetailCard cited publication line', () => {
     expect(cited().textContent).toBe('Patent ZZ 123 · 1998')
   })
 
+  it('displays the BibTeX kind even when the report routes to arXiv', () => {
+    renderCard({
+      cited_metadata: { type: 'arxiv', bibtex_type: 'techreport', report_number: 'TR-007', institution: 'Cited Institute' },
+    })
+    expect(cited().textContent).toBe('Cited Institute, Tech. Rep. TR-007')
+  })
+
   it('keeps an explicit venue instead of showing the document kind', () => {
     renderCard({ venue: 'Legacy venue', year: 2019, type: 'report', report_number: 'TR-7' })
     expect(cited().textContent).toBe('Legacy venue · 2019')

@@ -838,6 +838,12 @@ export function citedDocumentKindData(ref) {
 }
 
 export function formatDocumentKindDetail(data) {
+  // An imported report or thesis may route verification to arXiv; the
+  // BibTeX kind still describes the cited document for display.
+  const bibtexType = String(data?.bibtex_type || '').toLowerCase()
+  if (_parsedType(data) === 'arxiv' && _SPECIFIC_KINDS[bibtexType]) {
+    data = { ...data, type: bibtexType }
+  }
   const kind = _documentKind(data)
   const institution = _trimmed(data?.institution)
   if (kind === 'thesis') return [_THESIS_LABELS[_thesisType(data)] || 'Thesis', institution].filter(Boolean).join(', ')
