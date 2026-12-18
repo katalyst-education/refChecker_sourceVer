@@ -3023,9 +3023,9 @@ class Database:
             results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
             results = sorted([*results, updated], key=index)
             removed = json.loads(row["removed_references_json"] or "[]")
+            bibliography = [*results, *(item["reference"] for item in removed)]
             for item in removed:
-                rows = [*results, *(other["reference"] for other in removed)]
-                item["position"] = sum(index(ref) < index(item["reference"]) for ref in rows)
+                item["position"] = sum(index(ref) < index(item["reference"]) for ref in bibliography)
             if removed:
                 await self._write_removed_references(conn, check_id, removed)
             await self._write_updated_reference_rows(conn, check_id, results)
