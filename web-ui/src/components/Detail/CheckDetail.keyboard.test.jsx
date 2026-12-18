@@ -130,9 +130,9 @@ describe('CheckDetail keyboard: a verdict under a status filter keeps the card a
       inProgress: false, lists: [], fileName: 'paper.pdf', sourceType: 'file', paperSource: null, canReviewDocument: false, notices: null, legacy: {} }
     const view = render(<CheckDetail {...props} references={references} />)
     // The stores show the answered reference before the action reports its result.
-    const answer = async (shown, saved = true) => {
+    const answer = async (shown, saved = true, { cardShown = true } = {}) => {
       view.rerender(<CheckDetail {...props} references={references.map(item => (item.ref_uid === shown.ref_uid ? shown : item))} />)
-      expect(card()).toBeInTheDocument()
+      expect(!!card()).toBe(cardShown)
       await act(async () => finish(saved))
     }
     return { decision, answer }
@@ -166,6 +166,27 @@ describe('CheckDetail keyboard: a verdict under a status filter keeps the card a
 
     await waitFor(() => expect(within(card()).getByRole('button', { name: 'Keep original' })).toHaveFocus())
     expect(legend('Verified')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  // The answer keeps a card open that was shown under the filter. A filter the
+  // reader chose meanwhile has already hidden the card: it is theirs and stays.
+  it.each([
+    ['Keep original', flagged, kept, 'Error', ['Keep original', 'Verified']],
+    ['Undo decision', kept, flagged, 'Verified', ['Undo decision']],
+  ])('keeps a filter and the focus the reader moved to while %s was being saved', async (_action, before, after, shownUnder, buttons) => {
+    const { decision, answer } = open(before)
+    fireEvent.click(square(12))
+    fireEvent.click(legend(shownUnder))
+    for (const name of buttons) activate(within(card()).getByRole('button', { name }))
+    expect(decision).toHaveBeenCalledTimes(1)
+    activate(legend('Warning'))
+    expect(card()).not.toBeInTheDocument()
+
+    await answer(after, true, { cardShown: false })
+
+    expect(legend('Warning')).toHaveAttribute('aria-pressed', 'true')
+    expect(legend('Warning')).toHaveFocus()
+    expect(card()).not.toBeInTheDocument()
   })
 
   it('keeps the filter when the decision could not be saved', async () => {

@@ -144,11 +144,15 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   }
   // Keep original and Undo decision change the status of the open reference.
   // Its card, and the focus inside it, must not vanish under a status filter.
+  // Only a card that was shown under this filter releases it: a filter the
+  // reader chose while the answer was pending has hidden the card and stays.
   const selectedVerdict = editorRow?.ref?.user_verdict?.status ?? null
-  const [shownVerdict, setShownVerdict] = useState({ id: selectedId, verdict: selectedVerdict })
-  if (shownVerdict.id !== selectedId || shownVerdict.verdict !== selectedVerdict) {
-    setShownVerdict({ id: selectedId, verdict: selectedVerdict })
-    if (shownVerdict.id === selectedId && editorRow && filter && filter !== editorRow.status) setFilter(null)
+  const selectedStatus = editorRow?.status ?? null
+  const [shownVerdict, setShownVerdict] = useState({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+  if (shownVerdict.id !== selectedId || shownVerdict.verdict !== selectedVerdict || shownVerdict.status !== selectedStatus) {
+    setShownVerdict({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+    const decided = shownVerdict.id === selectedId && shownVerdict.verdict !== selectedVerdict
+    if (decided && editorRow && filter && filter === shownVerdict.status && filter !== selectedStatus) setFilter(null)
   }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
