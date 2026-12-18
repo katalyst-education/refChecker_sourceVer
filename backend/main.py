@@ -74,7 +74,7 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .docx_text import extract_docx_text
+from .docx_text import DocxXmlBudgetExceeded, extract_docx_text
 from .check_failures import classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
@@ -1240,10 +1240,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
     try:
         text: Optional[str] = None
         if suffix == ".docx":
-            try:
-                text = extract_docx_text(source_path)
-            except Exception as e:
-                logger.warning("DOCX extraction failed for %s: %s", source_path.name, e)
+            text = extract_docx_text(source_path)
         elif suffix == ".rtf":
             raw = source_path.read_text(encoding="utf-8", errors="ignore")
             # Strip RTF control words conservatively — enough to surface
@@ -1279,6 +1276,8 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         out.write_text(text, encoding="utf-8")
         logger.info("Converted %s -> %s (%d chars)", source_path.name, out.name, len(text))
         return out
+    except DocxXmlBudgetExceeded:
+        raise
     except Exception as e:
         logger.warning("Conversion failed for %s: %s", source_path.name, e)
         return None
@@ -1313,7 +1312,11 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
         if suffix in _DIRECT_TEXT_SUFFIXES:
             return str(path)
         if suffix in _TEXT_CONVERTIBLE_SUFFIXES:
-            converted = _maybe_convert_to_text(path)
+            try:
+                converted = _maybe_convert_to_text(path)
+            except DocxXmlBudgetExceeded as exc:
+                logger.warning("Conversion refused for %s: %s", path.name, exc)
+                return None
             if converted is not None and _existing_file(converted):
                 return str(converted)
             # Markdown/HTML remain readable as plain text even without conversion.
@@ -2831,9 +2834,14 @@ async def start_check(
             # sees something it can parse. The original upload stays on
             # disk under its real name for history; processing reads the
             # generated .txt alongside it.
-            converted = _maybe_convert_to_text(file_path)
-            if converted is not None:
-                paper_source = str(converted)
+            if file_path.suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
+                try:
+                    converted = await asyncio.to_thread(_maybe_convert_to_text, file_path)
+                except DocxXmlBudgetExceeded as exc:
+                    file_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=str(exc)) from exc
+                if converted is not None:
+                    paper_source = str(converted)
         elif source_type == "text":
             if not source_text:
                 raise HTTPException(status_code=400, detail="No text provided")

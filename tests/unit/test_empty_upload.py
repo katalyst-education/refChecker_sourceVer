@@ -1,6 +1,9 @@
 """An empty upload is refused before a check is created (QA B24)."""
 import asyncio
 import importlib
+import io
+import threading
+import zipfile
 
 import pytest
 from fastapi import HTTPException
@@ -83,6 +86,39 @@ def test_non_empty_file_still_starts_a_check(api_main):
 
     assert result["check_id"] == 1
     assert api_main._test_created[0]["input_bytes"] > 0
+
+
+def test_docx_upload_is_converted_off_the_event_loop_and_checks_unpacked_xml(api_main, tmp_path, monkeypatch):
+    from backend import docx_text
+
+    xml = (
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:body><w:p><w:r><w:t>[1] A. Author, Title.</w:t></w:r></w:p></w:body></w:document>'
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", xml)
+    worker_threads = []
+    extract = api_main.extract_docx_text
+
+    def checked_extract(path):
+        worker_threads.append(threading.get_ident())
+        return extract(path)
+
+    monkeypatch.setattr(api_main, "extract_docx_text", checked_extract)
+    monkeypatch.setattr(docx_text, "_TEXT_XML_BYTES", len(xml) - 1)
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, _FakeUpload("oversized.docx", buffer.getvalue()))
+    assert exc.value.status_code == 413
+    assert "DOCX" in exc.value.detail and "unpacked XML" in exc.value.detail
+    assert api_main._test_created == []
+    assert not list(tmp_path.rglob("*oversized.docx*"))
+
+    monkeypatch.setattr(docx_text, "_TEXT_XML_BYTES", len(xml))
+    result = _start(api_main, _FakeUpload("valid.docx", buffer.getvalue()))
+    assert result["source"].endswith(".docx.txt")
+    assert len(worker_threads) == 2
+    assert all(ident != threading.get_ident() for ident in worker_threads)
 
 
 def _start_batch(api_main, uploads):

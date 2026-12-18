@@ -3,7 +3,6 @@
 import re
 from pathlib import Path
 from posixpath import join, normpath
-from typing import Optional
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -13,14 +12,23 @@ _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 _DOCUMENT = "word/document.xml"
 _RAISED_POSITION = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?)(?:mm|cm|in|pt|pc|pi)?")
-# The optional citation audit re-parses Word XML. A small archive can unpack to
-# far more than its upload size, so the audit stops rather than exhaust memory.
-_AUDIT_PART_BYTES = 32 * 1024 * 1024
+# A small archive can unpack to far more than its upload size. Normal
+# conversion reads only document.xml; the optional audit also reads styles.
+_TEXT_XML_BYTES = 32 * 1024 * 1024
+_AUDIT_PART_BYTES = _TEXT_XML_BYTES
 _AUDIT_TOTAL_BYTES = 64 * 1024 * 1024
 
 
-class DocxAuditBudgetExceeded(ValueError):
-    """The Word XML is larger than the citation audit is willing to unpack."""
+class DocxXmlBudgetExceeded(ValueError):
+    """The size of the unpacked Word XML exceeds the reader's budget."""
+
+
+def _read_unpacked_xml(archive: ZipFile, part: str, limit: int) -> bytes:
+    with archive.open(part) as xml:
+        data = xml.read(limit + 1)
+    if len(data) > limit:
+        raise DocxXmlBudgetExceeded(f"DOCX unpacked XML exceeds the size limit ({part}).")
+    return data
 
 
 class _UnpackedBudget:
@@ -31,10 +39,7 @@ class _UnpackedBudget:
 
     def read(self, archive: ZipFile, part: str) -> bytes:
         limit = min(_AUDIT_PART_BYTES, self.remaining)
-        with archive.open(part) as xml:
-            data = xml.read(limit + 1)
-        if len(data) > limit:
-            raise DocxAuditBudgetExceeded(f"{part} exceeds the unpacked size budget of the citation audit")
+        data = _read_unpacked_xml(archive, part, limit)
         self.remaining -= len(data)
         return data
 
@@ -42,7 +47,8 @@ class _UnpackedBudget:
 def extract_docx_text(path: Path) -> str:
     """Keep the plain-text view used for reference extraction and contexts."""
     with ZipFile(path) as archive:
-        return _paragraph_text(_read_xml(archive, _DOCUMENT))
+        xml = _read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES)
+    return _paragraph_text(ET.fromstring(xml))
 
 
 def extract_docx_citation_text(path: Path) -> tuple[str, bool]:
@@ -60,11 +66,8 @@ def extract_docx_citation_text(path: Path) -> tuple[str, bool]:
     return _paragraph_text(root), styles_may_superscript
 
 
-def _read_xml(archive: ZipFile, part: str, budget: Optional[_UnpackedBudget] = None) -> ET.Element:
-    if budget is not None:
-        return ET.fromstring(budget.read(archive, part))
-    with archive.open(part) as xml:
-        return ET.parse(xml).getroot()
+def _read_xml(archive: ZipFile, part: str, budget: _UnpackedBudget) -> ET.Element:
+    return ET.fromstring(budget.read(archive, part))
 
 
 def _styles_may_superscript(archive: ZipFile, document: ET.Element, budget: _UnpackedBudget) -> bool:

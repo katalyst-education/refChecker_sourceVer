@@ -334,7 +334,7 @@ def test_docx_audit_abstains_beyond_its_unpacked_xml_budget_and_the_check_contin
     assert _run_wrapper(path, monkeypatch)["abstained"] is False
 
     monkeypatch.setattr(docx_text, budget, needed - 1)
-    with pytest.raises(docx_text.DocxAuditBudgetExceeded):
+    with pytest.raises(docx_text.DocxXmlBudgetExceeded):
         docx_text.extract_docx_citation_text(source)
     # The reference check itself still completes; only the audit is unavailable.
     report = _run_wrapper(path, monkeypatch)
@@ -353,7 +353,7 @@ def test_docx_audit_budget_counts_unpacked_bytes_not_the_archive_size(tmp_path, 
     assert source.stat().st_size < 2_000
     monkeypatch.setattr(docx_text, "_AUDIT_PART_BYTES", 100_000)
 
-    with pytest.raises(docx_text.DocxAuditBudgetExceeded):
+    with pytest.raises(docx_text.DocxXmlBudgetExceeded):
         docx_text.extract_docx_citation_text(source)
     report = wrapper._audit_docx_citations(source, REFS)
     assert (report["abstained"], report["has_text"]) == (True, False)
