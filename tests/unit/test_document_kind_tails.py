@@ -577,12 +577,13 @@ def test_arxiv_type_needs_an_abs_or_pdf_document_path(url, kind):
     assert row['type'] == kind
 
 
-def test_arxiv_url_identifier_must_match_the_printed_identifier():
+def test_arxiv_type_follows_the_printed_identifier_not_a_contradicting_url():
     content = 'G. Hulm, “Learning blips,” arXiv preprint arXiv:2501.01234, 2025.'
     row = _llm_row(4, content, title='Learning blips', venue='arXiv preprint', year=2025, type='other',
                    url='https://arxiv.org/abs/2502.05678')
 
-    assert row['type'] == 'other'
+    assert row['type'] == 'arxiv'
+    assert row['url'] == 'https://arxiv.org/abs/2501.01234'
     assert row['extraction_provenance']['review']['url'] == {
         'parsed': 'https://arxiv.org/abs/2502.05678', 'source': ['2501.01234']}
     assert row['extraction_provenance']['source_text'] == f'[4] {content}'

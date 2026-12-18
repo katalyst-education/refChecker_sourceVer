@@ -122,12 +122,13 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
   Feldern, auch in Titel und Journal (`\&` bleibt `\&`). Ein maskiertes unbalanciertes `\{` ist kein
   gültiges BibTeX und verwirft den Eintrag. Ein Fix gehört in einen gemeinsamen Decoder für alle Felder
   und betrifft auch den Titelabgleich.
-- **L4 bleibt offen.** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
-  Der Fake-Fetch erhält im regulären ArXiv-Citation-Checker `2502.05678` trotz URL-Prüfhinweis;
-  bei geparstem `type=arxiv` erhält das Batch-Prefetch dieselbe falsche ID. Auch die lokale
-  und entfernte Semantic-Scholar-Suche leiten IDs aus der URL ab. Die Raw- und Review-Evidenz
-  bleibt erhalten. Nur die Typzuweisung oder einen Provider zu ändern, reicht daher nicht. Eine
-  gemeinsame Auswahl für Lookup-Ziele muss vom zitierten Link und von der Identitätsprüfung getrennt sein.
+- **L4 behoben (18.12.).** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
+  Bisher erhielten der ArXiv-Citation-Checker, das Batch-Prefetch und die Semantic-Scholar-Suche die
+  fremde ID aus dem Feld `url`. Der gemeinsame Identifier-Abgleich ersetzt den Link jetzt durch die
+  eine gedruckte ID (`https://arxiv.org/abs/2501.01234`, Grund `arxiv_identifier_conflict`); druckt der
+  Eintrag mehrere IDs und der Link passt zu keiner, bleibt das Feld leer. Der geparste Link steht weiter
+  unter `review.url`, `source_text` bleibt unverändert. Ein im Eintrag selbst gedruckter Link gilt nicht
+  als Widerspruch. Cache bleibt `refparse-v15` (unveröffentlicht).
 - **U5 bleibt offen.** Synthetisches `Daten-\nund Prozessmodelle` wird im Regex-Titel zu
   „Datenund Prozessmodelle“; der ungebrochene Ergänzungsstrich und der Fall „Ein- und Ausgabe“ bleiben
   erhalten. Ein ausnahmsloses Behalten vor „und“ würde aber auch echte Trennungen wie

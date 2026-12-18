@@ -336,6 +336,7 @@ def _reconcile_identifiers(reference, source, tail):
         for field in ('url', 'cited_url'):
             if reference.get(field):
                 _review_field(provenance, field, reference[field], None)
+    _withhold_contradicting_arxiv_links(reference, source)
 
 
 def _reconcile_citation_urls(reference, source, layout_source=''):
@@ -435,6 +436,30 @@ def _arxiv_url_identifier(url):
         return ''
     match = _ARXIV_DOCUMENT_PATH.fullmatch(parts.path)
     return match['id'] if match else ''
+
+
+def _withhold_contradicting_arxiv_links(reference, source):
+    """Keep an arXiv link that names another work than the entry prints out of lookups.
+
+    Verification reads the identifier of a work from its link. The parsed
+    link stays in the review evidence; the field carries the one printed
+    identifier, or nothing when the entry prints several.
+    """
+    printed = list(dict.fromkeys(match[1] for match in _PRINTED_ARXIV_ID.finditer(source)))
+    if not printed:
+        return
+    known = {identifier.casefold() for identifier in printed}
+    target = printed[0] if len(printed) == 1 else ''
+    for field in ('url', 'cited_url'):
+        parsed = reference.get(field)
+        url_id = _arxiv_url_identifier(parsed)
+        if not url_id or url_id.casefold() in known:
+            continue
+        _review_field(reference['extraction_provenance'], field, parsed, printed)
+        _set_extracted_field(reference, field, f'https://arxiv.org/abs/{target}' if target else '',
+                             'arxiv_identifier_conflict')
+        if target and str(reference.get('arxiv_id') or '').casefold() == url_id.casefold():
+            _set_extracted_field(reference, 'arxiv_id', target, 'arxiv_identifier_conflict')
 
 
 def _apply_document_kind(reference, document, source, *, printed_issues=()):
