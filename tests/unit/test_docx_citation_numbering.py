@@ -310,3 +310,50 @@ def test_missing_docx_report_keeps_default_owned_audit(tmp_path, monkeypatch):
     assert response.json() == audit_citation_numbering(text, REFS)
     owned.assert_awaited_once()
     extract.assert_awaited_once_with(1, check)
+
+
+PLAIN_STYLE = '<w:style w:type="character" w:styleId="Plain"><w:name w:val="Plain"/></w:style>'
+
+
+def _unpacked_sizes(source):
+    with ZipFile(source) as archive:
+        return {name: archive.getinfo(name).file_size for name in archive.namelist() if name.startswith("word/")}
+
+
+@pytest.mark.parametrize("budget", ["_AUDIT_PART_BYTES", "_AUDIT_TOTAL_BYTES"])
+def test_docx_audit_abstains_beyond_its_unpacked_xml_budget_and_the_check_continues(tmp_path, monkeypatch, budget):
+    from backend import docx_text
+
+    source = _docx(tmp_path, BODY + ["References", *BIB], styles=PLAIN_STYLE)
+    sizes = _unpacked_sizes(source)
+    path = main._maybe_convert_to_text(source)
+    # Per part: the largest part. Cumulative: all parts the audit reads together.
+    needed = max(sizes.values()) if budget == "_AUDIT_PART_BYTES" else sum(sizes.values())
+
+    monkeypatch.setattr(docx_text, budget, needed)
+    assert _run_wrapper(path, monkeypatch)["abstained"] is False
+
+    monkeypatch.setattr(docx_text, budget, needed - 1)
+    with pytest.raises(docx_text.DocxXmlBudgetExceeded):
+        docx_text.extract_docx_citation_text(source)
+    # The reference check itself still completes; only the audit is unavailable.
+    report = _run_wrapper(path, monkeypatch)
+    assert (report["abstained"], report["has_text"], report["issues"]) == (True, False, [])
+    assert docx_text.extract_docx_text(source).startswith(BODY[0])
+
+
+def test_docx_audit_budget_counts_unpacked_bytes_not_the_archive_size(tmp_path, monkeypatch):
+    from zipfile import ZIP_DEFLATED
+    from backend import docx_text
+
+    source = tmp_path / "padded.docx"
+    padding = "<w:p><w:r><w:t>" + "0" * 200_000 + "</w:t></w:r></w:p>"
+    with ZipFile(source, "w", ZIP_DEFLATED) as docx:
+        docx.writestr("word/document.xml", f'<w:document xmlns:w="{WORD_NS}"><w:body>{padding}</w:body></w:document>')
+    assert source.stat().st_size < 2_000
+    monkeypatch.setattr(docx_text, "_AUDIT_PART_BYTES", 100_000)
+
+    with pytest.raises(docx_text.DocxXmlBudgetExceeded):
+        docx_text.extract_docx_citation_text(source)
+    report = wrapper._audit_docx_citations(source, REFS)
+    assert (report["abstained"], report["has_text"]) == (True, False)

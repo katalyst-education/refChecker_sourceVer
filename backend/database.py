@@ -437,6 +437,10 @@ def _compute_reference_buckets_from_results(
     }
 
 
+class CheckRunningError(ValueError):
+    """The scan still owns the bibliography rows."""
+
+
 class Database:
     """Handles SQLite database operations for check history and LLM configs"""
 
@@ -492,6 +496,7 @@ class Database:
                     refs_with_warnings_only INTEGER DEFAULT 0,
                     refs_verified INTEGER DEFAULT 0,
                     results_json TEXT,
+                    unchecked_references_json TEXT,
                     citation_order_json TEXT,
                     retraction_lookup_json TEXT,
                     provider_health_json TEXT,
@@ -789,6 +794,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN reference_lists_json TEXT")
         if "removed_references_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN removed_references_json TEXT")
+        if "unchecked_references_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN unchecked_references_json TEXT")
         if "provider_health_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
         if "citation_order_json" not in columns:
@@ -1259,6 +1266,15 @@ class Database:
                     history.append(item)
                 return history
 
+    @staticmethod
+    def _check_access_filter(user_id, team_ids):
+        if user_id is None:
+            return "1", ()  # Single-user mode.
+        if not team_ids:
+            return "check_history.user_id = ?", (user_id,)
+        placeholders = ", ".join("?" for _ in team_ids)
+        return f"(check_history.user_id = ? OR check_history.team_id IN ({placeholders}))", (user_id, *team_ids)
+
     async def get_check_by_id(
         self,
         check_id: int,
@@ -1275,21 +1291,10 @@ class Database:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             db.row_factory = aiosqlite.Row
-            if user_id is not None:
-                clauses = ["user_id = ?"]
-                params = [check_id, user_id]
-                for tid in (team_ids or []):
-                    clauses.append("team_id = ?")
-                    params.append(tid)
-                query = (
-                    "SELECT * FROM check_history WHERE id = ? AND ("
-                    + " OR ".join(clauses) + ")"
-                )
-                params = tuple(params)
-            else:
-                query = "SELECT * FROM check_history WHERE id = ?"
-                params = (check_id,)
-            async with db.execute(query, params) as cursor:
+            access, params = self._check_access_filter(user_id, team_ids)
+            async with db.execute(
+                f"SELECT * FROM check_history WHERE id = ? AND {access}", (check_id, *params)
+            ) as cursor:
                 row = await cursor.fetchone()
                 if row:
                     result = dict(row)
@@ -1298,6 +1303,9 @@ class Database:
                     result.pop("pending_folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
                     result["removed_references"] = json.loads(result.pop("removed_references_json") or "[]")
+                    unchecked_json = result.pop("unchecked_references_json", None)
+                    if unchecked_json:
+                        result["unchecked_references"] = json.loads(unchecked_json)
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     citation_order_json = result.pop("citation_order_json", None)
                     result["citation_order"] = json.loads(citation_order_json) if citation_order_json else None
@@ -1663,11 +1671,24 @@ class Database:
                                   cancel_reason: Optional[str] = None,
                                   completed_at: Optional[str] = None,
                                   duration_ms: Optional[int] = None,
-                                  *, only_in_progress: bool = False) -> bool:
-        """Update just the status of a check"""
+                                  *, only_in_progress: bool = False,
+                                  cancelled_snapshot: Optional[tuple] = None) -> bool:
+        """Update status, atomically saving any supplied cancellation snapshot."""
         async with aiosqlite.connect(self.db_path) as db:
             updates = ["status = ?"]
             params: List[Any] = [status]
+            if cancelled_snapshot is not None:
+                finished, unchecked = cancelled_snapshot
+                counts = _compute_reference_buckets_from_results(
+                    finished, is_complete=True, stored_total_refs=len(finished) + len(unchecked),
+                )
+                counts.pop("processed_refs")  # Derived on read, not a stored column.
+                counts.pop("verified_count")
+                for column, count in counts.items():
+                    updates.append(f"{column} = ?")
+                    params.append(count)
+                updates.extend(["results_json = ?", "unchecked_references_json = ?"])
+                params.extend([json.dumps(finished), json.dumps(unchecked)])
             if failure_class is not None:
                 updates.append("failure_class = ?")
                 params.append(failure_class)
@@ -2392,12 +2413,12 @@ class Database:
         shared with a team they belong to (R26). Returns [] for users in no
         team (and for the single-user pseudo-user, which has no rows)."""
         async with aiosqlite.connect(self.db_path) as db:
-            async with db.execute(
-                "SELECT team_id FROM team_members WHERE user_id = ?",
-                (user_id,),
-            ) as cursor:
-                rows = await cursor.fetchall()
-                return [int(row[0]) for row in rows]
+            return await self._select_user_team_ids(db, user_id)
+
+    @staticmethod
+    async def _select_user_team_ids(db, user_id):
+        async with db.execute("SELECT team_id FROM team_members WHERE user_id = ?", (user_id,)) as cursor:
+            return [int(row[0]) for row in await cursor.fetchall()]
 
     async def get_team_members(self, team_id: int) -> List[Dict[str, Any]]:
         """List members of a team joined with their user profile fields."""
@@ -2854,6 +2875,7 @@ class Database:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             if row is None:
                 return None
+            self._require_terminal_bibliography(row)
             results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
             if expected_uids != [ref.get("ref_uid") for ref in results]:
                 return None
@@ -2900,12 +2922,15 @@ class Database:
             (json.dumps(removed, default=str) if removed else None, check_id),
         )
 
-    @staticmethod
-    def _require_terminal_bibliography(row):
+    # While a check runs, the checker rewrites the whole reference list on each progress write.
+    _FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
+
+    @classmethod
+    def _require_terminal_bibliography(cls, row):
         if row is None:
             raise LookupError("Check not found")
-        if row["status"] not in {"completed", "cancelled", "error"}:
-            raise ValueError("Wait for the check to finish before removing or restoring references.")
+        if row["status"] not in cls._FINISHED_CHECK_STATUSES:
+            raise CheckRunningError("Wait for the check to finish, then try again.")
 
     async def remove_check_reference(self, check_id, user_id, find_index):
         async with aiosqlite.connect(self.db_path) as conn:
@@ -2942,10 +2967,14 @@ class Database:
             position = min(position, len(results))
             reference = snapshot["reference"]
             list_id = reference.get("review_list")
-            if list_id and list_id != "unverified" and all(
+            if list_id and all(
                 item["id"] != list_id for item in _read_reference_lists(row["reference_lists_json"])
             ):
-                reference["review_list"] = "unverified"
+                # Its list was deleted meanwhile: same outcome as for the rows
+                # that were still active then (update_reference_lists).
+                from backend.reference_result import mark_reference_unverified
+
+                reference = mark_reference_unverified(reference)
             results.insert(position, reference)
             await self._write_removed_references(conn, check_id, removed)
             await self._write_updated_reference_rows(conn, check_id, results)
@@ -2953,17 +2982,25 @@ class Database:
             return reference, position, len(results)
 
     async def replace_check_reference_if_unchanged(self, check_id, expected, updated, user_id=None, citation_choice=None):
-        """Replace one unchanged row while preserving concurrent edits to others."""
+        """Replace one unchanged row while preserving concurrent edits to others.
+
+        Returns 'check_running' for an unfinished check: the scan rewrites the
+        whole list on its next progress or completion write, so the edit would
+        be lost. The status is read under the same write lock as the row. The
+        scan itself and Remove/Restore do not write through this method.
+        """
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute('PRAGMA busy_timeout=5000')
             await conn.execute('BEGIN IMMEDIATE')
-            query, params = 'SELECT results_json, reference_lists_json FROM check_history WHERE id = ?', [check_id]
+            query, params = 'SELECT results_json, reference_lists_json, status FROM check_history WHERE id = ?', [check_id]
             if user_id is not None:
                 query += ' AND user_id = ?'
                 params.append(user_id)
             row = await (await conn.execute(query, params)).fetchone()
             if row is None:
                 return 'not_found'
+            if row[2] not in self._FINISHED_CHECK_STATUSES:
+                return 'check_running'
             results = _sanitize_loaded_reference_results(json.loads(row[0] or '[]'))
             matches = [i for i, ref in enumerate(results) if ref.get('ref_uid') == expected.get('ref_uid')]
             if len(matches) != 1 or results[matches[0]] != expected:
@@ -3000,17 +3037,10 @@ class Database:
     async def update_reference_lists(self, check_id, user_id, *, list_id=None, name=None):
         """Create or rename a list, or remove a list and return its entries to Unverified."""
         async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute("PRAGMA busy_timeout=5000")
-            await conn.execute("BEGIN IMMEDIATE")
-            query = "SELECT reference_lists_json, results_json FROM check_history WHERE id = ?"
-            params = [check_id]
-            if user_id is not None:
-                query += " AND user_id = ?"
-                params.append(user_id)
-            row = await (await conn.execute(query, params)).fetchone()
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             if row is None:
                 raise LookupError("Check not found.")
-            lists = _read_reference_lists(row[0])
+            lists = _read_reference_lists(row["reference_lists_json"])
             current = next((item for item in lists if item["id"] == list_id), None)
             if list_id is not None and current is None:
                 raise LookupError("Reference list not found.")
@@ -3029,13 +3059,14 @@ class Database:
                 from backend.reference_result import mark_reference_unverified
 
                 lists.remove(current)
-                results = _sanitize_loaded_reference_results(json.loads(row[1] or "[]"))
+                results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
                 for position, reference in enumerate(results):
                     if reference.get("review_list") == list_id:
                         updated = mark_reference_unverified(reference)
                         results[position] = updated
                         changed_rows.append(updated)
                 if changed_rows:
+                    self._require_terminal_bibliography(row)
                     await self._write_updated_reference_rows(conn, check_id, results)
                 current = None
 
@@ -3059,7 +3090,7 @@ class Database:
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute("PRAGMA busy_timeout=5000")
             await conn.execute("BEGIN IMMEDIATE")
-            query = "SELECT results_json FROM check_history WHERE id = ?"
+            query = "SELECT results_json, status FROM check_history WHERE id = ?"
             params = [check_id]
             if user_id is not None:
                 query += " AND user_id = ?"
@@ -3077,6 +3108,8 @@ class Database:
             )]
             unchanged = len(matches) == 1 and results[matches[0]] == expected
             decision = 'reference_changed' if not unchanged else 'saved' if updated is not None else 'recorded'
+            if decision == 'saved' and row[1] not in self._FINISHED_CHECK_STATUSES:
+                decision = 'check_running'
             if decision == 'saved':
                 results[matches[0]] = updated
                 await self._write_updated_reference_rows(conn, check_id, results)
@@ -3274,6 +3307,62 @@ class Database:
             return f"hash:{digest}"
         return None
 
+    @classmethod
+    def _report_title_parts(cls, title: Optional[str]) -> tuple[str, str]:
+        """Normalized base title and any printed report designation."""
+        from refchecker.utils.text_normalization import (
+            split_title_report_designation, split_title_work_notes,
+        )
+
+        title = split_title_work_notes(title or "")[0]
+        base, designation = split_title_report_designation(title)
+        return cls._normalize_title(base), cls._normalize_title(designation)
+
+    async def _report_designation_identity(
+        self, db, ref: Dict[str, Any], ident: str,
+    ) -> tuple[str, Optional[str]]:
+        """Return the library key and its most informative report title.
+
+        A title+year key differs when one citation appends the report series
+        and number ("... Technical Report ABC-2007-01") and another does not.
+        Such rows describe one work only when the titles agree without the
+        designation, year and first author match, and any two explicit
+        designations agree. Only then is the
+        existing row's key returned. A shorter citation must not erase the
+        known designation used to decide whether future citations can join.
+        """
+        incoming_title = ref.get("title") or ref.get("verified_title")
+        match = re.fullmatch(r"title:(.+):(\d{4})", ident or "")
+        if not match:
+            return ident, incoming_title
+        base, designation = self._report_title_parts(incoming_title)
+        surname = self._first_author_surname(self._author_names(ref.get("authors")))
+        if len(base) < 12 or not surname:
+            return ident, incoming_title
+        year = match[2]
+        cursor = await db.execute(
+            """
+            SELECT identity_key, title, authors FROM verified_reference_identity
+            WHERE identity_key = ? OR identity_key = ? OR identity_key LIKE ?
+            ORDER BY first_seen
+            """,
+            (ident, f"title:{base}:{year}", f"title:{base} %:{year}"),
+        )
+        rows = await cursor.fetchall()
+        for key, title, _authors in rows:
+            if key == ident:
+                stored_designation = self._report_title_parts(title)[1]
+                return ident, title if stored_designation and not designation else incoming_title
+        for key, title, authors in rows:
+            stored_base, stored_designation = self._report_title_parts(title)
+            if (
+                stored_base == base
+                and (not designation or not stored_designation or designation == stored_designation)
+                and self._first_author_surname(self._author_names(authors)) == surname
+            ):
+                return key, title if stored_designation and not designation else incoming_title
+        return ident, incoming_title
+
     async def upsert_verified_reference(
         self,
         ref: Dict[str, Any],
@@ -3325,6 +3414,10 @@ class Database:
         }, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
+            # Serialize matching and writing the designation so concurrent
+            # reports cannot both claim an as-yet undesignated row.
+            await db.execute("BEGIN IMMEDIATE")
+            ident, library_title = await self._report_designation_identity(db, ref, ident)
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -3350,7 +3443,7 @@ class Database:
                 """,
                 (
                     ident,
-                    ref.get("title"),
+                    library_title,
                     ref.get("authors") if isinstance(ref.get("authors"), str) else json.dumps(ref.get("authors") or [], default=str),
                     int(ref.get("year")) if str(ref.get("year") or "").isdigit() else None,
                     (ref.get("doi") or "").strip() or None,
@@ -3768,14 +3861,18 @@ class Database:
         """WHERE clause and parameters shared by the Seen Refs list and its counts.
 
         status is "verified" or "unverified"; unverified means every row whose
-        stored verdict is not exactly "verified".
+        stored verdict is not exactly "verified". q matches title, authors, DOI
+        and the venue and year shown on each row.
         """
         clauses: List[str] = []
         params: List[Any] = []
         if q:
             like = f"%{q.lower()}%"
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?)")
-            params.extend([like, like, like])
+            clauses.append(
+                "(LOWER(title) LIKE ? OR LOWER(authors) LIKE ? OR LOWER(doi) LIKE ?"
+                " OR LOWER(venue) LIKE ? OR CAST(year AS TEXT) LIKE ?)"
+            )
+            params.extend([like] * 5)
         if status == "verified":
             clauses.append("status = 'verified'")
         elif status == "unverified":
@@ -3785,64 +3882,76 @@ class Database:
     async def list_verified_references(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
                                        status: Optional[str] = None) -> List[Dict[str, Any]]:
         """Page through the identity-keyed reference table for the Seen Refs tab."""
-        # Pull last_seen_check_id / last_seen_paper_title via safe column
-        # references — the columns may not exist on very old DBs since
-        # they were added in v0.7.27. SELECT lists them; the ALTER
-        # path in init runs first so on a real install they're present.
-        select_cols = (
-            "identity_key, title, authors, year, doi, arxiv_id, venue, "
-            "verified_url, matched_db, status, times_seen, "
-            "first_seen, last_seen, last_seen_check_id, last_seen_paper_title"
-        )
-        where, params = self._seen_references_filter(q, status)
         async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                f"""
-                SELECT {select_cols}
-                FROM verified_reference_identity{where}
-                ORDER BY last_seen DESC
-                LIMIT ? OFFSET ?
-                """,
-                (*params, limit, offset),
-            )
-            rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
+            return await self._select_seen_references(db, limit, offset, q, status)
+
+    @classmethod
+    async def _select_seen_references(cls, db, limit, offset, q, status, *, user_id=None) -> List[Dict[str, Any]]:
+        access, access_params = cls._check_access_filter(
+            user_id, await cls._select_user_team_ids(db, user_id) if user_id is not None else [],
+        )
+        where, params = cls._seen_references_filter(q, status)
+        db.row_factory = aiosqlite.Row
+        # The cache is global, but the origin is a check, not cached public metadata.
+        # In particular the cached title can be left over from a different check.
+        cursor = await db.execute(
+            f"""
+            SELECT library.identity_key, library.title, library.authors, library.year, library.doi,
+                   library.arxiv_id, library.venue, library.verified_url, library.matched_db,
+                   library.status, library.times_seen, library.first_seen, library.last_seen,
+                   check_history.id AS last_seen_check_id, check_history.paper_title AS last_seen_paper_title
+            FROM (
+                SELECT * FROM verified_reference_identity{where}
+                ORDER BY last_seen DESC LIMIT ? OFFSET ?
+            ) AS library
+            LEFT JOIN check_history ON check_history.id = library.last_seen_check_id AND {access}
+            ORDER BY library.last_seen DESC
+            """,
+            (*params, limit, offset, *access_params),
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
 
     async def count_verified_references(self, q: Optional[str] = None, status: Optional[str] = None) -> int:
-        where, params = self._seen_references_filter(q, status)
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
-            row = await cursor.fetchone()
-            return int(row[0] if row else 0)
+            return await self._count_seen_references(db, q, status)
 
-    async def verified_references_recent_growth(self) -> Dict[str, int]:
-        """Return how many NEW Seen-Refs rows landed in the last 24h / 7d.
+    @classmethod
+    async def _count_seen_references(cls, db, q=None, status=None) -> int:
+        where, params = cls._seen_references_filter(q, status)
+        cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
+        row = await cursor.fetchone()
+        return int(row[0] if row else 0)
 
-        Powers the FE growth chip on the Seen References tab. Without this,
-        users staring at "120 unique references seen" can't tell whether
-        the count is genuinely stuck (identity-key collision bug upstream)
-        or whether new refs ARE flowing in and 120 is just an old snapshot.
-        Reads against existing `first_seen` column — no schema change.
+    async def seen_references_page(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
+                                   status: Optional[str] = None, *, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Read one library page with its counters from a single snapshot.
+
+        Checks add rows while the library is open. Separate reads could count a
+        row as verified that the total did not include yet.
         """
-        try:
-            async with aiosqlite.connect(self.db_path) as db:
-                cur = await db.execute(
-                    "SELECT COUNT(*) FROM verified_reference_identity "
-                    "WHERE first_seen >= datetime('now', '-1 day')"
-                )
-                row = await cur.fetchone()
-                last_24h = int(row[0] if row else 0)
-                cur = await db.execute(
-                    "SELECT COUNT(*) FROM verified_reference_identity "
-                    "WHERE first_seen >= datetime('now', '-7 days')"
-                )
-                row = await cur.fetchone()
-                last_7d = int(row[0] if row else 0)
-                return {"last_24_hours": last_24h, "last_7_days": last_7d}
-        except Exception as e:
-            logger.warning("verified_references_recent_growth failed: %s", e)
-            return {"last_24_hours": 0, "last_7_days": 0}
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN")  # every read below sees the same committed state
+            items = await self._select_seen_references(db, limit, offset, q, status, user_id=user_id)
+            total = await self._count_seen_references(db)
+            matched = await self._count_seen_references(db, q)
+            verified = await self._count_seen_references(db, q, "verified")
+            recent_growth = await self._select_seen_references_recent_growth(db)
+        return {
+            "items": items, "total": total,
+            "counts": {"all": matched, "verified": verified, "unverified": matched - verified},
+            "recent_growth": recent_growth,
+        }
+
+    @staticmethod
+    async def _select_seen_references_recent_growth(db) -> Dict[str, int]:
+        """Count the rows first seen in the last 24 hours and 7 days for the growth chip."""
+        cursor = await db.execute(
+            "SELECT COUNT(CASE WHEN first_seen >= datetime('now', '-1 day') THEN 1 END), COUNT(*) "
+            "FROM verified_reference_identity WHERE first_seen >= datetime('now', '-7 days')"
+        )
+        last_24h, last_7d = await cursor.fetchone()
+        return {"last_24_hours": last_24h, "last_7_days": last_7d}
 
     async def clear_verified_references(self) -> int:
         """Empty the global identity-keyed reference cache. Returns the
@@ -3995,7 +4104,7 @@ class Database:
                        total_refs, errors_count, warnings_count, suggestions_count, unverified_count,
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
-                      status, source_type, batch_id, batch_label,
+                      status, failure_class, source_type, batch_id, batch_label,
                       bibliography_source_kind, original_filename, provider_health_json, reference_lists_json
                 FROM check_history
                 WHERE batch_id = ?
@@ -4083,7 +4192,7 @@ class Database:
                        total_refs, errors_count, warnings_count, suggestions_count, unverified_count,
                        refs_with_errors, refs_with_warnings_only, refs_verified,
                       llm_provider, llm_model,
-                      status, source_type, batch_id, batch_label, team_id,
+                      status, failure_class, source_type, batch_id, batch_label, team_id,
                       bibliography_source_kind, original_filename, provider_health_json, reference_lists_json
                 FROM check_history
                 WHERE batch_id = ?

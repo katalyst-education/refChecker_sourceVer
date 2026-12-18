@@ -208,7 +208,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       title={isRefMode
         ? 'Chat about this reference or summarize it with the reference’s available text supplied as context'
         : 'Summarize this article or ask questions with the article’s own text supplied as context'}>
-      {label || (isRefMode ? 'Chat about this reference' : 'Chat & Summarize')}
+      {label || (isRefMode ? 'Chat about this reference' : 'Chat & summarize')}
     </Button>
   )
 

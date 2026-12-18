@@ -78,7 +78,7 @@ describe('Reference library', () => {
     await screen.findByText('Attention is all you need')
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 25, null, null))
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search by title, author or DOI' }), { target: { value: ' hattie ' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search by title, author, venue, year or DOI' }), { target: { value: ' hattie ' } })
     await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, 'hattie', null))
   })
 
@@ -112,6 +112,8 @@ describe('Reference library', () => {
     api.listSeenReferences.mockResolvedValue(page([], { matched: 0, counts: { all: 0, verified: 0, unverified: 0 } }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
     expect(await screen.findByText('No references match this search.')).toBeInTheDocument()
+    // The pager still says how many references the library holds.
+    expect(screen.getByText('0 of 1,284 references')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Your library is empty' })).not.toBeInTheDocument()
     expect(screen.getByRole('searchbox')).toHaveValue('zzz')
   })

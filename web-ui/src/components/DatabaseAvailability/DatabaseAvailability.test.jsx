@@ -30,7 +30,7 @@ describe('database availability trigger and drawer', () => {
     mock.health.providers = [healthy, local, limited]
     render(<DatabaseAvailabilityHeader />)
     const drawer = openDrawer()
-    expect(within(drawer).getByText('2 of 3 available')).toBeVisible()
+    expect(within(drawer).getByText('2 of 3 active sources available')).toBeVisible()
     expect(within(drawer).getByText(/Verification can continue/)).toBeVisible()
     const rows = within(within(drawer).getByRole('list', { name: 'Databases' })).getAllByRole('listitem')
     expect(rows.map(row => row.textContent)).toEqual([
@@ -46,7 +46,7 @@ describe('database availability trigger and drawer', () => {
     mock.health.providers = [healthy, { provider: 'dblp', label: 'DBLP', status: 'no_match', enabled: true }, { provider: 'paperclip', label: 'Paperclip', status: 'unconfigured', enabled: false }]
     render(<DatabaseAvailabilityHeader />)
     const drawer = openDrawer()
-    expect(within(drawer).getByText('1 of 2 available')).toBeVisible()
+    expect(within(drawer).getByText('1 of 2 active sources available')).toBeVisible()
     expect(within(drawer).getAllByText('Inconclusive').length).toBeGreaterThan(0)
     expect(within(drawer).queryByText('Unreachable')).not.toBeInTheDocument()
     expect(within(drawer).getByText('1 optional source disabled or unconfigured')).toBeVisible()
@@ -72,7 +72,7 @@ describe('database availability trigger and drawer', () => {
     ]
     render(<DatabaseAvailabilityHeader />)
     const drawer = openDrawer()
-    expect(within(drawer).getByText('0 of 3 available')).toBeVisible()
+    expect(within(drawer).getByText('0 of 3 active sources available')).toBeVisible()
     expect(within(drawer).getAllByText('Invalid response').length).toBeGreaterThan(0)
     expect(within(drawer).getAllByText('Missing snapshot').length).toBeGreaterThan(0)
     expect(within(drawer).getAllByText('Unreachable').length).toBeGreaterThan(0)

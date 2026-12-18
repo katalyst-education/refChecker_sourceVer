@@ -26,7 +26,14 @@ vi.mock('./CorrectionsView', () => ({ default: () => <div>Correction details</di
 vi.mock('./PdfReviewWorkspace', () => ({ default: ({ checkId }) => <div>Reviewing document {checkId}</div> }))
 vi.mock('./OnboardingBanner', () => ({ default: () => null }))
 vi.mock('./GlobalDropZone', () => ({ default: () => null }))
-vi.mock('../Library/ReferenceLibrary', () => ({ default: () => null }))
+vi.mock('../Library/ReferenceLibrary', () => ({
+  default: ({ onOpenCheck, onStartCheck }) => (
+    <section aria-label="Reference library">
+      <button type="button" onClick={() => onOpenCheck(33)}>Last seen in check 33</button>
+      <button type="button" onClick={() => onStartCheck()}>Start a check</button>
+    </section>
+  ),
+}))
 vi.mock('./BatchSummaryView', () => ({ default: () => null }))
 vi.mock('./HealthBadge', () => ({ default: () => null }))
 vi.mock('./RetractionResults', () => ({ default: () => <div>Retraction screening results</div> }))
@@ -43,7 +50,66 @@ const openView = (name) => {
   fireEvent.click(screen.getByRole('menuitem', { name }))
 }
 
+// The shell header owns the switch between the check workspace and the library.
+describe('library view', () => {
+  const library = () => screen.queryByRole('region', { name: 'Reference library' })
+
+  it('shows the check unless the shell selects the library, and has no switch of its own', () => {
+    const { rerender } = render(<MainPanel view={null} onViewChange={vi.fn()} />)
+    expect(screen.getByRole('heading', { name: 'Paper A' })).toBeVisible()
+    expect(library()).toBeNull()
+    expect(screen.queryByRole('button', { name: /Seen References|Current check/ })).toBeNull()
+
+    rerender(<MainPanel view="seen" onViewChange={vi.fn()} />)
+    expect(library()).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Paper A' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Seen References|Current check/ })).toBeNull()
+
+    rerender(<MainPanel />)
+    expect(screen.getByRole('heading', { name: 'Paper A' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Seen References|Current check/ })).toBeNull()
+  })
+
+  it('opens the last seen check and asks the shell to leave the library', () => {
+    data.history.selectCheck = vi.fn()
+    const onViewChange = vi.fn()
+    render(<MainPanel view="seen" onViewChange={onViewChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Last seen in check 33' }))
+
+    expect(data.history.selectCheck).toHaveBeenCalledWith(33, { force: true })
+    expect(onViewChange).toHaveBeenCalledWith(null)
+  })
+
+  it('starts a check through the shell and leaves the library on a new check navigation', () => {
+    const onViewChange = vi.fn()
+    const onStartCheck = vi.fn()
+    const { rerender } = render(<MainPanel view="seen" onViewChange={onViewChange} onStartCheck={onStartCheck} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start a check' }))
+    expect(onStartCheck).toHaveBeenCalledOnce()
+    expect(onViewChange).not.toHaveBeenCalled()
+
+    rerender(<MainPanel view="seen" onViewChange={onViewChange} onStartCheck={onStartCheck} checkNavigation={1} />)
+    expect(onViewChange).toHaveBeenCalledWith(null)
+  })
+
+  it('does not ask the shell for the view it already shows', () => {
+    const onViewChange = vi.fn()
+    render(<MainPanel view={null} onViewChange={onViewChange} checkNavigation={1} />)
+    expect(onViewChange).not.toHaveBeenCalled()
+  })
+})
+
 describe('reference review', () => {
+  it('explains that a missing check could have been deleted and offers a way back', () => {
+    data.history = { selectedCheckId: 9999, selectedCheck: null, detailError: true, detailErrorStatus: 404 }
+    const onStartCheck = vi.fn()
+    render(<MainPanel onStartCheck={onStartCheck} />)
+    expect(screen.getByRole('heading', { name: 'Check not found' })).toBeVisible()
+    expect(screen.getByText(/does not exist or may have been deleted/i)).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: 'Back to recent checks' }))
+    expect(onStartCheck).toHaveBeenCalledOnce()
+  })
+
   it('shows verification results and review tools', () => {
     data.history.selectedCheck.citation_order = { badge: { label: 'consistent' } }
     render(<MainPanel />)

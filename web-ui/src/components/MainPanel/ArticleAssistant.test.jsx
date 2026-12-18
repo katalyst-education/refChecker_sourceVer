@@ -46,7 +46,7 @@ beforeEach(() => {
 
 function open() {
   render(<ArticleAssistant checkId={CHECK_ID} />)
-  fireEvent.click(screen.getByRole('button', { name: /Chat & Summarize/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Chat & summarize' }))
 }
 
 describe('ArticleAssistant — no model configured (honest empty-state)', () => {

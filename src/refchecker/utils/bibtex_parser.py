@@ -14,9 +14,16 @@ import re
 import logging
 from typing import List, Dict, Any
 
+from refchecker.utils.bibtex_latex import decode_latex_accents, strip_case_protection
 from refchecker.utils.publication_fields import SPECIFIC_THESIS_TYPES, classify_document_tail
 
 logger = logging.getLogger(__name__)
+
+# Human-readable fields whose LaTeX accent macros are decoded; identifiers and URLs stay as typed.
+_TEXT_FIELDS = frozenset({
+    'title', 'author', 'editor', 'journal', 'booktitle', 'venue', 'publisher',
+    'institution', 'school', 'organization', 'series',
+})
 
 
 def detect_bibtex_format(text: str) -> bool:
@@ -151,7 +158,16 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
             # Handle quoted strings
             i += 1  # Skip opening quote
             value_start = i
-            while i < len(content) and content[i] != '"':
+            depth = 0
+            while i < len(content):
+                char = content[i]
+                if char == '\\':
+                    i += 2  # Skip escaped quotes and braces.
+                    continue
+                if char == '"' and depth == 0:
+                    break
+                depth += char == '{'
+                depth -= char == '}'
                 i += 1
             if i < len(content):
                 field_value = content[value_start:i]
@@ -232,6 +248,28 @@ def _bibtex_document_kind(entry_type, fields):
     return {'type': thesis_entry, 'thesis_type': thesis_type, **({'institution': institution} if institution else {})}
 
 
+_NAME_SEPARATOR_RE = re.compile(r'\s+and\s+', re.IGNORECASE)
+
+
+_NAME_PARTICLES = frozenset('van von de la del der den du da di le ten ter'.split())
+
+
+def _is_single_bibtex_name(author_field: str) -> bool:
+    """Recognize 'Last, First' without mistaking two full names for one."""
+    depth, outside = 0, []
+    for char in author_field:
+        depth += char == '{'
+        depth -= char == '}'
+        outside.append(char if depth == 0 and char not in '{}' else '_')
+    outside_text = ''.join(outside)
+    if outside_text.count(',') != 1 or _NAME_SEPARATOR_RE.search(outside_text):
+        return False
+    # Keep accepting informal comma lists, but only when both sides resemble
+    # full names and neither starts with a BibTeX lowercase name particle.
+    parts = [part.replace('{', '').replace('}', '').split() for part in author_field.split(',', 1)]
+    return any(len(tokens) < 2 or tokens[0] in _NAME_PARTICLES for tokens in parts)
+
+
 def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
     """
     Parse BibTeX formatted references into structured format
@@ -250,14 +288,14 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
     
     for entry in entries:
         entry_type = entry['type']
-        fields = entry['fields']
+        # Decode accent macros once at the entry boundary; raw_text keeps the source as typed.
+        fields = {name: decode_latex_accents(value) if name in _TEXT_FIELDS else value
+                  for name, value in entry['fields'].items()}
         
         # Extract required information
-        title = fields.get('title', '')
-        # Remove braces from BibTeX titles before cleaning
-        if title.startswith('{') and title.endswith('}'):
-            title = title[1:-1]
-        title = clean_title(title)
+        for name in (_TEXT_FIELDS - {'author', 'editor'}) & fields.keys():
+            fields[name] = strip_case_protection(fields[name])
+        title = clean_title(fields.get('title', ''))
         
         # Parse authors
         authors_raw = fields.get('author', '')
@@ -265,6 +303,8 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         if authors_raw:
             try:
                 authors = parse_authors_with_initials(authors_raw)
+                if len(authors) == 2 and _is_single_bibtex_name(authors_raw):
+                    authors = [' '.join(authors_raw.replace('{', '').replace('}', '').split())]
             except Exception as e:
                 logger.debug(f"Author parsing failed for '{authors_raw}': {e}")
                 # Fallback: split by 'and' and clean up
@@ -306,9 +346,6 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         
         # Extract journal/venue
         journal = fields.get('journal', fields.get('booktitle', fields.get('venue', '')))
-        # Remove braces from journal/venue names
-        if journal and journal.startswith('{') and journal.endswith('}'):
-            journal = journal[1:-1]
         
         # Extract DOI and construct URL
         doi = fields.get('doi', '')

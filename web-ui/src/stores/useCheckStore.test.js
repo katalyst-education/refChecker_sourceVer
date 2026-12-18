@@ -142,6 +142,12 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['verified', 'warning'])
   })
 
+  it('keeps the server-reported start phase when adopting a running check after reload', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    useCheckStore.getState().adoptSession({ id: 8, session_id: 'phase', status: 'in_progress', status_message: 'Extracting text from file...' })
+    expect(useCheckStore.getState().statusMessage).toBe('Extracting text from file...')
+  })
+
   it('reconciles compact history by UID before and after the reconnect snapshot', async () => {
     const { useCheckStore } = await import('./useCheckStore')
     const { useHistoryStore } = await import('./useHistoryStore')

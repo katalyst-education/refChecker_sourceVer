@@ -153,3 +153,20 @@ def test_paper_pdf_recovers_from_missing_docx_txt(monkeypatch, tmp_path):
         assert converted_txt_path.exists()
     finally:
         backend_main.app.dependency_overrides.clear()
+
+
+def test_recovery_declines_a_docx_beyond_the_unpacked_xml_budget(monkeypatch, tmp_path):
+    from backend import docx_text
+
+    docx_path = tmp_path / "paper.docx"
+    _write_minimal_docx(docx_path, "Reference text. " * 20)
+    converted_txt_path = docx_path.with_suffix(".docx.txt")
+    monkeypatch.setattr(docx_text, "_TEXT_XML_BYTES", 64)
+
+    # History reads treat the refused original like any other unreadable source.
+    assert backend_main._resolve_readable_text_source_path(str(docx_path)) is None
+    assert backend_main._resolve_readable_text_source_path(str(converted_txt_path)) is None
+    assert not converted_txt_path.exists()
+
+    monkeypatch.undo()
+    assert backend_main._resolve_readable_text_source_path(str(docx_path)) == str(converted_txt_path)

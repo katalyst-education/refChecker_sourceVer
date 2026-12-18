@@ -1,3 +1,14 @@
+/**
+ * Stored references of a check in document order. A cancelled check keeps its
+ * never-checked rows apart from its results so exports and counts stay exact.
+ */
+export function savedCheckReferences(check) {
+  const unchecked = check?.unchecked_references
+  if (!unchecked?.length) return check?.results
+  return [...(check.results || []), ...unchecked]
+    .sort((a, b) => (a.index ?? Infinity) - (b.index ?? Infinity))
+}
+
 // Backend stream positions are one-based; citation labels are not identities.
 // A compact history response may put the second finished reference at array slot zero.
 export function mergeScanReferences(current, packets) {

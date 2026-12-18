@@ -15,6 +15,8 @@ import useReferenceActions from '../../hooks/useReferenceActions'
 import { SuggestAltPanel } from './ReferenceActionsBar'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useCorrectionDecisionsStore } from '../../stores/useCorrectionDecisionsStore'
 import {
   citedReferenceShell,
   classifyCorrectionReference,
@@ -23,8 +25,12 @@ import {
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import ReferenceSourceDetails from '../ReferenceCard/ReferenceSourceDetails'
 import { getReviewList } from '../../utils/referenceStatus'
+import { savedCheckReferences } from '../../utils/scanReferences'
 import useCorrectionActions from '../../hooks/useCorrectionActions'
 import { referenceLabel } from '../../utils/correctionFields'
+import { originalCheckerRow, VERDICT_LABEL } from '../Detail/detailModel'
+import VerdictPrompt from '../Detail/card/VerdictPrompt'
+import useVerdictQuestion from '../Detail/card/useVerdictQuestion'
 
 /**
  * Mirrors the chip ids exposed by the Summary panel above the tab.
@@ -42,6 +48,78 @@ const SUCCESS_BUTTON = { backgroundColor: 'var(--sv-tag-green)', color: 'var(--s
 const ACCENT_BUTTON = { backgroundColor: 'var(--sv-primary)', color: 'var(--sv-text-on-primary)' }
 const MUTED_BUTTON = { backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-muted)' }
 const DEFAULT_BUTTON = { backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }
+
+const ROW_BUTTON = 'px-2 py-0.5 rounded text-xs'
+const ROW_BUTTON_BORDER = '1px solid var(--color-border)'
+
+const withStyleIssues = (ref, format) => {
+  if (!ref) return ref
+  const errors = filterIssuesForStyle(ref.errors, ref, format)
+  const warnings = filterIssuesForStyle(ref.warnings, ref, format)
+  return errors === ref.errors && warnings === ref.warnings ? ref : { ...ref, errors, warnings }
+}
+
+const userVerdict = ref => (VERDICT_LABEL[ref?.user_verdict?.status] ? ref.user_verdict.status : null)
+
+/** A verdict choice in this view's own button style (VerdictPrompt's Button). */
+function RowChoiceButton({ kind: _kind, width: _width, inset: _inset, children, ...rest }) {
+  return (
+    <button type="button" className={ROW_BUTTON}
+      style={{ ...DEFAULT_BUTTON, border: ROW_BUTTON_BORDER, opacity: rest['aria-disabled'] ? 0.5 : 1 }} {...rest}>{children}</button>
+  )
+}
+
+/**
+ * Apply and Keep original of one row. Keep original asks for the user's
+ * verdict and saves it exactly like the reference card (useVerdictQuestion);
+ * a judged row shows the decision with Undo decision instead.
+ */
+function RowDecision({ verdict, pending, applied, restorable, confirmation, onApply, onKeep, onUndo }) {
+  const { asking, saving, promptId, container, ask, cancel, choose, undo, onKeyDown } = useVerdictQuestion({
+    verdict, busy: pending, blocked: pending, onKeep, onUndo,
+  })
+  if (verdict) {
+    return (
+      <div ref={container} className="contents">
+        <span className={ROW_BUTTON} style={MUTED_BUTTON}>{VERDICT_LABEL[verdict]}</span>
+        <button type="button" className={ROW_BUTTON} data-focus="undo" aria-disabled={pending} onClick={undo}
+          style={{ ...DEFAULT_BUTTON, border: ROW_BUTTON_BORDER, opacity: pending ? 0.5 : 1 }}
+          title="Return to the checker's result for this reference."
+        >{pending ? 'Undoing…' : 'Undo decision'}</button>
+      </div>
+    )
+  }
+  return (
+    <div ref={container} className="contents" onKeyDown={onKeyDown}>
+      <button onClick={onApply}
+        disabled={pending || asking}
+        className={ROW_BUTTON}
+        style={{ ...(applied ? SUCCESS_BUTTON : DEFAULT_BUTTON), border: ROW_BUTTON_BORDER }}
+        type="button"
+        title={confirmation
+          ? 'Replace the cited metadata with the matched paper shown under Suggested correction.'
+          : 'Apply the metadata shown under Suggested correction.'}
+      >{pending && !saving ? 'Checking…' : confirmation ? 'Use matched paper' : 'Apply'}</button>
+      <button onClick={asking ? cancel : ask}
+        disabled={pending || saving || restorable}
+        className={ROW_BUTTON}
+        style={{ ...DEFAULT_BUTTON, border: ROW_BUTTON_BORDER }}
+        type="button"
+        aria-expanded={asking} aria-controls={asking ? promptId : undefined} data-focus="keep"
+        title={restorable
+          ? 'Restore the original first, then decide whether to keep it as cited.'
+          : confirmation
+            ? 'Keep the reference exactly as cited and reject this possible match.'
+            : 'Keep the reference as cited and do not apply this correction.'}
+      >{confirmation ? 'Keep cited reference' : 'Keep original'}</button>
+      {asking && (
+        <VerdictPrompt id={promptId} className="w-full" blocked={saving || pending} saving={saving}
+          onChoose={choose} onCancel={cancel} Button={RowChoiceButton} />
+      )}
+      {saving && <p role="status" className="w-full text-xs">Saving decision…</p>}
+    </div>
+  )
+}
 
 function DiffSide({ ops, side, fontFamily }) {
   return (
@@ -191,7 +269,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   } = useReferenceActions()
   const {
     decisions, setDecisions, originalSnapshots, correctionPending, correctionErrors,
-    setDecision, applyAndReverify, restoreOriginal, rejectCorrection,
+    setDecision, applyAndReverify, restoreOriginal, keepOriginal, undoKeepOriginal,
   } = useCorrectionActions(selectedCheckId)
   const keyFor = (ref, i) => referenceRowIdentity(ref, i)
 
@@ -205,35 +283,27 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   // ref whose only "issue" was style-conforming et-al drops out of the
   // Corrections list entirely.
   const styleFilteredRefs = useMemo(() => {
-    return (references || []).map(ref => {
-      if (!ref) return ref
-      const filteredErrors = filterIssuesForStyle(ref.errors, ref, format)
-      const filteredWarnings = filterIssuesForStyle(ref.warnings, ref, format)
-      if (
-        filteredErrors === ref.errors &&
-        filteredWarnings === ref.warnings
-      ) {
-        return ref
-      }
-      return { ...ref, errors: filteredErrors, warnings: filteredWarnings }
-    })
+    return (references || []).map(ref => withStyleIssues(ref, format))
   }, [references, format])
 
   const categorized = useMemo(() => {
     return (styleFilteredRefs || [])
       .map((ref, i) => {
         const k = referenceRowIdentity(ref, i)
+        // A reference the user judged (Keep original) is listed by the checker's
+        // finding it replaced, so the decision stays visible and can be undone here.
+        const finding = (userVerdict(ref) && withStyleIssues(originalCheckerRow(ref)?.ref, format)) || ref
         return {
           ref,
-          tags: classifyCorrectionReference(ref, isCheckComplete),
+          tags: classifyCorrectionReference(finding, isCheckComplete),
           _decisionKey: k,
           position: i,
-          _hasCorrection: hasActionableCorrection(ref, format, i, effectiveOptions),
+          _hasCorrection: hasActionableCorrection(finding, format, i, effectiveOptions),
         }
       })
       // Status issues remain available in References and Summary counts. The
       // Corrections tab only shows rows where the rendered suggestion actually
-      // differs from the cited reference; otherwise Apply fix would be a no-op.
+      // differs from the cited reference; otherwise Apply would be a no-op.
       // Keep the row visible if EITHER the ref still has flagged tags OR
       // the user has already recorded a decision (applied / edited /
       // rejected). Otherwise applying a fix made the row vanish — the
@@ -273,22 +343,49 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   }
 
   const applyAllVisible = async () => {
+    const currentRows = () => {
+      const history = useHistoryStore.getState()
+      if (history.selectedCheckId !== selectedCheckId) return null
+      const live = useCheckStore.getState()
+      const saved = history.selectedCheck?.id === selectedCheckId ? savedCheckReferences(history.selectedCheck) : null
+      const useLive = live.currentCheckId === selectedCheckId && ['checking', 'in_progress'].includes(live.status)
+      return (useLive && live.references?.length ? live.references : saved) || []
+    }
+    const initialRows = currentRows()
+    if (!initialRows) return
     // Capture the current target set and preserve user-edited rows.
     const targets = []
     filtered.forEach(({ ref, position: i }) => {
       const k = keyFor(ref, i)
-      if (decisions[k]?.status === 'edited') return
+      if (decisions[k]?.status) return
       // A possible alternative may be a completely different paper. Require
       // an explicit per-row decision; never accept it via the bulk action.
       if ((ref.warnings || []).some(w => w.requires_user_confirmation)) return
-      targets.push({ ref, i, k })
+      // The user decided to keep this reference as cited.
+      if (userVerdict(ref)) return
+      // The view may normalize indexes on copied rows. For legacy data retain
+      // the matching source object at this position instead of the view copy.
+      const original = initialRows[i]
+      if (!ref.ref_uid && (!original || original.ref_uid || original.id !== ref.id || original.title !== ref.title)) return
+      targets.push({ uid: ref.ref_uid, original, k })
     })
     if (targets.length) {
       // Re-verify the applied refs in parallel (cap 4) so the badge updates.
       const queue = targets.slice()
       const worker = async () => {
         while (queue.length) {
-          const { ref, i } = queue.shift()
+          const { uid, original, k } = queue.shift()
+          const rows = currentRows()
+          if (!rows) return
+          // Legacy rows without a durable identity are only safe while the exact
+          // observed row still exists. Never fall back for a known UID.
+          const i = rows.findIndex(row => uid ? String(row?.ref_uid ?? '') === String(uid) : row === original)
+          const ref = rows[i]
+          const currentDecisions = useCorrectionDecisionsStore.getState()
+          if (!ref || getReviewList(ref) !== 'automated' || userVerdict(ref) || ref._pre_correction
+            || (ref.warnings || []).some(w => w.requires_user_confirmation)
+            || !hasActionableCorrection(withStyleIssues(ref, format), format, i, effectiveOptions)
+            || (currentDecisions.checkId === selectedCheckId && (currentDecisions.decisions[k]?.status || currentDecisions.pending[k]))) continue
           await applyAndReverify(ref, i)
         }
       }
@@ -374,7 +471,9 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
   }
 
   const appliedCount = Object.values(decisions).filter(d => d.status === 'applied' || d.status === 'edited').length
-  const rejectedCount = Object.values(decisions).filter(d => d.status === 'rejected').length
+  const keptCount = categorized.filter(({ ref }) => userVerdict(ref)).length
+  // Reset decisions covers the local decisions; a verdict has its own Undo decision.
+  const decisionCount = Object.keys(decisions).length
 
   return (
     <div className="space-y-3">
@@ -389,7 +488,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
             {' · '}
             <span style={{ color: 'var(--sv-tag-green)' }}>{appliedCount} applied</span>
             {' · '}
-            <span style={{ color: 'var(--color-text-muted)' }}>{rejectedCount} rejected</span>
+            <span style={{ color: 'var(--color-text-muted)' }}>{keptCount} kept as cited</span>
             {summaryActive && (
               <span className="ml-1">— filtered by {statusFilter.join(', ')} (Summary chips)</span>
             )}
@@ -533,9 +632,9 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
             style={{ ...SUCCESS_BUTTON, opacity: filtered.length === 0 ? 0.5 : 1 }}
             type="button"
           >Apply all visible</button>
-          <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0 || Object.values(correctionPending).some(Boolean)}
+          <button onClick={resetDecisions} disabled={decisionCount === 0 || Object.values(correctionPending).some(Boolean)}
             className="px-3 py-1 rounded text-xs font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: (appliedCount + rejectedCount) === 0 ? 0.5 : 1 }}
+            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: decisionCount === 0 ? 0.5 : 1 }}
             type="button"
           >Reset decisions</button>
           <button onClick={() => copy('__applied__', acceptedText)} disabled={appliedCount === 0}
@@ -662,6 +761,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
           const isConfirmation = (ref.warnings || []).some(w => w.requires_user_confirmation)
           const keptCited = ref.match_decision === 'kept_cited'
             || (decision?.status === 'rejected' && isConfirmation)
+          const verdict = userVerdict(ref)
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
           const ops = showDiff && decision?.status !== 'edited' ? wordDiff(citedStr, correctedStr) : null
@@ -706,36 +806,24 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                   </div>
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
-                  {keptCited ? (
+                  {keptCited && !verdict ? (
                     <span className="px-2 py-0.5 rounded text-xs" style={MUTED_BUTTON}>Kept as cited</span>
-                  ) : (<>
-                  <button onClick={() => applyAndReverify(ref, i)}
-                    disabled={!!correctionPending[key]}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ ...(decision?.status === 'applied' ? SUCCESS_BUTTON : DEFAULT_BUTTON),
-                             border: '1px solid var(--color-border)' }}
-                    type="button"
-                    title={isConfirmation
-                      ? 'Replace the cited metadata with the matched paper shown under Suggested correction.'
-                      : 'Apply the metadata shown under Suggested correction.'}
-                  >{correctionPending[key] ? 'Checking…' : isConfirmation ? 'Use matched paper' : 'Apply fix'}</button>
-                  <button onClick={() => rejectCorrection(ref, i, key)}
-                    disabled={!!correctionPending[key]}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ ...(decision?.status === 'rejected' ? MUTED_BUTTON : DEFAULT_BUTTON),
-                             border: '1px solid var(--color-border)' }}
-                    type="button"
-                    title={isConfirmation
-                      ? 'Keep the reference exactly as cited and reject this possible match.'
-                      : 'Keep the reference as cited and do not apply this correction.'}
-                  >{isConfirmation ? 'Keep cited reference' : "Don't apply"}</button>
-                  </>)}
+                  ) : (
+                    <RowDecision verdict={verdict} pending={!!correctionPending[key]} confirmation={isConfirmation}
+                      applied={decision?.status === 'applied'}
+                      restorable={decision?.status === 'applied' || decision?.status === 'edited'}
+                      onApply={() => applyAndReverify(ref, i)}
+                      onKeep={choice => keepOriginal(ref, i, key, choice)}
+                      onUndo={() => undoKeepOriginal(ref, i, key)} />
+                  )}
+                  {!verdict && (
                   <button onClick={() => startEditing(key, correctedStr)}
                     className="px-2 py-0.5 rounded text-xs"
                     style={{ ...(editingKey === key ? ACCENT_BUTTON : DEFAULT_BUTTON),
                              border: '1px solid var(--color-border)' }}
                     type="button"
                   >Edit</button>
+                  )}
                   <button onClick={() => copy(key, correctedStr)}
                     className="px-2 py-0.5 rounded text-xs"
                     style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
@@ -814,10 +902,14 @@ export default function CorrectionsView({ references, isCheckComplete = false, f
                 </div>
                 <div className="p-3" style={{ borderLeft: '1px solid var(--color-border)', minWidth: 0 }}>
                   <div className="text-[10px] uppercase tracking-wider mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
-                    {keptCited ? 'Outcome' : 'Suggested correction'}
+                    {keptCited || verdict ? 'Outcome' : 'Suggested correction'}
                     {decision?.status === 'edited' && <span style={{ color: 'var(--sv-corrected-text)' }}>(edited)</span>}
                   </div>
-                    {keptCited ? (
+                    {verdict ? (
+                      <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                        {'You kept the reference as cited and marked it ' + verdict + '.'}
+                      </div>
+                    ) : keptCited ? (
                       <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                         Kept exactly as cited. The possible database match was rejected.
                       </div>

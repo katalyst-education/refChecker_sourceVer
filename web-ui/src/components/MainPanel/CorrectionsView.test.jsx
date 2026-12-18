@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
 // API layer — addReferenceToCheck is the only call the add form makes (plus a
@@ -29,6 +29,7 @@ const { historyState, checkState, styleState, mkStore } = vi.hoisted(() => {
       selectedCheck: null,
       selectCheck: vi.fn().mockResolvedValue(undefined),
       updateHistoryReference: vi.fn(),
+      replaceHistoryReference: vi.fn(),
       optimisticApplyCorrection: vi.fn(),
       optimisticRevertCorrection: vi.fn(),
       optimisticRemoveReference: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock('../../stores/useStyleStore', () => ({ useStyleStore: mkStore(styleState
 
 import CorrectionsView from './CorrectionsView'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
+import { useCorrectionDecisionsStore } from '../../stores/useCorrectionDecisionsStore'
 
 // One flagged reference so `categorized` is non-empty and the toolbar (which
 // hosts the "+ Add reference" toggle) renders instead of the empty state.
@@ -74,6 +76,7 @@ beforeEach(() => {
   checkState.revertCorrectionInStore.mockReset()
   historyState.selectedCheck = null
   historyState.updateHistoryReference.mockReset()
+  historyState.replaceHistoryReference.mockReset()
   historyState.optimisticApplyCorrection.mockReset()
   historyState.optimisticRevertCorrection.mockReset()
   alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
@@ -145,16 +148,15 @@ describe('CorrectionsView — speculative match confirmation', () => {
     expect(screen.getByRole('button', { name: 'Keep cited reference' })).toBeInTheDocument()
   })
 
-  it('keeps the cited metadata when the possible match is rejected', async () => {
+  it('asks for the verdict and saves it without dismissing the possible match separately', async () => {
     render(<CorrectionsView references={candidateRef} isCheckComplete={true} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep cited reference' }))
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Unverified', exact: true })))
 
-    await waitFor(() => expect(decideReferenceWarning).toHaveBeenCalledWith(
-      5,
-      'id:candidate-1',
-      expect.objectContaining({ decision: 'dismissed' }),
-    ))
+    expect(decideReferenceWarning.mock.calls.map(call => call[2].decision)).toEqual(['kept_unverified'])
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'id:candidate-1', expect.objectContaining({ decision: 'kept_unverified' }))
     expect(verifyReferenceInCheck).not.toHaveBeenCalled()
   })
 
@@ -168,21 +170,137 @@ describe('CorrectionsView — speculative match confirmation', () => {
 
   it('updates the clicked id rather than a neighbouring row with the same numeric index', async () => {
     const ref = { ...candidateRef[0], id: 14, index: 15 }
+    checkState.currentCheckId = 5
     checkState.references = [
       { index: 14, title: 'Neighbouring reference' },
       ref,
     ]
     decideReferenceWarning.mockResolvedValue({
-      data: { reference: { ...ref, status: 'unverified', warnings: [], match_decision: 'kept_cited' } },
+      data: { reference: { ...ref, status: 'unverified', warnings: [], user_verdict: { status: 'unverified' } } },
     })
     render(<CorrectionsView references={[ref]} isCheckComplete={true} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep cited reference' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unverified', exact: true }))
 
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ match_decision: 'kept_cited' }),
+      expect.objectContaining({ user_verdict: { status: 'unverified' } }),
+      { replace: true },
     ))
+  })
+})
+
+// The overview asks the same question as the reference card and saves it the same way.
+describe('CorrectionsView — Keep original verdict', () => {
+  const flagged = {
+    ref_uid: 'keep-uid', index: 0, title: 'Reference kept as cited', status: 'error',
+    errors: [{ error_type: 'doi', error_details: 'DOI mismatch' }], warnings: [], suggestions: [],
+    corrected_reference: { doi: '10.1000/corrected' },
+  }
+  const judged = verdict => ({
+    ...flagged, status: verdict, errors: [], corrected_reference: null,
+    user_verdict: { status: verdict, original: { status: 'error', errors: flagged.errors, warnings: [], suggestions: [], corrected_reference: flagged.corrected_reference } },
+  })
+  const PROMPT = 'Keep the reference as cited and mark it as'
+  const keep = () => screen.getByRole('button', { name: 'Keep original', exact: true })
+  const prompt = () => screen.queryByRole('group', { name: PROMPT })
+  beforeEach(() => useCorrectionDecisionsStore.getState().reset())
+
+  it('asks Verified, Unverified or Cancel before saving anything', async () => {
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    expect(keep()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(keep())
+
+    expect(within(prompt()).getAllByRole('button').map(button => button.textContent)).toEqual(['Verified', 'Unverified', 'Cancel'])
+    await waitFor(() => expect(within(prompt()).getByRole('button', { name: 'Verified' })).toHaveFocus())
+    expect(keep()).toHaveAttribute('aria-expanded', 'true')
+    expect(keep()).toHaveAttribute('aria-controls', prompt().id)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+  })
+
+  it('closes the question with Cancel and with Escape and returns focus to Keep original', async () => {
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    fireEvent.click(within(prompt()).getByRole('button', { name: 'Cancel' }))
+    expect(prompt()).toBeNull()
+    await waitFor(() => expect(keep()).toHaveFocus())
+
+    fireEvent.click(keep())
+    fireEvent.keyDown(within(prompt()).getByRole('button', { name: 'Unverified' }), { key: 'Escape' })
+    expect(prompt()).toBeNull()
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(decideReferenceWarning).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Verified', 'verified', 'Verified by you'],
+    ['Unverified', 'unverified', 'Marked unverified by you'],
+  ])('saves %s, shows the decision and moves focus to Undo decision', async (choice, verdict, label) => {
+    checkState.currentCheckId = 5
+    checkState.references = [flagged]
+    decideReferenceWarning.mockResolvedValue({ data: { reference: judged(verdict) } })
+    const view = render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    await act(async () => fireEvent.click(within(prompt()).getByRole('button', { name: choice, exact: true })))
+
+    expect(decideReferenceWarning).toHaveBeenCalledTimes(1)
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'uid:keep-uid', {
+      decision: 'kept_' + verdict, expected_id: null, expected_index: 0, expected_title: flagged.title,
+    })
+    expect(checkState.updateReference).toHaveBeenCalledWith(0, judged(verdict), { replace: true })
+    expect(historyState.replaceHistoryReference).toHaveBeenCalledWith(5, judged(verdict), expect.any(Function))
+
+    view.rerender(<CorrectionsView references={[judged(verdict)]} isCheckComplete />)
+    expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo decision', exact: true })).toHaveFocus())
+    expect(screen.queryByRole('button', { name: 'Keep original' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+    expect(prompt()).toBeNull()
+  })
+
+  it('keeps a judged reference listed and undoes the decision on request', async () => {
+    decideReferenceWarning.mockResolvedValue({ data: { reference: flagged } })
+    const view = render(<CorrectionsView references={[judged('verified')]} isCheckComplete />)
+    expect(screen.getByText('Reference kept as cited', { exact: false })).toBeInTheDocument()
+    expect(screen.getByText('Verified by you', { exact: true })).toBeInTheDocument()
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo decision', exact: true })))
+    expect(decideReferenceWarning).toHaveBeenCalledWith(5, 'uid:keep-uid', expect.objectContaining({ decision: 'undo_kept' }))
+
+    view.rerender(<CorrectionsView references={[flagged]} isCheckComplete />)
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(screen.queryByText('Verified by you', { exact: true })).toBeNull()
+  })
+
+  it('reports a failed save, keeps the reference undecided and returns focus to Keep original', async () => {
+    decideReferenceWarning.mockRejectedValue({ response: { status: 409, data: { detail: 'The reference changed. Refresh and try again.' } } })
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(keep())
+    await act(async () => fireEvent.click(within(prompt()).getByRole('button', { name: 'Verified' })))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('The reference changed. Refresh and try again.')
+    await waitFor(() => expect(keep()).toHaveFocus())
+    expect(screen.queryByText('Verified by you', { exact: true })).toBeNull()
+  })
+
+  it('does not apply a correction to a kept reference through Apply all visible', () => {
+    render(<CorrectionsView references={[judged('unverified')]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+
+    expect(verifyReferenceInCheck).not.toHaveBeenCalled()
+  })
+
+  it('offers the verdict only after an applied correction was restored', async () => {
+    const applied = { ...flagged, errors: [], corrected_reference: null, status: 'verified', _pre_correction: flagged }
+    verifyReferenceInCheck.mockResolvedValue({ data: { reference: applied } })
+    render(<CorrectionsView references={[flagged]} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByText('applied')).toBeInTheDocument()
+    expect(keep()).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeInTheDocument()
   })
 })
 
@@ -206,7 +324,7 @@ describe('CorrectionsView — unverified references', () => {
 
     expect(screen.getByText('No actionable corrections.')).toBeInTheDocument()
     expect(screen.queryByText('Gorleben')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Apply fix' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
   })
 
   it('omits warning rows whose suggested correction is identical to the citation', () => {
@@ -234,7 +352,7 @@ describe('CorrectionsView — unverified references', () => {
     expect(screen.getByText('No actionable corrections.')).toBeInTheDocument()
     expect(screen.queryByText(/Vorbild Deutsche Energiewende/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Direkt Strom/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Apply fix' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
   })
 
   it('continues to show genuine correction errors beside an unverified result', () => {
@@ -253,7 +371,8 @@ describe('CorrectionsView — unverified references', () => {
 
     expect(screen.queryByText('Missing web page')).not.toBeInTheDocument()
     expect(screen.getByText(/Actionable reference/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Apply fix' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep original' })).toBeInTheDocument()
   })
 })
 
@@ -273,6 +392,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     corrected_reference: null,
   })
   const seed = ref => {
+    checkState.currentCheckId = 5
     checkState.references = [ref]
     historyState.selectedCheck = { id: 5, results: [ref] }
   }
@@ -283,7 +403,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     const updated = serverPartial(ref)
     verifyReferenceInCheck.mockResolvedValue({ data: { reference: updated } })
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
     const [position, result, options] = checkState.updateReference.mock.calls[0]
     expect(position).toBe(0)
@@ -291,7 +411,10 @@ describe('CorrectionsView — authoritative correction responses', () => {
     expect(result.status).toBe('warning')
     expect(result.warnings).toEqual(updated.warnings)
     expect(options).toEqual({ replace: true })
-    expect(historyState.updateHistoryReference).toHaveBeenCalledWith(5, 0, result, { replace: true })
+    const [checkId, patch, findPosition] = historyState.replaceHistoryReference.mock.calls[0]
+    expect(checkId).toBe(5)
+    expect(patch(ref)).toEqual(result)
+    expect(findPosition([{ ref_uid: 'other' }, ref])).toBe(1)
     expect(checkState.applyCorrectionInStore).not.toHaveBeenCalled()
     expect(historyState.optimisticApplyCorrection).not.toHaveBeenCalled()
   })
@@ -302,7 +425,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     let finish
     verifyReferenceInCheck.mockImplementation(() => new Promise(resolve => { finish = resolve }))
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     expect(checkState.updateReference).not.toHaveBeenCalled()
     expect(checkState.references[0]).toEqual(ref)
@@ -310,12 +433,12 @@ describe('CorrectionsView — authoritative correction responses', () => {
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalled())
   })
 
-  it('leaves the citation unchanged and shows a retryable error when Apply fix fails', async () => {
+  it('leaves the citation unchanged and shows a retryable error when Apply fails', async () => {
     const ref = original()
     seed(ref)
     verifyReferenceInCheck.mockRejectedValue({ response: { data: { detail: 'The source changed. Please try again.' } } })
     render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The source changed. Please try again.')
     expect(checkState.updateReference).not.toHaveBeenCalled()
     expect(historyState.updateHistoryReference).not.toHaveBeenCalled()
@@ -323,7 +446,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     expect(checkState.references[0]).toEqual(ref)
   })
 
-  describe('B14 — friendly Apply fix failure messages', () => {
+  describe('B14 — friendly Apply failure messages', () => {
     const axiosError = (message, extra = {}) => Object.assign(new Error(message), { isAxiosError: true, ...extra })
     const timeout = () => axiosError('timeout of 90000ms exceeded', { code: 'ECONNABORTED', request: {} })
 
@@ -332,12 +455,12 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(timeout())
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
       expect(alert).not.toHaveTextContent(/timeout of|ms exceeded|ECONNABORTED/i)
       expect(checkState.updateReference).not.toHaveBeenCalled()
-      expect(screen.getByRole('button', { name: 'Apply fix' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
     })
 
     it('shows the friendly timeout message for Apply all visible', async () => {
@@ -357,7 +480,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 504, data: '<html>504 Gateway Time-out</html>' },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('Verification is taking too long. Please try again.')
       expect(alert).not.toHaveTextContent(/504|Gateway|status code/i)
@@ -370,7 +493,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 409, data: { detail: 'The reference changed before verification started.' } },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The reference changed before verification started.')
       expect(alert).not.toHaveTextContent(/status code/i)
@@ -381,7 +504,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockResolvedValue({ data: {} })
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       expect(await screen.findByRole('alert')).toHaveTextContent('The server returned no updated reference. Please try again.')
       expect(checkState.updateReference).not.toHaveBeenCalled()
     })
@@ -393,7 +516,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
         request: {}, response: { status: 500, data: { detail: 'Traceback (most recent call last): KeyError: doi' } },
       }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The server could not update this reference. Please try again.')
       expect(alert).not.toHaveTextContent(/Traceback|KeyError|status code/i)
@@ -404,7 +527,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(axiosError('Network Error', { code: 'ERR_NETWORK', request: {} }))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The connection was interrupted. Please try again.')
       expect(alert).not.toHaveTextContent('Network Error')
@@ -415,7 +538,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'data')"))
       render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('The reference could not be updated. Please try again.')
       expect(alert).not.toHaveTextContent(/Cannot read properties|TypeError/)
@@ -428,7 +551,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
       seed(ref)
       verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
       const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
-      fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
       const applied = checkState.updateReference.mock.calls[0][1]
       checkState.references = [applied]
@@ -456,7 +579,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
     seed(ref)
     verifyReferenceInCheck.mockResolvedValueOnce({ data: { reference: serverPartial(ref) } })
     const view = render(<CorrectionsView references={[ref]} isCheckComplete />)
-    fireEvent.click(screen.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(checkState.updateReference).toHaveBeenCalledTimes(1))
     const applied = checkState.updateReference.mock.calls[0][1]
     checkState.references = [applied]
@@ -474,6 +597,7 @@ describe('CorrectionsView — authoritative correction responses', () => {
   it('uses each server response when applying all visible corrections', async () => {
     const first = original()
     const second = { ...original(), id: 'second', ref_uid: 'second-uid', index: 4, title: 'Second reference needing changes' }
+    checkState.currentCheckId = 5
     checkState.references = [first, second]
     historyState.selectedCheck = { id: 5, results: [first, second] }
     verifyReferenceInCheck.mockImplementation((_checkId, referenceId) => Promise.resolve({
@@ -488,7 +612,38 @@ describe('CorrectionsView — authoritative correction responses', () => {
       expect(row._pre_correction.status).toBe('error')
       expect(options).toEqual({ replace: true })
     }
-    expect(historyState.updateHistoryReference).toHaveBeenCalledTimes(2)
+    expect(historyState.replaceHistoryReference).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-resolves queued UIDs after a removal, verdict, and renumbering', async () => {
+    useCorrectionDecisionsStore.getState().reset()
+    const refs = Array.from({ length: 7 }, (_, index) => ({
+      ...original(), id: 'ref-' + index, ref_uid: 'queue-' + index, index,
+    }))
+    checkState.currentCheckId = 5
+    checkState.references = refs
+    historyState.selectedCheck = { id: 5, results: refs }
+    const finish = []
+    verifyReferenceInCheck.mockImplementation((_checkId, key) => new Promise(resolve => {
+      const ref = refs.find(row => 'uid:' + row.ref_uid === key)
+      if (finish.length < 4) finish.push(() => resolve({ data: { reference: serverPartial(ref) } }))
+      else resolve({ data: { reference: serverPartial(ref) } })
+    }))
+    render(<CorrectionsView references={refs} isCheckComplete />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+    expect(verifyReferenceInCheck).toHaveBeenCalledTimes(4)
+
+    // Keep stale visible props deliberately: the queued work must consult the stores.
+    const reordered = [
+      { ...refs[6], index: 0 }, ...refs.slice(0, 4), { ...refs[5], user_verdict: { status: 'verified' } },
+    ]
+    checkState.references = reordered
+    historyState.selectedCheck = { id: 5, results: reordered }
+    await act(async () => finish.forEach(done => done()))
+
+    expect(verifyReferenceInCheck.mock.calls.slice(4)).toEqual([
+      [5, 'uid:queue-6', expect.objectContaining({ expected_index: 0 })],
+    ])
   })
 })
 
@@ -515,8 +670,9 @@ describe('CorrectionsView — shared document review state', () => {
   it('keys bulk decisions by list position, matching the rendered rows', async () => {
     const refs = [clean, flagged()]
     checkState.references = refs
+    historyState.selectedCheck = { id: 5, results: refs }
     verifyReferenceInCheck.mockResolvedValue({ data: { reference: { ...refs[1], errors: [], corrected_reference: null } } })
-    render(<CorrectionsView references={refs} isCheckComplete />)
+    render(<CorrectionsView references={refs.map(ref => ({ ...ref }))} isCheckComplete />)
     fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
     await waitFor(() => expect(verifyReferenceInCheck).toHaveBeenCalledWith(5, 'index:2', expect.anything()))
     expect(await screen.findByText('applied')).toBeInTheDocument()
@@ -534,7 +690,7 @@ describe('CorrectionsView — shared document review state', () => {
     const review = within(screen.getByTestId('review'))
     expect(review.queryByRole('button', { name: 'Remove' })).toBeNull()
     expect(review.queryByRole('button', { name: 'Suggest alternative' })).toBeNull()
-    fireEvent.click(review.getByRole('button', { name: 'Apply fix' }))
+    fireEvent.click(review.getByRole('button', { name: 'Apply' }))
     const tab = within(screen.getByTestId('tab'))
     expect(tab.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     expect(await tab.findByText('applied')).toBeInTheDocument()

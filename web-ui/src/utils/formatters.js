@@ -738,7 +738,7 @@ function hasUnsupportedAuthorCorrection(ref) {
     ))
 }
 
-function hasUnresolvedIdentity(ref) {
+export function hasUnresolvedIdentity(ref) {
   const identity = ref.candidate_identity_assessment || {}
   return identity.status === 'same_work_identifier_conflict'
     || Boolean(identity.conflicting_identifiers?.length)

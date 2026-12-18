@@ -2,6 +2,7 @@
 FastAPI application for SourceVerifier Web UI
 """
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import asyncio
 import time
@@ -64,6 +65,7 @@ if (
 import aiosqlite
 from . import admin_insights, check_folders
 from .database import (
+    CheckRunningError,
     ReferenceSearchLimitReached,
     db,
     ensure_reference_uids,
@@ -72,7 +74,8 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .docx_text import extract_docx_text
+from .docx_text import DocxXmlBudgetExceeded, extract_docx_text
+from .check_failures import classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -93,6 +96,7 @@ from .reference_result import (
     safe_correction_candidate,
 )
 from .reference_matching import find_reextracted_reference_index
+from .user_verdict import apply_user_verdict, revert_user_verdict
 from .retraction_screening import schedule_retraction_screening, screen_changed_doi
 from refchecker.core.retraction import retraction_dois, retraction_report
 from .reference_editing import (
@@ -153,7 +157,9 @@ from .usage_tracking import (
     rotate_usage_log_if_oversized,
     utcnow_sqlite,
 )
-from refchecker.utils.url_utils import validate_remote_fetch_url, extract_arxiv_id_from_url
+from refchecker.utils.url_utils import (
+    validate_remote_fetch_url, extract_arxiv_id_from_url, paper_source_problem, remote_fetch_endpoint,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -1195,6 +1201,31 @@ def _require_admin(current_user: UserInfo) -> None:
         raise HTTPException(status_code=403, detail="Admin required")
 
 
+async def _run_upload_worker(worker, *args, cleanup_paths, produced_paths=None):
+    """Keep a cancelled request's files alive until the blocking worker stops."""
+    future = asyncio.get_running_loop().run_in_executor(None, worker, *args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        def cleanup(finished):
+            paths = list(cleanup_paths)
+            try:
+                result = finished.result()
+            except (asyncio.CancelledError, Exception):
+                pass  # The worker already cleans up its own partial extraction on failure.
+            else:
+                if produced_paths is not None:
+                    paths.extend(produced_paths(result))
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Could not clean up cancelled upload %s: %s", path.name, exc)
+
+        future.add_done_callback(cleanup)
+        raise
+
+
 async def _save_upload_file(upload: UploadFile, dest_path: Path, max_bytes: int) -> int:
     """Persist an uploaded file with a hard byte cap enforced while streaming."""
     total_bytes = 0
@@ -1234,10 +1265,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
     try:
         text: Optional[str] = None
         if suffix == ".docx":
-            try:
-                text = extract_docx_text(source_path)
-            except Exception as e:
-                logger.warning("DOCX extraction failed for %s: %s", source_path.name, e)
+            text = extract_docx_text(source_path)
         elif suffix == ".rtf":
             raw = source_path.read_text(encoding="utf-8", errors="ignore")
             # Strip RTF control words conservatively — enough to surface
@@ -1273,6 +1301,8 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         out.write_text(text, encoding="utf-8")
         logger.info("Converted %s -> %s (%d chars)", source_path.name, out.name, len(text))
         return out
+    except DocxXmlBudgetExceeded:
+        raise
     except Exception as e:
         logger.warning("Conversion failed for %s: %s", source_path.name, e)
         return None
@@ -1280,6 +1310,11 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
 
 _TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
 _DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
+# Single files accepted for checking (WebUI: SINGLE_UPLOAD_EXTENSIONS in utils/uploadFiles.js).
+_SINGLE_UPLOAD_SUFFIXES = (
+    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
+    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
+)
 
 
 def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
@@ -1302,7 +1337,11 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
         if suffix in _DIRECT_TEXT_SUFFIXES:
             return str(path)
         if suffix in _TEXT_CONVERTIBLE_SUFFIXES:
-            converted = _maybe_convert_to_text(path)
+            try:
+                converted = _maybe_convert_to_text(path)
+            except DocxXmlBudgetExceeded as exc:
+                logger.warning("Conversion refused for %s: %s", path.name, exc)
+                return None
             if converted is not None and _existing_file(converted):
                 return str(converted)
             # Markdown/HTML remain readable as plain text even without conversion.
@@ -1326,11 +1365,18 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
     return None
 
 
-def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int) -> list[dict[str, str]]:
-    """Extract supported files from a ZIP archive with strict file-count and byte caps."""
+def _extract_zip_batch_files(
+    zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Extract supported files from a ZIP archive with strict file-count and byte caps.
+
+    Returns the files to check and the empty members that were skipped, the
+    same rule as for individually uploaded files.
+    """
     import zipfile
 
     files_to_process: list[dict[str, str]] = []
+    skipped_files: list[dict[str, str]] = []
     created_paths: list[Path] = []
     total_bytes = 0
     try:
@@ -1341,13 +1387,14 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                     continue
 
                 lower_name = name.lower()
-                if not any(lower_name.endswith(ext) for ext in [
-                    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
-                    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-                ]):
+                if not lower_name.endswith(_SINGLE_UPLOAD_SUFFIXES):
                     continue
-                if len(files_to_process) >= max_batch_size:
+                if len(files_to_process) + len(skipped_files) >= max_batch_size:
                     break
+                filename = os.path.basename(name)
+                if member.file_size == 0:
+                    skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                    continue
                 if member.file_size > MAX_UPLOAD_FILE_BYTES:
                     raise HTTPException(
                         status_code=413,
@@ -1361,22 +1408,24 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                         detail=f"Extracted archive content exceeds maximum size of {MAX_BATCH_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB",
                     )
 
-                filename = os.path.basename(name)
                 dest_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{filename}"
                 extracted_bytes = 0
                 try:
-                    with zf.open(member, 'r') as src, open(dest_path, 'wb') as dest:
-                        while True:
-                            chunk = src.read(UPLOAD_CHUNK_SIZE)
-                            if not chunk:
-                                break
-                            extracted_bytes += len(chunk)
-                            if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
-                                )
-                            dest.write(chunk)
+                    with zf.open(member, 'r') as src:
+                        chunk = src.read(UPLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                            continue
+                        with open(dest_path, 'wb') as dest:
+                            while chunk:
+                                extracted_bytes += len(chunk)
+                                if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
+                                    raise HTTPException(
+                                        status_code=413,
+                                        detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
+                                    )
+                                dest.write(chunk)
+                                chunk = src.read(UPLOAD_CHUNK_SIZE)
                 except Exception:
                     if dest_path.exists():
                         dest_path.unlink()
@@ -1396,7 +1445,7 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                 pass
         raise
 
-    return files_to_process
+    return files_to_process, skipped_files
 
 
 # Pydantic models for requests
@@ -2797,6 +2846,10 @@ async def start_check(
             safe_filename = file.filename.replace("/", "_").replace("\\", "_")
             file_path = uploads_dir / f"{session_id}_{safe_filename}"
             input_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+            if input_bytes == 0:
+                # Nothing to extract: refuse instead of reporting "no references".
+                file_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=422, detail="The file is empty.")
             paper_source = str(file_path)
             paper_title = file.filename
             original_filename = file.filename  # Store original filename
@@ -2806,9 +2859,17 @@ async def start_check(
             # sees something it can parse. The original upload stays on
             # disk under its real name for history; processing reads the
             # generated .txt alongside it.
-            converted = _maybe_convert_to_text(file_path)
-            if converted is not None:
-                paper_source = str(converted)
+            if file_path.suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
+                try:
+                    converted = await _run_upload_worker(
+                        _maybe_convert_to_text, file_path,
+                        cleanup_paths=(file_path, file_path.with_suffix(file_path.suffix + ".txt")),
+                    )
+                except DocxXmlBudgetExceeded as exc:
+                    file_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=str(exc)) from exc
+                if converted is not None:
+                    paper_source = str(converted)
         elif source_type == "text":
             if not source_text:
                 raise HTTPException(status_code=400, detail="No text provided")
@@ -3048,9 +3109,9 @@ async def run_check(
 
         # Track accumulated results for incremental saving
         accumulated_results = []
-        scan_rows = {}  # Process-local UI projection, never part of stored results or exports.
-        if session_id in active_checks:
-            active_checks[session_id]["scan_rows"] = scan_rows
+        scan_rows = {}  # Live UI projection; unfinished rows are stored separately on cancellation.
+        active_scan.update(scan_rows=scan_rows, accumulated_results=accumulated_results)
+        progress_lock = active_scan.setdefault("progress_lock", asyncio.Lock())
         last_save_count = 0  # Track when we last saved to reduce lock contention
         completion_event = None
 
@@ -3070,23 +3131,29 @@ async def run_check(
                 return  # run_check emits after persisting the terminal status.
             if event_type == "reference_database_progress" and session_id not in manager.active_connections:
                 return  # Live-only: do not displace legacy result/terminal replay frames.
+            if event_type in {"started", "extracting"} and data.get("message"):
+                active_scan["status_message"] = data["message"]  # Restored on reload (QA B30).
             if event_type == "provider_health":
                 try:
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
-            if event_type == "references_extracted":
-                scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
-                                 for row in data.get("references", []) if row.get("ref_uid"))
-            elif event_type == "checking_reference" and data.get("ref_uid") in scan_rows:
-                uid = data["ref_uid"]
-                scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
-            if event_type == "reference_result":
-                # Normal scans already assigned durable UIDs in document order.
-                if not data.get("ref_uid"):
-                    data = ensure_reference_uids([*accumulated_results, data])[-1]
-                accumulated_results.append(data)
-                scan_rows[data["ref_uid"]] = data
+            if event_type in {"references_extracted", "checking_reference", "reference_result"}:
+                async with progress_lock:
+                    if cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    uid = data.get("ref_uid")
+                    if event_type == "references_extracted":
+                        scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
+                                         for row in data.get("references", []) if row.get("ref_uid"))
+                    elif event_type == "checking_reference" and uid in scan_rows:
+                        scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
+                    elif event_type == "reference_result":
+                        # Normal scans already assigned durable UIDs in document order.
+                        if not uid:
+                            data = ensure_reference_uids([*accumulated_results, data])[-1]
+                        accumulated_results.append(data)
+                        scan_rows[data["ref_uid"]] = data
 
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
@@ -3360,10 +3427,11 @@ async def run_check(
         logger.error(f"Error in run_check: {e}", exc_info=True)
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
+        failure_class = classify_failure(e)
         status_saved = await db.update_check_status(
             check_id,
             'error',
-            failure_class=type(e).__name__,
+            failure_class=failure_class,
             completed_at=completed_at,
             duration_ms=duration_ms,
             only_in_progress=True,
@@ -3384,10 +3452,11 @@ async def run_check(
             source_type=source_type,
             source_value=paper_source if source_type == "url" else None,
             status_code=500,
-            reason_code=type(e).__name__.lower(),
+            reason_code=failure_class,
             payload={
                 "duration_ms": duration_ms,
-                "failure_class": type(e).__name__,
+                "failure_class": failure_class,
+                "exception": type(e).__name__,
             },
         )
         await manager.send_message(session_id, "error", error_event or {
@@ -3495,6 +3564,8 @@ async def get_check_detail(
                 # A genuinely running check — hand the FE its live session so
                 # it can keep streaming. NEVER reconcile this one.
                 check["session_id"] = session_id
+                if message := active_checks[session_id].get("status_message"):
+                    check["status_message"] = message
             else:
                 # Orphaned: in_progress but not in the live active_checks map.
                 # If it's also stale (refs done, or last activity too old),
@@ -3517,6 +3588,11 @@ async def get_check_detail(
                 except Exception as e:  # noqa: BLE001 — read must still return
                     logger.warning("On-demand reconcile failed for check %s: %s", check_id, e)
         check.pop("retraction_lookup", None)
+        owner_filter = get_user_id_filter(current_user)
+        if owner_filter is not None and check.get("user_id") != owner_filter:
+            # Undo snapshots serve Restore, which is owner-only; team readers
+            # get the same counters but not the removed rows.
+            check.pop("removed_references", None)
         check["paper_title"] = display_pasted_text_title(check)
         return check
     except HTTPException:
@@ -3536,7 +3612,7 @@ async def export_check_html(check_id: int, download: bool = True,
         html_str = serialize_check_to_html(check)
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, "html")}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), "html")}"'
         return HTMLResponse(content=html_str, headers=headers)
     except HTTPException:
         raise
@@ -3916,15 +3992,15 @@ def _safe_download_stem(name: Optional[str], fallback: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "")[:80].strip(".-") or fallback
 
 
-def _download_filename(name: Optional[str], fallback: str, ext: str) -> str:
-    # A title taken from an upload ("paper.docx") must not end up as "paper.docx.docx":
-    # drop a trailing extension identical to the export's before appending it.
-    stem = re.sub(rf"\.{re.escape(ext)}$", "", name or "", flags=re.IGNORECASE)
-    return f"{_safe_download_stem(stem, fallback)}.{ext}"
-
-
-def _export_filename(title: str, check_id: int, ext: str) -> str:
-    return _download_filename(title, f"sourceverifier-{check_id}", ext)
+def _report_filename(title: Optional[str], ext: str) -> str:
+    # B26: a report must never carry the uploaded manuscript's name ("paper.docx"
+    # exported as Word was "paper.docx" again). Drop the upload's extension and
+    # mark every format as a report; mirrors reportDownloadName in the WebUI.
+    name = title or ""
+    if name.lower().endswith(_SINGLE_UPLOAD_SUFFIXES):
+        name = name.rsplit(".", 1)[0]
+    stem = _safe_download_stem(name, "")
+    return f"{stem}-SourceVerifier-report.{ext}" if stem else f"SourceVerifier-report.{ext}"
 
 
 def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -3941,6 +4017,14 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
     except Exception:
         logger.debug("export: ignoring unparseable summary param")
         return None
+
+
+@app.get("/api/export/capabilities")
+async def get_export_capabilities(current_user: UserInfo = Depends(require_user)):
+    """Report which optional export engines this server can use."""
+    from backend.export import export_capabilities
+
+    return export_capabilities()
 
 
 @app.get("/api/export/{check_id}/file")
@@ -3974,9 +4058,11 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                 summary=canonical_summary, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(_export_title(check, check_id), check_id, ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -4015,9 +4101,11 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
                 checks, fmt, corrections=corrections, label=label, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_download_filename(label, "batch-report", ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(label, ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -5151,6 +5239,29 @@ def _stop_cancelled_scan(active):
         active["task"].cancel()
 
 
+async def _cancel_active_scan(active) -> bool:
+    """Cancel one running scan with its partial snapshot; False if it is no longer in progress.
+
+    Freezes new result frames until SQLite picks the terminal winner and, if
+    we win, saves the complete partial snapshot before the worker is stopped.
+    """
+    async with active.setdefault("progress_lock", asyncio.Lock()):
+        scan_rows = active.get("scan_rows")
+        snapshot = None
+        if scan_rows:
+            finished = active["accumulated_results"]
+            checked_uids = {row["ref_uid"] for row in finished}
+            unchecked = [{**row, "status": "pending"} for uid, row in scan_rows.items() if uid not in checked_uids]
+            snapshot = (finished, unchecked)
+        if not await db.update_check_status(
+            active["check_id"], "cancelled", cancel_reason="user_requested",
+            completed_at=utcnow_sqlite(), only_in_progress=True, cancelled_snapshot=snapshot,
+        ):
+            return False
+        _stop_cancelled_scan(active)
+    return True
+
+
 @app.post("/api/cancel/{session_id}")
 async def cancel_check(
     session_id: str,
@@ -5165,14 +5276,7 @@ async def cancel_check(
     folder_upload = active.get("folder_upload", False)
     if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    # Race completion in SQLite before interrupting any task (including while
-    # the completion write is already committed and its cache backstop awaits).
-    if await db.update_check_status(
-        active["check_id"], "cancelled", cancel_reason="user_requested",
-        completed_at=utcnow_sqlite(), only_in_progress=True,
-    ):
-        _stop_cancelled_scan(active)
-    else:
+    if not await _cancel_active_scan(active):
         return {"message": "Check already finished", "cancelled": False}
     await _log_usage_event_safe(
         "check.cancel_requested",
@@ -5188,6 +5292,56 @@ async def cancel_check(
 
 
 # ============ Batch Operations ============
+
+_BATCH_DNS_WORKERS = 8
+_BATCH_DNS_TIMEOUT = 5.0
+_BATCH_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=_BATCH_DNS_WORKERS, thread_name_prefix="batch-dns")
+_BATCH_REMOTE_HOST_ERROR = "The host is not publicly reachable"
+
+
+async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dict[str, Any]]:
+    """Validate each HTTP(S) authority and resolve each distinct host once."""
+    hosts: dict[str, list[int]] = {}
+    problems: dict[int, str] = {}
+    for index, url in enumerate(urls):
+        entry = url.strip()
+        if index in skip or not entry:
+            continue
+        try:
+            if urlparse(entry).scheme not in {"http", "https"}:
+                continue
+            host, _port = remote_fetch_endpoint(entry)
+        except ValueError as exc:
+            logger.info("Batch remote source rejected at index %d: %s", index, exc)
+            problems[index] = _BATCH_REMOTE_HOST_ERROR
+        else:
+            hosts.setdefault(host, []).append(index)
+
+    if hosts:
+        loop = asyncio.get_running_loop()
+        slots = asyncio.Semaphore(_BATCH_DNS_WORKERS)
+        completed = set()
+
+        async def resolve(host: str, indices: list[int]) -> None:
+            async with slots:
+                try:
+                    await loop.run_in_executor(_BATCH_DNS_EXECUTOR, validate_remote_fetch_url, urls[indices[0]].strip())
+                except ValueError as exc:
+                    logger.info("Batch DNS preflight rejected host %s: %s", host, exc)
+                    problems.update(dict.fromkeys(indices, _BATCH_REMOTE_HOST_ERROR))
+                completed.add(host)
+
+        try:
+            async with asyncio.timeout(_BATCH_DNS_TIMEOUT):
+                await asyncio.gather(*(resolve(host, indices) for host, indices in hosts.items()))
+        except TimeoutError:
+            unresolved = hosts.keys() - completed
+            logger.info("Batch DNS preflight timed out with %d unresolved hosts", len(unresolved))
+            for host in unresolved:
+                problems.update(dict.fromkeys(hosts[host], _BATCH_REMOTE_HOST_ERROR))
+
+    return [{"index": index, "value": urls[index], "reason": problems[index]} for index in sorted(problems)]
+
 
 @app.post("/api/check/batch")
 async def start_batch_check(
@@ -5210,7 +5364,23 @@ async def start_batch_check(
                 status_code=400, 
                 detail=f"Batch size exceeds maximum of {MAX_BATCH_SIZE} papers"
             )
-        
+
+        # Refuse the whole batch before creating checks: an entry that is no
+        # URL or arXiv ID can only end as an error check.
+        invalid = [
+            {"index": index, "value": url, "reason": reason}
+            for index, url in enumerate(request.urls)
+            if url.strip() and (reason := paper_source_problem(url))
+        ]
+        syntax_rejected = {item["index"] for item in invalid}
+        invalid += await _remote_source_problems(request.urls, skip=syntax_rejected)
+        invalid.sort(key=lambda item: item["index"])
+        if invalid:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Some entries are not URLs or arXiv IDs", "invalid": invalid},
+            )
+
         # Generate unique batch ID
         batch_id = str(uuid.uuid4())
         batch_label = request.batch_label or f"Batch of {len(request.urls)} papers"
@@ -5399,6 +5569,9 @@ async def start_batch_check_files(
     Start a batch of reference checks from uploaded files.
     
     Accepts multiple files or a single ZIP file containing documents.
+    Empty (0-byte) files are not started: they are listed in
+    ``skipped_files`` and the other files start normally. A batch whose
+    files are all empty is refused with 422 "The files are empty.".
     """
     try:
         batch_label = _form_default_value(batch_label)
@@ -5430,6 +5603,10 @@ async def start_batch_check_files(
         
         files_to_process = []
         created_paths: list[Path] = []
+        # Empty files are skipped one by one (and reported) so they do not
+        # sink a batch that also holds valid files; only an all-empty batch
+        # is refused with 422.
+        skipped_files: list[dict[str, str]] = []
         
         # Check if single ZIP file
         if len(files) == 1 and files[0].filename.lower().endswith('.zip'):
@@ -5437,7 +5614,11 @@ async def start_batch_check_files(
             zip_path = uploads_dir / f"{batch_id}_{zip_name}"
             await _save_upload_file(files[0], zip_path, MAX_BATCH_ARCHIVE_BYTES)
             created_paths.append(zip_path)
-            files_to_process = _extract_zip_batch_files(zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE)
+            files_to_process, skipped_files = await _run_upload_worker(
+                _extract_zip_batch_files, zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
+                cleanup_paths=(zip_path,),
+                produced_paths=lambda result: (Path(item['path']) for item in result[0]),
+            )
             created_paths.extend(Path(file_info['path']) for file_info in files_to_process)
             zip_path.unlink(missing_ok=True)
             created_paths.remove(zip_path)
@@ -5448,6 +5629,10 @@ async def start_batch_check_files(
                 safe_filename = file.filename.replace("/", "_").replace("\\", "_")
                 file_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{safe_filename}"
                 uploaded_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+                if uploaded_bytes == 0:
+                    file_path.unlink(missing_ok=True)
+                    skipped_files.append({"filename": file.filename, "reason": "The file is empty."})
+                    continue
                 total_uploaded_bytes += uploaded_bytes
                 if total_uploaded_bytes > MAX_BATCH_UPLOAD_TOTAL_BYTES:
                     if file_path.exists():
@@ -5463,6 +5648,8 @@ async def start_batch_check_files(
                     'filename': file.filename
                 })
         
+        if not files_to_process and skipped_files:
+            raise HTTPException(status_code=422, detail="The files are empty.")
         if not files_to_process:
             raise HTTPException(status_code=400, detail="No valid files found")
 
@@ -5616,7 +5803,8 @@ async def start_batch_check_files(
             "batch_id": batch_id,
             "batch_label": label,
             "total_papers": len(checks),
-            "checks": checks
+            "checks": checks,
+            "skipped_files": skipped_files,
         }
     
     except HTTPException:
@@ -5681,16 +5869,25 @@ async def cancel_batch(
     try:
         user_id = get_user_id_filter(current_user)
         await _get_owned_batch_or_404(batch_id, current_user)
-        # Flip the DB first — covers queued/pending children that haven't
+        # Running children first, each like cancel_check: under its
+        # progress_lock the DB flip stores the partial snapshot, so no result
+        # frame slips in between and the checked rows survive.
+        children = [meta for meta in list(active_checks.values()) if meta.get("batch_id") == batch_id]
+        stopped = set()
+        for meta in children:
+            if await _cancel_active_scan(meta):
+                stopped.add(meta["check_id"])
+        # Then flip the rest — covers queued/pending children that haven't
         # yet acquired a concurrency slot, and stops any running task's
         # next status write from racing past us.
         cancelled_ids = await db.cancel_batch(batch_id, user_id=user_id, return_ids=True)
-        db_cancelled = len(cancelled_ids)
-        cancelled_sessions = 0
         for meta in list(active_checks.values()):
-            if meta.get("check_id") in cancelled_ids:
+            if meta.get("batch_id") == batch_id and meta.get("check_id") in cancelled_ids:
                 _stop_cancelled_scan(meta)
-                cancelled_sessions += 1
+                stopped.add(meta["check_id"])
+        cancelled_ids |= stopped
+        db_cancelled = len(cancelled_ids)
+        cancelled_sessions = len(stopped)
         
         logger.info(f"Cancelled batch {batch_id}: {cancelled_sessions} active, {db_cancelled} in DB")
         await _log_usage_event_safe(
@@ -8121,10 +8318,13 @@ async def add_reference_to_check(
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
     before_index = {r.get("id"): r.get("index") for r in refs if r.get("id") is not None}
-    inserted = await db.insert_check_reference(
-        check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
-        insert_at_index=payload.insert_at_index,
-    )
+    try:
+        inserted = await db.insert_check_reference(
+            check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
+            insert_at_index=payload.insert_at_index,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if inserted is None:
         raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
     refs, position = inserted
@@ -8227,6 +8427,30 @@ async def delete_reference_list(
     return await _update_reference_lists(check_id, current_user, list_id=list_id)
 
 
+_CHECK_RUNNING_DETAIL = 'Wait for the check to finish, then try again.'
+
+
+def _refuse_edit_of_running_check(outcome: str) -> None:
+    """Map the single-row write's refusal of an unfinished check to 409."""
+    if outcome == 'check_running':
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+
+
+_USER_VERDICT_BLOCKS_CORRECTION_DETAIL = 'You kept this reference as cited. Undo that decision before applying a correction.'
+
+
+def _refuse_correction_of_user_verdict(body, reference) -> None:
+    """Answer 409 when a correction is applied to a row the user kept as cited.
+
+    The verdict holds the checker's suggestion in ``user_verdict.original``, so the
+    request would apply nothing, re-verify the row and thereby discard the user's
+    decision. Re-verify without ``apply_correction`` stays the deliberate way to
+    supersede a verdict (backend/user_verdict.py).
+    """
+    if body and body.apply_correction and reference.get('user_verdict'):
+        raise HTTPException(status_code=409, detail=_USER_VERDICT_BLOCKS_CORRECTION_DETAIL)
+
+
 class _ReferenceReviewListRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=64)
 
@@ -8252,6 +8476,7 @@ async def move_reference_to_review_list(
     decision = await db.replace_check_reference_if_unchanged(check_id, target, updated, user_id=user_id)
     if decision == "list_not_found":
         raise HTTPException(status_code=404, detail="Reference list not found.")
+    _refuse_edit_of_running_check(decision)
     if decision != "saved":
         raise HTTPException(status_code=409, detail="The reference changed. Reload the check and try the move again.")
     return {"reference": updated}
@@ -8337,6 +8562,16 @@ async def _create_document_reextractor(check_id, check, user_id, **kwargs):
     )
 
 
+def _open_reference_positions(refs):
+    """Rows "Re-check open references" works on: automated error/unverified rows.
+
+    A row the user verified after "Keep original" carries status ``verified``
+    and is therefore not reopened; one marked unverified stays open.
+    """
+    return [i for i, ref in enumerate(refs)
+            if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
+
+
 async def _run_reference_reextraction_job(
     *, operation_id, session_id, check_id, current_user, cancel_event,
 ):
@@ -8374,8 +8609,7 @@ async def _run_reference_reextraction_job(
                 refs = await db.get_check_references(check_id, user_id=owner_id)
                 if check is None or refs is None:
                     raise ValueError('Check not found')
-                targets = [(i, dict(ref)) for i, ref in enumerate(refs)
-                           if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
+                targets = [(i, dict(refs[i])) for i in _open_reference_positions(refs)]
                 source_numbers = [ref.get('entry_number') or ref.get('index') for ref in refs]
                 progress.update(status='running', total=len(targets), message='Reading the original document…')
                 await db.update_reference_search_operation(operation_id, status='running', progress=progress)
@@ -8446,6 +8680,7 @@ async def _run_reference_reextraction_job(
                                     decision = await db.replace_check_reference_if_unchanged(
                                         check_id, current, updated, user_id=owner_id,
                                     )
+                                    _refuse_edit_of_running_check(decision)
                                     if decision != 'saved':
                                         raise ValueError('The reference changed while re-extraction was running.')
                                     await emit(reference=updated, updated_reference_key=f'uid:{uid}')
@@ -8758,6 +8993,8 @@ async def _run_reference_search_job(
         )
         if saved == 'reference_changed':
             raise RuntimeError("reference_changed")
+        if saved == 'check_running':
+            raise RuntimeError(_CHECK_RUNNING_DETAIL)
         if saved != 'saved':
             raise RuntimeError("Failed to persist verified reference")
         screen_changed_doi(db, check_id, target, updated)
@@ -8910,6 +9147,8 @@ async def start_single_reference_verification(
     )
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
+    # Refuse now instead of accepting a job that can only fail; the job checks again when it runs.
+    _refuse_correction_of_user_verdict(body, refs[idx])
     reference_key = f"uid:{refs[idx]['ref_uid']}"
 
     existing_ops = await db.list_active_reference_search_operations(owner_id)
@@ -9001,7 +9240,8 @@ async def cancel_reference_search(operation_id: str, current_user: UserInfo = De
 
 
 class _WarningDecisionRequest(BaseModel):
-    warning_type: str
+    # Required for warning decisions; unused for the Keep-original verdicts.
+    warning_type: Optional[str] = None
     decision: str
     expected_id: Optional[Any] = None
     expected_index: Optional[int] = None
@@ -9021,6 +9261,40 @@ async def get_citation_comparison(check_id: int, ref_id: str, current_user: User
             if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency']
 
 
+_USER_VERDICT_DECISIONS = {'kept_verified': 'verified', 'kept_unverified': 'unverified', 'undo_kept': None}
+
+
+async def _decide_user_verdict(check_id, ref_id, body, current_user):
+    """Persist or undo the user's verdict, scoped like the other decisions."""
+    if body.decision not in _USER_VERDICT_DECISIONS:
+        raise HTTPException(status_code=400, detail='Unsupported decision')
+    user_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail='Check not found')
+    idx = _find_ref_index_precise(
+        refs, ref_id, expected_id=body.expected_id,
+        expected_index=body.expected_index, expected_title=body.expected_title,
+    )
+    if idx is None:
+        raise HTTPException(status_code=404, detail='Reference not found in check')
+    verdict = _USER_VERDICT_DECISIONS[body.decision]
+    original = refs[idx]
+    if verdict and original.get('status') in {'pending', 'checking', 'unchecked', 'in_progress', 'queued', 'processing', 'started'}:
+        raise HTTPException(status_code=409, detail='Wait for the reference check to finish, then try again.')
+    try:
+        updated = apply_user_verdict(original, verdict) if verdict else revert_user_verdict(original)
+    except LookupError:
+        raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, updated, user_id=user_id)
+    if outcome == 'not_found':
+        raise HTTPException(status_code=404, detail='Check not found')
+    _refuse_edit_of_running_check(outcome)
+    if outcome != 'saved':
+        raise HTTPException(status_code=409, detail='The reference changed. Refresh and try again.')
+    return {'decision': body.decision, 'reference': updated}
+
+
 @app.post("/api/history/{check_id}/references/{ref_id}/warning-decision")
 async def decide_reference_warning(
     check_id: int,
@@ -9033,7 +9307,14 @@ async def decide_reference_warning(
     Approval is handled by the existing apply-correction + reverify route.
     This endpoint records dismissal of a speculative candidate while keeping
     the warning in an audit list rather than silently losing it.
+
+    ``kept_verified`` / ``kept_unverified`` record the user's verdict after
+    "Keep original" and ``undo_kept`` reverts it (backend/user_verdict.py).
     """
+    if body.decision in _USER_VERDICT_DECISIONS or body.decision.startswith('kept_'):
+        return await _decide_user_verdict(check_id, ref_id, body, current_user)
+    if not body.warning_type:
+        raise HTTPException(status_code=400, detail='warning_type is required')
     if body.warning_type == 'cache_inconsistency':
         from refchecker.utils.citation_choices import choice_key, resolve_citation_warning
         await _get_owned_check_or_404(check_id, current_user)
@@ -9057,6 +9338,7 @@ async def decide_reference_warning(
             check_id, refs[idx], updated, user_id=user_id,
             citation_choice=(current_user.id, choice_key(comparison['current_citation'], comparison['previous_citation']), choice),
         )
+        _refuse_edit_of_running_check(outcome)
         if outcome != 'saved':
             raise HTTPException(status_code=409, detail='Reference changed. Refresh and try again.')
         return {'decision': body.decision, 'reference': updated}
@@ -9078,7 +9360,10 @@ async def decide_reference_warning(
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
 
-    target = refs[idx]
+    # Only this row is written back, compared against what was read here, so a
+    # decision saved meanwhile on another reference is preserved.
+    original = refs[idx]
+    target = dict(original)
     kept = []
     dismissed = list(target.get("dismissed_warnings") or [])
     found = False
@@ -9121,8 +9406,12 @@ async def decide_reference_warning(
     else:
         target["status"] = "verified"
 
-    if not await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs]):
-        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, target, user_id=user_id)
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Check not found")
+    _refuse_edit_of_running_check(outcome)
+    if outcome != "saved":
+        raise HTTPException(status_code=409, detail="The reference changed. Refresh and try again.")
     return {"decision": "dismissed", "reference": target}
 
 
@@ -9157,6 +9446,7 @@ async def _verify_single_reference_impl(
     original_reference = refs[idx]
     if expected_reference is not None and original_reference != expected_reference:
         raise HTTPException(status_code=409, detail="The reference changed before verification started.")
+    _refuse_correction_of_user_verdict(body, original_reference)
     expected_uids = [r.get("ref_uid") for r in refs]
     target = citation_verification_input(original_reference)
     # This provenance belongs to the saved citation, not to the verifier.
@@ -9365,6 +9655,7 @@ async def _verify_single_reference_impl(
         decision = await db.replace_check_reference_if_unchanged(
             check_id, original_reference, updated, user_id=user_id,
         )
+        _refuse_edit_of_running_check(decision)
         if decision != "saved":
             raise HTTPException(status_code=409, detail="The reference changed during verification; its newer data was preserved.")
         screen_changed_doi(db, check_id, original_reference, updated)
@@ -9993,6 +10284,7 @@ async def investigate_reference_suggestion(
             key: evidence[key] for key in ('id', 'retrieved_at', 'method', 'source_url', 'matched_database', 'retrieved_metadata', 'comparison', 'accepted_changes')
         }
     decision = await db.commit_reference_investigation(check_id, target, updated, evidence, user_id=owner_id)
+    _refuse_edit_of_running_check(decision)
     if decision == 'reference_changed':
         raise HTTPException(status_code=409, detail="The original reference changed during investigation; evidence was retained but the reference was not overwritten")
     if decision == 'not_found':
@@ -10430,22 +10722,17 @@ async def list_seen_references(
     Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
-    title/authors/doi when supplied. status narrows the page to verified or
+    title/authors/doi/venue/year when supplied. status narrows the page to verified or
     unverified rows; matched is the number of rows for the search and status,
     and counts gives the rows per status for the search."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    rows = await db.list_verified_references(limit=limit, offset=offset, q=q, status=status)
-    total = await db.count_verified_references()
-    counts = {
-        "all": await db.count_verified_references(q=q),
-        "verified": await db.count_verified_references(q=q, status="verified"),
-    }
-    counts["unverified"] = counts["all"] - counts["verified"]
-    # v0.7.69: surface recent-growth so the FE chip can answer "is the
-    # count actually stuck or just an old snapshot?" without forcing
-    # users to dig through logs.
-    recent_growth = await db.verified_references_recent_growth()
+    # One snapshot: counters read separately from the page can disagree with it
+    # (even go negative) while a running check adds references.
+    page = await db.seen_references_page(
+        limit=limit, offset=offset, q=q, status=status, user_id=get_user_id_filter(current_user),
+    )
+    rows, total, counts = page["items"], page["total"], page["counts"]
     return {
         "total": total,
         "matched": counts[status or "all"],
@@ -10456,7 +10743,7 @@ async def list_seen_references(
         # Expose where the cache lives so users can spot a path mismatch
         # between an old install's cache_dir and the new install.
         "db_path": str(getattr(db, "db_path", "")),
-        "recent_growth": recent_growth,
+        "recent_growth": page["recent_growth"],
     }
 
 

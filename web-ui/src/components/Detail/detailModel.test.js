@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText } from './detailModel'
+import { bannerFor, buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -79,6 +79,47 @@ describe('check detail model', () => {
   })
 })
 
+// V7: a pure author deviation with a clear verified list offers that list.
+describe('verifiedAuthorsOffer', () => {
+  const authorIssue = {
+    error_type: 'author',
+    error_details: 'Author list differences. Missing from citation: Miloš Košprdić; Adela Ljajić.',
+    cited_value: 'Baaragin, Bojana; Medvecki, Darija; Cassano, Lorenzo',
+    actual_value: 'Miloš Košprdić; Adela Ljajić; Bojana Bašaragin; Darija Medvecki; Lorenzo Cassano; Nikola Milošević',
+  }
+  const rowOf = fields => buildDetailRows([reference(1, { status: 'error', errors: [authorIssue], ...fields })])[0]
+
+  it('returns the verified author list for an author-only finding', () => {
+    expect(verifiedAuthorsOffer(rowOf())).toEqual([
+      'Miloš Košprdić', 'Adela Ljajić', 'Bojana Bašaragin', 'Darija Medvecki', 'Lorenzo Cassano', 'Nikola Milošević',
+    ])
+  })
+
+  it('requires an explicitly delimited or structured author list', () => {
+    const offer = fields => verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, ...fields }] }))
+    expect(offer({ actual_value: 'Alice Smith, Bob Jones' })).toBeNull()
+    expect(offer({ actual_value: ['Alice Smith'] })).toEqual(['Alice Smith'])
+    expect(offer({ actual_value: 'Alice Smith', author_list_diff: { actual_authors: ['Alice Smith'] } })).toEqual(['Alice Smith'])
+  })
+
+  it('does not offer an unverified author list even if it is structured', () => {
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{
+      ...authorIssue,
+      metadata_classification: 'author_list_unverified',
+      author_list_diff: { actual_authors: ['Synthetic Research Institute', 'Alice Smith'] },
+    }] }))).toBeNull()
+  })
+
+  it('offers nothing when other fields also differ, the list is truncated or the work identity is open', () => {
+    expect(verifiedAuthorsOffer(rowOf({ warnings: [{ warning_type: 'year', warning_details: 'Year differs' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: 'Miloš Košprdić; et al.' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: '' }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ candidate_identity_assessment: { status: 'same_work_identifier_conflict' } }))).toBeNull()
+    expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: authorIssue.cited_value }] }))).toBeNull()
+    expect(verifiedAuthorsOffer(buildDetailRows([reference(2)])[0])).toBeNull()
+  })
+})
+
 describe('startPhaseText', () => {
   it('returns null for empty and generic start messages', () => {
     for (const message of [undefined, null, '', '   ', 'Check started: Initializing...', 'Starting check...', 'Reconnected to in-progress check']) {
@@ -94,5 +135,29 @@ describe('startPhaseText', () => {
   it('keeps messages that already end in an ellipsis or without one', () => {
     expect(startPhaseText('Fetching example.org/paper.pdf…')).toBe('Fetching example.org/paper.pdf…')
     expect(startPhaseText('Found bibliography section. Parsing references')).toBe('Found bibliography section. Parsing references')
+  })
+})
+
+describe('user verdict after Keep original', () => {
+  const judged = verdict => reference(3, {
+    status: verdict, errors: [], warnings: [], suggestions: [],
+    user_verdict: { status: verdict, original: { status: 'error', errors: [{ error_type: 'year', error_details: 'Cited 2019, published 2020.' }] } },
+  })
+
+  it('counts the verdict as the row status', () => {
+    expect(countStatuses(buildDetailRows([judged('verified'), judged('unverified'), reference(5, { ...warning })])))
+      .toMatchObject({ verified: 1, unverified: 1, warning: 1, error: 0 })
+  })
+
+  it('names the decision and keeps the checker finding visible', () => {
+    const [verified, unverified] = buildDetailRows([judged('verified'), judged('unverified')])
+    expect(bannerFor(verified)).toEqual({ strong: 'Verified by you.', text: ' Checker result: Error — Year doesn’t match the published record. Cited 2019, published 2020.' })
+    expect(bannerFor(unverified).strong).toBe('Marked unverified by you.')
+    expect(bannerFor(unverified).text).toBe(' Checker result: Error — Year doesn’t match the published record. Cited 2019, published 2020.')
+  })
+
+  it('leaves rows without a verdict unchanged', () => {
+    const [row] = buildDetailRows([reference(6, { status: 'unverified' })])
+    expect(bannerFor(row)).toEqual({ strong: 'Could not verify.', text: ' The paper was not found in any of the searched databases.' })
   })
 })

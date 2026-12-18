@@ -507,6 +507,9 @@
 .sv-card a.sv-card__link { color: var(--sv-link); text-decoration: underline; }
 
 .sv-card__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 10px; }
+.sv-card__verdict, .sv-card__checker { margin-block-start: 10px; }
+.sv-card__checker summary { cursor: pointer; }
+.sv-card__checker ul { list-style: disc; padding-inline-start: 20px; }
 .sv-card__helper { margin-block-start: 5px !important; font-size: 11.5px; line-height: 16px; color: var(--sv-text-helper); }
 .sv-card__error { margin-block-start: 6px !important; font-size: 12.5px; line-height: 18px; color: var(--sv-tag-red); }
 .sv-card__legacy { margin-block-start: 10px; font-size: 12px; }

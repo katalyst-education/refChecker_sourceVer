@@ -56,11 +56,13 @@ async function expectUnclippedButtonLabel(button, text) {
   expect.soft(geometry.overlapsIcon, text + ' must not overlap the trash icon').toBe(false);
 }
 
-async function openSynthetic(page, width) {
+async function openSynthetic(page, width, { bib = false } = {}) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-  const state = { results: refs, removed: [] };
-  const check = () => ({ id: 481, paper_title: title, paper_source: 'synthetic.docx', source_type: 'file',
+  const results = bib ? refs.map(ref => ({ ...ref, citation_contexts: [], citation_count: 0 })) : refs;
+  const state = { results, removed: [] };
+  const check = () => ({ id: 481, paper_title: title, paper_source: bib ? 'synthetic.bib' : 'synthetic.docx', source_type: 'file',
+    ...(bib && { bibliography_source_kind: 'bib' }),
     timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results: state.results, removed_references: state.removed });
   await page.route('**/api/**', route => {
     switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
@@ -86,6 +88,14 @@ async function openSynthetic(page, width) {
   await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'Recent checks' }).click();
   await page.getByRole('region', { name: 'Recent checks' }).getByRole('button', { name: title, exact: true }).click();
 }
+
+test('BibTeX bibliography alone shows no in-text usage or excerpts', async ({ page }) => {
+  await openSynthetic(page, 1440, { bib: true });
+  const card = page.getByRole('article', { name: /^Baseline method/ });
+  await expect(card).toBeVisible();
+  await expect(card.getByText(/Used .+ in this paper/i)).toHaveCount(0);
+  await expect(page.getByRole('list', { name: /In-text citations of reference/ })).toHaveCount(0);
+});
 
 // Scroll the pane so the button sits at `offset` px below the pane's top edge.
 const placeInPane = (button, offset) => button.evaluate((node, y) => {

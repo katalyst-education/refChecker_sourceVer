@@ -281,6 +281,7 @@ const _exportParams = ({ fmt = 'html', corrections = false, summary, review_list
   }
   return p.toString()
 }
+export const getExportCapabilities = () => api.get('/export/capabilities', { timeout: 5000 })
 export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>

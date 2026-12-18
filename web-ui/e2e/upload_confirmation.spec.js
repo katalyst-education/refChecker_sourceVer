@@ -97,6 +97,15 @@ for (const method of ['dropzone', 'upload-tab drop', 'picker']) {
   });
 }
 
+test('an empty file is refused before a check can start', async ({ page }) => {
+  const { starts, submit } = await openUpload(page);
+  const panel = page.getByRole('tabpanel', { name: 'Upload file' });
+  await panel.locator('input[type="file"]').setInputFiles({ name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+  await expect(panel.getByRole('alert')).toHaveText('The file is empty. Choose a file with content.');
+  await expect(submit).toBeDisabled();
+  expect(starts).toEqual([]);
+});
+
 test('dropping over the bulk zone keeps every file and waits for batch confirmation', async ({ page }) => {
   const { starts } = await openUpload(page);
   await page.getByRole('tab', { name: 'Bulk' }).click();

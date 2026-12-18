@@ -5,6 +5,10 @@ import { logger } from '../../utils/logger'
 import { openExternal } from '../../utils/tauriBridge'
 import ShareModal from '../Modals/ShareModal'
 import PresenceAvatars from '../Presence/PresenceAvatars'
+import DetailButton from '../Detail/DetailButton'
+import { ArrowLeftIcon, ShareIcon } from '../Detail/DetailIcons'
+import { failureClassExplanation, failureClassLabel } from '../../utils/failureClasses'
+import { LayersIcon } from '../Start/StartIcons'
 
 /**
  * Batch summary view (v0.7.45) — the dedicated MainPanel page that
@@ -29,11 +33,24 @@ const STATUS_COLOR = {
   queued: '#94a3b8',
 }
 
+// Text on the summary surfaces uses the themed AA colours (tag pairs of the
+// detail view); the bright STATUS_COLOR above is only for the status dots.
+const TONES = {
+  neutral: { text: 'var(--color-text-secondary)' },
+  progress: { text: 'var(--sv-primary)' },
+  verified: { text: 'var(--sv-tag-green)', tint: 'var(--sv-success-bg)' },
+  error: { text: 'var(--sv-tag-red)', tint: 'var(--sv-deleted-bg)' },
+  warning: { text: 'var(--sv-tag-yellow)', tint: 'var(--sv-warning-bg)' },
+  unverified: { text: 'var(--sv-gray-80)', tint: 'var(--sv-border-subtle-00)' },
+  muted: { text: 'var(--color-text-muted)' },
+}
+
 // Hoisted to module scope: a pure presentational chip that reads everything
 // from props (no closure over component state). Defining it inside the render
 // body re-creates the component type every render — which React Compiler flags
 // and which remounts the subtree on each render.
-function Chip({ label, value, color, active, onClick, title }) {
+function Chip({ label, value, tone, active, onClick, title }) {
+  const { text, tint } = TONES[tone]
   return (
     <button
       type="button"
@@ -41,15 +58,15 @@ function Chip({ label, value, color, active, onClick, title }) {
       title={title}
       className="px-3 py-1.5 rounded-md border text-xs transition-all"
       style={{
-        borderColor: active ? color : 'var(--color-border)',
-        background: active ? `${color}22` : 'var(--color-bg-secondary)',
-        color: active ? color : 'var(--color-text-primary)',
+        borderColor: active ? text : 'var(--color-border)',
+        background: active ? tint : 'var(--color-bg-secondary)',
+        color: active ? text : 'var(--color-text-primary)',
         cursor: onClick ? 'pointer' : 'default',
         fontWeight: active ? 600 : 500,
       }}
     >
-      <span style={{ color }}>{label}</span>
-      <span className="ml-2 font-mono" style={{ color: active ? color : 'var(--color-text-primary)' }}>{value}</span>
+      <span style={{ color: text }}>{label}</span>
+      <span className="ml-2 font-mono" style={{ color: active ? text : 'var(--color-text-primary)' }}>{value}</span>
     </button>
   )
 }
@@ -60,8 +77,11 @@ export default function BatchSummaryView() {
   const batchError = useHistoryStore(s => s.batchError)
   const selectedBatchId = useHistoryStore(s => s.selectedBatchId)
   const selectBatch = useHistoryStore(s => s.selectBatch)
+  const refreshBatch = useHistoryStore(s => s.refreshBatch)
   const openBatchChild = useHistoryStore(s => s.openBatchChild)
   const [isCancelling, setIsCancelling] = useState(false)
+  // Papers a "Delete all" could not delete, for the batch it was started in.
+  const [deleteProblem, setDeleteProblem] = useState(null)
   const [filter, setFilter] = useState('all') // all | error | warning | unverified | in_progress | completed
   const [showShare, setShowShare] = useState(false)
   // R26: teams the current user can share this batch with, and the team the
@@ -120,15 +140,17 @@ export default function BatchSummaryView() {
     setShareBusy(true)
     try {
       await api.shareBatchWithTeam(batchId, teamId)
-      setSharedTeamId(teamId || null)
+      // The reader may have moved on meanwhile: update this batch's data
+      // only, never the selection.
+      if (useHistoryStore.getState().selectedBatchId === batchId) setSharedTeamId(teamId || null)
       // Refresh so the summary + child rows reflect the new team_id.
-      await selectBatch(batchId)
+      await refreshBatch(batchId)
     } catch (e) {
       logger.warning?.('BatchSummary', 'shareBatchWithTeam failed', e)
     } finally {
       setShareBusy(false)
     }
-  }, [batchId, selectBatch])
+  }, [batchId, refreshBatch])
 
   // v0.7.57: fan out a `refchecker:check-completed` window event
   // when a poll detects new completions. The 16-WS cap (v0.7.44)
@@ -156,10 +178,10 @@ export default function BatchSummaryView() {
   useEffect(() => {
     if (!batchId || agg.inProgress === 0) return
     const id = setInterval(() => {
-      selectBatch(batchId)
+      refreshBatch(batchId)
     }, 4000)
     return () => clearInterval(id)
-  }, [batchId, agg.inProgress, selectBatch])
+  }, [batchId, agg.inProgress, refreshBatch])
 
   const handleCancelAll = async () => {
     if (!batchId || isCancelling) return
@@ -167,7 +189,7 @@ export default function BatchSummaryView() {
     setIsCancelling(true)
     try {
       await api.cancelBatch(batchId)
-      await selectBatch(batchId)
+      await refreshBatch(batchId)
     } catch (e) {
       logger.error('BatchSummary', 'cancelBatch failed', e)
     } finally {
@@ -185,6 +207,7 @@ export default function BatchSummaryView() {
       : `Delete all ${agg.total} papers in this batch? This can't be undone.`
     if (!window.confirm(confirmMsg)) return
     setIsCancelling(true)
+    setDeleteProblem(null)
     try {
       if (agg.inProgress > 0) {
         try { await api.cancelBatch(batchId) } catch (e) { logger.warning?.('BatchSummary', 'cancelBatch failed', e) }
@@ -192,11 +215,25 @@ export default function BatchSummaryView() {
       }
       // Deleting one-by-one is fine here; even 800 DELETE rows is
       // milliseconds with the timestamp index added in v0.7.46.
+      const deleted = []
       for (const c of checks) {
-        try { await api.deleteCheck(c.id) } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
+        try {
+          await api.deleteCheck(c.id)
+          deleted.push(c.id)
+        } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
       }
-      useHistoryStore.getState().clearSelection()
-      useHistoryStore.getState().fetchHistory?.()
+      const failed = checks.length - deleted.length
+      // Only papers that are really gone leave the view. The reader stays
+      // where they are, unless that is this batch after its last paper or
+      // one of the deleted papers.
+      const history = useHistoryStore.getState()
+      const inThisBatch = history.selectedBatchId === batchId
+      history.discardChecks(deleted)
+      if (failed) {
+        setDeleteProblem({ batchId, text: `Could not delete ${failed} of ${checks.length} ${checks.length === 1 ? 'paper' : 'papers'}. `
+          + `${failed === 1 ? 'It is' : 'They are'} still listed. Try again.` })
+      } else if (inThisBatch) history.clearSelection()
+      history.fetchHistory?.()
     } catch (e) {
       logger.error('BatchSummary', 'cancel+delete failed', e)
     } finally {
@@ -251,24 +288,34 @@ export default function BatchSummaryView() {
   }
   if (!selectedBatch) return null
 
+  // Same way back as the check title bar: the start page with Recent checks.
+  const backToRecentChecks = () => {
+    const history = useHistoryStore.getState()
+    history.ensureNewRefcheckItem?.()
+    history.selectCheck(-1)
+  }
+
   return (
     <div className="space-y-3">
+      <button type="button" className="no-hover-fx sv-title__back" onClick={backToRecentChecks}>
+        <ArrowLeftIcon size={14} /> Recent checks
+      </button>
       {/* Header card */}
       <div className="p-3 rounded-lg border" style={{
         borderColor: 'var(--color-border)',
         backgroundColor: 'var(--color-bg-secondary)',
       }}>
         <div className="flex items-start gap-3 flex-wrap">
-          <div className="text-2xl" aria-hidden="true">📦</div>
+          <LayersIcon size={24} className="flex-none" style={{ color: 'var(--color-text-secondary)' }} />
           <div className="flex-1 min-w-0">
             <div className="text-base font-semibold truncate" style={{ color: 'var(--color-text-primary)' }}>
               {selectedBatch.batch_label || `Batch of ${agg.total} ${agg.total === 1 ? 'paper' : 'papers'}`}
             </div>
             <div className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
               {agg.completed}/{agg.total} completed
-              {agg.inProgress > 0 && <span style={{ color: STATUS_COLOR.in_progress }}> · {agg.inProgress} in progress</span>}
-              {agg.errored > 0 && <span style={{ color: STATUS_COLOR.error }}> · {agg.errored} error{agg.errored === 1 ? '' : 's'}</span>}
-              {agg.cancelled > 0 && <span style={{ color: STATUS_COLOR.cancelled }}> · {agg.cancelled} cancelled</span>}
+              {agg.inProgress > 0 && <span style={{ color: TONES.progress.text }}> · {agg.inProgress} in progress</span>}
+              {agg.errored > 0 && <span style={{ color: TONES.error.text }}> · {agg.errored} error{agg.errored === 1 ? '' : 's'}</span>}
+              {agg.cancelled > 0 && <span style={{ color: TONES.muted.text }}> · {agg.cancelled} cancelled</span>}
             </div>
           </div>
           {/* Realtime presence — team members viewing this same batch (#67) */}
@@ -296,19 +343,10 @@ export default function BatchSummaryView() {
             </label>
           )}
           {agg.completed > 0 && (
-            <button
-              onClick={() => setShowShare(true)}
-              className="px-3 py-1 rounded text-xs font-semibold inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-              type="button"
-              title="Export one report for this batch — overview plus each paper (HTML, PDF, Markdown or Word)"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-                <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-              </svg>
+            <DetailButton kind="primary" icon={ShareIcon} onClick={() => setShowShare(true)}
+              title="Export one report for this batch — overview plus each paper (HTML, PDF, Markdown or Word)">
               Share batch
-            </button>
+            </DetailButton>
           )}
           {agg.inProgress > 0 && (
             <button
@@ -316,9 +354,9 @@ export default function BatchSummaryView() {
               disabled={isCancelling}
               className="px-3 py-1 rounded text-xs font-medium border"
               style={{
-                backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))',
-                color: 'var(--color-error, #ef4444)',
-                borderColor: 'var(--color-error, #ef4444)',
+                backgroundColor: 'var(--color-error-bg)',
+                color: TONES.error.text,
+                borderColor: TONES.error.text,
                 opacity: isCancelling ? 0.5 : 1,
               }}
               type="button"
@@ -327,32 +365,15 @@ export default function BatchSummaryView() {
               {isCancelling ? 'Cancelling…' : `Cancel all (${agg.inProgress})`}
             </button>
           )}
-          <button
-            onClick={handleCancelAndDelete}
-            disabled={isCancelling}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              color: 'var(--color-error, #ef4444)',
-              borderColor: 'var(--color-error, #ef4444)',
-              opacity: isCancelling ? 0.5 : 1,
-            }}
-            type="button"
-            title={agg.inProgress > 0
-              ? 'Cancel any in-progress AND delete every paper in this batch from history.'
-              : 'Delete every paper in this batch from history.'}
-          >
-            {isCancelling ? '…' : (agg.inProgress > 0 ? 'Cancel & delete all' : 'Delete all')}
-          </button>
         </div>
 
         {/* Aggregate counter chips */}
         <div className="flex flex-wrap gap-2 mt-3">
-          <Chip label="Total refs" value={agg.totalRefs} color="var(--color-text-secondary)" />
+          <Chip label="Total refs" value={agg.totalRefs} tone="neutral" />
           <Chip
             label="Verified clean"
             value={agg.verifiedRefs}
-            color="#22c55e"
+            tone="verified"
             active={filter === 'completed'}
             onClick={() => setFilter(f => f === 'completed' ? 'all' : 'completed')}
             title="Click to show only fully-clean papers"
@@ -360,7 +381,7 @@ export default function BatchSummaryView() {
           <Chip
             label="Errors"
             value={agg.errorsRefs}
-            color="#ef4444"
+            tone="error"
             active={filter === 'error'}
             onClick={() => setFilter(f => f === 'error' ? 'all' : 'error')}
             title="Click to filter to papers with verification errors"
@@ -368,7 +389,7 @@ export default function BatchSummaryView() {
           <Chip
             label="Warnings"
             value={agg.warningsRefs}
-            color="#f59e0b"
+            tone="warning"
             active={filter === 'warning'}
             onClick={() => setFilter(f => f === 'warning' ? 'all' : 'warning')}
             title="Click to filter to papers with style-aware warnings (NLM venue abbreviations, author-order diffs, etc.)"
@@ -376,7 +397,7 @@ export default function BatchSummaryView() {
           <Chip
             label="Unverified"
             value={agg.unverifiedRefs}
-            color="#94a3b8"
+            tone="unverified"
             active={filter === 'unverified'}
             onClick={() => setFilter(f => f === 'unverified' ? 'all' : 'unverified')}
             title="Click to filter to papers with references the verifier could not resolve"
@@ -406,7 +427,7 @@ export default function BatchSummaryView() {
             <button
               onClick={() => setFilter('all')}
               className="underline"
-              style={{ color: 'var(--color-accent, #3b82f6)' }}
+              style={{ color: 'var(--color-text-primary)' }}
             >
               Clear filter
             </button>
@@ -440,12 +461,17 @@ export default function BatchSummaryView() {
                     {c.paper_title || c.paper_source || `Check #${c.id}`}
                   </div>
                   <div className="text-xs mt-0.5 flex flex-wrap gap-2" style={{ color: 'var(--color-text-secondary)' }}>
-                    {c.status === 'in_progress' && <span style={{ color: STATUS_COLOR.in_progress }}>checking…</span>}
+                    {c.status === 'in_progress' && <span style={{ color: TONES.progress.text }}>checking…</span>}
+                    {c.status === 'error' && (
+                      <span style={{ color: TONES.error.text }} title={failureClassExplanation(c.failure_class) || undefined}>
+                        Failed · {failureClassLabel(c.failure_class)}
+                      </span>
+                    )}
                     {(c.total_refs || 0) > 0 && <span>{c.total_refs} ref{c.total_refs === 1 ? '' : 's'}</span>}
-                    {(c.errors_count || 0) > 0 && <span style={{ color: '#ef4444' }}>{c.errors_count} err</span>}
-                    {(c.warnings_count || 0) > 0 && <span style={{ color: '#f59e0b' }}>{c.warnings_count} warn</span>}
-                    {(c.unverified_count || 0) > 0 && <span style={{ color: '#94a3b8' }}>{c.unverified_count} unv</span>}
-                    {isVerifiedClean && <span style={{ color: '#22c55e' }}>✓ clean</span>}
+                    {(c.errors_count || 0) > 0 && <span style={{ color: TONES.error.text }}>{c.errors_count} err</span>}
+                    {(c.warnings_count || 0) > 0 && <span style={{ color: TONES.warning.text }}>{c.warnings_count} warn</span>}
+                    {(c.unverified_count || 0) > 0 && <span style={{ color: TONES.muted.text }}>{c.unverified_count} unv</span>}
+                    {isVerifiedClean && <span style={{ color: TONES.verified.text }}>✓ clean</span>}
                   </div>
                 </div>
                 {/* External view + Open buttons (v0.7.57). The
@@ -488,6 +514,31 @@ export default function BatchSummaryView() {
             </div>
           )}
         </div>
+      </div>
+      {/* Destructive and rarely needed: a quiet text button below the list,
+          confirmed in handleCancelAndDelete, instead of a red header action. */}
+      <div className="flex items-center justify-end gap-3">
+        {deleteProblem?.batchId === batchId && (
+          <p role="alert" className="text-xs" style={{ color: TONES.error.text }}>{deleteProblem.text}</p>
+        )}
+        <button
+          onClick={handleCancelAndDelete}
+          disabled={isCancelling}
+          className="text-xs underline"
+          style={{
+            border: 0,
+            background: 'none',
+            padding: 0,
+            color: TONES.neutral.text,
+            opacity: isCancelling ? 0.5 : 1,
+          }}
+          type="button"
+          title={agg.inProgress > 0
+            ? 'Cancel any in-progress AND delete every paper in this batch from history.'
+            : 'Delete every paper in this batch from history.'}
+        >
+          {isCancelling ? '…' : (agg.inProgress > 0 ? 'Cancel & delete all' : 'Delete all')}
+        </button>
       </div>
       {showShare && (
         <ShareModal

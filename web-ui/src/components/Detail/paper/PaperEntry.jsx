@@ -38,7 +38,7 @@ const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSel
       {selected && tools && (
         <div className="sv-entry__tools">
           <button ref={editRef} type="button" className="no-hover-fx sv-entry__tool" aria-label="Edit original text"
-            onClick={() => tools.onEdit(row, editRef)}><EditIcon size={15} /></button>
+            disabled={!tools.onEdit} onClick={() => tools.onEdit?.(row, editRef)}><EditIcon size={15} /></button>
           <button ref={removeRef} type="button" className="no-hover-fx sv-entry__tool sv-entry__tool--danger" aria-label="Remove reference"
             disabled={!tools.onRemove} onClick={() => tools.onRemove?.(row, removeRef)}><TrashCanIcon size={15} /></button>
         </div>

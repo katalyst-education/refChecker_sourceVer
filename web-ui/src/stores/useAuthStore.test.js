@@ -21,7 +21,8 @@ vi.mock('../utils/api', () => ({
 describe('useAuthStore', () => {
   beforeEach(() => {
     vi.resetModules()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
+    sessionStorage.clear()
     window.location.href = ''
     window.location.pathname = '/'
     window.location.search = ''
@@ -144,6 +145,21 @@ describe('useAuthStore', () => {
     })
 
     expect(window.location.href).toBe('/api/auth/login/github')
+  })
+
+  it('restores a known shell deep link after OAuth returns to the root', async () => {
+    const { useAuthStore } = await import('./useAuthStore')
+    window.location.pathname = '/library'
+    window.location.search = '?keep=yes'
+    window.location.hash = '#anchor'
+    useAuthStore.getState().loginWithGithub()
+    expect(sessionStorage.getItem('refchecker-check-return-path')).toBe('/library?keep=yes#anchor')
+    window.location.pathname = '/'
+    window.location.search = ''
+    window.location.hash = ''
+    await useAuthStore.getState().init()
+    expect(useAuthStore.getState().user).not.toBeNull()
+    expect(window.history.replaceState).toHaveBeenCalledWith(window.history.state, '', '/library?keep=yes#anchor')
   })
 
   it('loginWithMicrosoft should redirect to /api/auth/login/microsoft', async () => {

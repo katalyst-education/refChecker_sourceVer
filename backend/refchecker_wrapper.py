@@ -27,6 +27,7 @@ _src_path = str(Path(__file__).parent.parent / "src")
 if _src_path not in sys.path and os.path.exists(_src_path):
     sys.path.insert(0, _src_path)
 
+from backend.check_failures import SourceUnavailableError, UnreadableFileError
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
@@ -36,6 +37,7 @@ from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_titl
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
+from refchecker.utils.bibtex_parser import parse_bibtex_entries
 from backend.reference_result import (
     project_cited_evidence,
     project_verification_result,
@@ -73,7 +75,7 @@ def _audit_docx_citations(source: Path, references: list) -> dict:
     # plain text unchanged for reference extraction, summary and citation contexts.
     try:
         text, styles_may_superscript = extract_docx_citation_text(source)
-    except Exception as exc:  # An unreadable original must not abort reference checking.
+    except Exception as exc:  # An unreadable or oversized original must not abort reference checking.
         logger.debug("Could not read DOCX run formatting: %s", exc)
         return audit_converted_document_citations("", references)
     return audit_converted_document_citations(text, references, styles_may_superscript=styles_may_superscript)
@@ -882,6 +884,28 @@ def _neighbour_sentences(sentences, sentence, header_noise_re):
 
         return _context_window(sentences, i, neighbour)
     return "", ""
+
+
+def _citing_text(text: str) -> str:
+    """Prose that can cite references: BibTeX entries are bibliography, not body text.
+
+    Pure BibTeX (pasted, or fetched from a .bib URL) leaves nothing; a manuscript
+    with a BibTeX appendix keeps its body. Entries come in document order, so
+    one left-to-right pass cuts them out (linear instead of one full-text
+    replace per entry).
+    """
+    text = text or ''
+    pieces, position = [], 0
+    for entry in parse_bibtex_entries(text):
+        raw = entry['raw_text']
+        start = text.find(raw, position) if raw else -1
+        if start < 0:
+            continue
+        pieces.extend((text[position:start], '\n'))
+        position = start + len(raw)
+    pieces.append(text[position:])
+    text = ''.join(pieces)
+    return text if text.strip() else ''
 
 
 def _attach_citation_contexts(references, paper_text):
@@ -2084,10 +2108,12 @@ class ProgressRefChecker:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
+                        from refchecker.utils.url_utils import get_public_url
                         try:
+                            # get_public_url validates the URL and every
+                            # redirect target against the SSRF rules.
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public_url,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -2102,13 +2128,12 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
                             html_text = resp.text
                         except Exception as _fetch_err:
-                            raise ValueError(f"Could not fetch URL: {_fetch_err}")
+                            raise SourceUnavailableError(f"Could not fetch URL: {_fetch_err}") from _fetch_err
                         try:
                             from bs4 import BeautifulSoup
                             soup = BeautifulSoup(html_text, "html.parser")
@@ -2180,7 +2205,7 @@ class ProgressRefChecker:
                     
                     paper = await asyncio.to_thread(fetch_arxiv)
                     if not paper:
-                        raise ValueError(f"ArXiv paper not found: {arxiv_id}")
+                        raise SourceUnavailableError(f"ArXiv paper not found: {arxiv_id}")
                     paper_title = paper.title
                     await update_title_if_needed(paper_title)
 
@@ -2292,7 +2317,11 @@ class ProgressRefChecker:
                             set_extraction_method('text')
                             logger.info(f"Extracted {len(arxiv_source_references)} references from .txt file")
                 else:
-                    raise ValueError(f"Unsupported file type: {paper_source}")
+                    # Office/markup uploads arrive here only when their text
+                    # conversion failed, e.g. a damaged DOCX.
+                    raise UnreadableFileError(
+                        "The file could not be read. It may be damaged or not match its file type."
+                    )
             elif source_type == "text":
                 await self.emit_progress("extracting", {
                     "message": "Preparing pasted text..."
@@ -2436,11 +2465,17 @@ class ProgressRefChecker:
                 citation_order = await asyncio.to_thread(audit_citation_numbering, "", references)
             else:
                 citation_order = await asyncio.to_thread(audit_citation_numbering, paper_text, references)
-            _attach_citation_contexts(references, paper_text)
+            # Standalone BibTeX contains bibliography fields, not a manuscript body.
+            # Keep paper_text for the original document view; URL checks may still have a real PDF body.
+            standalone_bib = source_type == 'file' and paper_source.lower().endswith('.bib')
+            # Both scans grow with text × references: keep them off the event loop.
+            context_text = '' if standalone_bib else (
+                await asyncio.to_thread(_citing_text, paper_text) if source_type in {'text', 'url'} else paper_text)
+            await asyncio.to_thread(_attach_citation_contexts, references, context_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(
-                "Citation contexts: %d/%d refs got an inline sentence (paper_text=%d chars, from_cache=%s)",
-                _ctx_attached, len(references or []), len(paper_text or ""), _from_cache,
+                "Citation contexts: %d/%d refs got an inline sentence (context_text=%d chars, from_cache=%s)",
+                _ctx_attached, len(references or []), len(context_text or ""), _from_cache,
             )
 
             # LLM fallback for citation contexts. When the
@@ -2457,10 +2492,10 @@ class ProgressRefChecker:
                     total_refs_for_ctx > 0
                     and _ctx_attached / max(1, total_refs_for_ctx) < 0.3
                     and self.llm
-                    and paper_text and len(paper_text) > 500
+                    and context_text and len(context_text) > 500
                 ):
                     added = await self._attach_citation_contexts_via_llm(
-                        references, paper_text,
+                        references, context_text,
                     )
                     if added:
                         logger.info(
@@ -2665,9 +2700,9 @@ class ProgressRefChecker:
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "paper_body.pdf", create_dir=True)
             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
+                from refchecker.utils.url_utils import get_public_url
                 resp = await asyncio.to_thread(
-                    _req.get, src,
+                    get_public_url, src,
                     headers={
                         # Some publishers (Springer/BMC) 403 a bare UA; send a
                         # realistic browser UA while still identifying ourselves.
@@ -2679,7 +2714,6 @@ class ProgressRefChecker:
                         "Accept": "application/pdf,*/*",
                     },
                     timeout=60,
-                    allow_redirects=True,
                 )
                 if resp.status_code != 200:
                     return ""

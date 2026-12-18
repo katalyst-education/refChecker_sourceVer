@@ -117,10 +117,10 @@ export default function CheckOverflowMenu({ title, open, onOpenChange, actions }
             {!folders && !folderError && <MenuItem disabled icon={<FolderIcon />} onSelect={() => {}}>Loading folders…</MenuItem>}
             {folderError && <MenuItem disabled icon={<FolderIcon />} onSelect={() => {}}>{folderError}</MenuItem>}
             {folders?.map((folder) => (
-              <MenuItem key={folder.id} icon={<FolderIcon />} onSelect={run(() => actions.move.onMove(folder))}>
+              <MenuItem key={folder.id} icon={<FolderIcon />} onSelect={run(() => actions.move.onMove(folder))}
+                aria-label={folder.name + ', ' + folder.check_count + (folder.check_count === 1 ? ' check' : ' checks')}>
                 <span className="sv-menu__name">{folder.name}</span>
                 <span className="sv-menu__count" aria-hidden="true">{folder.check_count}</span>
-              <span className="sv-visually-hidden">{' (' + folder.check_count + (folder.check_count === 1 ? ' check)' : ' checks)')}</span>
               </MenuItem>
             ))}
             <div className="sv-menu__divider" role="separator" />

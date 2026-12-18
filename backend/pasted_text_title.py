@@ -37,6 +37,7 @@ _HEADING_RE = re.compile(
 _SKIP_PREFIXES = ("\\begin", "\\end", "%", "@")
 _BIBITEM_RE = re.compile(r"^\\bibitem\s*(\[[^\]]*\])?\s*\{[^}]*\}\s*")
 _ENUM_RE = re.compile(r"^(\[\d{1,4}\]|\d{1,4}[.)])\s+")
+_ENTRY_START_RE = re.compile(r"^(\[\d{1,4}\]|\d{1,4}[.)]\s|\\bibitem)")
 # LaTeX clean-up for titles (B12b). Deliberately conservative: only clear-cut
 # LaTeX is rewritten, anything ambiguous (quote escapes such as C:\"abc" or
 # \"hi\", plain braces like {x | x>0}, unknown commands) is left as typed.
@@ -161,9 +162,34 @@ def _first_meaningful_line(text: str) -> Optional[str]:
     return None
 
 
+def _reference_list_title(text: str) -> Optional[str]:
+    """"Pasted text · N references" for a paste that starts with a references heading (V10).
+
+    Such a paste is only a reference list, and its first entry is no name for
+    it. Entries are counted as numbered/\\bibitem lines, otherwise as blocks
+    separated by blank lines when there are several, otherwise as lines.
+    """
+    lines = [_WS_RE.sub(" ", raw).strip() for raw in text.splitlines()]
+    start = next((i for i, line in enumerate(lines) if line), None)
+    if start is None or not _HEADING_RE.match(lines[start]):
+        return None
+    body = lines[start + 1:]
+    entries = [line for line in body if any(ch.isalnum() for ch in line)]
+    if not entries:
+        return None
+    numbered = sum(1 for line in entries if _ENTRY_START_RE.match(line))
+    blocks = sum(1 for i, line in enumerate(body) if line and (i == 0 or not body[i - 1]))
+    count = numbered or (blocks if blocks > 1 else len(entries))
+    return f"Pasted text \u00b7 {count} reference{'' if count == 1 else 's'}"
+
+
 def derive_pasted_text_title(text: Optional[str], max_len: int = TITLE_MAX_LEN) -> str:
     """Short, human-readable title for a pasted body; fallback "Pasted Text"."""
     head = (text or "")[:_SCAN_CHARS]
+    if not _BIBTEX_ENTRY_RE.search(head):
+        listed = _reference_list_title(text or "")
+        if listed:
+            return listed
     candidate = _bibtex_title(head)
     if not candidate:
         line = _first_meaningful_line(head)

@@ -26,6 +26,8 @@ def setup_batch(tmp_path, monkeypatch):
         for i, status in enumerate(['error', 'unverified', 'verified', 'warning'], 1)
     ]
     asyncio.run(database.replace_check_references(check_id, rows))
+    # Re-extraction edits a finished check; a running check refuses single-row edits.
+    asyncio.run(database.update_check_status(check_id, 'completed'))
     monkeypatch.setattr(main, 'db', database)
     monkeypatch.setattr(main, '_reference_search_global_lane', asyncio.Semaphore(2))
     monkeypatch.setattr(main, '_reference_search_lanes', {})

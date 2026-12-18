@@ -15,6 +15,8 @@ import './MyFolders.scss'
 
 const message = (error) => typeof error?.response?.data?.detail === 'string'
   ? error.response.data.detail : 'The request failed. Please try again.'
+// The submit button names the action; only creating differs from its heading.
+const submitLabels = { create: 'Create folder' }
 const headings = { create: 'New folder', rename: 'Rename folder', move: 'Add documents', quick: 'Add to folder', export: 'Export results', delete: 'Delete check' }
 
 /** One document of the open folder (Figma 134:5369): title, squares, status and its actions. */
@@ -239,7 +241,7 @@ export default function MyFolders({ onOpenCheck, onUpload, recentToFile }) {
         </>}
       </div>
 
-      {dialog && <StartDialog title={headings[dialog.type]} busy={busy} canSubmit={!!canSubmit} danger={dialog.type === 'delete'} error={dialogError}
+      {dialog && <StartDialog title={headings[dialog.type]} submitLabel={submitLabels[dialog.type]} busy={busy} canSubmit={!!canSubmit} danger={dialog.type === 'delete'} error={dialogError}
         onClose={() => setDialog(null)} onSubmit={submit}>
         {(dialog.type === 'create' || dialog.type === 'rename') && <label className="sv-field">
           <span className="sv-field__label">Folder name</span>

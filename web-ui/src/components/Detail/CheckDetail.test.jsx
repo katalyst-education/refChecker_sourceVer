@@ -7,9 +7,10 @@ import * as api from '../../utils/api'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 
 const actions = vi.hoisted(() => ({ current: null }))
+const cancelling = vi.hoisted(() => ({ canCancel: false, cancel: vi.fn() }))
 
 vi.mock('./useDetailActions', () => ({ default: () => actions.current }))
-vi.mock('../../hooks/useCancelCheck', () => ({ default: () => ({ canCancel: false, cancel: () => {} }) }))
+vi.mock('../../hooks/useCancelCheck', () => ({ default: () => cancelling }))
 vi.mock('../../hooks/useReferenceListMutations', () => ({
   default: () => ({ busy: false, error: '', setError: () => {}, run: async () => ({ ok: true }) }),
 }))
@@ -88,7 +89,7 @@ describe('CheckDetail: removed references in the body excerpt', () => {
   })
 })
 
-function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in_progress' : 'completed' }) {
+function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in_progress' : 'completed', failureClass = null }) {
   actions.current = {
     refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
     corrections: { decisions: {} },
@@ -98,7 +99,7 @@ function renderEmpty({ inProgress, statusMessage = '', status = inProgress ? 'in
   render(
     <CheckDetail checkId={41} references={[]} stats={{ total_refs: 0, processed_refs: 0 }}
       isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="fresh.pdf" sourceType="file" paperSource={null}
-      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} status={status} />,
+      canReviewDocument={false} notices={null} legacy={{}} statusMessage={statusMessage} status={status} failureClass={failureClass} />,
   )
 }
 
@@ -133,8 +134,59 @@ describe('CheckDetail without any reference entries', () => {
     expect(within(paper()).queryByText(/No references were found/)).not.toBeInTheDocument()
   })
 
+  it('marks a cancelled check as partial and keeps its unchecked references visible', () => {
+    actions.current = {
+      refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
+      corrections: { decisions: {} },
+      forRow: () => ({ canApply: false, decision: null, on: new Proxy({}, { get: () => () => {} }) }),
+      remove: vi.fn(),
+    }
+    const [checked, unchecked] = detailReferences()
+    render(
+      <CheckDetail checkId={42} references={[checked, { ...unchecked, status: 'pending', errors: [], warnings: [] }]}
+        stats={{ total_refs: 2, processed_refs: 1 }} isComplete inProgress={false} lists={[]} fileName="cut.pdf"
+        sourceType="file" paperSource={null} canReviewDocument={false} notices={null} legacy={{}} status="cancelled" />,
+    )
+    expect(screen.getByRole('heading', { name: 'cut.pdf' }).parentElement).toHaveTextContent(/^.*Cancelled — 1 of 2 checked/)
+    expect([...paper().querySelectorAll('.sv-entry--not-checked')].map(entry => entry.dataset.refId)).toHaveLength(1)
+  })
+
+  it('offers no Edit or Remove for references a cancelled check never checked (they have no stored result)', () => {
+    actions.current = {
+      refs: { removedRefs: [], canRemoveOrRestore: true, globalBusy: null, handleRestoreRef: vi.fn() },
+      corrections: { decisions: {} },
+      forRow: () => ({ canApply: false, decision: null, on: new Proxy({}, { get: () => () => {} }) }),
+      remove: vi.fn(),
+    }
+    const [checked, unchecked] = detailReferences()
+    render(
+      <CheckDetail checkId={42} references={[checked, { ...unchecked, status: 'pending', errors: [], warnings: [] }]}
+        stats={{ total_refs: 2, processed_refs: 1 }} isComplete inProgress={false} lists={[]} fileName="cut.pdf"
+        sourceType="file" paperSource={null} canReviewDocument={false} notices={null} legacy={{}} status="cancelled" />,
+    )
+    const uncheckedEntry = paper().querySelector('.sv-entry--not-checked')
+    fireEvent.click(uncheckedEntry.querySelector('.sv-entry__text'))
+    expect(within(uncheckedEntry).getByRole('button', { name: 'Edit original text' })).toBeDisabled()
+    expect(within(uncheckedEntry).getByRole('button', { name: 'Remove reference' })).toBeDisabled()
+
+    const checkedEntry = [...paper().querySelectorAll('.sv-entry')].find(node => node !== uncheckedEntry)
+    fireEvent.click(checkedEntry.querySelector('.sv-entry__text'))
+    expect(within(checkedEntry).getByRole('button', { name: 'Edit original text' })).toBeEnabled()
+    expect(within(checkedEntry).getByRole('button', { name: 'Remove reference' })).toBeEnabled()
+  })
+
   it('names an error that stopped the check before extraction', () => {
     renderEmpty({ inProgress: false, status: 'error' })
+    expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()
+  })
+
+  it('explains the cause when the stored failure class is known', () => {
+    renderEmpty({ inProgress: false, status: 'error', failureClass: 'unreadable_file' })
+    expect(within(paper()).getByText(/^The check stopped before any references were extracted\. The file could not be read\./)).toBeInTheDocument()
+  })
+
+  it('keeps the generic error text for legacy exception names', () => {
+    renderEmpty({ inProgress: false, status: 'error', failureClass: 'ValueError' })
     expect(within(paper()).getByText('The check stopped with an error before any references were extracted.')).toBeInTheDocument()
   })
 
@@ -157,6 +209,25 @@ describe('CheckDetail without any reference entries', () => {
 })
 
 describe('CheckDetail while a check runs', () => {
+  it('asks before cancelling and keeps checking when the reader declines', () => {
+    cancelling.canCancel = true
+    cancelling.cancel.mockClear()
+    try {
+      setup({ all: withPending(15, 16), inProgress: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
+      const dialog = screen.getByRole('dialog', { name: 'Cancel this check?' })
+      expect(dialog).toHaveTextContent('2 references not checked yet')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep checking' }))
+      expect(cancelling.cancel).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel check' }))
+      expect(cancelling.cancel).toHaveBeenCalledOnce()
+    } finally {
+      cancelling.canCancel = false
+    }
+  })
+
   const withPending = (...numbers) => detailReferences().map(ref => numbers.includes(ref.entry_number)
     ? { ...ref, status: 'pending', errors: [], warnings: [], matched_database: null }
     : ref)
@@ -253,7 +324,7 @@ describe('CheckDetail: context in the reference details slot', () => {
       expect(view).toHaveAccessibleDescription(view.previousElementSibling.textContent)
       expect(view.previousElementSibling.textContent).not.toBe('')
       fireEvent.click(view)
-      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', text: expect.any(String) })
+      expect(useDocViewerStore.getState().citation).toMatchObject({ refId: 'uid:r17', checkId: 40, text: expect.any(String) })
       expect(title).toHaveValue('Unsubmitted draft')
     } finally {
       useDocViewerStore.getState().clearCitation()
@@ -561,6 +632,28 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     act(() => { window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId: 18 } })) })
     expect(entry(18)).toHaveAttribute('aria-pressed', 'true')
     expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('returns from a legacy citation highlight to its UID, not another reference with the same numeric id', () => {
+    const [other, target] = detailReferences()
+    const uidOnly = { ...target, id: undefined, citation_contexts: [{ sentence: 'This result follows from [2].', marker: '[2]' }] }
+    render(<CheckDetail {...detailProps({ all: [other, uidOnly] })} />)
+    fireEvent.click(entry(2))
+    fireEvent.click(screen.getByRole('button', { name: /^About this paper/ }))
+    const sheet = within(screen.getByRole('dialog'))
+    fireEvent.click(sheet.getByRole('button', { name: 'Show all details and tools' }))
+    fireEvent.click(sheet.getByTitle('Show citation contexts'))
+    fireEvent.click(sheet.getByRole('button', { name: 'View in document' }))
+    const { refId } = useDocViewerStore.getState().citation
+    useDocViewerStore.getState().clearCitation()
+    fireEvent.click(sheet.getByRole('button', { name: 'Close additional information' }))
+    fireEvent.click(entry(1))
+
+    act(() => window.dispatchEvent(new CustomEvent('refchecker:focus-reference', { detail: { refId } })))
+
+    expect(entry(2)).toHaveAttribute('aria-pressed', 'true')
+    expect(entry(1)).toHaveAttribute('aria-pressed', 'false')
+    expect(refId).toBe('uid:' + target.ref_uid)
   })
 
   it('starts over for another check (MainPanel keys CheckDetail by check id)', () => {

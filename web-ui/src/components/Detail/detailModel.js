@@ -1,12 +1,12 @@
 // Pure data shaping for the check-detail page (detail-spec §1–§16): one row per
 // reference with its display status, entry text segments, banner copy and the
 // counts the title bar, legend and share dialog show.
-import { exportReferenceAsStyle, filterIssuesForStyle } from '../../utils/formatters'
+import { exportReferenceAsStyle, filterIssuesForStyle, hasUnresolvedIdentity } from '../../utils/formatters'
 import { citedReferenceShell, hasActionableCorrection } from '../../utils/correctionUtils'
 import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
 import { getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
-import { findingComparisonValues } from '../../utils/findingValues'
+import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { wordDiff } from '../../utils/wordDiff'
 
 export const STATUS_ORDER = ['verified', 'corrected', 'warning', 'error', 'unverified', 'not-checked']
@@ -20,6 +20,8 @@ const NOT_CHECKED = new Set(['pending', 'checking', 'unchecked'])
 
 /** Display status of one reference: the five card states plus "not checked". */
 export function rowStatus(ref, { isComplete = false, decision = null } = {}) {
+  const verdict = ref?.user_verdict?.status
+  if (verdict === 'verified' || verdict === 'unverified') return verdict
   const status = getEffectiveReferenceStatus(ref, isComplete)
   if (NOT_CHECKED.has(status)) return 'not-checked'
   if (status === 'error') return 'error'
@@ -190,9 +192,39 @@ export function correctedFields(ref) {
   return Object.keys(FIELD_NAMES).filter(field => field in before && !sameValue(before[field], now[field]))
 }
 
+/** The user's own verdict after Keep original, as shown wherever the decision appears. */
+export const VERDICT_LABEL = { verified: 'Verified by you', unverified: 'Marked unverified by you' }
+
+/**
+ * The user's verdict after Keep original, with the checker's own finding
+ * (kept in user_verdict.original) so the original result stays visible.
+ */
+export function originalCheckerRow(ref) {
+  const verdict = ref.user_verdict
+  if (!verdict?.original) return null
+  const original = {
+    ...ref, status: undefined, errors: [], warnings: [], suggestions: [], corrected_reference: undefined,
+    ...verdict.original, user_verdict: undefined,
+  }
+  return { ref: original, status: rowStatus(original, { isComplete: true }) }
+}
+
+function verdictBanner(ref) {
+  const label = VERDICT_LABEL[ref.user_verdict?.status]
+  if (!label) return null
+  const strong = label + '.'
+  const original = originalCheckerRow(ref)
+  if (!original) return { strong, text: '' }
+  const { status } = original
+  const finding = bannerFor(original)
+  return { strong, text: ' Checker result: ' + (STATUS_LABEL[status] || status) + ' — ' + finding.strong + finding.text }
+}
+
 /** Banner copy (§8): a SemiBold sentence and an optional regular sentence. */
 export function bannerFor(row) {
   const { status, ref } = row
+  const verdict = verdictBanner(ref)
+  if (verdict) return verdict
   if (status === 'verified') {
     const suggestion = (ref.suggestions || [])[0]
     if (suggestion) return { strong: 'Matches the published record.', text: ' ' + (suggestion.suggestion_details || suggestion.message || suggestion.error_details || 'A formatting suggestion is available.') }
@@ -225,6 +257,34 @@ export function authorDiff(cited, actual) {
 }
 
 const showValue = value => Array.isArray(value) ? value.join('; ') : String(value ?? '')
+
+const authorList = value => String(value || '').split(';').map(name => name.trim()).filter(Boolean)
+const verifiedAuthorList = issue => {
+  const structured = [issue.author_list_diff?.actual_authors, issue.actual_value].find(Array.isArray)
+  if (structured) return structured.map(formatFindingValue).filter(Boolean)
+  return typeof issue.actual_value === 'string' && issue.actual_value.includes(';') ? authorList(issue.actual_value) : []
+}
+const TRUNCATED_AUTHORS = /\bet\s*al\b|\bothers\b|…|\.\.\./i
+
+/**
+ * Verified author list to offer when the only finding is an author deviation
+ * (V7). Apply stays off for such rows because an author-list mismatch is
+ * never corrected automatically; the user may still take over a complete
+ * verified list explicitly. Null when other fields differ, the list is
+ * truncated or empty, or the matched work's identity is unresolved.
+ */
+export function verifiedAuthorsOffer(row) {
+  const { status, ref } = row || {}
+  if ((status !== 'warning' && status !== 'error') || !ref || hasUnresolvedIdentity(ref)) return null
+  const issues = displayIssues(ref)
+  if (!issues.length || !issues.every(issue => issue.type === 'author' || issue.type === 'authors')) return null
+  if (issues.some(issue => issue.metadata_classification === 'author_list_unverified')) return null
+  const issue = issues.find(item => verifiedAuthorList(item).length)
+  if (!issue) return null
+  const names = verifiedAuthorList(issue)
+  if (!names.length || names.some(name => TRUNCATED_AUTHORS.test(name))) return null
+  return names.join('; ') === authorList(findingComparisonValues(issue).cited).join('; ') ? null : names
+}
 
 /** Cited/Actual (or Before/Now) rows of the card (§7, §8). */
 export function comparisonFor(row) {

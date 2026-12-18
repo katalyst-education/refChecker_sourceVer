@@ -8,12 +8,15 @@ related to academic references.
 
 import logging
 import ipaddress
+import os
 import re
 import socket
+import time
 from typing import List, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
+import urllib3
 
 from .citation_urls import strip_citation_url_punctuation
 from .doi_utils import normalize_doi
@@ -37,21 +40,24 @@ _BLOCKED_HOST_SUFFIXES = (
     '.localhost',
 )
 _MAX_REDIRECTS = 5
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network('64:ff9b::/96')
 
 
 def _ensure_public_ip(ip_text: str) -> None:
     ip_obj = ipaddress.ip_address(ip_text)
+    if ip_obj in _NAT64_WELL_KNOWN_PREFIX:
+        ip_obj = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
     if not ip_obj.is_global:
         raise ValueError(f"Refusing to fetch non-public address: {ip_text}")
 
 
-def validate_remote_fetch_url(url: str) -> str:
-    """Validate that a URL points to a public HTTP(S) endpoint before fetching it."""
+def remote_fetch_endpoint(url: str) -> tuple[str, int]:
+    """Validate URL authority and return its normalized host and port without DNS."""
     parsed = urlparse(url)
     scheme = (parsed.scheme or '').lower()
     if scheme not in {'http', 'https'}:
         raise ValueError("Only HTTP(S) URLs are supported")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError("URLs with embedded credentials are not allowed")
 
     hostname = (parsed.hostname or '').rstrip('.').lower()
@@ -59,19 +65,23 @@ def validate_remote_fetch_url(url: str) -> str:
         raise ValueError("URL is missing a hostname")
     if hostname in _BLOCKED_HOSTS or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise ValueError(f"Refusing to fetch blocked host: {hostname}")
+    return hostname, parsed.port or (443 if scheme == 'https' else 80)
+
+
+def _resolve_remote_fetch_addresses(url: str) -> List[str]:
+    """Return the numeric addresses of one lookup, rejecting the URL if any is non-public."""
+    hostname, port = remote_fetch_endpoint(url)
 
     try:
         ip_obj = ipaddress.ip_address(hostname)
     except ValueError:
         try:
-            addresses = {
+            addresses = dict.fromkeys(
                 info[4][0]
                 for info in socket.getaddrinfo(
-                    hostname,
-                    parsed.port or (443 if scheme == 'https' else 80),
-                    type=socket.SOCK_STREAM,
+                    hostname, port, type=socket.SOCK_STREAM,
                 )
-            }
+            )
         except socket.gaierror as exc:
             raise ValueError(f"Could not resolve host: {hostname}") from exc
 
@@ -79,14 +89,112 @@ def validate_remote_fetch_url(url: str) -> str:
             raise ValueError(f"Could not resolve host: {hostname}")
         for address in addresses:
             _ensure_public_ip(address)
+        return list(addresses)
     else:
         _ensure_public_ip(str(ip_obj))
+        return [str(ip_obj)]
 
+
+def validate_remote_fetch_url(url: str) -> str:
+    """Validate that a URL points to a public HTTP(S) endpoint before fetching it."""
+    _resolve_remote_fetch_addresses(url)
     return url
+
+
+class _PinnedAddressAdapter(requests.adapters.HTTPAdapter):
+    """Connect to the validated IP, but authenticate the original authority."""
+
+    address: Optional[str] = None
+
+    def send(self, request, **kwargs):
+        request.headers['Host'] = urlparse(request.url).netloc
+        return super().send(request, **kwargs)
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        if self.address is None:
+            raise ValueError("Remote fetch requires a validated address")
+        host, tls = super().build_connection_pool_key_attributes(request, verify, cert)
+        if host['scheme'] == 'https':
+            authority = urlparse(request.url).hostname.rstrip('.')
+            tls.update(server_hostname=authority, assert_hostname=authority)
+        host['host'] = self.address
+        return host, tls
 
 
 def _is_redirect_response(status_code: int) -> bool:
     return status_code in {301, 302, 303, 307, 308}
+
+
+def _no_connection_was_established(error: requests.exceptions.ConnectionError) -> bool:
+    """True for an unreachable or unresponsive address, not for TLS or mid-transfer failures."""
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    cause = error.args[0] if error.args else None
+    return isinstance(getattr(cause, 'reason', None), urllib3.exceptions.NewConnectionError)
+
+
+def _get_from_pinned_addresses(session, adapter, url, addresses, *, headers, timeout) -> requests.Response:
+    """GET one hop, trying its already validated addresses in order.
+
+    A host may answer with an address this machine cannot reach (e.g. IPv6
+    without a route). The other answers of the same lookup are tried without
+    resolving again; all attempts share the caller's connect timeout.
+    """
+    connect, read = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+    deadline = None if connect is None else time.monotonic() + connect
+    unreachable = None
+    for index, address in enumerate(addresses):
+        attempt_timeout = connect
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 and unreachable is not None:
+                break
+            # Reserve time for addresses we haven't tried. A fast refusal
+            # gives its unused time back to the remaining attempts.
+            attempt_timeout = remaining / (len(addresses) - index)
+        adapter.address = address
+        try:
+            return session.get(url, timeout=(attempt_timeout, read), headers=headers, allow_redirects=False)
+        except requests.exceptions.ConnectionError as exc:
+            if not _no_connection_was_established(exc):
+                raise
+            unreachable = exc
+    raise unreachable
+
+
+def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> requests.Response:
+    """GET *url* and follow redirects by hand, validating every hop.
+
+    Resolve and pin a public address separately for each hop. This prevents
+    a second hostname lookup from changing the destination of the fetch.
+    Raises ValueError for a refused hop and
+    requests.exceptions.TooManyRedirects after _MAX_REDIRECTS hops.
+    """
+    current_url = url
+    with requests.Session() as session:
+        # A proxy would choose the connection target instead of the adapter.
+        session.trust_env = False
+        # A custom trust store changes certificate verification, not routing.
+        ca_bundle = os.environ.get('REQUESTS_CA_BUNDLE') or os.environ.get('CURL_CA_BUNDLE')
+        if ca_bundle:
+            session.verify = ca_bundle
+        adapter = _PinnedAddressAdapter()
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = _get_from_pinned_addresses(
+                session, adapter, current_url, _resolve_remote_fetch_addresses(current_url),
+                headers=headers, timeout=timeout,
+            )
+            location = (response.headers.get('location') or '').strip()
+            if 300 <= response.status_code < 400 and not location:
+                raise requests.HTTPError(
+                    f"HTTP {response.status_code} response has no Location header", response=response,
+                )
+            if not _is_redirect_response(response.status_code):
+                return response
+            current_url = urljoin(current_url, location)
+    raise requests.exceptions.TooManyRedirects(f"Too many redirects for URL: {url}")
 
 
 def _build_pdf_candidate_urls(url: str) -> List[str]:
@@ -132,25 +240,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                 )
                 break  # try next candidate URL
             try:
-                current_url = candidate_url
-                with requests.Session() as session:
-                    for _ in range(_MAX_REDIRECTS + 1):
-                        validate_remote_fetch_url(current_url)
-                        response = session.get(
-                            current_url,
-                            timeout=(connect_timeout, timeout),
-                            headers=headers,
-                            allow_redirects=False,
-                        )
-                        if _is_redirect_response(response.status_code):
-                            location = response.headers.get('location')
-                            if not location:
-                                response.raise_for_status()
-                            current_url = urljoin(current_url, location)
-                            continue
-                        break
-                    else:
-                        raise requests.exceptions.TooManyRedirects(f"Too many redirects for URL: {candidate_url}")
+                response = get_public_url(candidate_url, headers=headers, timeout=(connect_timeout, timeout))
 
                 # Retry on 403/429 with exponential backoff
                 if response.status_code in (403, 429):
@@ -278,6 +368,34 @@ def extract_arxiv_id_from_url(url: str) -> Optional[str]:
         return fallback_match.group(1)
     
     return None
+
+
+# A bare arXiv identifier: new style (2401.12345, optional version) or old
+# style with archive and optional subject class (hep-th/9901001, math.GT/0309136).
+_BARE_ARXIV_ID = re.compile(r'(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?', re.IGNORECASE)
+
+
+def paper_source_problem(value: str) -> Optional[str]:
+    """Explain why a bulk entry is neither an HTTP(S) URL nor an arXiv identifier.
+
+    Returns None for an acceptable entry. This is a syntax check only and
+    gives no SSRF protection: callers must still run validate_remote_fetch_url
+    on HTTP(S) entries (start_batch_check does), and fetches must use
+    get_public_url so that redirect targets are validated too.
+    """
+    entry = (value or '').strip()
+    if not entry:
+        return "The entry is empty"
+    try:
+        parsed = urlparse(entry)
+        hostname = parsed.hostname
+    except ValueError:  # e.g. an unclosed IPv6 bracket: 'http://[abc'
+        return "The URL has no valid host name"
+    if (parsed.scheme or '').lower() in {'http', 'https'}:
+        return None if hostname else "The URL has no valid host name"
+    if extract_arxiv_id_from_url(entry) or _BARE_ARXIV_ID.fullmatch(entry):
+        return None
+    return "Not a URL (http:// or https://) or an arXiv ID"
 
 
 def construct_arxiv_url(arxiv_id: str, url_type: str = "abs") -> str:

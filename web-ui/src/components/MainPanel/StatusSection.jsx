@@ -8,6 +8,8 @@ import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import Button from '../common/Button'
+import DetailButton from '../Detail/DetailButton'
+import { ShareIcon } from '../Detail/DetailIcons'
 import ShareModal from '../Modals/ShareModal'
 import ActionPanelGrid from './ActionPanelGrid'
 import ArticleAssistant from './ArticleAssistant'
@@ -1442,19 +1444,10 @@ export default function StatusSection({ reextraction }) {
           )}
         </div>
         {isCompleted && (
-          <button
-            type="button"
-            onClick={() => setShowShare(true)}
-            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-            title="Download these results as HTML, PDF, Markdown, or Word"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-            </svg>
+          <DetailButton kind="primary" icon={ShareIcon} className="ml-auto" onClick={() => setShowShare(true)}
+            title="Download these results as HTML, PDF, Markdown, or Word">
             Share results
-          </button>
+          </DetailButton>
         )}
         {feedback && (
           <div className="w-full min-w-0 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>

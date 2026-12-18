@@ -29,7 +29,7 @@ def _run(coro):
 
 
 PLAIN = (
-    "\n\n   References  \n"
+    "\n\n"
     "[1]  Doe,   J. and Roe, R. (2021).  A synthetic study of\tfixture generation "
     "for offline tests. Journal of Examples 12(3):1-10.\n"
     "[2] Other, A. (2020). Another synthetic entry.\n"
@@ -60,6 +60,36 @@ def test_plain_text_uses_first_meaningful_line_truncated():
     assert "  " not in title and "\t" not in title
     assert len(title) <= 61
     assert title.endswith("\u2026")
+
+
+REFERENCE_LIST = (
+    "References\n"
+    "Vaswani, A., et al. Attention is all you need. NeurIPS 2017.\n"
+    "Devlin, J., et al. BERT. NAACL 2019.\n"
+    "Brown, T., et al. Language models are few-shot learners. NeurIPS 2020.\n"
+)
+
+
+def test_reference_list_under_a_heading_is_titled_by_its_size():
+    """V10: a paste starting with "References" is not titled by its first entry."""
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title(REFERENCE_LIST) == "Pasted text \u00b7 3 references"
+    assert derive_pasted_text_title("  Literatur:\n\n[1] Doe, J. One.\n    continued.\n[2] Roe, R. Two.\n") == (
+        "Pasted text \u00b7 2 references"
+    )
+    assert derive_pasted_text_title(
+        "Bibliography\n\nDoe, J. One,\n  continued.\n\nRoe, R. Two.\n\nPoe, P. Three.\n"
+    ) == "Pasted text \u00b7 3 references"
+    assert derive_pasted_text_title("References\nDoe, J. Only one.\n") == "Pasted text \u00b7 1 reference"
+
+
+def test_heading_or_prose_before_the_references_still_names_the_paste():
+    from backend.pasted_text_title import derive_pasted_text_title
+
+    assert derive_pasted_text_title("Seminar paper on transformers\n\nReferences\n" + REFERENCE_LIST) == (
+        "Seminar paper on transformers"
+    )
 
 
 def test_short_line_is_kept_verbatim():
@@ -434,7 +464,7 @@ def test_single_export_content_and_filename_label_legacy_rows(api_env, texts_dir
     body = resp.body.decode("utf-8")
     assert LEGACY_LINE in body and "Pasted Text" not in body
     assert resp.headers["content-disposition"] == (
-        f'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.{fmt}"')
+        f'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-SourceVerifier-report.{fmt}"')
     assert _stored_title(db, legacy_id) == "Pasted Text"
 
 
@@ -446,7 +476,7 @@ def test_html_export_endpoint_filename_labels_legacy_rows(api_env, texts_dir):
     resp = _run(api_main.export_check_html(legacy_id, download=True, current_user=owner))
     assert LEGACY_LINE in resp.body.decode("utf-8")
     assert resp.headers["content-disposition"] == (
-        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry.html"')
+        'attachment; filename="Legacy-L.-2019-.-Old-pasted-entry-SourceVerifier-report.html"')
 
 
 def test_batch_export_labels_legacy_rows(texts_dir):
@@ -473,7 +503,7 @@ def test_export_filename_from_hostile_paste_is_safe(api_env, texts_dir):
     assert re.fullmatch(r"[A-Za-z0-9._-]+\.md", name)
     assert "etc-passwd" in name  # derived from the paste, not the placeholder
     assert not name.startswith(".")  # no hidden/relative-looking name
-    assert len(name) <= 80 + len(".md")
+    assert len(name) <= 80 + len("-SourceVerifier-report.md")
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -536,7 +566,7 @@ def test_batch_export_filename_strips_leading_dots(api_env, monkeypatch):
     monkeypatch.setattr(api_main.db, "get_check_by_id", fake_check)
     resp = _run(api_main.export_batch_file("b" * 16, fmt="md", current_user=SimpleNamespace(id=1),
                                            review_lists=None))
-    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-batch.md"'
+    assert resp.headers["content-disposition"] == 'attachment; filename="hidden-batch-SourceVerifier-report.md"'
 
 
 def test_corrections_pdf_filename_strips_leading_dots(api_env, monkeypatch, tmp_path):

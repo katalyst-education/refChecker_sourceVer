@@ -39,7 +39,8 @@
 .sv-share__label { margin-block-start: 16px !important; padding: 0; font-size: 12px; line-height: 17px; letter-spacing: 0.32px; text-transform: uppercase; color: var(--sv-text-helper); }
 .sv-share__formats { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; }
 .sv-share__format { box-sizing: border-box; block-size: 32px; padding: 0 14px; border: 1px solid var(--sv-border-strong-01); border-radius: 0; background: var(--sv-layer-01); color: var(--sv-text-primary); font: inherit; font-size: 13.5px; line-height: 19px; cursor: pointer; }
-.sv-share__format:hover:not(.is-selected) { background: var(--sv-layer-hover-01); }
+.sv-share__format:hover:not(.is-selected):not(:disabled) { background: var(--sv-layer-hover-01); }
+.sv-share__format:disabled { opacity: 0.6; cursor: not-allowed; }
 .sv-share__format.is-selected { border-color: var(--sv-primary); background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-share__helper { margin-block-start: 5px !important; font-size: 12.5px; line-height: 18px; color: var(--sv-text-helper); }
 .sv-share__include { margin: 0; padding: 0; border: 0; min-inline-size: 0; }

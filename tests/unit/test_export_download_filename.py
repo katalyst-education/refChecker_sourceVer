@@ -1,5 +1,9 @@
-"""Download names for report exports: an upload title such as "paper.docx"
-must not produce "paper.docx.docx" (QA 2026-12-15, Word-Export-Dateiname)."""
+"""Download names for report exports.
+
+QA 2026-12-15: an upload title such as "paper.docx" must not produce "paper.docx.docx".
+QA 2026-12-17 (B26): the Word report must not carry the exact name of the uploaded
+manuscript either — every report format gets one distinguishable report name.
+"""
 
 import asyncio
 import importlib
@@ -15,26 +19,27 @@ def api_main(monkeypatch):
 
 
 @pytest.mark.parametrize("title,ext,expected", [
-    ("ICDTE_DE5031_Bigler_chatti.docx", "docx", "ICDTE_DE5031_Bigler_chatti.docx"),
-    ("Paper.DOCX", "docx", "Paper.docx"),
-    ("paper.pdf", "pdf", "paper.pdf"),
-    # Other formats keep the title as before (only an identical extension is dropped).
-    ("paper.docx", "html", "paper.docx.html"),
-    ("paper.docx", "md", "paper.docx.md"),
-    ("My Paper", "docx", "My-Paper.docx"),
-    ("docx", "docx", "docx.docx"),  # no dot -> not an extension
-    (".docx", "docx", "fallback.docx"),
-    (None, "docx", "fallback.docx"),
+    # The uploaded manuscript's name is never reproduced, and no extension is doubled.
+    ("sv-fixture-paper.docx", "docx", "sv-fixture-paper-SourceVerifier-report.docx"),
+    ("sv-fixture-paper.docx", "html", "sv-fixture-paper-SourceVerifier-report.html"),
+    ("sv-fixture-paper.docx", "md", "sv-fixture-paper-SourceVerifier-report.md"),
+    ("Paper.PDF", "pdf", "Paper-SourceVerifier-report.pdf"),
+    ("refs.bib", "docx", "refs-SourceVerifier-report.docx"),
+    # Only an upload extension is a file extension; other dotted titles stay intact.
+    ("Node.js in practice", "docx", "Node.js-in-practice-SourceVerifier-report.docx"),
+    ("My Paper", "html", "My-Paper-SourceVerifier-report.html"),
+    (".docx", "docx", "SourceVerifier-report.docx"),
+    (None, "md", "SourceVerifier-report.md"),
 ])
-def test_download_filename(api_main, title, ext, expected):
-    assert api_main._download_filename(title, "fallback", ext) == expected
+def test_report_filename(api_main, title, ext, expected):
+    assert api_main._report_filename(title, ext) == expected
 
 
 @pytest.mark.parametrize("fmt,ext,expected", [
-    ("docx", "docx", "Bigler_chatti.docx"),
-    ("html", "html", "Bigler_chatti.docx.html"),
+    ("docx", "docx", "Bigler_chatti-SourceVerifier-report.docx"),
+    ("html", "html", "Bigler_chatti-SourceVerifier-report.html"),
 ])
-def test_check_export_header_has_single_extension(api_main, monkeypatch, fmt, ext, expected):
+def test_check_export_header_differs_from_the_upload(api_main, monkeypatch, fmt, ext, expected):
     from backend import export
 
     async def fake_check(check_id, user):
@@ -47,7 +52,7 @@ def test_check_export_header_has_single_extension(api_main, monkeypatch, fmt, ex
     assert resp.headers["content-disposition"] == f'attachment; filename="{expected}"'
 
 
-def test_batch_export_header_has_single_extension(api_main, monkeypatch):
+def test_batch_export_header_differs_from_the_upload(api_main, monkeypatch):
     from backend import export
 
     async def fake_batch(batch_id, user):
@@ -61,4 +66,4 @@ def test_batch_export_header_has_single_extension(api_main, monkeypatch):
     monkeypatch.setattr(export, "render_batch_export", lambda *a, **k: (b"x", "application/octet-stream", "docx"))
     resp = asyncio.run(api_main.export_batch_file("b" * 16, fmt="docx", current_user=SimpleNamespace(id=1),
                                                   review_lists=None))
-    assert resp.headers["content-disposition"] == 'attachment; filename="Course.docx"'
+    assert resp.headers["content-disposition"] == 'attachment; filename="Course-SourceVerifier-report.docx"'

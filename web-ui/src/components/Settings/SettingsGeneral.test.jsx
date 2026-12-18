@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   multiuser: false,
@@ -228,6 +228,9 @@ describe('Settings page, General', () => {
   })
 
   it('closes with Escape, but not while a dialog is open', () => {
+    // Settings owns Escape only as the top page, which the router shows at /settings.
+    window.history.replaceState(null, '', '/settings')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Clear cached files' }))
     fireEvent.keyDown(document, { key: 'Escape' })

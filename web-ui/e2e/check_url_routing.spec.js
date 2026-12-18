@@ -102,6 +102,24 @@ test('OAuth can return to the requested check after redirecting to the app root'
   await expect(detail(page)).toBeVisible();
 });
 
+test('Folders and Library have restorable URLs and browser history', async ({ page }) => {
+  await mockChecks(page);
+  await page.goto('/');
+  const sections = page.getByRole('navigation', { name: 'SourceVerifier sections' });
+  const folders = sections.getByRole('button', { name: 'My folders' });
+  const library = sections.getByRole('button', { name: 'Reference library' });
+  await folders.click();
+  await expect(page).toHaveURL('/folders');
+  await page.reload();
+  await expect(folders).toHaveAttribute('aria-current', 'page');
+  await library.click();
+  await expect(page).toHaveURL('/library');
+  await page.goBack();
+  await expect(folders).toHaveAttribute('aria-current', 'page');
+  await page.goForward();
+  await expect(library).toHaveAttribute('aria-current', 'page');
+});
+
 test('browser traversal restores batch context only on the batch child', async ({ page }) => {
   const batchId = 'synthetic-batch';
   const batchLabel = 'Routing fixture batch';
@@ -115,9 +133,12 @@ test('browser traversal restores batch context only on the batch child', async (
   }));
   await page.goto('/');
   await openRecentCheck(page, batchLabel);
+  await expect(page).toHaveURL('/batch/' + batchId);
+  await page.reload();
   await page.getByRole('button', { name: 'Open →', exact: true }).click();
   await expect(paper(page, 41)).toBeVisible();
   await page.goBack();
+  await expect(page).toHaveURL('/batch/' + batchId);
   await expect(page.getByRole('button', { name: 'Open →', exact: true })).toBeVisible();
   await page.goForward();
   await expect(paper(page, 41)).toBeVisible();
@@ -130,8 +151,12 @@ test('browser traversal restores batch context only on the batch child', async (
   await expect(paper(page, 52)).toBeVisible();
   await expect(backToBatch).toBeHidden();
   await page.goBack();
+  await expect(page).toHaveURL('/library');
+  await page.goBack();
   await expect(paper(page, 41)).toBeVisible();
   await expect(backToBatch).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL('/library');
   await page.goForward();
   await expect(paper(page, 52)).toBeVisible();
   await expect(backToBatch).toBeHidden();
@@ -167,8 +192,12 @@ test('Forward revalidates the batch context of an older Library check still load
       .getByRole('button', { name: checks[1].paper_title, exact: true }).click();
     await firstRequest;
     await page.goBack();
+    await expect(page).toHaveURL('/library');
+    await page.goBack();
     await expect(paper(page, 41)).toBeVisible();
     holdFirst = false;
+    await page.goForward();
+    await expect(page).toHaveURL('/library');
     await page.goForward();
     await expect(paper(page, 52)).toBeVisible();
     await expect(page.getByRole('button', { name: '← Back to batch', exact: true })).toBeVisible();
@@ -177,7 +206,7 @@ test('Forward revalidates the batch context of an older Library check still load
   }
 });
 
-test('invalid IDs use the start view; unavailable checks do not expose a detail view', async ({ page }) => {
+test('invalid paths and missing checks explain the failure and offer a way back', async ({ page }) => {
   await mockChecks(page);
   const requested = [];
   page.on('request', request => {
@@ -185,12 +214,16 @@ test('invalid IDs use the start view; unavailable checks do not expose a detail 
     if (path.startsWith('/api/history/')) requested.push(path);
   });
   await page.goto('/check/not-an-id?keep=yes#anchor');
-  await expect(page).toHaveURL(/\/\?keep=yes#anchor$/);
-  await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
+  await expect(page).toHaveURL(/\/check\/not-an-id\?keep=yes#anchor$/);
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   expect(requested).toEqual([]);
   await page.goto('/check/99');
-  await expect(page.getByRole('alert').filter({ hasText: 'This check could not be opened.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check not found' })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('may have been deleted');
   await expect(detail(page)).toBeHidden();
+  expect(requested).toEqual(['/api/history/99']);
+  await page.getByRole('link', { name: 'Back to recent checks' }).click();
+  await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
 });
 
 test('Back between two checks ignores an older detail response and revalidates access', async ({ page }) => {
@@ -216,7 +249,11 @@ test('Back between two checks ignores an older detail response and revalidates a
     holdFirst = true;
     const firstRequest = page.waitForRequest(/\/api\/history\/41$/);
     await page.goBack();
+    await expect(page).toHaveURL('/library');
+    await page.goBack();
     await firstRequest;
+    await page.goForward();
+    await expect(page).toHaveURL('/library');
     await page.goForward();
     await expect(paper(page, 52)).toBeVisible();
     const firstResponse = page.waitForResponse(/\/api\/history\/41$/);
@@ -225,7 +262,10 @@ test('Back between two checks ignores an older detail response and revalidates a
     await expect(paper(page, 52)).toBeVisible();
     denyFirst = true;
     await page.goBack();
-    await expect(page.getByRole('alert').filter({ hasText: 'This check could not be opened.' })).toBeVisible();
+    await expect(page).toHaveURL('/library');
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'This check could not be opened.' })).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('does not have permission');
     await expect(detail(page)).toBeHidden();
     await expect(paper(page, 41)).toBeHidden();
   } finally {

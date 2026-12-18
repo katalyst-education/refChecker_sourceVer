@@ -153,11 +153,14 @@ def test_active_statuses_block_both_remove_and_restore(saved_check, status):
     assert client.post(f"{path}/uid:ref-1/restore").status_code == 409
 
 
-def test_removal_checks_the_status_after_acquiring_the_sqlite_write_lock(saved_check, monkeypatch):
+@pytest.mark.parametrize("operation", ["remove", "add"])
+def test_edits_check_status_after_acquiring_the_sqlite_write_lock(saved_check, monkeypatch, operation):
     _, create = saved_check
     check_id = create(2, 2)
 
     async def race():
+        database = main.db
+        original = await database.get_check_references(check_id, user_id=7)
         loop = asyncio.get_running_loop()
         lock_requested = asyncio.Event()
         read_for_edit = main.db._read_bibliography_for_edit
@@ -174,12 +177,19 @@ def test_removal_checks_the_status_after_acquiring_the_sqlite_write_lock(saved_c
         async with aiosqlite.connect(main.db.db_path) as writer:
             await writer.execute("BEGIN IMMEDIATE")
             await writer.execute("UPDATE check_history SET status = 'in_progress' WHERE id = ?", (check_id,))
-            waiter = asyncio.create_task(main.db.remove_check_reference(check_id, 7, lambda _refs: 1))
+            if operation == "remove":
+                edit = database.remove_check_reference(check_id, 7, lambda _refs: 1)
+            else:
+                edit = database.insert_check_reference(
+                    check_id, {"title": "New reference"}, user_id=7,
+                    expected_uids=[ref["ref_uid"] for ref in original],
+                )
+            waiter = asyncio.create_task(edit)
             await asyncio.wait_for(lock_requested.wait(), timeout=2)
             await writer.commit()
         with pytest.raises(ValueError, match="Wait for the check to finish"):
             await waiter
-        assert len(await main.db.get_check_references(check_id, user_id=7)) == 2
+        assert await database.get_check_references(check_id, user_id=7) == original
 
     asyncio.run(race())
 
@@ -216,3 +226,86 @@ def test_manual_add_never_reuses_an_index_reserved_for_undo(saved_check, insert_
     assert next(row for row in rows if row["ref_uid"] == original["ref_uid"]) == original
     if insert_at is None:
         assert [row["index"] for row in rows] == [1, 2, 3]
+
+
+def test_restore_after_its_list_was_deleted_returns_the_reference_to_unverified(saved_check):
+    client, create = saved_check
+    path = f"/api/history/{create(3, 3)}"
+    list_id = client.post(f"{path}/reference-lists", json={"name": "Ask the author"}).json()["list"]["id"]
+    assert client.patch(f"{path}/references/uid:ref-1/review-list", json={"destination": list_id}).status_code == 200
+    assert client.delete(f"{path}/references/uid:ref-1").status_code == 200
+    assert client.delete(f"{path}/reference-lists/{list_id}").status_code == 200
+
+    restored = client.post(f"{path}/references/uid:ref-1/restore")
+
+    assert restored.status_code == 200, restored.text
+    # Same outcome as for rows that were still active when the list was deleted.
+    assert "review_list" not in restored.json()["reference"]
+    assert restored.json()["reference"]["status"] == "unverified"
+    detail = client.get(path).json()
+    assert detail["results"][1] == restored.json()["reference"]
+    assert (detail["processed_refs"], detail["unverified_count"]) == (3, 1)
+    assert detail["refs_verified"] + detail["refs_with_warnings_only"] == 2
+    # The restored row can be edited again, e.g. by the user's verdict.
+    verdict = client.post(f"{path}/references/uid:ref-1/warning-decision", json={"decision": "kept_verified"})
+    assert verdict.status_code == 200, verdict.text
+    assert client.get(path).json()["unverified_count"] == 0
+
+
+def test_filing_a_reference_waits_until_the_running_check_has_finished(saved_check):
+    """The scan rewrites the whole list on its next write, so the move would be lost."""
+    client, create = saved_check
+    check_id = create(3, 3, status="in_progress")
+    database = main.db
+
+    def stored():
+        return asyncio.run(database.get_check_references(check_id, user_id=7))
+
+    def move():
+        return client.patch(
+            f"/api/history/{check_id}/references/uid:ref-1/review-list", json={"destination": "further_checks"},
+        )
+
+    scanned = stored()
+    running = move()
+    assert running.status_code == 409, running.text
+    assert running.json()["detail"] == "Wait for the check to finish, then try again."
+    assert stored() == scanned
+    # The scan's own progress and completion writes are not affected.
+    assert asyncio.run(database.update_check_progress(check_id, 3, 0, 1, 0, 0, refs_verified=2, results=scanned))
+    assert asyncio.run(database.update_check_results(check_id, None, 3, 0, 1, 0, 0, 0, 1, 2, scanned))
+    assert stored() == scanned
+
+    assert move().status_code == 200
+    assert stored()[1]["review_list"] == "further_checks"
+
+
+def test_add_waits_for_scan_completion(saved_check):
+    client, create = saved_check
+    check_id = create(2, 2, status="in_progress")
+    path = f"/api/history/{check_id}/references"
+    before = asyncio.run(main.db.get_check_references(check_id, user_id=7))
+
+    response = client.post(path, json={"title": "New reference"})
+    assert response.status_code == 409, response.text
+    assert asyncio.run(main.db.get_check_references(check_id, user_id=7)) == before
+    assert _finish_scan(check_id, before)
+    assert client.post(path, json={"title": "New reference"}).status_code == 200
+
+
+def test_only_list_deletion_that_rewrites_rows_waits_for_scan(saved_check):
+    client, create = saved_check
+    check_id = create(2, 2)
+    path = f"/api/history/{check_id}"
+    occupied = client.post(f"{path}/reference-lists", json={"name": "Occupied"}).json()["list"]["id"]
+    empty = client.post(f"{path}/reference-lists", json={"name": "Empty"}).json()["list"]["id"]
+    assert client.patch(f"{path}/references/uid:ref-1/review-list", json={"destination": occupied}).status_code == 200
+    with sqlite3.connect(main.db.db_path) as conn:
+        conn.execute("UPDATE check_history SET status = 'in_progress' WHERE id = ?", (check_id,))
+
+    before = asyncio.run(main.db.get_check_references(check_id, user_id=7))
+    assert client.delete(f"{path}/reference-lists/{empty}").status_code == 200
+    assert client.delete(f"{path}/reference-lists/{occupied}").status_code == 409
+    assert asyncio.run(main.db.get_check_references(check_id, user_id=7)) == before
+    assert _finish_scan(check_id, before)
+    assert client.delete(f"{path}/reference-lists/{occupied}").status_code == 200

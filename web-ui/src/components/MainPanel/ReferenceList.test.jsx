@@ -98,3 +98,13 @@ it('disables Remove and Undo in the legacy list until the check is terminal', ()
   expect(remove).toBeEnabled()
   expect(undo).toBeEnabled()
 })
+
+it('offers no Remove or Edit metadata for references a cancelled check never checked', () => {
+  const unchecked = { index: 1, ref_uid: 'unchecked', title: 'Unchecked citation', status: 'pending' }
+  useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'cancelled', results: [first, unchecked] } }))
+  render(<SavedReferenceList />)
+  expect(rowFor('2. Unchecked citation').getByRole('button', { name: 'Remove', exact: true })).toBeDisabled()
+  expect(rowFor('2. Unchecked citation').getByRole('button', { name: 'Edit metadata' })).toBeDisabled()
+  expect(rowFor('1. First citation').getByRole('button', { name: 'Remove', exact: true })).toBeEnabled()
+  expect(rowFor('1. First citation').getByRole('button', { name: 'Edit metadata' })).toBeEnabled()
+})

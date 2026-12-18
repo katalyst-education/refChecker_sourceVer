@@ -224,6 +224,8 @@
 
 .sv-input__button { inline-size: 220px; block-size: 40px; }
 .sv-input__error { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--sv-error); }
+.sv-input__error p, .sv-input__error ul { margin: 0; }
+.sv-input__error ul { padding-left: 16px; overflow-wrap: anywhere; }
 
 .sv-input__info {
   display: flex;
@@ -298,6 +300,7 @@
 .sv-bulk__size { color: var(--sv-text-helper); white-space: nowrap; }
 .sv-bulk__more { align-self: flex-start; padding-block: 6px 0; font-size: 13px; line-height: 18px; border-block-start: 1px solid var(--sv-border-subtle-00); inline-size: 100%; text-align: start; }
 .sv-bulk__alt { align-self: flex-start; font-size: 12.5px; line-height: 18px; }
+.sv-bulk__problems { margin-top: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 
 .sv-folder-target { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-block-size: 36px; font-size: 13px; line-height: 18px; }
 .sv-folder-target__label { color: var(--sv-text-secondary); }

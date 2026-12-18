@@ -12,6 +12,15 @@ const reference = {
 const check = {
   id: 401, paper_title: 'Synthetic contrast check', timestamp: '2026-01-01T10:00:00Z',
   status: 'completed', total_refs: 1, results: [reference],
+  citation_order: { has_text: true, abstained: true, abstain_reason: 'body too short', issues: [],
+    badge: { label: 'n/a', color: '#6b7280' } },
+};
+const batch = {
+  batch_id: 'contrast-batch', batch_label: 'Synthetic contrast batch', total: 2,
+  checks: [
+    { ...check, id: 402, batch_id: 'contrast-batch', errors_count: 1, warnings_count: 1, unverified_count: 1, total_refs: 4 },
+    { ...check, id: 403, batch_id: 'contrast-batch', status: 'error', total_refs: 0, results: [] },
+  ],
 };
 const responses = {
   '/api/auth/providers': { providers: [], multiuser: false },
@@ -33,6 +42,7 @@ const responses = {
   '/api/user/preferences': {},
   '/api/reference-searches/active': { operations: [] },
   '/api/version': { version: 'test' },
+  '/api/batch/contrast-batch': batch,
   '/api/databases/download/status': { tasks: {} },
 };
 
@@ -70,6 +80,17 @@ for (const colorScheme of ['light', 'dark']) {
     await expect(page.getByRole('article', { name: reference.title })).toBeVisible();
     await checkContrast(page, 'Check detail');
     await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: 'Check details' }).click();
+    await expect(page.getByRole('region', { name: 'Reference counts' })).toBeVisible();
+    await checkContrast(page, 'Check details');
+    await page.getByRole('button', { name: 'Back to the document view' }).click();
+    await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: 'Classic reference list' }).click();
+    await expect(page.getByRole('region', { name: 'Classic reference list' })
+      .getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+    await checkContrast(page, 'Classic reference list');
+    await page.getByRole('button', { name: 'Back to the document view' }).click();
+    await page.getByRole('button', { name: 'More views' }).click();
     await page.getByRole('menuitem', { name: 'Corrections overview' }).click();
     await expect(page.getByText(reference.errors[0].error_details, { exact: false }).first()).toBeVisible();
     await checkContrast(page, 'Corrections');
@@ -95,5 +116,11 @@ for (const colorScheme of ['light', 'dark']) {
       await expect(settings.getByRole('region', { name: section, exact: true })).toBeVisible();
       await checkContrast(page, `Settings: ${section}`);
     }
+
+    await page.goto('/batch/' + batch.batch_id);
+    await expect(page.getByRole('button', { name: 'Delete all', exact: true })).toBeVisible();
+    await checkContrast(page, 'Batch summary');
+    await page.getByTitle('Click to filter to papers with verification errors').click();
+    await checkContrast(page, 'Batch summary: error filter');
   });
 }

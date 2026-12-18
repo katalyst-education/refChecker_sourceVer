@@ -185,4 +185,44 @@ describe('reference search operation state', () => {
     expect(useCheckStore.getState().references[0].status).toBe('verified')
     expect(useCheckStore.getState().references[1].status).toBe('warning')
   })
+
+  it.each([
+    ['reverify', 'uid:removed', undefined, 'reference_search_completed'],
+    ['deep-search', 'pos:0', 'removed', 'reference_search_completed'],
+    ['deep-search', 'id:14', 'removed', 'snapshot'],
+    ['reverify', 'index:1', 'removed', 'snapshot'],
+    ['reverify', 'uid:replacement', 'removed', 'snapshot'],
+  ])('does not retarget %s from %s with result UID %s (%s)', (operationType, referenceKey, uid, delivery) => {
+    const neighbor = { ref_uid: 'replacement', id: 14, index: 1, title: 'Same title', status: 'warning' }
+    const history = { id: 17, results: [neighbor] }
+    useCheckStore.setState({ currentCheckId: 17, references: [neighbor] })
+    useHistoryStore.setState({ history: [history], selectedCheckId: 17, selectedCheck: history })
+    const store = useReferenceSearchStore.getState()
+    const payload = { operation_id: 'late', operation_type: operationType, check_id: 17, reference_key: referenceKey }
+    store.register({ ...payload, status: 'running' })
+    const reference = { title: neighbor.title, id: neighbor.id, index: neighbor.index,
+      ...(uid && { ref_uid: uid }), status: 'verified' }
+    if (delivery === 'snapshot') store.applySnapshot({ ...payload, status: 'completed', reference })
+    else store.handleMessage({ ...payload, type: delivery, sequence: 2, reference })
+
+    expect(store.getForReference(17, referenceKey).status).toBe('completed')
+    expect(useCheckStore.getState().references).toEqual([neighbor])
+    expect(useHistoryStore.getState().selectedCheck.results).toEqual([neighbor])
+    expect(useHistoryStore.getState().history[0].results).toEqual([neighbor])
+  })
+
+  it('uses the returned UID even when an older position still matches the returned ID', () => {
+    const neighbor = { ref_uid: 'replacement', id: 14, title: 'Duplicate', status: 'warning' }
+    const target = { ref_uid: 'target', id: 15, title: 'Duplicate', status: 'error' }
+    useCheckStore.setState({ currentCheckId: 17, references: [neighbor, target] })
+    const selected = { id: 17, results: [target, neighbor] }
+    useHistoryStore.setState({ history: [selected], selectedCheckId: 17, selectedCheck: selected })
+    const store = useReferenceSearchStore.getState()
+    const payload = { operation_id: 'moved', check_id: 17, reference_key: 'pos:0' }
+    store.applySnapshot({ ...payload, status: 'completed', reference: { ...target, id: 14, status: 'verified' } })
+
+    expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['warning', 'verified'])
+    expect(useHistoryStore.getState().history[0].results.map(row => row.status)).toEqual(['verified', 'warning'])
+    expect(useHistoryStore.getState().selectedCheck.results.map(row => row.status)).toEqual(['verified', 'warning'])
+  })
 })

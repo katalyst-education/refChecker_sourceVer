@@ -182,7 +182,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await expect(pills.getByRole('button', { name: 'Unverified 53' })).toHaveAttribute('aria-pressed', 'true')
   await shot(page, 'library-1440-unverified')
   await pills.getByRole('button', { name: 'All 1,284' }).click()
-  const search = library.getByRole('searchbox', { name: 'Search by title, author or DOI' })
+  const search = library.getByRole('searchbox', { name: 'Search by title, author, venue, year or DOI' })
   await search.fill('hattie')
   await expect(table.locator('.sv-library__row')).toHaveCount(2)
   await expect(pills.getByRole('button', { name: 'All 2' })).toBeVisible()

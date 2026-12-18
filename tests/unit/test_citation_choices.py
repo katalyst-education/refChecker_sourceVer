@@ -30,6 +30,7 @@ def test_decisions_persist_and_apply_per_user(scenario, decision):
     updated, choice = resolve_citation_warning(reference, warning, decision)
     check_id = run(db.create_pending_check('Paper', 'upload', 'text', user_id=7))
     run(db.replace_check_references(check_id, [reference], user_id=7))
+    run(db.update_check_status(check_id, 'completed'))
     stored = run(db.get_check_references(check_id, user_id=7))[0]
     updated, choice = resolve_citation_warning(stored, warning, decision)
     key = choice_key(warning['current_citation'], warning['previous_citation'])
@@ -72,6 +73,7 @@ def test_history_endpoint_resolves_existing_warning(scenario, monkeypatch):
     legacy = {k: warning[k] for k in ('warning_type', 'cached_identity', 'cached_title', 'diffs')}
     reference['warnings'] = [legacy]
     run(db.replace_check_references(check_id, [reference], user_id=7))
+    run(db.update_check_status(check_id, 'completed'))
     monkeypatch.setattr(main, 'db', db)
     main.app.dependency_overrides[require_user] = lambda: UserInfo(id=7, provider='test')
     try:

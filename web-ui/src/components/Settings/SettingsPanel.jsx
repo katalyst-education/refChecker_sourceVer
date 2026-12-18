@@ -5,6 +5,7 @@ import { useAuthStore } from '../../stores/useAuthStore'
 import LLMSelector from '../Sidebar/LLMSelector'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { appPageFromPath } from '../../utils/checkRoute'
 import { invokeTauri, isTauri, openExternal, getAppVersion } from '../../utils/tauriBridge'
 import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
@@ -555,7 +556,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       // Escape inside an open dialog closes that dialog, and inside a field it
       // belongs to the field (clear, close a list); neither closes the page.
       if (document.querySelector('dialog[open]') || e.target?.closest?.('input, textarea, select')) return
-      if (e.key === 'Escape' && isSettingsOpen) {
+      // A page opened over Settings (Statistics, Help) owns Escape.
+      if (e.key === 'Escape' && isSettingsOpen && appPageFromPath(window.location.pathname) === 'settings') {
         closeSettings()
       }
     }

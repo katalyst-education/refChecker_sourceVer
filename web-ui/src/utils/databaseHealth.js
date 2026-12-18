@@ -66,6 +66,14 @@ export function summarizeHealth(providers) {
   }
 }
 
+// One wording for every database count in the interface (start page,
+// availability drawer, deep search): "14 of 16 active sources available",
+// "3 of 12 active sources searched", "12 active sources searched".
+export function sourceCountText(count, total, verb) {
+  const noun = ((total ?? count) === 1 ? 'active source' : 'active sources')
+  return (total != null ? count + ' of ' + total : String(count)) + ' ' + noun + ' ' + verb
+}
+
 // Colour for the "X of Y available" text: green at 75 % or more,
 // yellow from 45 % up to 75 %, red below 45 %.
 export function availabilityTone(available, total) {

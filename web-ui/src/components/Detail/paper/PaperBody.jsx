@@ -78,7 +78,7 @@ function ReferenceContexts({ row, selected, emphasized, contextRef, onSelect, on
 }
 
 /** The sole context preview for an open card (or its inline editor). */
-export function SelectedCitationContexts({ row }) {
+export function SelectedCitationContexts({ row, checkId }) {
   const requestCitation = useDocViewerStore(store => store.requestCitation)
   const viewInDocument = (context, index) => {
     const { before, after, marker } = context
@@ -87,7 +87,7 @@ export function SelectedCitationContexts({ row }) {
       text: [before, sentence, after].filter(Boolean).join(' ').trim(),
       citationContext: { sentence, before, after },
       label: marker || 'Excerpt ' + (index + 1), status: row.status,
-      refId: row.id, refTitle: row.ref.title || '',
+      refId: row.id, refTitle: row.ref.title || '', checkId,
     })
   }
   return <ReferenceContexts key={row.id} row={row} selected onViewInDocument={viewInDocument} />

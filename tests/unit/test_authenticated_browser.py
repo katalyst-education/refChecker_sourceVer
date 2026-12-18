@@ -34,8 +34,7 @@ def test_webpage_fetch_uses_scoped_browser_session(monkeypatch):
     )
     checker = WebPageChecker(request_delay=0)
     monkeypatch.setattr(
-        checker.session,
-        "get",
+        "refchecker.checkers.webpage_checker.get_public_url",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("ordinary HTTP fetch used")),
     )
 

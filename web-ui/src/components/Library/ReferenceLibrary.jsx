@@ -152,7 +152,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
 
   const filtered = !!request.q || request.status !== 'all'
   const isEmptyLibrary = !!data && data.total === 0 && !filtered && !error
-  const pager = data && pageSummary({ offset: request.offset, shown: data.items.length, matched: data.matched })
+  const pager = data && pageSummary({ offset: request.offset, shown: data.items.length, matched: data.matched, total: data.total })
   const growth = data?.growth || NO_GROWTH
 
   return (
@@ -186,7 +186,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <div className="sv-library__toolbar">
               <label className="sv-library__search">
                 <SearchIcon size={16} />
-                <input type="search" aria-label="Search by title, author or DOI" placeholder="Search by title, author or DOI"
+                <input type="search" aria-label="Search by title, author, venue, year or DOI" placeholder="Search by title, author, venue, year or DOI"
                   value={term} onChange={(event) => setTerm(event.target.value)} />
               </label>
               <div className="sv-library__pills" role="group" aria-label="Status">

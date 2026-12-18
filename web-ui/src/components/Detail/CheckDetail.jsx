@@ -7,6 +7,7 @@ import useReferenceListMutations from '../../hooks/useReferenceListMutations'
 import useReferenceReextraction from '../../hooks/useReferenceReextraction'
 import { ReextractionFeedback } from '../MainPanel/ReferenceReextractionButton'
 import ShareModal from '../Modals/ShareModal'
+import StartDialog from '../Start/StartDialog'
 import CheckTabs from './CheckTabs'
 import ChatSummarize from './ChatSummarize'
 import CitationViewerHost from './CitationViewerHost'
@@ -22,6 +23,7 @@ import TitleBar from './TitleBar'
 import UndoToast from './UndoToast'
 import DetailCard from './card/DetailCard'
 import { referenceLabel } from '../../utils/correctionFields'
+import { isTypedReferenceRowIdentity } from '../../utils/referenceIdentity'
 import { buildDetailRows, countStatuses, matchesView, removedContextRow, startPhaseText } from './detailModel'
 import Paper from './paper/Paper'
 import { SelectedCitationContexts } from './paper/PaperBody'
@@ -76,7 +78,7 @@ const ALT_VIEWS = { corrections: 'Corrections overview', document: 'Original doc
  * draw stay reachable through the "More views" menu (\`legacy\`).
  */
 export default function CheckDetail({ checkId, references, stats, isComplete, inProgress, lists, fileName,
-  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false, statusMessage = '', status = null }) {
+  sourceType, paperSource, canReviewDocument, notices, legacy, loading = false, statusMessage = '', status = null, failureClass = null }) {
   const format = useStyleStore(s => s.format)
   const phase = inProgress ? startPhaseText(statusMessage) : null
   const canMove = checkId > 0 && isComplete && lists.length > 0
@@ -105,10 +107,14 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [entryPopover, setEntryPopover] = useState(null)
   const [toast, setToast] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const [altView, setAltView] = useState(null)
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
   const entryRefs = useRef({})
+  const squareRefs = useRef({})
+  // Where the open card came from: 'grid' returns focus to its square on close.
+  const cardOrigin = useRef(null)
   const removedContextRef = useRef(null)
   const heldRow = useRef(null)
   const heldSelection = useRef(null)
@@ -137,6 +143,18 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     if (filter && filter !== editorRow.status) setFilter(null)
     if (activeList && listId !== editorRow.listId) setTab('references')
   }
+  // Keep original and Undo decision change the status of the open reference.
+  // Its card, and the focus inside it, must not vanish under a status filter.
+  // Only a card that was shown under this filter releases it: a filter the
+  // reader chose while the answer was pending has hidden the card and stays.
+  const selectedVerdict = editorRow?.ref?.user_verdict?.status ?? null
+  const selectedStatus = editorRow?.status ?? null
+  const [shownVerdict, setShownVerdict] = useState({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+  if (shownVerdict.id !== selectedId || shownVerdict.verdict !== selectedVerdict || shownVerdict.status !== selectedStatus) {
+    setShownVerdict({ id: selectedId, verdict: selectedVerdict, status: selectedStatus })
+    const decided = shownVerdict.id === selectedId && shownVerdict.verdict !== selectedVerdict
+    if (decided && editorRow && filter && filter === shownVerdict.status && filter !== selectedStatus) setFilter(null)
+  }
   const viewRows = rows.filter(row => matchesView(row, view))
   const selectedRow = viewRows.find(row => row.id === selectedId) || null
   if (initialPending && (inProgress || rows.length > 0)) {
@@ -150,6 +168,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     ? viewRows.find(row => (row.status === 'warning' || row.status === 'error') && forRow(row).canApply) : null
 
   const select = useCallback(id => {
+    cardOrigin.current = null
     setRemovedKey(null)
     setQuietId(null)
     if (id === selectedId) return
@@ -217,8 +236,9 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     const onFocus = event => {
       const refId = event.detail?.refId
       if (refId == null) return
-      const row = rows.find(item => item.id === String(refId))
-        || rows.find(item => String(item.ref.id ?? item.position) === String(refId))
+      const identity = String(refId)
+      const row = rows.find(item => item.id === identity)
+        || (!isTypedReferenceRowIdentity(identity) && rows.find(item => String(item.ref.id ?? item.position) === identity))
       if (!row) return
       setAltView(null)
       setTab(current => (current.startsWith('list:') && current.slice(5) === row.listId ? current : 'references'))
@@ -296,6 +316,31 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
   )
 
+  // Closing the card returns focus to what opened it: the grid square or the
+  // bibliography row. `focus: false` keeps focus where it is (Escape in the grid).
+  const closeCard = ({ focus = true } = {}) => {
+    const id = selectedRow.id
+    if (focus) {
+      const square = cardOrigin.current === 'grid' ? squareRefs.current[id] : null
+      const entry = entryRefs.current[id]?.querySelector('.sv-entry__text')
+      ;(square && !square.disabled ? square : entry)?.focus({ preventScroll: true })
+    }
+    cardOrigin.current = null
+    holdRow(id)
+    setSelectedId(null)
+    setSheetOpen(false)
+  }
+  // Escape in the grid closes the topmost layer of the open reference: the
+  // remove popover, then the info sheet, then the card. An open editor owns
+  // its draft and is left alone.
+  const dismissFromGrid = () => {
+    if (!selectedRow || editor.editing) return false
+    if (entryPopover) setEntryPopover(null)
+    else if (sheetOpen) setSheetOpen(false)
+    else closeCard({ focus: false })
+    return true
+  }
+
   const card = selectedRow && (editor.editing ? (
     <EditReferenceForm key={selectedRow.id} row={selectedRow} verifying={editor.verifying}
       draft={editor.editing.draft} error={editor.editing.error} busy={editor.editing.busy} formRef={editor.formRef}
@@ -306,16 +351,11 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         sheetTrigger.current = event.currentTarget
         setSheetOpen(true)
       }}
-      onClose={() => {
-        entryRefs.current[selectedRow.id]?.querySelector('.sv-entry__text')?.focus({ preventScroll: true })
-        holdRow(selectedRow.id)
-        setSelectedId(null)
-        setSheetOpen(false)
-      }} />
+      onClose={() => closeCard()} />
   ))
   const details = card && (
     <div className="sv-detail-slot">
-      <SelectedCitationContexts row={selectedRow} />
+      <SelectedCitationContexts row={selectedRow} checkId={checkId} />
       {card}
     </div>
   )
@@ -342,13 +382,14 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={selectFromExcerpt} onSelectEntry={selectEntry} format={format}
-        entryRefs={entryRefs} selectedContextRef={removedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={removedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} failureClass={failureClass} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={entryPopoverNode} inlineDetails={narrow ? details : null} />}
       card={narrow ? null : details}
       note={!narrow && noteRow ? <MarginNote row={noteRow} onOpen={select} /> : null}
       sidePanel={<SidePanel heading={heading + (removedCount ? ' · ' + removedCount + ' removed' : '')} filterSummary={filterSummary} squares={squares} selectedId={selectedRow?.id} counts={counts} filter={filter}
-        dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); requestFocus(sequence => sequence + 1) }}
+        squareRefs={squareRefs} onEscape={dismissFromGrid}
+        dimmed={row => !matchesView(row, view)} onSelect={id => { select(id); cardOrigin.current = 'grid'; requestFocus(sequence => sequence + 1) }}
         onFilter={status => {
           if (status && status !== selectedRow?.status) editor.clear()
           setFilter(status)
@@ -360,7 +401,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           setSheetOpen(false)
           sheetTrigger.current?.focus()
         }}
-          details={<LegacyReferenceDetails row={selectedRow} refs={refs} lists={lists} canMove={canMove} isComplete={isComplete} total={rows.length} />} />
+          details={<LegacyReferenceDetails row={selectedRow} refs={refs} lists={lists} canMove={canMove} isComplete={isComplete} inProgress={inProgress} total={rows.length} />} />
       )} />
   )
 
@@ -375,7 +416,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
 
   return (
     <div className="sv-detail">
-      <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} inProgress={inProgress}
+      <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} cancelled={status === 'cancelled'} inProgress={inProgress}
         progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length, phase }}
         onBack={() => {
           const history = useHistoryStore.getState()
@@ -383,7 +424,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           if (useCheckStore.getState().status !== 'checking') useCheckStore.getState().reset?.()
           history.selectCheck(-1)
         }}
-        recheck={recheck} canCancel={canCancel} onCancelCheck={cancel} canShare={checkId > 0 && isComplete}
+        recheck={recheck} canCancel={canCancel} onCancelCheck={() => setConfirmCancel(true)} canShare={checkId > 0 && isComplete}
         onShare={() => setShareOpen(true)}
         more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}
         tabs={<CheckTabs tab={altView ? null : tab} lists={checkId > 0 ? lists : []}
@@ -415,6 +456,12 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         ? <ChatSummarize checkId={checkId} rows={rows} counts={counts} />
         : documentView}
       {toast && <UndoToast label={toast.label} title={toast.snapshot.title} libraryRemoved={toast.libraryRemoved} busy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onUndo={() => restoreRemoved(toast.snapshot)} onClose={() => setToast(null)} />}
+      {confirmCancel && inProgress && (
+        <StartDialog title="Cancel this check?" submitLabel="Cancel check" closeLabel="Keep checking" danger
+          onClose={() => setConfirmCancel(false)} onSubmit={() => { setConfirmCancel(false); cancel() }}>
+          <p>{'Results checked so far are kept. ' + counts['not-checked'] + (counts['not-checked'] === 1 ? ' reference' : ' references') + ' not checked yet will stay unchecked.'}</p>
+        </StartDialog>
+      )}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}
     </div>

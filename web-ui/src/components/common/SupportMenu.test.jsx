@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -16,7 +17,11 @@ import SupportMenu from './SupportMenu'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 
 function openMenu() {
-  render(<SupportMenu />)
+  function Fixture() {
+    const [open, setOpen] = useState(false)
+    return <SupportMenu open={open} onOpenChange={setOpen} />
+  }
+  render(<Fixture />)
   fireEvent.click(screen.getByLabelText('Help & support'))
 }
 
