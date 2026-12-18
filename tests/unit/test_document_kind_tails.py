@@ -715,6 +715,7 @@ def test_wrapped_institution_follows_the_document_vocabulary(tail, paper_text, i
     ('arXiv:zorp-th/9901001, 1999.', 1999),
     # Only a year that ends the entry directly after the identifier is read.
     ('arXiv:2501.01234.', None),
+    ('arXiv:1401.2025.', None),
     ('arXiv:2501.01234v12025.', None),
     ('arXiv:2501.012342025.', None),
     ('arXiv:2501.012345, 2025.', None),
@@ -729,6 +730,7 @@ def test_year_after_an_arxiv_identifier_is_read(tail, year):
     assert fields.get('year') == year and 'year' not in ambiguous
 
     content = f'G. Hulm, “Learning blips,” {tail}'
+    assert _regex_row(22, content).get('year') == year
     row = _llm_row(22, content, title='Learning blips', authors=['G. Hulm'], type='other')
     assert row.get('year') == year
     assert bool(_repaired(row, 'year')) == bool(year)

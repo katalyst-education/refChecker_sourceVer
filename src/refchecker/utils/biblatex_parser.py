@@ -417,10 +417,12 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'\b(\d{4})\b',  # Any 4-digit number as fallback
     ]
     
-    if 'year' in publication:
-        year = publication['year']
+    has_arxiv_label = re.search(r'\barXiv\s*:', tail or content, re.IGNORECASE)
+    if 'year' in publication or has_arxiv_label:
+        # Only the tail parser distinguishes a date from digits within the identifier or its suffix.
+        year = publication.get('year')
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
-    for pattern in ([] if year or has_locators else year_patterns):
+    for pattern in ([] if year or has_locators or has_arxiv_label else year_patterns):
         year_match = re.search(pattern, content)
         if year_match:
             try:
