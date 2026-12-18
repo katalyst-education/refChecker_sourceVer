@@ -1262,6 +1262,15 @@ class Database:
                     history.append(item)
                 return history
 
+    @staticmethod
+    def _check_access_filter(user_id, team_ids):
+        if user_id is None:
+            return "1", ()  # Single-user mode.
+        if not team_ids:
+            return "check_history.user_id = ?", (user_id,)
+        placeholders = ", ".join("?" for _ in team_ids)
+        return f"(check_history.user_id = ? OR check_history.team_id IN ({placeholders}))", (user_id, *team_ids)
+
     async def get_check_by_id(
         self,
         check_id: int,
@@ -1278,21 +1287,10 @@ class Database:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             db.row_factory = aiosqlite.Row
-            if user_id is not None:
-                clauses = ["user_id = ?"]
-                params = [check_id, user_id]
-                for tid in (team_ids or []):
-                    clauses.append("team_id = ?")
-                    params.append(tid)
-                query = (
-                    "SELECT * FROM check_history WHERE id = ? AND ("
-                    + " OR ".join(clauses) + ")"
-                )
-                params = tuple(params)
-            else:
-                query = "SELECT * FROM check_history WHERE id = ?"
-                params = (check_id,)
-            async with db.execute(query, params) as cursor:
+            access, params = self._check_access_filter(user_id, team_ids)
+            async with db.execute(
+                f"SELECT * FROM check_history WHERE id = ? AND {access}", (check_id, *params)
+            ) as cursor:
                 row = await cursor.fetchone()
                 if row:
                     result = dict(row)
@@ -2411,12 +2409,12 @@ class Database:
         shared with a team they belong to (R26). Returns [] for users in no
         team (and for the single-user pseudo-user, which has no rows)."""
         async with aiosqlite.connect(self.db_path) as db:
-            async with db.execute(
-                "SELECT team_id FROM team_members WHERE user_id = ?",
-                (user_id,),
-            ) as cursor:
-                rows = await cursor.fetchall()
-                return [int(row[0]) for row in rows]
+            return await self._select_user_team_ids(db, user_id)
+
+    @staticmethod
+    async def _select_user_team_ids(db, user_id):
+        async with db.execute("SELECT team_id FROM team_members WHERE user_id = ?", (user_id,)) as cursor:
+            return [int(row[0]) for row in await cursor.fetchall()]
 
     async def get_team_members(self, team_id: int) -> List[Dict[str, Any]]:
         """List members of a team joined with their user profile fields."""
@@ -3887,26 +3885,28 @@ class Database:
             return await self._select_seen_references(db, limit, offset, q, status)
 
     @classmethod
-    async def _select_seen_references(cls, db, limit, offset, q, status) -> List[Dict[str, Any]]:
-        # Pull last_seen_check_id / last_seen_paper_title via safe column
-        # references — the columns may not exist on very old DBs since
-        # they were added in v0.7.27. SELECT lists them; the ALTER
-        # path in init runs first so on a real install they're present.
-        select_cols = (
-            "identity_key, title, authors, year, doi, arxiv_id, venue, "
-            "verified_url, matched_db, status, times_seen, "
-            "first_seen, last_seen, last_seen_check_id, last_seen_paper_title"
+    async def _select_seen_references(cls, db, limit, offset, q, status, *, user_id=None) -> List[Dict[str, Any]]:
+        access, access_params = cls._check_access_filter(
+            user_id, await cls._select_user_team_ids(db, user_id) if user_id is not None else [],
         )
         where, params = cls._seen_references_filter(q, status)
         db.row_factory = aiosqlite.Row
+        # The cache is global, but the origin is a check, not cached public metadata.
+        # In particular the cached title can be left over from a different check.
         cursor = await db.execute(
             f"""
-            SELECT {select_cols}
-            FROM verified_reference_identity{where}
-            ORDER BY last_seen DESC
-            LIMIT ? OFFSET ?
+            SELECT library.identity_key, library.title, library.authors, library.year, library.doi,
+                   library.arxiv_id, library.venue, library.verified_url, library.matched_db,
+                   library.status, library.times_seen, library.first_seen, library.last_seen,
+                   check_history.id AS last_seen_check_id, check_history.paper_title AS last_seen_paper_title
+            FROM (
+                SELECT * FROM verified_reference_identity{where}
+                ORDER BY last_seen DESC LIMIT ? OFFSET ?
+            ) AS library
+            LEFT JOIN check_history ON check_history.id = library.last_seen_check_id AND {access}
+            ORDER BY library.last_seen DESC
             """,
-            (*params, limit, offset),
+            (*params, limit, offset, *access_params),
         )
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
@@ -3923,7 +3923,7 @@ class Database:
         return int(row[0] if row else 0)
 
     async def seen_references_page(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
-                                   status: Optional[str] = None) -> Dict[str, Any]:
+                                   status: Optional[str] = None, *, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Read one library page with its counters from a single snapshot.
 
         Checks add rows while the library is open. Separate reads could count a
@@ -3931,7 +3931,7 @@ class Database:
         """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("BEGIN")  # every read below sees the same committed state
-            items = await self._select_seen_references(db, limit, offset, q, status)
+            items = await self._select_seen_references(db, limit, offset, q, status, user_id=user_id)
             total = await self._count_seen_references(db)
             matched = await self._count_seen_references(db, q)
             verified = await self._count_seen_references(db, q, "verified")

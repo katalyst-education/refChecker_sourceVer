@@ -10666,7 +10666,9 @@ async def list_seen_references(
     offset = max(0, int(offset or 0))
     # One snapshot: counters read separately from the page can disagree with it
     # (even go negative) while a running check adds references.
-    page = await db.seen_references_page(limit=limit, offset=offset, q=q, status=status)
+    page = await db.seen_references_page(
+        limit=limit, offset=offset, q=q, status=status, user_id=get_user_id_filter(current_user),
+    )
     rows, total, counts = page["items"], page["total"], page["counts"]
     # v0.7.69: surface recent-growth so the FE chip can answer "is the
     # count actually stuck or just an old snapshot?" without forcing
