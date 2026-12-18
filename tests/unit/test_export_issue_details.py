@@ -65,6 +65,41 @@ def test_complete_report_includes_summary_and_all_reference_details(fmt, batch):
         assert detail in text
 
 
+@pytest.mark.parametrize('fmt', ['html', 'md'])
+@pytest.mark.parametrize('with_summary', [False, True])
+def test_verdict_counts_the_warning_references_the_summary_counts(fmt, with_summary):
+    """A reference with only a minor warning is still one of the warnings."""
+    check = {
+        'references': [
+            {'title': 'First warning', 'warnings': [{'warning_type': 'doi'}]},
+            {'title': 'Second warning', 'warnings': [{'warning_type': 'url'}]},
+            {'title': 'Minor warning', 'warnings': [{'warning_type': 'year'}]},
+            {'title': 'Verified reference', 'status': 'verified'},
+        ],
+    }
+    # With and without the summary the web UI passes along (R48).
+    summary = {
+        'totalRefs': 4,
+        'references': {'verified': 1, 'warnings': 3},
+    } if with_summary else None
+    body, _, _ = export.render_export(check, fmt, summary=summary)
+
+    report = _text(body, fmt)
+    assert '3 of 4 references have warnings to review; 1 verified.' in report
+    if fmt == 'md':
+        assert '| Warnings | 3 |' in report
+    else:
+        assert '<div class="num">3</div><div class="lbl">warnings</div>' in report
+
+
+def test_verdict_names_minor_warnings_only_when_all_are_minor():
+    stats = {'total': 4, 'verified': 1, 'warning': 3}
+    assert export._verdict({**stats, 'warning_major': 0}) == (
+        '3 of 4 references have only minor warnings; 1 verified.', 'low')
+    assert export._verdict({**stats, 'warning_major': 1}) == (
+        '3 of 4 references have warnings to review; 1 verified.', 'medium')
+
+
 class TestFindingsAreNeverSilentlyDropped:
     def test_warning_without_details_is_reported_by_type(self):
         errors, major, minor = export._issues_for(

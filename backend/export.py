@@ -899,10 +899,11 @@ def _verdict(stats: Dict[str, int]) -> Tuple[str, str]:
     if errors:
         return (f"{errors} of {total} references have errors that need attention.", "high")
     if warnings:
-        major = stats.get("warning_major", 0)
         verified = stats.get("verified", 0)
-        if major:
-            return (f"{major} of {total} references have warnings to review; {verified} verified.", "medium")
+        # The count is the summary's warning count in both sentences; whether a
+        # warning is more than minor only selects the wording and the severity.
+        if stats.get("warning_major", 0):
+            return (f"{warnings} of {total} references have warnings to review; {verified} verified.", "medium")
         return (f"{warnings} of {total} references have only minor warnings; {verified} verified.", "low")
     if stats.get("verified", 0) == total:
         return (f"All {total} references verified against external sources.", "low")
