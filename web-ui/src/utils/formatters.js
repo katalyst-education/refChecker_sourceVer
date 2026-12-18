@@ -829,11 +829,11 @@ const _trimmed = value => String(value ?? '').trim()
 const _isSnapshot = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 // As in backend/export.py, even an empty cited snapshot is authoritative.
-const _citedSnapshot = ref => (_isSnapshot(ref?.cited_metadata) ? ref.cited_metadata
+export const citedSnapshot = ref => (_isSnapshot(ref?.cited_metadata) ? ref.cited_metadata
   : _isSnapshot(ref?.original_reference) ? ref.original_reference : ref)
 
 export function citedDocumentKindData(ref) {
-  const source = _citedSnapshot(ref)
+  const source = citedSnapshot(ref)
   return Object.fromEntries([..._DOCUMENT_KIND_FIELDS, 'bibtex_type'].map(field => [field, source?.[field]]))
 }
 
@@ -1058,7 +1058,7 @@ function getCorrectedReferenceData(ref) {
   const kindData = citedDocumentKindData(ref)
   corrected.type = kindData.type
   corrected.bibtex_type = kindData.bibtex_type
-  corrected.publication_type = _citedSnapshot(ref)?.publication_type
+  corrected.publication_type = citedSnapshot(ref)?.publication_type
   const documentDetail = formatDocumentKindDetail(kindData)
   if (documentDetail) {
     for (const field of _DOCUMENT_KIND_FIELDS) {
