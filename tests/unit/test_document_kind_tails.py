@@ -760,6 +760,9 @@ def test_year_after_an_arxiv_identifier_is_read(tail, year):
     ('G. Hulm, “Learning blips,” arXiv:2501.01234, 2025. doi: 10.48550/arXiv.2501.01234.', 2025),
     ('G. Hulm, “Learning blips,” arXiv:2501.012345, 2025.', 2025),
     ('G. Hulm, “Learning blips,” arXiv:2501.01234, 2025 revised draft.', 2025),
+    ('G. Hulm, “Learning blips,” arXiv:2501.01234(2025). [Online]. Available: '
+     'https://arxiv.org/abs/2501.01234', 2025),
+    ('G. Hulm, “Learning blips,” 2015. URL https://arxiv.org/abs/1412.1897.', 2015),
     # The digits of an identifier, and digits glued to it, do not.
     ('G. Hulm, “Learning blips,” arXiv:1706.03762.', None),
     ('G. Hulm, “Learning blips,” arXiv:1401.2025.', None),

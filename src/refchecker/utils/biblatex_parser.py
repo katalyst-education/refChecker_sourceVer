@@ -32,9 +32,9 @@ _NON_VENUE_TAIL = re.compile(
     r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
 )
 _TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
-# An arXiv identifier as a label, link or DOI, with everything printed up to the next delimiter.
+# An arXiv identifier as a label, link or DOI, with the identifier characters glued to it.
 _ARXIV_IDENTIFIER_TOKEN = re.compile(
-    r'(?:\barXiv\s*:\s*|\barxiv\.org/|\b10\.48550/arXiv\.)[^\s,;]+', re.IGNORECASE,
+    r'(?:\barXiv\s*:\s*|\barxiv\.org/|\b10\.48550/arXiv\.)[\w.\-/]+', re.IGNORECASE,
 )
 
 
