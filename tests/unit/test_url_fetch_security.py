@@ -340,22 +340,43 @@ def test_public_fetch_only_falls_back_when_no_connection_was_established(monkeyp
     assert attempts == ["8.8.8.8"]
 
 
-def test_public_fetch_shares_one_connect_budget_between_the_addresses(monkeypatch):
+@pytest.mark.parametrize("succeeds", [False, True])
+def test_public_fetch_reserves_connect_budget_for_fallback_addresses(monkeypatch, succeeds):
+    from io import BytesIO
     from types import SimpleNamespace
 
     now = [100.0]
     budgets = []
+    lookups = []
+    addresses = ["192.0.2.1", "192.0.2.2", "192.0.2.3"]
+
+    def fake_resolve(url):
+        lookups.append(url)
+        return addresses
 
     def fake_urlopen(pool, method, url, *, timeout, **kwargs):
         budgets.append((pool.host, round(timeout.connect_timeout, 3), timeout.read_timeout))
-        now[0] += 4  # each failed attempt uses four seconds of the connect budget
+        if pool.host == addresses[1]:
+            if succeeds:
+                return urllib3.response.HTTPResponse(body=BytesIO(b"ok"), status=200, preload_content=False)
+            now[0] += 1  # A fast refusal leaves extra budget for the last address.
+        else:
+            now[0] += timeout.connect_timeout
+            reason = urllib3.exceptions.ConnectTimeoutError("stub connect timed out")
+            raise urllib3.exceptions.MaxRetryError(pool, url, reason)
         raise _unreachable(pool, url)
 
-    monkeypatch.setattr(url_utils, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False)
-    monkeypatch.setattr(socket, "getaddrinfo", _answers("8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1"))
+    monkeypatch.setattr(url_utils, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(url_utils, "_resolve_remote_fetch_addresses", fake_resolve)
     monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
 
-    with pytest.raises(requests.exceptions.ConnectionError):
-        url_utils.get_public_url("https://public.example/paper", timeout=(10, 60))
-    # 10 s in total, not 10 s per address; the fourth address is not tried any more.
-    assert budgets == [("8.8.8.8", 10, 60), ("8.8.4.4", 6, 60), ("1.1.1.1", 2, 60)]
+    target = "https://public.example/paper"
+    if succeeds:
+        assert url_utils.get_public_url(target, timeout=(12, 60)).content == b"ok"
+        assert budgets == [(addresses[0], 4, 60), (addresses[1], 4, 60)]
+    else:
+        with pytest.raises(requests.exceptions.ConnectTimeout):
+            url_utils.get_public_url(target, timeout=(12, 60))
+        assert budgets == [(addresses[0], 4, 60), (addresses[1], 4, 60), (addresses[2], 7, 60)]
+        assert now[0] == 112
+    assert lookups == [target]

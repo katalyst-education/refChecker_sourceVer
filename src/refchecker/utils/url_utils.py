@@ -142,14 +142,18 @@ def _get_from_pinned_addresses(session, adapter, url, addresses, *, headers, tim
     connect, read = timeout if isinstance(timeout, tuple) else (timeout, timeout)
     deadline = None if connect is None else time.monotonic() + connect
     unreachable = None
-    for address in addresses:
-        if unreachable is not None and deadline is not None:
-            connect = deadline - time.monotonic()
-            if connect <= 0:
+    for index, address in enumerate(addresses):
+        attempt_timeout = connect
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 and unreachable is not None:
                 break
+            # Reserve time for addresses we haven't tried. A fast refusal
+            # gives its unused time back to the remaining attempts.
+            attempt_timeout = remaining / (len(addresses) - index)
         adapter.address = address
         try:
-            return session.get(url, timeout=(connect, read), headers=headers, allow_redirects=False)
+            return session.get(url, timeout=(attempt_timeout, read), headers=headers, allow_redirects=False)
         except requests.exceptions.ConnectionError as exc:
             if not _no_connection_was_established(exc):
                 raise
