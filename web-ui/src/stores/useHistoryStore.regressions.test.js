@@ -250,6 +250,56 @@ describe('confirmed verdict during a detail request', () => {
   const flagged = { ref_uid: 'r1', title: 'Cited paper', status: 'error', errors: [{ error_type: 'year' }] }
   const kept = { ...flagged, status: 'verified', errors: [], user_verdict: { status: 'verified' } }
 
+  const withVerdict = (row, extra = {}) => check(5, {
+    total_refs: 1, processed_refs: 1, results: [row], errors_count: row.errors.length,
+    refs_with_errors: row.errors.length, refs_verified: Number(!row.errors.length), ...extra,
+  })
+
+  it.each([['Keep original', flagged, kept], ['Undo', kept, flagged]])(
+    'keeps %s and matching counts through a stale history list and reopening', async (_action, before, after) => {
+      const api = await import('../utils/api')
+      const { useHistoryStore: store } = await import('./useHistoryStore')
+      const saved = withVerdict(before)
+      store.setState({ history: [saved, check(6)], selectedCheckId: 5, selectedCheck: saved })
+      const older = deferred()
+      api.getHistory.mockReturnValueOnce(older.promise)
+      const loading = store.getState().fetchHistory()
+      store.getState().replaceHistoryReference(5, after, () => 0)
+      // The list normally contains counts but not a full result array.
+      const { results: _results, ...listEntry } = saved
+      older.resolve({ data: [{ ...listEntry, custom_label: 'New label' }, check(6)] })
+      await loading
+
+      const expected = withVerdict(after)
+      expect(store.getState().history[0]).toMatchObject({ ...expected, custom_label: 'New label' })
+      await store.getState().selectCheck(6)
+      await store.getState().selectCheck(5)
+      expect(store.getState().selectedCheck).toMatchObject(expected)
+      expect(api.getCheckDetail).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([['Keep original', flagged, kept], ['Undo', kept, flagged]])(
+    'does not commit a stale selected-detail refresh over %s', async (_action, before, after) => {
+      const api = await import('../utils/api')
+      const { useHistoryStore: store } = await import('./useHistoryStore')
+      const saved = withVerdict(before, { status: 'in_progress' })
+      store.setState({ history: [saved], selectedCheckId: 5, selectedCheck: saved })
+      api.getHistory.mockResolvedValueOnce({ data: [withVerdict(before)] })
+      const older = deferred()
+      api.getCheckDetail.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ data: withVerdict(after) })
+      const loading = store.getState().fetchHistory()
+      await Promise.resolve()
+      expect(api.getCheckDetail).toHaveBeenCalledWith(5)
+      store.getState().replaceHistoryReference(5, after, () => 0)
+      older.resolve({ data: withVerdict(before) })
+      await loading
+
+      expect(store.getState().selectedCheck).toMatchObject(withVerdict(after))
+      expect(store.getState().history[0]).toMatchObject(withVerdict(after))
+    },
+  )
+
   it.each([
     ['Keep original', flagged, kept],
     ['Undo', kept, flagged],

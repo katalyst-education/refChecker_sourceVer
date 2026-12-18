@@ -6,6 +6,7 @@ import { referenceMatchesIdentity } from '../utils/referenceIdentity'
 import { mergeScanReferences } from '../utils/scanReferences'
 import { getCorrectionCandidate } from '../utils/formatters'
 import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
+import { computeReferenceStats } from '../utils/referenceStatus'
 
 const DETAIL_CACHE_TTL_MS = 30 * 1000
 let checkSelectionVersion = 0
@@ -17,6 +18,24 @@ const referenceMutationVersions = new Map()
 const referenceMutationVersion = checkId => referenceMutationVersions.get(String(checkId)) || 0
 const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
 const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
+
+const referenceCountFields = {
+  errors_count: 'errorsCount', warnings_count: 'warningsCount', suggestions_count: 'suggestionsCount',
+  unverified_count: 'withUnverified', refs_with_errors: 'withErrors', refs_with_warnings_only: 'withWarnings',
+  refs_with_suggestions_only: 'withSuggestions', refs_verified: 'verified', verified_count: 'verified',
+}
+const referenceStateFields = ['results', 'reference_lists', 'total_refs', 'processed_refs', ...Object.keys(referenceCountFields)]
+const withReferenceCounts = (item, results) => {
+  const next = computeReferenceStats(results)
+  const partial = item.total_refs > results.length
+  const previous = partial ? computeReferenceStats(item.results) : null
+  const counts = Object.fromEntries(Object.entries(referenceCountFields).map(([field, count]) => [field,
+    partial && Number.isFinite(item[field])
+      ? Math.max(0, item[field] + (next?.[count] ?? 0) - (previous?.[count] ?? 0))
+      : next?.[count] ?? 0,
+  ]))
+  return { ...item, ...counts, results }
+}
 
 /**
  * Processed count for a history row reconciled with its detail. Prefers the
@@ -62,6 +81,7 @@ export const useHistoryStore = create((set, get) => ({
     logger.info('HistoryStore', 'fetchHistory called')
     set({ isLoading: true, error: null })
     try {
+      const requestedVersions = new Map(referenceMutationVersions)
       const response = await api.getHistory(limit)
       const fetched = response.data
       let historyWorking = Array.isArray(fetched) ? [...fetched] : []
@@ -193,11 +213,21 @@ export const useHistoryStore = create((set, get) => ({
       // Merge fetched history with in-memory state, preserving WebSocket-provided updates
       // that are "more complete" (e.g., completed > in_progress)
       const statusPriority = { 'completed': 3, 'error': 2, 'cancelled': 2, 'in_progress': 1, 'idle': 0 }
-      const currentHistory = get().history
+      const { history: currentHistory, selectedCheck: currentDetail } = get()
 
       // First, merge fetched items with existing in-memory state
       const mergedHistory = historyWithActive.map(fetched => {
         const existing = currentHistory.find(h => h.id === fetched.id)
+        if ((requestedVersions.get(String(fetched.id)) || 0) !== referenceMutationVersion(fetched.id)) {
+          const current = Array.isArray(existing?.results) ? existing
+            : currentDetail?.id === fetched.id ? currentDetail : existing
+          if (current) {
+            // Metadata can still come from the list; keep the newer reference
+            // snapshot and its counters together, even if the list has no results.
+            const fields = referenceStateFields.filter(field => Object.hasOwn(current, field))
+            fetched = { ...fetched, ...Object.fromEntries(fields.map(field => [field, current[field]])) }
+          }
+        }
         if (!existing) return fetched
 
         // If in-memory status is "more complete" than fetched, preserve in-memory data
@@ -248,9 +278,12 @@ export const useHistoryStore = create((set, get) => ({
         const selectionVersion = checkSelectionVersion
         logger.info('HistoryStore', `Refreshing selected check ${selectedCheckId} after history fetch`)
         try {
-          const detailResp = await api.getCheckDetail(selectedCheckId)
-          const check = detailResp.data
-          if (get().selectedCheckId !== selectedCheckId || selectionVersion !== checkSelectionVersion) return
+          let check, mutationVersion
+          do {
+            mutationVersion = referenceMutationVersion(selectedCheckId)
+            check = (await api.getCheckDetail(selectedCheckId)).data
+            if (get().selectedCheckId !== selectedCheckId || selectionVersion !== checkSelectionVersion) return
+          } while (mutationVersion !== referenceMutationVersion(selectedCheckId))
 
           // Only adopt session if this is a reconnection (not the session we just started)
           // Don't adopt if we're already checking (means we just started a new check)
@@ -979,7 +1012,7 @@ export const useHistoryStore = create((set, get) => ({
       if (position < 0) return item
       const results = item.results.slice()
       results[position] = reference
-      return { ...item, results }
+      return withReferenceCounts(item, results)
     }
 
     referenceMutationVersions.set(String(checkId), referenceMutationVersion(checkId) + 1)
