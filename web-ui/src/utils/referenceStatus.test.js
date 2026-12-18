@@ -69,10 +69,13 @@ describe('referenceStatus', () => {
       verified: 1,
       withErrors: 1,
       withWarnings: 1,
-      withUnverified: 2,
+      withUnverified: 1,
       errorsCount: 1,
       warningsCount: 2,
     })
+    const summary = buildReferenceSummary({ references, isComplete: true })
+    expect(summary.references.unverified).toBe(1)
+    expect(summary.issues.unverified).toBe(2)
   })
 
   it('builds a bounded summary and falls back to stored counts without rows', () => {

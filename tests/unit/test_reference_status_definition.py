@@ -93,3 +93,20 @@ def test_report_summary_counts_an_unfound_reference_once():
     assert (stats['verified'], stats['warning'], stats['unverified'], stats['error']) == (1, 1, 1, 0)
     assert model['headline'] == '1 of 3 references have warnings to review; 1 verified.'
     assert [row['status'] for row in model['rows']] == ['unverified', 'warning', 'verified']
+
+
+def test_error_and_unverified_marker_count_in_only_the_error_bucket():
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    row = {'title': 'Mixed findings', 'status': 'error', 'errors': [dict(NOT_FOUND), {'error_type': 'doi'}],
+           'warnings': [dict(NOTE)]}
+    live = ProgressRefChecker._compute_ref_stats(row)
+    history = _compute_reference_buckets_from_results([row], is_complete=True)
+    report = export._model({'results': [row]}, corrections=False)['stats']
+
+    assert (report['error'], report['unverified']) == (1, 0)
+    assert [(counts['refs_with_errors'], counts['unverified_count']) for counts in (live, history)] == [(1, 0)] * 2
+    for counts in (live, history):
+        assert counts['errors_count'] == 1
+        assert counts['warnings_count'] == 1
+        assert counts['refs_with_warnings_only'] == 0

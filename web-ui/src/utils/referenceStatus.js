@@ -59,6 +59,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
   let errorsCount = 0
   let warningsCount = 0
   let suggestionsCount = 0
+  let unverifiedCount = 0
   let withErrors = 0
   let withWarnings = 0
   let withSuggestions = 0
@@ -75,12 +76,13 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     if (status === 'error') withErrors += 1
     else if (status === 'warning') withWarnings += 1
     else if (status === 'suggestion') withSuggestions += 1
+    else if (status === 'unverified') withUnverified += 1
 
     if (
       status === 'unverified'
       || (status !== 'checking' && reference?.errors?.some(issue => issue?.error_type === 'unverified'))
     ) {
-      withUnverified += 1
+      unverifiedCount += 1
     }
     if (status === 'verified' || status === 'website_verified' || status === 'suggestion') {
       verified += 1
@@ -93,6 +95,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     errorsCount,
     warningsCount,
     suggestionsCount,
+    unverifiedCount,
     withErrors,
     withWarnings,
     withSuggestions,
@@ -130,7 +133,7 @@ export const buildReferenceSummary = ({ stats = {}, references = [], isComplete 
       errors: derived?.errorsCount ?? numberOr(stats.errors_count),
       warnings: derived?.warningsCount ?? numberOr(stats.warnings_count),
       suggestions: derived?.suggestionsCount ?? numberOr(stats.suggestions_count),
-      unverified: derived?.withUnverified ?? numberOr(stats.unverified_count),
+      unverified: derived?.unverifiedCount ?? numberOr(stats.unverified_count),
     },
   }
 }

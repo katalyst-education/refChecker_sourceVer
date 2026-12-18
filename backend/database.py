@@ -385,16 +385,7 @@ def _compute_reference_buckets_from_results(
             counters["refs_with_warnings_only"] += 1
         elif effective_status == "suggestion":
             counters["refs_with_suggestions_only"] += 1
-        if (
-            effective_status == "unverified"
-            or (
-                effective_status != "checking"
-                and any(
-                    str((error or {}).get("error_type") or "").lower() == "unverified"
-                    for error in errors
-                )
-            )
-        ):
+        elif effective_status == "unverified":
             counters["unverified_count"] += 1
         if effective_status in {"verified", "suggestion"}:
             counters["refs_verified"] += 1
