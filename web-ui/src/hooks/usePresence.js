@@ -12,7 +12,7 @@ import { logger } from '../utils/logger'
  * socket for someone else's check, so without this the stream would be dropped.
  *
  * It reuses the same idempotent history-store entry points the concurrent-
- * session path uses (`updateHistoryReference` / `updateHistoryProgress`), which
+ * session path uses (`mergeHistoryScanReferences` / `updateHistoryProgress`), which
  * also update `selectedCheck` when the member has that check open. Both are
  * upserts/last-writer-wins, so a duplicate delivery (e.g. the owner also has a
  * manager socket open) is harmless; `seen` only avoids redundant writes.
@@ -27,15 +27,12 @@ function routeBatchRoomEvent(msg, seen) {
   if (msg.type === 'reference_result' && typeof msg.index === 'number') {
     const refIndex = msg.index - 1
     if (refIndex < 0) return true
-    // Dedup on check_id + ref index against double-delivery.
-    const key = `${checkId}:${refIndex}`
+    // Prefer the stable row UID; only old senders need the position key.
+    const key = `${checkId}:${msg.ref_uid ? `uid:${msg.ref_uid}` : refIndex}`
     if (seen.has(key)) return true
     seen.add(key)
-    const { type: _t, check_id: _c, index: _i, ...refData } = msg
-    history.updateHistoryReference(checkId, refIndex, {
-      ...refData,
-      status: msg.status || 'checked',
-    })
+    const { type, check_id: _checkId, ...data } = msg
+    history.mergeHistoryScanReferences(checkId, [{ type, data }])
     return true
   }
 

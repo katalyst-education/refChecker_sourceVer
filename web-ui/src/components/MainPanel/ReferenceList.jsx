@@ -16,6 +16,8 @@ import {
   ReferenceRowActions,
 } from './ReferenceActionsBar'
 
+const UNSTORED_STATUSES = new Set(['pending', 'checking', 'unchecked'])
+
 /**
  * Derive status from reference data, trusting backend final statuses
  * @param {Object} ref - Reference object
@@ -34,6 +36,7 @@ export default function ReferenceList({
   const statusFilter = useCheckStore(s => s.statusFilter)
   const {
     selectedCheckId,
+    canRemoveOrRestore,
     busyKey,
     globalBusy,
     showAdd,
@@ -67,7 +70,8 @@ export default function ReferenceList({
   const canMoveReference = selectedCheckId > 0 && isCheckComplete && referenceLists.length > 0
 
   // Memoize all derived data to ensure consistency within a render
-  const { sortedReferences, filteredReferences } = useMemo(() => {
+  const { sortedReferences, filteredReferences, positions } = useMemo(() => {
+    const originalPositions = new Map((references || []).map((ref, position) => [ref, position]))
     const sorted = (references || []).filter(ref => getReviewList(ref) === listId).sort((a, b) => {
       const aIndex = typeof a?.index === 'number' ? a.index : Number.MAX_SAFE_INTEGER
       const bIndex = typeof b?.index === 'number' ? b.index : Number.MAX_SAFE_INTEGER
@@ -103,7 +107,8 @@ export default function ReferenceList({
     const filtered = listId === 'automated'
       ? applyStatusFilter(normalized, statusFilter, isCheckComplete) : normalized
 
-    return { sortedReferences: sorted, filteredReferences: filtered }
+    return { sortedReferences: sorted, filteredReferences: filtered,
+      positions: new Map(normalized.map((ref, i) => [ref, originalPositions.get(sorted[i])])) }
   }, [references, statusFilter, isCheckComplete, activeStyle, listId])
 
   if (isLoading) {
@@ -233,7 +238,7 @@ export default function ReferenceList({
         <RemovedRefsStrip
             removedRefs={removedRefs}
             busyKey={busyKey}
-            onRestore={handleRestoreRef}
+            onRestore={canRemoveOrRestore ? handleRestoreRef : undefined}
             onClear={clearRemovedRefs}
         />
 
@@ -253,25 +258,29 @@ export default function ReferenceList({
                     reference={ref}
                     index={ref.index ?? displayIndex}
                     displayIndex={displayIndex}
+                    labelPosition={positions.get(ref)}
                     totalRefs={references?.length || 0}
                     isCheckComplete={isCheckComplete}
                 />
                 {selectedCheckId && (() => {
                   const ident = referenceRowIdentity(ref, displayIndex)
+                  // A terminal check stores no result for its unchecked rows:
+                  // editing or removing them could only end in 404.
+                  const stored = !(isCheckComplete && UNSTORED_STATUSES.has(String(ref.status || '').toLowerCase()))
                   return (
                       <ReferenceRowActions
                           reference={ref}
                           displayIndex={displayIndex}
                           selectedCheckId={selectedCheckId}
                           onSuggest={handleSuggestAlt}
-                          onRemove={handleRemoveRef}
+                          onRemove={stored && canRemoveOrRestore ? handleRemoveRef : undefined}
                           onReverify={handleReverify}
                           onReverifyAllDatabases={handleReverifyAllDatabases}
                           onMoveReviewList={canMoveReference ? handleMoveReviewList : undefined}
                           referenceLists={referenceLists}
                           searchOperation={getReferenceSearchOperation(ref, displayIndex)}
                           onCancelReferenceSearch={handleCancelReferenceSearch}
-                          onEditMetadata={handleEditMetadata}
+                          onEditMetadata={stored ? handleEditMetadata : undefined}
                           onRestoreExtractedMetadata={handleRestoreExtractedMetadata}
                           reverifyBusy={isReverifying(ident)}
                           reverifyAction={getReverifyAction(ident)}
@@ -301,6 +310,8 @@ function SuggestionStylePicker() {
   const customs = listCustomCitationStyles()
 
   return (
+    <label className="text-xs flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
+      Citation style
       <select
           value={format}
           onChange={(event) => setFormat(event.target.value, { userSelected: true })}
@@ -325,24 +336,18 @@ function SuggestionStylePicker() {
             </optgroup>
         )}
       </select>
+    </label>
   )
 }
 
 /**
  * Inline "Removed (N) — Undo" strip rendered above the references list.
- * Stash is scoped per-check (see useReferenceActions) so switching to
- * another history item starts fresh. Each entry has an Undo button that
- * calls addReferenceToCheck + verify, restoring the ref and moving the
- * health badge back.
+ * Undo restores the original saved reference without starting verification.
  */
 function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
   if (!removedRefs || removedRefs.length === 0) return null
-  // Block Undo only while another global action (Add / Restore) is in
-  // flight. Per-row actions (Re-verify / Remove) live in
-  // their own sets and don't conflict with the global busy slot, so
-  // Undo can run in parallel with them. Clear stays enabled — it's
-  // purely local.
-  const restoring = !!busyKey
+  // Clear is purely local; only Undo needs an editable check.
+  const restoring = !!busyKey || !onRestore
   return (
       <div
           className="px-4 py-2 border-t text-xs flex items-center gap-2 flex-wrap"
@@ -356,7 +361,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
         Removed ({removedRefs.length})
       </span>
         <span style={{ color: 'var(--color-text-muted)' }}>
-        — click Undo to put a reference back and re-verify it.
+        — click Undo to put the original reference back.
       </span>
         <div className="flex flex-wrap gap-1.5 ml-auto">
           {removedRefs.slice(0, 6).map(snap => {
@@ -365,7 +370,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
             return (
                 <button
                     key={snap._stashKey}
-                    onClick={() => onRestore(snap)}
+                    onClick={() => onRestore?.(snap)}
                     disabled={restoring}
                     className="px-2 py-0.5 rounded-md"
                     style={{
@@ -393,7 +398,7 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
                 background: 'transparent',
                 color: 'var(--color-text-muted)',
               }}
-              title="Discard the undo list"
+              title="Hide the undo list for this view"
           >
             Clear
           </button>

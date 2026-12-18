@@ -69,6 +69,34 @@ def split_title_work_notes(title: str) -> tuple[str, str]:
     return (stripped or title), series
 
 
+_REPORT_DESIGNATION = re.compile(
+    r'^(?P<title>.+)[.;]\s+(?P<note>(?:[A-Z][\w&-]*\s+){0,3}?'
+    r'(?P<kind>(?i:(?:technical|research)\s+report|tech\.?\s*rep\.?|working\s+paper|report))'
+    r'(?:\s*(?i:no\.?|nr\.?|number))?(?:\s+(?P<number>[\w./-]*\d[\w./-]*))?)\s*\.?$'
+)
+
+
+def split_title_report_designation(title: str) -> tuple[str, str]:
+    """Separate a printed title from a trailing report series and number.
+
+    Grey literature is often cited as "Title. ABC Technical Report ABC-2007-01";
+    the designation names the document, not the work. Only a final sentence
+    made of an optional series acronym, a report kind and a number is split
+    off; a bare "Report" needs a number, and the remaining title must keep at
+    least two words. Returns ``(title, designation)``, unchanged with an empty
+    designation when none was printed.
+    """
+    title = title or ''
+    flat = ' '.join(title.replace('{', '').replace('}', '').split())
+    match = _REPORT_DESIGNATION.match(flat)
+    if not match or (match['kind'].casefold() == 'report' and not match['number']):
+        return title, ''
+    base = match['title'].strip()
+    if len(base.split()) < 2 or len(base) < 12:
+        return title, ''
+    return base, match['note'].strip()
+
+
 def normalize_pdf_typography(text: str) -> str:
     """Expand presentation ligatures and remove discretionary soft hyphens."""
     text = _SOFT_HYPHEN_BREAK.sub('', text).replace('\u00ad', '')

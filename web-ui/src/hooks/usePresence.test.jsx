@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   handlers: null,
   close: vi.fn(),
-  updateHistoryReference: vi.fn(),
+  mergeHistoryScanReferences: vi.fn(),
   updateHistoryProgress: vi.fn(),
   authState: { user: { id: 1 }, authRequired: true },
 }))
@@ -25,7 +25,7 @@ vi.mock('../stores/useAuthStore', () => ({
 vi.mock('../stores/useHistoryStore', () => ({
   useHistoryStore: {
     getState: () => ({
-      updateHistoryReference: mocks.updateHistoryReference,
+      mergeHistoryScanReferences: mocks.mergeHistoryScanReferences,
       updateHistoryProgress: mocks.updateHistoryProgress,
     }),
   },
@@ -37,7 +37,7 @@ describe('usePresence — batch-room live results routing (R26)', () => {
   beforeEach(() => {
     mocks.handlers = null
     mocks.close.mockClear()
-    mocks.updateHistoryReference.mockClear()
+    mocks.mergeHistoryScanReferences.mockClear()
     mocks.updateHistoryProgress.mockClear()
     mocks.authState = { user: { id: 1 }, authRequired: true }
   })
@@ -53,17 +53,15 @@ describe('usePresence — batch-room live results routing (R26)', () => {
     mocks.handlers.onMessage({
       type: 'reference_result',
       check_id: 99,
-      index: 3, // 1-based; should map to refIndex 2
+      index: 3,
+      ref_uid: 'stable-ref',
       status: 'verified',
       title: 'Some ref',
     })
 
-    expect(mocks.updateHistoryReference).toHaveBeenCalledTimes(1)
-    const [checkId, refIndex, refData] = mocks.updateHistoryReference.mock.calls[0]
-    expect(checkId).toBe(99)
-    expect(refIndex).toBe(2)
-    expect(refData.status).toBe('verified')
-    expect(refData.title).toBe('Some ref')
+    expect(mocks.mergeHistoryScanReferences).toHaveBeenCalledExactlyOnceWith(99, [{
+      type: 'reference_result', data: { index: 3, ref_uid: 'stable-ref', status: 'verified', title: 'Some ref' },
+    }])
     // The roster must NOT be updated by a results event.
     expect(result.current).toEqual([])
   })
@@ -94,7 +92,7 @@ describe('usePresence — batch-room live results routing (R26)', () => {
     mocks.handlers.onMessage(msg)
     mocks.handlers.onMessage(msg) // duplicate (e.g. owner has a second socket)
 
-    expect(mocks.updateHistoryReference).toHaveBeenCalledTimes(1)
+    expect(mocks.mergeHistoryScanReferences).toHaveBeenCalledTimes(1)
   })
 
   it('still updates the roster from a presence_state/join/leave event and does not route it as a result', () => {
@@ -107,14 +105,14 @@ describe('usePresence — batch-room live results routing (R26)', () => {
     rerender()
 
     expect(result.current).toHaveLength(2)
-    expect(mocks.updateHistoryReference).not.toHaveBeenCalled()
+    expect(mocks.mergeHistoryScanReferences).not.toHaveBeenCalled()
     expect(mocks.updateHistoryProgress).not.toHaveBeenCalled()
   })
 
   it('ignores a results event with no check_id (cannot be routed)', () => {
     renderHook(() => usePresence('batch-42'))
     mocks.handlers.onMessage({ type: 'reference_result', index: 1, status: 'verified' })
-    expect(mocks.updateHistoryReference).not.toHaveBeenCalled()
+    expect(mocks.mergeHistoryScanReferences).not.toHaveBeenCalled()
   })
 
   it('does not connect (and routes nothing) when auth is disabled', () => {

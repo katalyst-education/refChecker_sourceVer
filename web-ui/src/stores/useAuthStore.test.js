@@ -3,7 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 
 // Mock window.location for redirect tests
 Object.defineProperty(window, 'location', {
-  value: { href: '', search: '' },
+  value: { href: '', pathname: '/', search: '', hash: '' },
   writable: true,
 })
 
@@ -21,9 +21,12 @@ vi.mock('../utils/api', () => ({
 describe('useAuthStore', () => {
   beforeEach(() => {
     vi.resetModules()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
+    sessionStorage.clear()
     window.location.href = ''
+    window.location.pathname = '/'
     window.location.search = ''
+    window.location.hash = ''
   })
 
   it('should initialize with isLoading true', async () => {
@@ -85,7 +88,9 @@ describe('useAuthStore', () => {
   })
 
   it('should handle auth_error in URL', async () => {
-    window.location.search = '?auth_error=access_denied'
+    window.location.pathname = '/check/52'
+    window.location.search = '?auth_error=access_denied&keep=yes'
+    window.location.hash = '#anchor'
     const { getAuthProviders, getAuthMe } = await import('../utils/api')
     getAuthProviders.mockResolvedValueOnce({ data: { providers: ['github'], multiuser: true } })
     getAuthMe.mockRejectedValueOnce({ response: { status: 401 } })
@@ -99,7 +104,7 @@ describe('useAuthStore', () => {
 
     expect(result.current.error).toContain('access_denied')
     expect(result.current.isLoading).toBe(false)
-    expect(window.history.replaceState).toHaveBeenCalled()
+    expect(window.history.replaceState).toHaveBeenCalledWith(window.history.state, '', '/check/52?keep=yes#anchor')
     // The error is shown on the login page, so the login must still be required.
     expect(result.current.authRequired).toBe(true)
     expect(result.current.providers).toEqual(['github'])
@@ -140,6 +145,21 @@ describe('useAuthStore', () => {
     })
 
     expect(window.location.href).toBe('/api/auth/login/github')
+  })
+
+  it('restores a known shell deep link after OAuth returns to the root', async () => {
+    const { useAuthStore } = await import('./useAuthStore')
+    window.location.pathname = '/library'
+    window.location.search = '?keep=yes'
+    window.location.hash = '#anchor'
+    useAuthStore.getState().loginWithGithub()
+    expect(sessionStorage.getItem('refchecker-check-return-path')).toBe('/library?keep=yes#anchor')
+    window.location.pathname = '/'
+    window.location.search = ''
+    window.location.hash = ''
+    await useAuthStore.getState().init()
+    expect(useAuthStore.getState().user).not.toBeNull()
+    expect(window.history.replaceState).toHaveBeenCalledWith(window.history.state, '', '/library?keep=yes#anchor')
   })
 
   it('loginWithMicrosoft should redirect to /api/auth/login/microsoft', async () => {

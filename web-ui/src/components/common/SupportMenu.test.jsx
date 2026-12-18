@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -13,9 +14,14 @@ vi.mock('../../utils/tauriBridge', () => ({
 }))
 
 import SupportMenu from './SupportMenu'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 
 function openMenu() {
-  render(<SupportMenu />)
+  function Fixture() {
+    const [open, setOpen] = useState(false)
+    return <SupportMenu open={open} onOpenChange={setOpen} />
+  }
+  render(<Fixture />)
   fireEvent.click(screen.getByLabelText('Help & support'))
 }
 
@@ -55,5 +61,25 @@ describe('SupportMenu — email support (R46)', () => {
     expect(setHref).toHaveBeenCalledTimes(1)
     expect(setHref.mock.calls[0][0]).toMatch(/^mailto:/)
     window.location = orig
+  })
+})
+
+describe('SupportMenu — first steps and keyboard', () => {
+  it('deep-links first steps into the matching settings section', () => {
+    const openSettings = vi.fn()
+    useSettingsStore.setState({ openSettings })
+    openMenu()
+    fireEvent.click(screen.getByText('Add a Semantic Scholar key'))
+    expect(openSettings).toHaveBeenCalledWith('API Keys')
+    expect(screen.queryByText('Email support')).toBeNull()
+  })
+
+  it('closes on Escape and returns focus to the trigger', () => {
+    openMenu()
+    const trigger = screen.getByRole('button', { name: 'Help & support' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByText('Email support')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
   })
 })

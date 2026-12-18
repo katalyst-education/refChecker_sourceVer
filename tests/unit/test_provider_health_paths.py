@@ -234,6 +234,11 @@ def test_initial_numbering_report_matches_cli_bulk_and_web(monkeypatch, tmp_path
     monkeypatch.setattr(wrapper, '_make_cli_checker', lambda *args: SimpleNamespace(parse_references=lambda text: []))
     monkeypatch.setattr(wrapper, 'cached_bibliography', lambda *args: refs)
     assert asyncio.run(web.check_paper(text, 'text'))['citation_order'] == legacy_report
+    extracted = next(call.args[1] for call in web.emit_progress.await_args_list
+                     if call.args[0] == 'references_extracted')
+    assert [(ref['index'], ref['entry_number']) for ref in extracted['references']] == [
+        (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 2),
+    ]
     monkeypatch.setattr(cli, '_infer_source_type', lambda paper: ('text', text))
     monkeypatch.setattr(cli, '_build_checker', lambda args: web)
     args = cli.parse_args(['check', '--paper', 'fixture.pdf', '--no-enrich'])

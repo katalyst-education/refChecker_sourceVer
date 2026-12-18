@@ -6,10 +6,19 @@ import { create } from 'zustand'
  * StatusSection preview overlay open and locate+highlight a citation context in
  * the real PDF — reusing the same PyMuPDF locate machinery as the
  * passage highlights. `seq` makes repeated requests for the same text re-fire.
+ *
+ * A request carries the `checkId` it was made in. The check-detail host opens
+ * and clears only requests of its own check, so a request left behind cannot
+ * open in the next check; `clearCitation()` without a check clears any.
  */
+const sameCheck = (a, b) => a != null && b != null && String(a) === String(b)
+
+export const isCitationOf = (citation, checkId) => sameCheck(citation?.checkId, checkId)
+
 export const useDocViewerStore = create((set) => ({
-  citation: null, // { text, label, seq }
+  citation: null, // { text, label, checkId, seq }
   requestCitation: (payload) =>
     set((s) => ({ citation: { ...payload, seq: (s.citation?.seq || 0) + 1 } })),
-  clearCitation: () => set({ citation: null }),
+  clearCitation: (checkId) =>
+    set((s) => (checkId == null || isCitationOf(s.citation, checkId) ? { citation: null } : s)),
 }))

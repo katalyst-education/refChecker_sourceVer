@@ -45,6 +45,8 @@ import json
 import random
 import csv
 import subprocess
+from collections import defaultdict, deque
+from dataclasses import dataclass
 from refchecker.core.report_builder import ReportBuilder
 from refchecker.core.inline_citation_checker import audit_citation_numbering, citation_numbering_summary
 from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
@@ -56,7 +58,8 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
                        format_corrected_reference, is_name_match, enhanced_name_match,
                        calculate_title_similarity, normalize_arxiv_url, deduplicate_urls,
                        display_reference_value,
-                       compare_authors)
+                       compare_authors, numbered_author_collapse_issues,
+                       validate_parsed_references)
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
@@ -83,6 +86,27 @@ from refchecker.database.local_database_updater import update_local_database
 # Import version
 from refchecker.__version__ import __version__
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
+
+_COMPACT_AUTHOR_YEAR = re.compile(
+    r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
+    r"(?P<title>[^\s.][^.\n]*?)\.?$"
+)
+
+
+# Words that may follow the last printed author before the title.
+_BYLINE_TAIL_WORDS = frozenset({'et', 'al', 'ed', 'eds', 'editor', 'editors', 'hrsg'})
+
+
+@dataclass
+class _NumberedSlots:
+    """Per-entry state of one numbered LLM-first parse, in printed order."""
+    entries: list  # raw printed entries
+    originals: list  # deterministic row per entry (None if unmatched)
+    fallback: list  # originals that pass the hard checks
+    flagged: set  # entries whose regex row failed hard or soft checks
+    rows: list  # assigned result row per entry
+    pending: set  # entries without an assigned row
+
 
 def get_llm_api_key_interactive(provider: str) -> str:
     """
@@ -2437,6 +2461,11 @@ class ArxivReferenceChecker:
         unquoted = parse_unquoted_book_boundaries(cleaned_ref)
         if unquoted.authors and unquoted.title:
             return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
+
+        compact_match = _COMPACT_AUTHOR_YEAR.match(cleaned_ref)
+        if compact_match:
+            return (self.extract_authors_list(compact_match['authors']),
+                    clean_title_basic(compact_match['title']))
         
         # Handle specific problematic cases from the bibliography
         # Case 1: Legal cases like "[1]1976. Tarasoff v. Regents of University of California - 17 Cal.3d 425"
@@ -4729,6 +4758,19 @@ class ArxivReferenceChecker:
         """
         # Remove the reference number for analysis
         content = re.sub(r'^\[\d+\]\s*', '', text).strip()
+
+        # A standalone URL can be a complete entry even without authors or year.
+        if re.fullmatch(r'https?://\S+', content, re.IGNORECASE):
+            try:
+                host = urlparse(content).hostname or ''
+                return any(char.isalnum() for char in host)
+            except ValueError:
+                return False
+
+        # A compact Author (Year), Title entry has a bibliographic boundary
+        # even if it is too short to match the general indicator heuristics.
+        if _COMPACT_AUTHOR_YEAR.match(content):
+            return True
         
         # If too short, probably not a reference
         if len(content) < 20:
@@ -4748,8 +4790,9 @@ class ArxivReferenceChecker:
                 return False
         
         # Check for positive reference indicators
+        year_pattern = r'\b(19|20)\d{2}\b'
         reference_indicators = [
-            r'\b(19|20)\d{2}\b',  # Years
+            year_pattern,
             r'\bet\s+al\.?\b',    # "et al."
             r'\bvol\.?\s*\d+\b',  # Volume numbers
             r'\bpp\.?\s*\d+',     # Page numbers
@@ -4768,9 +4811,10 @@ class ArxivReferenceChecker:
         if indicator_count >= 2:
             return True
         
-        # If it has at least one indicator and reasonable length, probably a reference
+        # A year alone also occurs in prose; require a field delimiter as well.
         if indicator_count >= 1 and len(content) > 50:
-            return True
+            if not re.search(year_pattern, content) or re.search(r'[.,]\s+\S', content):
+                return True
             
         # If no clear indicators but contains author-like patterns and reasonable length
         author_patterns = [
@@ -4785,17 +4829,17 @@ class ArxivReferenceChecker:
         # Default to False for safety
         return False
 
-    def _split_numbered_reference_entries(self, bibliography_text, *, include_invalid=False):
+    def _split_numbered_reference_entries(self, bibliography_text, *, include_invalid=False, allow_partial=False):
         """Split a bracket-numbered bibliography into raw reference entries."""
         if not bibliography_text:
             return []
 
         matches = list(re.finditer(r'(?m)^\s*\[(\d{1,4})\]\s+', bibliography_text))
-        if len(matches) < 3:
+        if not matches:
             return []
 
-        numbers = [int(match.group(1)) for match in matches]
-        if min(numbers) > 2:
+        full_run = len(matches) >= 3 and min(int(match.group(1)) for match in matches) <= 2
+        if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
             return []
 
         entries = []
@@ -4805,38 +4849,34 @@ class ArxivReferenceChecker:
             if include_invalid or self._is_likely_reference(entry):
                 entries.append(entry)
 
-        return entries if len(entries) >= 3 else []
+        # Short or offset lists are accepted only when the text starts with an
+        # entry and every numbered line is bibliography-like.
+        minimum_count = 3 if full_run else len(matches)
+        return entries if len(entries) >= minimum_count else []
 
-    def _extract_numbered_references_with_llm_chunks(self, numbered_entries):
-        """Retry LLM extraction in small numbered-reference groups."""
-        if not numbered_entries or not self.llm_extractor:
-            return []
-
-        extracted = []
+    @staticmethod
+    def _numbered_reference_chunks(numbered_entries):
         chunk = []
         chunk_chars = 0
+        for entry in numbered_entries:
+            if chunk and (len(chunk) >= 8 or chunk_chars + len(entry) > 3000):
+                yield chunk
+                chunk, chunk_chars = [], 0
+            chunk.append(entry)
+            chunk_chars += len(entry)
+        if chunk:
+            yield chunk
 
-        def flush_chunk():
-            nonlocal chunk, chunk_chars
-            if not chunk:
-                return
-            chunk_text = '\n'.join(chunk)
+    def _extract_numbered_references_with_llm_chunks(self, numbered_entries):
+        """Retry LLM-only extraction in small numbered-reference groups."""
+        extracted = []
+        for chunk in self._numbered_reference_chunks(numbered_entries):
             try:
-                chunk_refs = self.llm_extractor.extract_references(chunk_text)
+                chunk_refs = self.llm_extractor.extract_references('\n'.join(chunk))
                 if chunk_refs:
                     extracted.extend(chunk_refs)
             except Exception as exc:
                 logger.warning(f"Chunked LLM reference extraction failed: {exc}")
-            chunk = []
-            chunk_chars = 0
-
-        for entry in numbered_entries:
-            if chunk and (len(chunk) >= 8 or chunk_chars + len(entry) > 3000):
-                flush_chunk()
-            chunk.append(entry)
-            chunk_chars += len(entry)
-
-        flush_chunk()
         return extracted
 
     def parse_reference_entry(self, bibliography_text, reference_number, *, parsed_references=None):
@@ -4846,6 +4886,10 @@ class ArxivReferenceChecker:
         entry is located, an unsuccessful repair raises ValueError so callers
         can retain its stored metadata and continue with other selected rows.
         An optional fresh deterministic parse lets batch callers reuse work.
+        As in the full parse, a configured LLM is tried first in cascade mode.
+        If a sound regex row exists, the LLM row must be corroborated by the
+        printed entry like in the full parse, otherwise the regex row is kept.
+        Without a sound regex row the LLM row is accepted as before.
         """
         try:
             number = int(reference_number)
@@ -4856,31 +4900,335 @@ class ArxivReferenceChecker:
         if len(matching) != 1:
             return None
         raw_entry = matching[0]
-        from refchecker.utils.text_utils import validate_parsed_references
 
+        sound = None
         if self.extraction_mode == 'cascade':
             parsed = parsed_references
             if parsed is None:
                 parsed = self._parse_references_regex('\n'.join(entries))
             candidates = [ref for ref in parsed if ref.get('entry_number') == number]
             if len(candidates) == 1 and validate_parsed_references(candidates, require_all=True)['is_valid']:
-                self.last_reference_parser_method = 'regex'
-                self.fatal_error = False
-                self.fatal_error_message = None
-                return attach_bibliography_sources([dict(candidates[0])], raw_entry, 'regex')[0]
+                sound = attach_bibliography_sources([dict(candidates[0])], raw_entry, 'regex')[0]
         if self.llm_extractor:
-            extracted = self.llm_extractor.extract_references(raw_entry)
-            candidates = self._process_llm_extracted_references(extracted or [])
-            if len(candidates) == 1:
+            try:
+                extracted = list(self.llm_extractor.extract_references(raw_entry) or [])
+            except Exception as exc:
+                if sound is None:
+                    raise
+                logger.warning('Selected LLM reference extraction failed: %s', exc)
+                extracted = []
+            candidates = self._process_llm_extracted_references(extracted)
+            if len(candidates) == 1 and (sound is None or self._numbered_llm_source_matches(
+                    candidates[0], self._numbered_sources([raw_entry], [0]))):
                 result = dict(candidates[0], raw_text=raw_entry, entry_number=number)
                 record_extraction_source(result, 'llm', source_text=raw_entry, entry_number=number)
+                if sound is not None:
+                    for field in ('url', 'doi'):
+                        if sound.get(field) and not result.get(field):
+                            result[field] = sound[field]
+                            record_extraction_change(result, field, None, sound[field], 'bibliography_identifier')
+                    self._complete_llm_byline_from_print(result, sound)
                 reconcile_reference_source(result)
                 if validate_parsed_references([result], require_all=True)['is_valid']:
                     self.last_reference_parser_method = 'llm'
                     self.fatal_error = False
                     self.fatal_error_message = None
                     return result
+        if sound is not None:
+            self.last_reference_parser_method = 'regex'
+            self.fatal_error = False
+            self.fatal_error_message = None
+            return sound
         raise ValueError(f'Could not extract reference {number} reliably from its source entry.')
+
+    @staticmethod
+    def _regex_rows_by_source(references, entries):
+        """Match deterministic rows to occurrences, not to possibly repeated labels."""
+        by_source = defaultdict(deque)
+        for reference in references:
+            provenance = reference.get('extraction_provenance') or {}
+            source = provenance.get('source_text') or reference.get('raw_text') or ''
+            by_source[' '.join(source.split())].append(reference)
+        rows = []
+        for entry in entries:
+            matches = by_source[' '.join(entry.split())]
+            rows.append(matches.popleft() if matches else None)
+        return rows
+
+    @staticmethod
+    def _numbered_source_words(value):
+        return ' '.join(re.findall(r'\w+', normalize_wrapped_hyphens(value).casefold()))
+
+    @staticmethod
+    def _printed_byline_precedes_title(names, prefix_words, year_token):
+        """True if the printed byline has every LLM surname and ends at the title.
+
+        Name order and form may differ from print (the extraction prompt asks
+        for 'First Last'; LNCS or Vancouver print 'Last, F.'), so authors are
+        matched by surname. After the last author's surname only that author's
+        own name words or initials, 'et al', an editor role or the year may
+        follow, so a byline that stops early does not match. Names missing
+        before the last author are not detected here (see
+        _complete_llm_byline_from_print).
+        """
+        surnames = [name.split()[-1] for name in names]
+        if not all(surname in prefix_words for surname in surnames):
+            return False
+        end = len(prefix_words) - prefix_words[::-1].index(surnames[-1])
+        own_words = set(names[-1].split())
+        initials = {word[0] for word in own_words}
+        return all(word in own_words or word in _BYLINE_TAIL_WORDS or set(word) <= initials
+                   or (year_token and year_token.fullmatch(word))
+                   for word in prefix_words[end:])
+
+    @staticmethod
+    def _title_starts_a_field(source, title):
+        """True if the title occurs in the printed entry right after a field delimiter.
+
+        A title found inside a longer printed title ('A Graph of ...' for the
+        LLM title 'Graph of ...') or inside a byline does not start a field.
+        """
+        source = normalize_wrapped_hyphens(source)
+        pattern = r'[\W_]*'.join(re.escape(word) for word in title.split())
+        for match in re.finditer(rf'(?<!\w){pattern}(?!\w)', source, re.IGNORECASE):
+            before = source[:match.start()].rstrip()
+            if not before or not before[-1].isalnum():
+                return True
+        return False
+
+    def _numbered_llm_source_matches(self, reference, sources):
+        """Find occurrences corroborated by the printed title, byline and year.
+
+        'sources' maps a position to its printed text and that text's words.
+        """
+        title = self._numbered_source_words(reference.get('title') or '')
+        if not title:
+            return []
+        names = [self._numbered_source_words(name) for name in reference.get('authors', [])]
+        names = [name for name in names if name and name not in {'et al', 'url reference', 'unknown author'}]
+        year = str(reference.get('year') or '')
+        year_token = re.compile(rf'{re.escape(year)}[a-z]?') if year else None
+        matches = []
+        for index, (text, words) in sources.items():
+            prefix, found, suffix = f' {words} '.partition(f' {title} ')
+            if not found:
+                continue
+            if year_token and not any(year_token.fullmatch(word) for word in (prefix + ' ' + suffix).split()):
+                continue
+            if names and not self._printed_byline_precedes_title(names, prefix.split(), year_token):
+                continue
+            if not self._title_starts_a_field(text, title):
+                continue
+            matches.append(index)
+        return matches
+
+    def _numbered_sources(self, entries, positions):
+        texts = {index: ' '.join(entries[index].partition(']')[2].split()) for index in positions}
+        return {index: (text, self._numbered_source_words(text)) for index, text in texts.items()}
+
+    @staticmethod
+    def _is_more_complete_byline(candidate, current):
+        """True if 'candidate' keeps every name word of 'current' and adds more.
+
+        Used to keep a sound printed (regex) byline over an LLM byline that
+        lost names, never over a shorter or different one.
+        """
+        def words(authors):
+            return [word.casefold() for author in authors for word in re.findall(r'\w+', str(author))]
+
+        new, old = words(candidate.get('authors') or []), words(current.get('authors') or [])
+        return set(word for word in old if len(word) > 1) <= set(new) and (
+            len(candidate.get('authors') or []) > len(current.get('authors') or []) or len(new) > len(old))
+
+    def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
+        """Request LLM rows for 'text' and assign them to pending 'positions'."""
+        try:
+            extracted = list(self.llm_extractor.extract_references(text, **kwargs) or [])
+        except Exception as exc:
+            logger.warning('Numbered LLM reference extraction failed: %s', exc)
+            return
+        sources = self._numbered_sources(slots.entries, positions)
+        consumed = set()
+        for raw_ref in extracted:
+            # Process each occurrence separately: the usual LLM postprocessing
+            # deduplicates titles, but two printed occurrences can be real.
+            candidates = self._process_llm_extracted_references([raw_ref])
+            if len(candidates) != 1:
+                continue
+            matches = self._numbered_llm_source_matches(candidates[0], sources)
+            if len({sources[index][0] for index in matches}) != 1:
+                # Distinct source entries with equal evidence cannot safely be
+                # separated even if the provider returned the expected count.
+                continue
+            index = next((index for index in matches if index not in consumed), None)
+            if index is None:
+                continue
+            if index not in slots.pending or self._assign_numbered_llm_row(slots, index, candidates[0]):
+                consumed.add(index)
+
+    @staticmethod
+    def _printed_entry_number(entry):
+        return int(re.match(r'^\[(\d+)\]', entry)[1])
+
+    def _complete_llm_byline_from_print(self, candidate, sound):
+        """Take the authors of a sound regex row that completes the LLM byline.
+
+        Only when both parsers agree on the title: the LLM row then lost names
+        (a truncated list, or a corporate author split at 'and') that the
+        printed byline has. A disagreeing title means the regex boundary is
+        suspect, so the LLM byline stays.
+        """
+        if (sound is not None
+                and self._numbered_source_words(sound.get('title') or '')
+                == self._numbered_source_words(candidate.get('title') or '')
+                and self._is_more_complete_byline(sound, candidate)):
+            authors = list(sound.get('authors') or [])
+            record_extraction_change(candidate, 'authors', candidate.get('authors'), authors, 'printed_byline')
+            candidate['authors'] = authors
+
+    def _assign_numbered_llm_row(self, slots, index, reference):
+        """Assign one corroborated LLM row to a printed entry if it is valid.
+
+        Flagged slots had a defective deterministic row (hard failure or soft
+        author-collapse hint); their field changes are recorded as repairs.
+        Sound regex rows are a fallback, not a baseline, so differences to
+        them are only logged.
+        """
+        entry = slots.entries[index]
+        original = slots.originals[index]
+        number = self._printed_entry_number(entry)
+        candidate = dict(reference, raw_text=entry, entry_number=number)
+        provenance = record_extraction_source(candidate, 'llm', source_text=entry, entry_number=number)
+        if original is not None:
+            if 'ref_uid' in original:
+                candidate['ref_uid'] = original['ref_uid']
+            if index in slots.flagged:
+                for field, value in provenance['parsed_fields'].items():
+                    record_extraction_change(candidate, field, original.get(field), value, 'targeted_llm_reparse')
+            else:
+                differing = [field for field in ('authors', 'title', 'year') if original.get(field) != candidate.get(field)]
+                if differing:
+                    logger.debug('Numbered entry [%s]: LLM differs from sound regex row in %s',
+                                 number, ', '.join(differing))
+            # Printed links are parsed independently of the author/title
+            # boundary; do not lose them in a sparse LLM row.
+            for field in ('url', 'doi'):
+                if original.get(field) and not candidate.get(field):
+                    candidate[field] = original[field]
+                    record_extraction_change(candidate, field, None, original[field], 'bibliography_identifier')
+        self._complete_llm_byline_from_print(candidate, slots.fallback[index])
+        reconcile_reference_source(candidate)
+        # The hard checks apply to LLM rows as well; soft collapse hints are
+        # deterministic-parser heuristics and do not reject them.
+        if not validate_parsed_references([candidate], require_all=True)['is_valid']:
+            return False
+        slots.pending.discard(index)
+        slots.rows[index] = candidate
+        return True
+
+    def _extract_numbered_rows_with_llm(self, slots, bibliography_text, progress_callback, repair_positions):
+        """Primary LLM pass: one whole-bibliography call, then chunked calls.
+
+        The provider already splits long input, so after a partial result the
+        chunked calls cover the printed entries that are still unassigned and
+        double as the targeted repair of defective regex rows. Without any
+        assigned row (outage, quota, systematic mismatch) a retry of every
+        entry would likely repeat the failure; only 'repair_positions'
+        (entries without a usable regex row) are then retried, as the
+        regex-first cascade did.
+        """
+        self._fill_numbered_llm_rows(slots, range(len(slots.entries)),
+                                     text=bibliography_text, progress_callback=progress_callback)
+        if len(slots.pending) == len(slots.entries):
+            unresolved = list(repair_positions)
+        else:
+            unresolved = sorted(slots.pending)
+        offset = 0
+        for chunk in self._numbered_reference_chunks([slots.entries[index] for index in unresolved]):
+            positions = unresolved[offset:offset + len(chunk)]
+            offset += len(chunk)
+            self._fill_numbered_llm_rows(slots, positions, text='\n'.join(chunk))
+
+    def _finish_numbered_rows(self, rows, entries, hinted_count):
+        """Drop unresolved slots and set the parser status for a numbered parse."""
+        if hinted_count:
+            logger.warning('Kept %d numbered regex references with suspected author collapse; '
+                           'no more complete byline was found', hinted_count)
+        resolved = [ref for ref in rows if ref is not None]
+        if len(resolved) < len(entries):
+            logger.warning('Reliably extracted %d of %d numbered references; omitting unresolved entries',
+                           len(resolved), len(entries))
+        self.fatal_error = not resolved
+        self.fatal_error_message = None if resolved else 'No numbered references could be extracted reliably.'
+        if resolved:
+            used_llm = any((ref.get('extraction_provenance') or {}).get('parser') == 'llm' for ref in resolved)
+            self.last_reference_parser_method = 'llm' if used_llm else 'regex'
+        return resolved
+
+    @staticmethod
+    def _sound_numbered_row(reference):
+        return reference if reference and validate_parsed_references([reference], require_all=True)['is_valid'] else None
+
+    @staticmethod
+    def _numbered_regex_complete(deterministic, entries):
+        return (validate_parsed_references(deterministic, require_all=True, expected_count=len(entries))['is_valid']
+                and not any(numbered_author_collapse_issues(ref) for ref in deterministic))
+
+    def _parse_numbered_regex(self, deterministic, entries):
+        """Offline numbered parse: keep regex rows that pass the hard checks."""
+        if self._numbered_regex_complete(deterministic, entries):
+            self.last_reference_parser_method = 'regex'
+            self.fatal_error = False
+            self.fatal_error_message = None
+            return deterministic
+        rows = [self._sound_numbered_row(ref) for ref in self._regex_rows_by_source(deterministic, entries)]
+        hinted = sum(1 for ref in rows if ref is not None and numbered_author_collapse_issues(ref))
+        return self._finish_numbered_rows(rows, entries, hinted)
+
+    def _parse_numbered_cascade(self, bibliography_text, entries, progress_callback):
+        """Parse a numbered plain-text bibliography in cascade mode.
+
+        With an LLM, every printed entry is extracted LLM-first and the LLM
+        rows are assigned to printed entries by source evidence (title, byline,
+        year), which keeps printed order, labels, real duplicates and ref_uid.
+        Entries without an assignable LLM row fall back to the deterministic
+        row under the same hard and soft checks as offline. If the LLM yields
+        no assignable row at all, the offline result is returned unchanged.
+        """
+        deterministic = self._parse_references_regex('\n'.join(entries))
+        if not self.llm_extractor:
+            return self._parse_numbered_regex(deterministic, entries)
+
+        originals = self._regex_rows_by_source(deterministic, entries)
+        if len(deterministic) == len(entries):
+            # A row whose source text cannot be traced back (e.g. normalised
+            # beyond recognition) still belongs to its position when the
+            # printed label agrees and its title is printed in that entry.
+            used = {id(ref) for ref in originals if ref is not None}
+            for index, ref in enumerate(deterministic):
+                title = self._numbered_source_words(ref.get('title') or '')
+                if (originals[index] is None and id(ref) not in used and title
+                        and ref.get('entry_number') == self._printed_entry_number(entries[index])
+                        and f' {title} ' in f' {self._numbered_source_words(entries[index])} '):
+                    originals[index] = ref
+        fallback = [self._sound_numbered_row(ref) for ref in originals]
+        slots = _NumberedSlots(
+            entries=entries, originals=originals, fallback=fallback,
+            flagged={index for index, ref in enumerate(fallback)
+                     if ref is None or numbered_author_collapse_issues(ref)},
+            rows=[None] * len(entries), pending=set(range(len(entries))),
+        )
+        repair_positions = [] if self._numbered_regex_complete(deterministic, entries) else [
+            index for index, ref in enumerate(fallback) if ref is None]
+        self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback, repair_positions)
+        if len(slots.pending) == len(entries):
+            logger.warning('LLM returned no assignable numbered references; using deterministic extraction')
+            return self._parse_numbered_regex(deterministic, entries)
+
+        for index in slots.pending:
+            slots.rows[index] = fallback[index]
+        hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
+        return self._finish_numbered_rows(slots.rows, entries, hinted)
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
@@ -4904,88 +5252,11 @@ class ArxivReferenceChecker:
                 self.last_reference_parser_method = 'bib'
                 return references
 
-        numbered_entries = self._split_numbered_reference_entries(bibliography_text)
+        numbered_entries = self._split_numbered_reference_entries(bibliography_text, allow_partial=True)
         expected_numbered_count = len(numbered_entries)
 
-        deterministic_references = []
-        if self.extraction_mode == 'cascade' and expected_numbered_count:
-            fatal_state_before_deterministic = (
-                self.fatal_error,
-                self.fatal_error_message,
-            )
-            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
-            if deterministic_references:
-                from refchecker.utils.text_utils import validate_parsed_references
-                validation = validate_parsed_references(
-                    deterministic_references,
-                    require_all=True,
-                    expected_count=expected_numbered_count,
-                )
-                complete = len(deterministic_references) >= expected_numbered_count
-                if validation['is_valid'] and complete:
-                    logger.info(
-                        "Using deterministic numbered-reference extraction "
-                        f"({len(deterministic_references)} references; quality "
-                        f"{validation['quality_score']:.2f})"
-                    )
-                    self.last_reference_parser_method = 'regex'
-                    self.fatal_error = False
-                    self.fatal_error_message = None
-                    return deterministic_references
-
-                # Repair only the entries that failed structural validation.
-                # This keeps cascade mode cheap and, more importantly, grounds
-                # the LLM in the exact cited strings instead of asking it to
-                # reinterpret an otherwise good bibliography wholesale.
-                invalid_indices = validation.get('invalid_indices') or []
-                if self.llm_extractor and complete and invalid_indices:
-                    invalid_entries = [
-                        deterministic_references[index].get('extraction_provenance', {}).get('source_text')
-                        or numbered_entries[index]
-                        for index in invalid_indices
-                    ]
-                    repaired_raw = self._extract_numbered_references_with_llm_chunks(
-                        invalid_entries
-                    )
-                    repaired = self._process_llm_extracted_references(repaired_raw)
-                    if len(repaired) == len(invalid_indices):
-                        repaired_candidate = list(deterministic_references)
-                        for index, repaired_ref, raw_entry in zip(
-                            invalid_indices, repaired, invalid_entries
-                        ):
-                            repaired_ref = dict(repaired_ref)
-                            repaired_ref.setdefault('raw_text', raw_entry)
-                            original = deterministic_references[index]
-                            provenance = record_extraction_source(
-                                repaired_ref, 'llm', source_text=raw_entry,
-                                entry_number=original.get('entry_number'),
-                            )
-                            for field, value in provenance['parsed_fields'].items():
-                                record_extraction_change(repaired_ref, field, original.get(field),
-                                                         value, 'targeted_llm_reparse')
-                            reconcile_reference_source(repaired_ref)
-                            repaired_candidate[index] = repaired_ref
-                        repaired_validation = validate_parsed_references(
-                            repaired_candidate,
-                            require_all=True,
-                            expected_count=expected_numbered_count,
-                        )
-                        if repaired_validation['is_valid']:
-                            logger.info(
-                                "Using deterministic extraction with %d targeted "
-                                "LLM-repaired reference(s)",
-                                len(invalid_indices),
-                            )
-                            self.last_reference_parser_method = 'llm'
-                            self.fatal_error = False
-                            self.fatal_error_message = None
-                            return repaired_candidate
-                logger.info(
-                    "Deterministic extraction needs LLM fallback "
-                    f"(quality {validation['quality_score']:.2f}, "
-                    f"{len(deterministic_references)} of {expected_numbered_count} references)"
-                )
-            self.fatal_error, self.fatal_error_message = fatal_state_before_deterministic
+        if self.extraction_mode == 'cascade' and numbered_entries:
+            return self._parse_numbered_cascade(bibliography_text, numbered_entries, progress_callback)
 
         if self.llm_extractor:
             try:
@@ -5008,17 +5279,6 @@ class ArxivReferenceChecker:
                             if len(chunked_processed) > len(processed_references):
                                 processed_references = chunked_processed
 
-                        if self.extraction_mode == 'cascade':
-                            fatal_error_before_fallback = self.fatal_error
-                            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
-                            if len(deterministic_references) > len(processed_references):
-                                logger.warning(
-                                    "Using deterministic numbered-reference fallback "
-                                    f"({len(deterministic_references)} references) after LLM under-extraction"
-                                )
-                                self.last_reference_parser_method = 'regex'
-                                return deterministic_references
-                            self.fatal_error = fatal_error_before_fallback
                     self.last_reference_parser_method = 'llm'
                     return attach_bibliography_sources(processed_references, bibliography_text, 'llm')
                 else:
@@ -5026,17 +5286,6 @@ class ArxivReferenceChecker:
             except Exception as e:
                 logger.warning(f"LLM reference extraction failed: {e}")
 
-        if self.extraction_mode == 'cascade' and expected_numbered_count:
-            if not deterministic_references:
-                deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
-            if deterministic_references:
-                logger.warning(
-                    "Using deterministic numbered-reference extraction "
-                    f"({len(deterministic_references)} references)"
-                )
-                self.last_reference_parser_method = 'regex'
-                return deterministic_references
-        
         if not self.llm_extractor:
             logger.warning("No LLM extractor configured for reference extraction")
             self.fatal_error = True
@@ -5236,25 +5485,22 @@ class ArxivReferenceChecker:
             # BibTeX parsing is robust, so we don't set used_unreliable_extraction
             return self._parse_bibtex_references(bibliography_text)
         
-        # Check if this is biblatex format
-        from refchecker.utils.biblatex_parser import detect_biblatex_format  
+        from refchecker.utils.biblatex_parser import detect_biblatex_format, has_biblatex_marker
         if detect_biblatex_format(bibliography_text):
             logger.debug("Detected biblatex format, using biblatex-specific parsing")
-            # biblatex parsing is also robust, so we don't set used_unreliable_extraction
             biblatex_refs = self._parse_biblatex_references(bibliography_text)
-            
-            # If biblatex parsing returned empty results (due to quality validation),
-            # cannot proceed without LLM
-            if not biblatex_refs:
+            if biblatex_refs:
+                return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
+            if has_biblatex_marker(bibliography_text):
                 logger.error("Biblatex parser returned no valid references (failed quality validation). "
                              "Use --llm-provider to enable LLM-based extraction.")
                 if not self.debug_mode:
-                    print(f"\n  ❌  Biblatex parser found no valid references (failed quality validation).")
-                    print(f"      Use --llm-provider openai (or anthropic/google) to enable LLM-based extraction.")
+                    print("\n  ❌  Biblatex parser found no valid references (failed quality validation).")
+                    print("      Use --llm-provider openai (or anthropic/google) to enable LLM-based extraction.")
                 self.fatal_error = True
                 return []
-            else:
-                return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
+            # Bracket numbering alone is also common in plain text and DOCX.
+            logger.debug("Biblatex heuristic rejected numbered text; trying generic regex parsing")
         
         # --- IMPROVED SPLITTING: handle concatenated references like [3]... [4]... ---
         # First, normalize the bibliography text to handle multi-line references
@@ -5267,13 +5513,17 @@ class ArxivReferenceChecker:
         normalized_bib = re.sub(r'(\[\d+\])(\d)', r'\1 \2', normalized_bib)
         
         
-        # Handle the case where the last reference might be incomplete
-        # Check if the text ends with a reference number followed by content
-        if re.search(r'\[\d+\][^[]*$', normalized_bib):
+        # A final URL, DOI, or publication year can close an entry without a
+        # period; periods inside the identifier are not entry boundaries.
+        ends_with_field = re.search(r'https?://\S+$|\b10\.\d{4,9}/\S+$|\b(?:19|20)\d{2}$',
+                                    normalized_bib, re.IGNORECASE)
+        last_numbered_ref = re.search(r'\[\d+\][^[]*$', normalized_bib)
+        if not ends_with_field and last_numbered_ref:
             # The last reference is incomplete, try to find a better ending
             # Look for the last complete sentence or period, but avoid truncating file extensions
             last_period = normalized_bib.rfind('.')
-            if last_period > 0:
+            # Never truncate an earlier entry to find an end for this one.
+            if last_period > last_numbered_ref.start():
                 # Check if this period is part of a file extension
                 text_after_period = normalized_bib[last_period+1:last_period+5]  # Check next 4 chars
                 if not re.match(r'^[a-zA-Z]{2,4}$', text_after_period):
@@ -5291,25 +5541,12 @@ class ArxivReferenceChecker:
         has_numbered_refs = bool(re.search(r'\[\d+\]', normalized_bib))
         
         if len(numbered_refs) > 1 and has_numbered_refs:
-            # Reconstruct references, as split removes the delimiter
-            temp = []
-            for part in numbered_refs:
-                if re.match(r'^\[\d+\]$', part):
-                    if temp:
-                        joined_ref = ''.join(temp).strip()
-                        references.append(joined_ref)
-                        temp = []
-                    temp.append(part)
-                else:
-                    temp.append(part)
-            if temp:
-                joined_ref = ''.join(temp).strip()
-                references.append(joined_ref)
-            # Remove empty or very short entries, but be less aggressive to preserve order
-            references = [r for r in references if len(r.strip()) > 10 and not re.match(r'^\[\d+\]$', r.strip())]
-            # Ensure the last chunk is included if not already
-            if numbered_refs[-1].strip() and not any(numbered_refs[-1].strip() in r for r in references):
-                references.append(numbered_refs[-1].strip())
+            # The captured delimiters alternate with their text. Any preamble
+            # before the first delimiter is not a numbered bibliography entry.
+            references = [
+                (label + content).strip()
+                for label, content in zip(numbered_refs[1::2], numbered_refs[2::2])
+            ]
             # Additional defense: filter out numbered items that are clearly not references
             validated_references = []
             for ref in references:
@@ -5317,6 +5554,12 @@ class ArxivReferenceChecker:
                     validated_references.append(ref)
                 else:
                     logger.debug(f"Filtered out non-reference item: {ref[:100]}...")
+            if not validated_references:
+                # The generic line fallback would reparse the rejected numbered
+                # items as one unnumbered placeholder.
+                logger.warning("No bibliographic entries found in numbered input")
+                self.fatal_error = True
+                return []
             
             logger.debug(f"Before validation: {len(references)} references")
             logger.debug(f"After validation: {len(validated_references)} references")
@@ -5393,9 +5636,7 @@ class ArxivReferenceChecker:
                 doi = doi.split('*')[0]
             return doi
 
-        arxiv_refs = []
-        non_arxiv_refs = []
-        other_refs = []
+        structured_refs = []
         arxiv_patterns = [
             r'arxiv\.org/[^\s,\)]+',
             r'arxiv\.org/pdf/\d+\.\d+(?:v\d+)?',
@@ -5516,7 +5757,7 @@ class ArxivReferenceChecker:
                     'type': 'arxiv'
                 }
                 logger.debug(f"Extracted arXiv reference {i+1}: {structured_ref['title']}")
-                arxiv_refs.append(structured_ref)
+                structured_refs.append(structured_ref)
             else:
                 doi = None
                 url = None
@@ -5614,7 +5855,7 @@ class ArxivReferenceChecker:
                         'type': 'non-arxiv'
                     }
                     logger.debug(f"Extracted non-arXiv reference: {structured_ref}")
-                    non_arxiv_refs.append(structured_ref)
+                    structured_refs.append(structured_ref)
                 else:
                     extracted_data = self.extract_authors_title_from_academic_format(ref)
                     if extracted_data:
@@ -5667,12 +5908,8 @@ class ArxivReferenceChecker:
                         'type': 'other'
                     }
                     logger.debug(f"Extracted other reference {i+1}: {structured_ref['title']}")
-                    other_refs.append(structured_ref)
-        logger.debug(f"Extracted {len(arxiv_refs)} structured references with arxiv links")
-        logger.debug(f"Extracted {len(non_arxiv_refs)} structured references without arxiv links")
-        logger.debug(f"Extracted {len(other_refs)} structured references without URLs or DOIs")
-        all_refs = arxiv_refs + non_arxiv_refs + other_refs
-        return attach_bibliography_sources(all_refs, bibliography_text, 'regex')
+                    structured_refs.append(structured_ref)
+        return attach_bibliography_sources(structured_refs, bibliography_text, 'regex')
     
     def _parse_bibtex_references(self, bibliography_text):
         """

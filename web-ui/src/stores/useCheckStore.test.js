@@ -142,6 +142,89 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references.map(row => row.status)).toEqual(['verified', 'warning'])
   })
 
+  it('keeps the server-reported start phase when adopting a running check after reload', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    useCheckStore.getState().adoptSession({ id: 8, session_id: 'phase', status: 'in_progress', status_message: 'Extracting text from file...' })
+    expect(useCheckStore.getState().statusMessage).toBe('Extracting text from file...')
+  })
+
+  it('reconciles compact history by UID before and after the reconnect snapshot', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const { useHistoryStore } = await import('./useHistoryStore')
+    const store = useCheckStore.getState()
+    const b = { ref_uid: 'b', index: 2, title: 'B', status: 'verified' }
+    const check = { id: 7, session_id: 'scan', results: [b], total_refs: 2, status: 'in_progress' }
+    store.registerSession('scan', 7)
+    store.adoptSession(check)
+    useHistoryStore.setState({ history: [check], selectedCheck: check, selectedCheckId: 7 })
+    const frame = (type, data) => ({ type, session_id: 'scan', check_id: 7, ...data })
+    const a = { ref_uid: 'a', index: 1, title: 'A', status: 'warning' }
+    store.flushBatchedMessages([frame('reference_result', a), frame('scan_reference_snapshot', {
+      references: [{ ...a, status: 'pending' }, b],
+    })])
+    for (const rows of [useCheckStore.getState().references, useHistoryStore.getState().selectedCheck.results]) {
+      expect(rows.map(({ ref_uid, status }) => [ref_uid, status])).toEqual([['a', 'warning'], ['b', 'verified']])
+    }
+  })
+
+  it('merges polled and history results by UID without regressing verdicts', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const { useHistoryStore } = await import('./useHistoryStore')
+    useCheckStore.setState({ references: [
+      { ref_uid: 'a', index: 0, scan_position: 0, status: 'verified' },
+      { ref_uid: 'b', index: 1, scan_position: 1, status: 'checking' },
+    ] })
+    useCheckStore.getState().mergePolledReferences([
+      { ref_uid: 'b', index: 2, status: 'warning' }, { ref_uid: 'a', index: 1, status: 'pending' },
+    ])
+    expect(useCheckStore.getState().references.map(r => [r.ref_uid, r.status])).toEqual([['a', 'verified'], ['b', 'warning']])
+
+    const check = { id: 9, status: 'in_progress', results: [{ ref_uid: 'b', index: 2, status: 'verified' }] }
+    useHistoryStore.setState({ history: [check], selectedCheck: check, selectedCheckId: 9, detailCache: { 9: { check } } })
+    useHistoryStore.getState().mergeHistoryScanReferences(9, [{ type: 'reference_result', data: { ref_uid: 'a', index: 1, status: 'error' } }])
+    const state = useHistoryStore.getState()
+    for (const rows of [state.history[0].results, state.selectedCheck.results]) {
+      expect(rows.map(r => [r.ref_uid, r.status])).toEqual([['a', 'error'], ['b', 'verified']])
+    }
+    expect(state.detailCache[9]).toBeUndefined()
+    useHistoryStore.setState({ history: [{ ...check, status: 'completed' }], selectedCheck: null })
+    useHistoryStore.getState().mergeHistoryScanReferences(9, [{ type: 'reference_result', data: { ref_uid: 'c', index: 3 } }])
+    expect(useHistoryStore.getState().history[0].results).toHaveLength(1)
+  })
+
+  it('routes database progress by check, session and UID without changing verdicts', async () => {
+    const { logger } = await import('../utils/logger')
+    const warn = vi.spyOn(logger, 'warn')
+    const { useCheckStore } = await import('./useCheckStore')
+    const store = useCheckStore.getState
+    const send = (session_id, check_id, sequence, done) => store().handleWebSocketMessage({
+      type: 'reference_database_progress', session_id, check_id, sequence,
+      references: [{ ref_uid: 'same-uid', done, total: 3 }],
+    })
+    store().startCheck('scan', 7)
+    store().registerSession('other', 8)
+    useCheckStore.setState({ references: [{ ref_uid: 'same-uid', status: 'pending' }] })
+    send('scan', 7, 2, 2)
+    send('scan', 7, 1, 1)
+    send('other', 7, 8, 3)
+    send('other', 8, 1, 0)
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 2, total: 3 })
+    expect(store().databaseProgress[8].rows.get('same-uid')).toEqual({ done: 0, total: 3 })
+    expect(store().references[0].status).toBe('pending')
+    store().unregisterSession('scan')
+    send('scan', 7, 3, 3)
+    expect(store().databaseProgress[7]).toBeUndefined()
+    store().registerSession('new-scan', 7)
+    send('new-scan', 7, 1, 0)
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 0, total: 3 })
+    store().startCheck('new-scan', 7)
+    store().flushBatchedMessages([{ type: 'reference_database_progress', session_id: 'new-scan', check_id: 7,
+      sequence: 2, references: [{ ref_uid: 'same-uid', done: 1, total: 3 }] }])
+    expect(store().databaseProgress[7].rows.get('same-uid')).toEqual({ done: 1, total: 3 })
+    // QA B13: live telemetry is a known frame, never an "Unknown message type".
+    expect(warn.mock.calls.filter(([, text]) => String(text).startsWith('Unknown message type'))).toEqual([])
+  })
+
   it('keeps availability with the correct run across concurrent sessions and later progress', async () => {
     const { useCheckStore } = await import('./useCheckStore')
     const { useHistoryStore } = await import('./useHistoryStore')

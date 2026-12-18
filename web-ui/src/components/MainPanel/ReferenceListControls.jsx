@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { useHistoryStore } from '../../stores/useHistoryStore'
-import { patchCompletedReference } from '../../stores/useReferenceSearchStore'
-import { createReferenceList, renameReferenceList, deleteReferenceList } from '../../utils/api'
+import useReferenceListMutations from '../../hooks/useReferenceListMutations'
 
 const buttonStyle = {
   color: 'var(--color-text-primary)',
@@ -17,8 +16,7 @@ export default function ReferenceListControls(props) {
 function ReferenceListControlsForm({ checkId, activeList, onSelectList }) {
   const [action, setAction] = useState(null)
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const { busy, error, setError, run } = useReferenceListMutations(checkId)
 
   const open = (next) => {
     setError('')
@@ -28,28 +26,10 @@ function ReferenceListControlsForm({ checkId, activeList, onSelectList }) {
 
   const save = async (event) => {
     event.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      let response
-      if (action === 'delete') response = await deleteReferenceList(checkId, activeList.id)
-      else if (action === 'rename') response = await renameReferenceList(checkId, activeList.id, name.trim())
-      else response = await createReferenceList(checkId, name.trim())
-      const { lists, list, references } = response.data
-      for (const reference of references || []) {
-        patchCompletedReference({
-          check_id: checkId, reference_key: `uid:${reference.ref_uid}`,
-        }, reference, { reviewMove: true })
-      }
-      const history = useHistoryStore.getState()
-      history.updateCheckReferenceLists(checkId, lists)
-      setAction(null)
-      if (history.selectedCheckId === checkId) onSelectList(list?.id || null)
-    } catch (e) {
-      setError(e?.response?.data?.detail || 'The change to the reference list could not be saved.')
-    } finally {
-      setBusy(false)
-    }
+    const result = await run(action, { list: activeList, name })
+    if (!result.ok) return
+    setAction(null)
+    if (useHistoryStore.getState().selectedCheckId === checkId) onSelectList(result.list?.id || null)
   }
 
   if (!action) {

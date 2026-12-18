@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
 
   return {
     apiInstance,
+    logger: { debug: vi.fn(), error: vi.fn() },
     create: vi.fn(() => apiInstance),
   }
 })
@@ -25,8 +26,25 @@ vi.mock('axios', () => ({
   },
 }))
 
+vi.mock('./logger', () => ({ logger: mocks.logger }))
+
 import * as api from './api'
 import { useKeyStore } from '../stores/useKeyStore'
+
+it('logs folder routes and status without logging private request or error payloads', async () => {
+  const [request, requestError] = mocks.apiInstance.interceptors.request.use.mock.calls[0]
+  const [response, responseError] = mocks.apiInstance.interceptors.response.use.mock.calls[0]
+  const secret = 'fixture-private-note'
+  const config = { method: 'post', url: '/folders', data: { note: secret } }
+  const error = { config, response: { status: 422, data: { detail: secret } } }
+  expect(request(config)).toBe(config)
+  response({ status: 201, config, data: { note: secret } })
+  await expect(requestError(error)).rejects.toBe(error)
+  await expect(responseError(error)).rejects.toBe(error)
+  expect(mocks.logger.debug).toHaveBeenCalledWith('API', 'POST /folders/*')
+  expect(mocks.logger.error).toHaveBeenCalledWith('API', 'Error from /folders/*', { status: 422 })
+  expect(JSON.stringify([...mocks.logger.debug.mock.calls, ...mocks.logger.error.mock.calls])).not.toContain(secret)
+})
 
 describe('database availability API', () => {
   beforeEach(() => {

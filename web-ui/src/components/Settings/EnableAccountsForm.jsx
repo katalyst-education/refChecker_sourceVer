@@ -99,7 +99,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
       <div className="flex items-center gap-2">
         <button type="button" onClick={apply} disabled={busy}
           className="text-sm rounded-md px-3 py-1.5 font-medium disabled:opacity-50"
-          style={{ background: accent, color: '#fff' }}>
+          style={{ background: accent, color: 'var(--sv-text-on-primary)' }}>
           {busy ? 'Applying…' : multiuser ? 'Apply & restart' : 'Save (keep single-user)'}
         </button>
         {cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-success, #10b981)' }}>accounts currently ON</span>}

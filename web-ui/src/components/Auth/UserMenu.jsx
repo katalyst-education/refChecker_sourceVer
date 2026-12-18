@@ -100,7 +100,7 @@ export default function UserMenu({ onOpenAdmin }) {
               className="w-full text-left px-4 py-2 text-sm transition-colors"
               style={{ color: 'var(--color-text-primary)' }}
             >
-              Admin dashboard
+              Statistics
             </button>
           )}
           <button

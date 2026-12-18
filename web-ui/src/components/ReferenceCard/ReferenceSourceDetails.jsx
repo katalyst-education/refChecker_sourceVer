@@ -45,7 +45,7 @@ export default function ReferenceSourceDetails({ reference, checkId }) {
       <summary className="cursor-pointer">
         Source bibliography{evidence?.entry_number ? ` [${evidence.entry_number}]` : ''}
         {review.length > 0 && (
-          <span style={{ color: 'var(--color-warning)' }}>
+          <span style={{ color: 'var(--sv-tag-yellow)' }}>
             {' · Review '}{review.map(([field]) => publicationLabels[field] || field).join(', ')}
           </span>
         )}

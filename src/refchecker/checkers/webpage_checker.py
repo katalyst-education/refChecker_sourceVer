@@ -9,6 +9,7 @@ from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
 from refchecker.utils.text_utils import strip_latex_commands
+from refchecker.utils.url_utils import get_public_url
 from refchecker.utils.web_access_errors import (
     http_access_failure, request_access_failure, url_access_failure,
 )
@@ -105,15 +106,14 @@ class WebPageChecker:
             request_delay: Delay between requests to be respectful to servers
         """
         self.request_delay = request_delay
-        self.session = requests.Session()
-        self.session.headers.update({
+        self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'en-US,en;q=0.5',
             'Accept-Encoding': 'gzip, deflate',
             'Connection': 'keep-alive',
             'Referer': 'https://www.google.com/',
-        })
+        }
         self.last_request_time = 0
     
     def _reference_url(self, reference: Dict[str, Any]) -> str:
@@ -299,7 +299,11 @@ class WebPageChecker:
                 # result when the optional browser runtime/session is absent.
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
-                response = self.session.get(url, timeout=timeout, allow_redirects=True)
+                try:
+                    response = get_public_url(url, headers=self.request_headers, timeout=timeout)
+                except ValueError as exc:
+                    # Keep policy refusals and resolver errors in the same access-result contract.
+                    raise requests.exceptions.InvalidURL(str(exc)) from exc
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
         except requests.exceptions.RequestException as e:

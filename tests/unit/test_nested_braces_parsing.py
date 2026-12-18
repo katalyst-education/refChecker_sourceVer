@@ -35,8 +35,8 @@ class TestNestedBraceParsing(unittest.TestCase):
         self.assertEqual(len(references), 1)
         ref = references[0]
         
-        # Title should be extracted and outer braces removed
-        self.assertEqual(ref['title'], 'Jailbroken: How Does {LLM} Safety Training Fail?')
+        # Display title drops case-protection braces but keeps their capitalization.
+        self.assertEqual(ref['title'], 'Jailbroken: How Does LLM Safety Training Fail?')
         
         # Journal should be extracted and outer braces removed
         self.assertEqual(ref['journal'], 'CoRR abs/2307.02483')
@@ -69,8 +69,9 @@ class TestNestedBraceParsing(unittest.TestCase):
         self.assertEqual(len(references), 1)
         ref = references[0]
         
-        # Should extract the title correctly, removing only the outermost braces
-        self.assertEqual(ref['title'], '{A {Deeply} Nested} Title with {Multiple} Levels')
+        # Normalized titles drop nested protection groups; raw source stays as typed.
+        self.assertEqual(ref['title'], 'A Deeply Nested Title with Multiple Levels')
+        self.assertIn('{{{A {Deeply} Nested} Title with {Multiple} Levels}}', ref['raw_text'])
         self.assertNotEqual(ref['title'], 'Unknown Title')
     
     def test_single_braced_content(self):
@@ -89,7 +90,7 @@ class TestNestedBraceParsing(unittest.TestCase):
         self.assertEqual(len(references), 1)
         ref = references[0]
         
-        self.assertEqual(ref['title'], 'Regular Title with {Some} Emphasis')
+        self.assertEqual(ref['title'], 'Regular Title with Some Emphasis')
         self.assertEqual(ref['journal'], 'Regular Journal')
         self.assertNotEqual(ref['title'], 'Unknown Title')
     

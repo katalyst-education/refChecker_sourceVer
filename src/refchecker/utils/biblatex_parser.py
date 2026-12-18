@@ -135,6 +135,10 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
     return False
 
 
+def has_biblatex_marker(text: str) -> bool:
+    return 'biblatex auxiliary file' in text
+
+
 def detect_biblatex_format(text: str) -> bool:
     """
     Detect if text contains biblatex .bbl format references
@@ -149,10 +153,8 @@ def detect_biblatex_format(text: str) -> bool:
     # This is different from BibTeX (@article{}) and standard numbered lists
     
     # Must have the biblatex auxiliary file marker or numbered reference pattern
-    has_biblatex_marker = 'biblatex auxiliary file' in text
     has_numbered_refs = bool(re.search(r'^\[\d+\]\s+[A-Z]', text, re.MULTILINE))
-    
-    return has_biblatex_marker or has_numbered_refs
+    return has_biblatex_marker(text) or has_numbered_refs
 
 
 def _validate_parsing_quality(references: List[Dict[str, Any]]) -> bool:
@@ -232,9 +234,8 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
     for match in re.finditer(r'^\[(\d+)\]', text, re.MULTILINE):
         entry_starts.append((int(match.group(1)), match.start(), match.end()))
     
-    # Sort by entry number to ensure correct order
-    entry_starts.sort()
-    
+    # The next source offset is only meaningful in document order. Labels can
+    # repeat or be out of order, even when the entries otherwise look valid.
     matches = []
     for i, (entry_num, start, end) in enumerate(entry_starts):
         # Find the content between this entry and the next (or end of text)

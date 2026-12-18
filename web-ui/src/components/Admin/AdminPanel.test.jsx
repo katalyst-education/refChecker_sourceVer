@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminPanel from './AdminPanel'
 
@@ -168,10 +168,10 @@ describe('AdminPanel', () => {
 
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
-    // Scope each assertion to its own stat card: several totals share a value.
+    // Scope each assertion to its own stat tile: several totals share a value.
     const statFor = (label) => {
-      const node = Array.from(container.querySelectorAll('div')).find(
-        (el) => el.className.includes('text-xs') && el.textContent === label
+      const node = Array.from(container.querySelectorAll('.sv-stats__tile-label')).find(
+        (el) => el.textContent === label
       )
       return node?.nextElementSibling?.textContent
     }
@@ -179,7 +179,8 @@ describe('AdminPanel', () => {
     expect(statFor('Users')).toBe('5')
     expect(statFor('Checks')).toBe('40')
     expect(statFor('References')).toBe('800')
-    expect(statFor('Avg duration')).toBe('4.2s')
+    // 4200 ms as minutes:seconds, the format of the Statistics design.
+    expect(statFor('Avg duration')).toBe('0:04')
     expect(screen.getByText('87.5%')).toBeTruthy()
     expect(screen.getByText('12 registered')).toBeTruthy()
   })
@@ -188,8 +189,8 @@ describe('AdminPanel', () => {
     const { container } = render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
-    const label = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.className.includes('text-xs') && el.textContent === 'Users'
+    const label = Array.from(container.querySelectorAll('.sv-stats__tile-label')).find(
+      (el) => el.textContent === 'Users'
     )
     // active_users (5), not total_users (12).
     expect(label?.nextElementSibling?.textContent).toBe('5')
@@ -272,8 +273,13 @@ describe('AdminPanel', () => {
     render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(mocks.getAdminOverview).toHaveBeenCalledWith(30))
 
-    fireEvent.change(screen.getByLabelText('Time window'), { target: { value: '0' } })
+    // The time window is a group of range buttons on the Statistics page.
+    const range = within(screen.getByRole('group', { name: 'Time window' }))
+    expect(range.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(range.getByRole('button', { name: 'All time' }))
     await waitFor(() => expect(mocks.getAdminOverview).toHaveBeenCalledWith(0))
+    expect(mocks.getAdminUsers).toHaveBeenCalledWith(0)
+    expect(mocks.getAdminPapers).toHaveBeenCalledWith(0)
   })
 
   it('surfaces a load failure instead of rendering empty stats', async () => {
@@ -297,6 +303,21 @@ describe('AdminPanel', () => {
     for (const el of container.querySelectorAll('button')) {
       expect(el.className).not.toMatch(/hover:bg-(black|white|blue|red|gray|slate)/)
     }
+  })
+
+  it('is a page titled Statistics that takes focus and offers a way back', async () => {
+    const onClose = vi.fn()
+    render(<AdminPanel open onClose={onClose} />)
+    const page = screen.getByRole('main', { name: 'Statistics' })
+    expect(within(page).getByRole('heading', { level: 2, name: 'Statistics' })).toHaveFocus()
+    expect(within(page).getByText('How SourceVerifier is used on this server.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
+    // 30 errors and 12 warnings on 800 references: rates, not shares.
+    expect(screen.getByText('3.8 per 100 references')).toBeInTheDocument()
+    expect(screen.getByText('1.5 per 100 references')).toBeInTheDocument()
+    expect(screen.getByText('20 per check')).toBeInTheDocument()
   })
 
   it('marks the active tab so the selection is visible', async () => {
@@ -391,11 +412,13 @@ describe('AdminPanel', () => {
       mocks.getAdminOverview.mockImplementationOnce(() => new Promise(resolve => { finishEarlier = resolve }))
       mocks.getAdminOverview.mockResolvedValueOnce({ data: { ...overview, totals: { ...overview.totals, checks: 77 } } })
       render(<AdminPanel open onClose={() => {}} />)
-      fireEvent.change(screen.getByLabelText('Time window'), { target: { value: '7' } })
+      const range = within(screen.getByRole('group', { name: 'Time window' }))
+      fireEvent.click(range.getByRole('button', { name: '7 days' }))
       await screen.findByText('77')
       await act(async () => { finishEarlier({ data: overview }) })
       expect(screen.getByText('77')).toBeInTheDocument()
-      expect(screen.getByLabelText('Time window')).toHaveValue('7')
+      expect(range.getByRole('button', { name: '7 days' })).toHaveAttribute('aria-pressed', 'true')
+      expect(range.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'false')
     })
   })
 

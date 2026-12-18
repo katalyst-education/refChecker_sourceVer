@@ -80,6 +80,7 @@ def _paper_group_expr(alias: str = "") -> str:
     p = f"{alias}." if alias else ""
     return f"""
     CASE
+        WHEN {p}source_type = 'text' THEN 'c:' || {p}id
         WHEN {p}paper_key IS NOT NULL AND TRIM({p}paper_key) != ''
              AND LOWER(TRIM({p}paper_key)) NOT IN ({_sql_list(_PLACEHOLDER_KEYS)})
             THEN 'k:' || LOWER(TRIM({p}paper_key))

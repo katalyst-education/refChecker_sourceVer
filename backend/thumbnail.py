@@ -6,6 +6,7 @@ Thumbnails are cached on disk to avoid regeneration.
 """
 import os
 import logging
+import tempfile
 from pathlib import Path
 from typing import Optional
 import asyncio
@@ -320,6 +321,29 @@ def is_probably_placeholder_thumbnail(path: str) -> bool:
         return False
 
 
+def is_blank_text_thumbnail(path: str) -> bool:
+    """Return True for an inkless text card (pre-B11 insert_textbox overflow).
+
+    Only background and frame were drawn, so the interior is one flat light
+    colour. Seeded placeholders (grey skeleton lines) and any rendered text
+    have darker pixels and are not considered blank.
+    """
+    try:
+        if not path or not os.path.exists(path):
+            return False
+
+        from PIL import Image
+
+        with Image.open(path) as image:
+            width, height = image.size
+            if width != THUMBNAIL_WIDTH or height != int(THUMBNAIL_WIDTH * 1.4):
+                return False
+            interior = image.convert("L").crop((2, 2, width - 2, height - 2))
+            return interior.getextrema()[0] >= 240
+    except Exception:
+        return False
+
+
 def generate_pdf_preview(
     pdf_path: str,
     output_path: Optional[str] = None,
@@ -601,13 +625,19 @@ def get_text_thumbnail(
     Returns:
         Path to the generated thumbnail, or None if generation failed
     """
+    fallback_path = None
     try:
         import fitz
         
         output_path = get_thumbnail_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
         if os.path.exists(output_path):
-            return output_path
+            if not is_blank_text_thumbnail(output_path):
+                return output_path
+            # Blank card cached before the overflow fix: regenerate once,
+            # keep serving the old file if that fails.
+            logger.info(f"Regenerating blank text thumbnail: {output_path}")
+            fallback_path = output_path
         
         # Try to read text content from file
         text_content = text_preview
@@ -646,14 +676,19 @@ def get_text_thumbnail(
             if len(text_content) > 2000:
                 display_text += "\n..."
             
-            # Insert text with small font
-            page.insert_textbox(
-                text_rect,
-                display_text,
-                fontsize=6,
-                color=(0.2, 0.2, 0.2),
-                fontname="helv"
-            )
+            # insert_textbox writes nothing when the text overflows the box
+            # (e.g. long DOCX paragraphs), so shrink the excerpt until it fits.
+            while True:
+                overflow = page.insert_textbox(
+                    text_rect,
+                    display_text,
+                    fontsize=6,
+                    color=(0.2, 0.2, 0.2),
+                    fontname="helv"
+                )
+                if overflow >= 0 or len(display_text) <= 40:
+                    break
+                display_text = display_text[:int(len(display_text) * 0.85)].rstrip() + "\n..."
         else:
             # Fallback: Draw placeholder lines
             line_height = 12
@@ -676,20 +711,27 @@ def get_text_thumbnail(
                 )
                 y += line_height
         
-        # Render to pixmap and save
+        # Render to pixmap and save atomically (an old file stays intact on failure)
         pix = page.get_pixmap(alpha=False)
-        pix.save(output_path)
         doc.close()
+        fd, tmp_path = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(output_path))
+        os.close(fd)
+        try:
+            pix.save(tmp_path)
+            os.replace(tmp_path, output_path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
         
         logger.info(f"Created text thumbnail: {output_path}")
         return output_path
         
     except ImportError:
         logger.error("PyMuPDF (fitz) is not installed")
-        return None
+        return fallback_path
     except Exception as e:
         logger.error(f"Error generating text thumbnail: {e}")
-        return None
+        return fallback_path
 
 
 def get_text_preview(

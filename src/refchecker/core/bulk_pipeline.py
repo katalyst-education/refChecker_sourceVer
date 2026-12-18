@@ -1101,6 +1101,14 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
         )
         return []
 
+    split_numbered = getattr(checker, '_split_numbered_reference_entries', None)
+    if (getattr(checker, 'extraction_mode', 'cascade') == 'cascade' and split_numbered
+            and split_numbered(bibliography_text, allow_partial=True)):
+        # A partial deterministic pass would hide which numbered slots need
+        # repair. Keep these provider calls and source alignment in the shared
+        # cascade instead of treating them as one opaque bulk batch item.
+        return checker.parse_references(bibliography_text)
+
     deterministic_references = []
     if (
         getattr(checker, 'extraction_mode', 'cascade') == 'cascade'

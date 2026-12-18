@@ -16,7 +16,7 @@ def add_ref_client(monkeypatch):
 
     The stubbed ``db`` holds a small in-memory reference list (a verified DOI,
     an arXiv-only ref, and a title-only ref) and records every
-    ``replace_check_references`` so a test can assert whether an insert actually
+    ``insert_check_reference`` so a test can assert whether an insert actually
     happened.
     """
     from fastapi.testclient import TestClient
@@ -38,15 +38,15 @@ def add_ref_client(monkeypatch):
     async def _get_check_references(check_id, user_id=None):
         if check_id != 42:
             return None
-        # Return a copy so the route mutating it doesn't corrupt our fixture.
         return [dict(r) for r in existing]
 
-    async def _replace_check_references(check_id, results, user_id=None):
+    async def _insert_check_reference(check_id, reference, **_):
+        results = [*existing, dict(reference, index=4)]
         captured["replaced"] = results
-        return True
+        return results, 3
 
     monkeypatch.setattr(backend_main.db, "get_check_references", _get_check_references)
-    monkeypatch.setattr(backend_main.db, "replace_check_references", _replace_check_references)
+    monkeypatch.setattr(backend_main.db, "insert_check_reference", _insert_check_reference)
 
     client = TestClient(app)
     try:

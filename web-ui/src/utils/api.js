@@ -13,15 +13,24 @@ const api = axios.create({
   withCredentials: true, // send rc_auth cookie on every request
 })
 
+// Private folder notes and validation responses must never enter debug logs.
+const isFolderRequest = (url) => /^\/folders(?:[/?]|$)/.test(url || '')
+const loggedRoute = (url) => isFolderRequest(url) ? '/folders/*' : url
+
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
+    if (isFolderRequest(config.url)) {
+      logger.debug('API', config.method?.toUpperCase() + ' ' + loggedRoute(config.url))
+      return config
+    }
     logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`,
       config.url === '/databases/health' ? { force: config.data?.force === true } : config.data)
     return config
   },
   (error) => {
-    logger.error('API', 'Request error', error)
+    if (isFolderRequest(error.config?.url)) logger.error('API', 'Folder request error')
+    else logger.error('API', 'Request error', error)
     return Promise.reject(error)
   }
 )
@@ -29,14 +38,18 @@ api.interceptors.request.use(
 // Response interceptor: logging + 401 handler
 api.interceptors.response.use(
   (response) => {
-    logger.debug('API', `Response ${response.status} from ${response.config.url}`)
+    logger.debug('API', `Response ${response.status} from ${loggedRoute(response.config.url)}`)
     return response
   },
   (error) => {
     if (error.response?.status === 401) {
       window.dispatchEvent(new CustomEvent('auth:unauthorized'))
     }
-    logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    if (isFolderRequest(error.config?.url)) {
+      logger.error('API', 'Error from ' + loggedRoute(error.config.url), { status: error.response?.status })
+    } else {
+      logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    }
     return Promise.reject(error)
   }
 )
@@ -169,6 +182,19 @@ export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}
 export const shareBatchWithTeam = (batchId, teamId) =>
   api.patch(`/batch/${batchId}`, { team_id: teamId })
 export const recheck = (id) => api.post(`/recheck/${id}`)
+export const recheckBatch = (batchId) => api.post(`/recheck/batch/${batchId}`)
+
+// Private folders (independent of batch and history).
+export const getFolders = (signal) => api.get('/folders', { signal })
+export const createFolder = (body) => api.post('/folders', body)
+export const renameFolder = (id, name) => api.patch('/folders/' + id, { name })
+export const getFolderChecks = (id, signal) => api.get('/folders/' + id + '/checks', { signal })
+export const moveFolderChecks = (id, checkIds) => api.put('/folders/' + id + '/checks', { check_ids: checkIds })
+export const unlinkFolderCheck = (id, checkId) => api.delete('/folders/' + id + '/checks/' + checkId)
+
+export const exportFolderFile = (id, fmt) => api.get('/folders/' + id + '/export', {
+  params: { fmt }, responseType: 'blob', timeout: 120000,
+})
 
 // Admin operations
 export const clearCache = () => api.delete('/admin/cache')
@@ -206,8 +232,9 @@ export const listLLMModels = (provider, api_key, endpoint) =>
   api.post('/llm-configs/models', { provider, api_key, endpoint })
 
 // Global identity-keyed reference cache ("Seen References" tab)
-export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
-  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}) } })
+// `status` ('verified' | 'unverified') narrows the page on the server.
+export const listSeenReferences = (limit = 200, offset = 0, q = null, status = null) =>
+  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}), ...(status ? { status } : {}) } })
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>
@@ -254,6 +281,7 @@ const _exportParams = ({ fmt = 'html', corrections = false, summary, review_list
   }
   return p.toString()
 }
+export const getExportCapabilities = () => api.get('/export/capabilities', { timeout: 5000 })
 export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>
@@ -262,6 +290,7 @@ export const exportBatchFile = (batchId, opts = {}) =>
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { params: { wait: false } })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
+export const recheckCitationIntegrity = (checkId) => api.post(`/check/${checkId}/citation-integrity`, null, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The
 // optional config carries {llm_config_id, provider, model, api_key}.
@@ -288,6 +317,8 @@ export const addReferenceToCheck = (checkId, payload) =>
   api.post(`/history/${checkId}/references`, payload)
 export const removeReferenceFromCheck = (checkId, refId) =>
   api.delete(`/history/${checkId}/references/${encodeURIComponent(refId)}`)
+export const restoreReferenceToCheck = (checkId, refId) =>
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/restore`)
 export const moveReferenceReviewList = (checkId, refId, destination) =>
   api.patch(`/history/${checkId}/references/${encodeURIComponent(refId)}/review-list`, { destination })
 export const createReferenceList = (checkId, name) =>

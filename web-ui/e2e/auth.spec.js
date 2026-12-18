@@ -190,7 +190,7 @@ test.describe('Authenticated UX @backend', () => {
     // The LLM selector moved from the header into the Settings panel.
     await page.goto(APP);
     await page.locator('aside.sidebar-desktop').getByRole('button', { name: 'Settings' }).click();
-    await expect(page.getByRole('navigation').getByRole('button', { name: 'LLM', exact: true })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Language models', exact: true })).toBeVisible();
   });
 
   test('header contains a GitHub repo link', async ({ page }) => {

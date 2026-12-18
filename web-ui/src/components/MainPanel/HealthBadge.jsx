@@ -28,6 +28,15 @@ function colorFor(score) {
   return '#ef4444'
 }
 
+// The score is text on the tertiary chip: use the AA-safe tag colours of the
+// theme (the bright dot colours above stay for the dot only).
+function textColorFor(score) {
+  if (score == null) return 'var(--color-text-muted)'
+  if (score >= 70) return 'var(--sv-tag-green)'
+  if (score >= 30) return 'var(--sv-tag-yellow)'
+  return 'var(--sv-tag-red)'
+}
+
 export default function HealthBadge({ references }) {
   const activeFormat = useStyleStore(s => s.format)
   const stats = useMemo(() => computeScore(references, activeFormat), [references, activeFormat])
@@ -71,7 +80,7 @@ export default function HealthBadge({ references }) {
         style={{ width: 6, height: 6, background: color }}
       />
       <span style={{ color: 'var(--color-text-secondary)' }}>Citation health</span>
-      <span style={{ color, fontWeight: 600 }}>
+      <span style={{ color: textColorFor(stats.score), fontWeight: 600 }}>
         {shown == null ? '—' : `${shown}%`}
       </span>
     </span>

@@ -302,6 +302,8 @@ VERIFICATION_DERIVED_FIELDS = frozenset({
     "_raw_errors", "from_cache", "from_fuzzy_cache",
     "verification_evidence", "fuzzy_match_score", "verified_title", "verified_authors", "verified_year",
     "verified_venue", "verified_venue_candidates", "verified_doi", "verified_arxiv_id", "verified_pmid",
+    # The user's verdict judges one particular result (backend/user_verdict.py).
+    "user_verdict",
 })
 
 

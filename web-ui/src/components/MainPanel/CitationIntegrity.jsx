@@ -1,15 +1,29 @@
 import { useEffect, useState } from 'react'
-import { getCitationIntegrity } from '../../utils/api'
+import Button from '../common/Button'
+import { getCitationIntegrity, recheckCitationIntegrity } from '../../utils/api'
 
+const SUCCESS_COLOR = 'var(--citation-numbering-success)'
+
+// Text colours from the theme (AA on the secondary panel and the tertiary
+// badge fill in light and dark); the colour stored with the report is ignored.
 const SEVERITY_COLOR = {
-  high: 'var(--color-error)',
-  medium: 'var(--color-warning)',
+  high: 'var(--sv-tag-red)',
+  medium: 'var(--sv-tag-yellow)',
   low: 'var(--color-text-secondary)',
+}
+const MUTED_COLOR = 'var(--color-text-muted)'
+
+function badgeColor(result) {
+  if (!result || result.abstained) return MUTED_COLOR
+  const issues = result.issues ?? []
+  if (issues.length === 0) return SUCCESS_COLOR
+  const worst = ['high', 'medium', 'low'].find(severity => issues.some(issue => issue.severity === severity))
+  return SEVERITY_COLOR[worst] ?? MUTED_COLOR
 }
 
 const ABSTAIN_MESSAGES = {
   'author-year style has no numeric sequence': 'The paper uses author–year citations.',
-  'mixed citation schemes': 'The paper uses mixed citation styles.',
+  'mixed citation schemes': 'The check detected multiple citation styles and did not assess the numbering.',
   'no recognizable scheme': 'The check could not identify a consistent citation scheme.',
   'too few resolved markers': 'Too few inline citation markers to check the numbering reliably.',
   'reference list likely incomplete': 'The reference list appears incomplete relative to the inline citations.',
@@ -20,15 +34,9 @@ const ABSTAIN_MESSAGES = {
   'empty input': 'The check needs both paper text and extracted references.',
 }
 
-function orderingLabel(ordering) {
-  if (!ordering || ordering.convention === 'ambiguous') return null
-  if (ordering.convention === 'alphabetical') return 'Order: alphabetical'
-  if (ordering.convention === 'reverse-appearance') return 'Order: reverse appearance'
-  return ordering.consistent ? 'Order: by appearance' : 'Numbering differs from order of appearance'
-}
-
-export default function CitationIntegrity({ checkId, report }) {
+export default function CitationIntegrity({ checkId, report, onRechecked }) {
   const [legacy, setLegacy] = useState(null)
+  const [recheck, setRecheck] = useState(null)
 
   useEffect(() => {
     // Older saved checks have an explicit null; live history rows omit the field.
@@ -42,13 +50,33 @@ export default function CitationIntegrity({ checkId, report }) {
   }, [checkId, report])
 
   const legacyResult = legacy?.checkId === checkId ? legacy : null
-  const result = report ?? legacyResult?.data
+  const request = recheck?.checkId === checkId ? recheck : null
+  const updated = request?.previousReport === report ? request?.data : null
+  const result = updated ?? report ?? legacyResult?.data
   if (!result && !legacyResult?.unavailable) return null
 
   const issues = result?.issues ?? []
   const badge = result?.badge
-  const color = badge?.color || 'var(--color-text-muted)'
-  const order = result?.abstained ? null : orderingLabel(result?.ordering)
+  const color = badgeColor(result)
+  const inconsistent = result?.ordering?.consistent === false || result?.counts?.ordering_inconsistent === 1
+  const checking = request?.status === 'pending'
+  const status = checking ? 'Re-checking citation numbering…'
+    : request?.status === 'saved' ? 'Citation numbering updated.' : null
+
+  async function handleRecheck() {
+    setRecheck({ ...request, checkId, status: 'pending', error: null })
+    let data
+    try {
+      ({ data } = await recheckCitationIntegrity(checkId))
+    } catch (error) {
+      const detail = error.response?.data?.detail
+      setRecheck({ ...request, checkId, status: 'error',
+        error: typeof detail === 'string' ? detail : 'Could not re-check citation numbering. Try again.' })
+      return
+    }
+    setRecheck({ checkId, previousReport: report, data, status: 'saved' })
+    onRechecked?.(data)
+  }
 
   return (
     <section aria-label="Citation numbering" className="mb-3 rounded-lg border p-3 text-sm"
@@ -61,16 +89,23 @@ export default function CitationIntegrity({ checkId, report }) {
             {badge.label}
           </span>
         )}
-        {result?.scheme && !result.abstained && (
-          <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>Scheme: {result.scheme}</span>
-        )}
-        {order && (
-          <span className="text-xs" title={result.ordering.reason}
-            style={{ color: result.ordering.consistent === false ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>
-            {order}
-          </span>
+        {inconsistent && checkId > 0 && (
+          <Button type="button" size="sm" variant="secondary" disabled={checking} onClick={handleRecheck}>
+            Re-check
+          </Button>
         )}
       </div>
+      {inconsistent && (
+        <p className="mt-1.5 text-xs" style={{ color: SEVERITY_COLOR.medium }}>
+          {result.ordering?.reason || 'Citation numbers should increase the first time each reference is cited.'}
+        </p>
+      )}
+      <p role="status" className={status ? 'mt-1.5 text-xs' : undefined} style={{ color: 'var(--color-text-secondary)' }}>
+        {status}
+      </p>
+      {request?.error && (
+        <p role="alert" className="mt-1.5 text-xs" style={{ color: SEVERITY_COLOR.high }}>{request.error}</p>
+      )}
       {!result || result.abstained ? (
         <p className="mt-1.5 text-xs" style={{ color: 'var(--color-text-muted)' }}>
           {!result
@@ -79,8 +114,8 @@ export default function CitationIntegrity({ checkId, report }) {
               ? 'The paper body is unavailable.'
               : ABSTAIN_MESSAGES[result.abstain_reason] || 'The check could not determine the citation scheme reliably.'}
         </p>
-      ) : issues.length === 0 ? (
-        <p className="mt-1.5 text-xs" style={{ color: 'var(--color-success)' }}>
+      ) : issues.length === 0 ? !inconsistent && (
+        <p className="mt-1.5 text-xs" style={{ color: SUCCESS_COLOR }}>
           No numbering issues found across {result.counts?.total_markers ?? 0} inline citations.
         </p>
       ) : (

@@ -19,7 +19,7 @@ describe('AdditionalInfoBar real-data gating', () => {
     const compare = screen.getByRole('button', { name: 'Compare citations' })
     const remove = screen.getByRole('button', { name: 'Remove from library' })
     expect(compare.nextElementSibling).toBe(remove)
-    expect(compare.style.color).toBe('var(--color-warning)')
+    expect(compare.style.color).toBe('var(--sv-tag-yellow)')
     expect(compare.style.borderRadius).toBe(remove.style.borderRadius)
     expect(compare.style.padding).toBe(remove.style.padding)
     expect(compare.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
