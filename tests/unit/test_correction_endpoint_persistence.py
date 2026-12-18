@@ -488,6 +488,100 @@ def test_endpoint_restore_updates_identifier_and_publication_aliases(endpoint, o
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('manual', [True, False])
+@pytest.mark.parametrize('patch, venue, host', [
+    ({'venue': 'Workshop on River Maps'}, 'Workshop on River Maps', 'Maps and Trails'),
+    ({'venue': 'Workshop on “River Maps”'}, 'Workshop on “River Maps”', 'Maps and Trails'),
+    ({'host_book': {'title': 'Atlas of Rivers'}}, 'Atlas of Rivers', 'Atlas of Rivers'),
+    ({'venue': 'Workshop on “River Maps”', 'host_book': {'title': 'Atlas of Rivers'}},
+     'Workshop on “River Maps”', 'Atlas of Rivers'),
+])
+def test_edited_chapter_venue_survives_reverify(endpoint, manual, patch, venue, host):
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+
+    main, database, check_id, user, _inputs, verifier = endpoint
+    checker = Mock(spec=EnhancedHybridReferenceChecker)
+    checker._verify_reference_core.return_value = (None, [], None)
+    checker._postprocess_verification.side_effect = lambda data, findings, url, _: (data, findings, url)
+    checker._require_author_corroboration.side_effect = lambda _ref, _data, findings: findings
+
+    def verify(_paper, reference, **_kwargs):
+        data, findings, url = EnhancedHybridReferenceChecker._verify_reference_once(checker, reference)
+        return findings, url, data
+
+    verifier.side_effect = verify
+    raw = '[1] A. Rivers, “Axioms on river maps,” in Maps and Trails, 2nd ed., North Press, 2021.'
+
+    async def scenario():
+        row = await _save_row(database, check_id, {
+            'title': 'Axioms on river maps', 'authors': ['A. Rivers'], 'year': 2021,
+            'type': 'book-chapter', 'venue': 'Maps and Trails', 'journal': 'Maps and Trails',
+            'host_book': {'title': 'Maps and Trails', 'edition': '2nd ed.'},
+            'raw_text': raw, 'extraction_provenance': {'source_text': raw},
+            'corrected_reference': patch,
+        })
+        route = f"uid:{row['ref_uid']}"
+        body = (main._VerifySingleRequest(manual_edit=True, overrides=patch) if manual
+                else main._VerifySingleRequest(apply_correction=True))
+        for request in (body, main._VerifySingleRequest(force_all_databases=True)):
+            await main._verify_single_reference_impl(check_id, route, request, user)
+            stored = (await database.get_check_references(check_id))[0]
+            checked = checker._verify_reference_core.call_args.args[0]
+            for citation in (checked, stored['cited_metadata']):
+                assert citation['venue'] == citation['journal'] == venue
+                assert citation['host_book']['title'] == host
+            assert stored['raw_text'] == stored['extraction_provenance']['source_text'] == raw
+            assert {repair['field'] for repair in stored['extraction_provenance']['repairs']
+                    if repair['reason'] == 'correction_patch'} >= {'venue', 'journal'}
+
+    asyncio.run(scenario())
+    assert checker._verify_reference_core.call_count == 2
+
+
+@pytest.mark.parametrize('manual', [True, False])
+def test_host_only_edit_updates_a_structured_journal_alias_through_reverify(endpoint, manual):
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+
+    main, database, check_id, user, _inputs, verifier = endpoint
+    checker = Mock(spec=EnhancedHybridReferenceChecker)
+    checker._verify_reference_core.return_value = (None, [], None)
+    checker._postprocess_verification.side_effect = lambda data, findings, url, _: (data, findings, url)
+    checker._require_author_corroboration.side_effect = lambda _ref, _data, findings: findings
+
+    def verify(_paper, reference, **_kwargs):
+        data, findings, url = EnhancedHybridReferenceChecker._verify_reference_once(checker, reference)
+        return findings, url, data
+
+    verifier.side_effect = verify
+    raw = '[1] A. Rivers, “Axioms on river maps,” in Maps and Trails, 2nd ed., North Press, 2021.'
+    patch = {'host_book': {'title': 'Atlas of Rivers'}}
+
+    async def scenario():
+        row = await _save_row(database, check_id, {
+            'title': 'Axioms on river maps', 'authors': ['A. Rivers'], 'year': 2021,
+            'type': 'book-chapter', 'venue': 'Maps and Trails',
+            'journal': {'name': 'Maps and Trails', 'volume': '7', 'issn': '1234-5679'},
+            'host_book': {'title': 'Maps and Trails', 'edition': '2nd ed.'},
+            'raw_text': raw, 'extraction_provenance': {'source_text': raw},
+            'corrected_reference': patch,
+        })
+        route = f"uid:{row['ref_uid']}"
+        body = (main._VerifySingleRequest(manual_edit=True, overrides=patch) if manual
+                else main._VerifySingleRequest(apply_correction=True))
+        for request in (body, main._VerifySingleRequest(force_all_databases=True)):
+            await main._verify_single_reference_impl(check_id, route, request, user)
+            stored = (await database.get_check_references(check_id))[0]
+            checked = checker._verify_reference_core.call_args.args[0]
+            for citation in (checked, stored['cited_metadata']):
+                assert citation['venue'] == 'Atlas of Rivers'
+                assert citation['journal'] == {'name': 'Atlas of Rivers', 'volume': '7', 'issn': '1234-5679'}
+                assert citation['host_book']['title'] == 'Atlas of Rivers'
+            assert stored['raw_text'] == stored['extraction_provenance']['source_text'] == raw
+
+    asyncio.run(scenario())
+    assert checker._verify_reference_core.call_count == 2
+
+
 def test_endpoint_manual_edit_resolves_its_source_review_and_undo_restores_it(endpoint):
     from refchecker.utils.chapter_components import compare_host_book_fields
 

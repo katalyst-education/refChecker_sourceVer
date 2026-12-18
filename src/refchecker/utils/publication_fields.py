@@ -3,6 +3,9 @@
 import re
 from typing import NamedTuple
 
+from refchecker.utils.text_normalization import (
+    compose_spacing_accents, normalize_wrapped_hyphens, repair_pdf_reference_glue,
+)
 from refchecker.utils.book_editions import (
     bibliographic_text_values, book_edition_status, book_identifiers_agree, book_publication_dates,
     book_volume, edition_evidence_key, edition_label, editions_agree,
@@ -15,7 +18,19 @@ STRUCTURED_CITATION_BASIS = 'structured_citation'
 
 _NUMBER = r'[A-Za-z]?\d+[A-Za-z]?'
 _RANGE = rf'{_NUMBER}(?:\s*[-\u2010-\u2014]+\s*{_NUMBER})?'
-_END = r'(?=\s*(?:[,;.]\s|[,;.]?$|\([12]\d{3}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.)))'
+_MONTH = (
+    r'Jan(?:uary|uar)?|Feb(?:ruary|ruar)?|Mar(?:ch)?|März|Mär|Mrz|'
+    r'Apr(?:il)?|May|Mai|Jun(?:e|i)?|Jul(?:y|i)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|'
+    r'Oct(?:ober)?|Okt(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|Dez(?:ember)?'
+)
+_DAY = r'(?:0?[1-9]|[12]\d|3[01])'
+_MONTH_DATE = rf'(?:{_DAY}\.?\s+)?(?:{_MONTH})\.?\s+(?:{_DAY},?\s+)?'
+_YEAR_NUMBER = r'[12]\d{3}'
+_YEAR_END = r'(?=\s*[,.;]|\s*$)'
+_END = (
+    r'(?=\s*(?:[,;.]\s|[,;.]?$|\([12]\d{3}\)|\b(?:vol\.|no\.|pp?\.|art\.|Bd\.|Nr\.|S\.))'
+    rf'|\s+(?i:{_MONTH_DATE}){_YEAR_NUMBER}{_YEAR_END})'
+)
 _TEXT_FIELD = r'[^,;]+?(?=\s*(?:[,;]|\.?$))'
 _LABELS = (
     ('volume', r'vol(?:ume)?\.|volume\b|bd\.|band\b', _RANGE + _END),
@@ -35,9 +50,24 @@ _COMPACT_LOCATOR = re.compile(
     rf'[,.;\s]\s*(?P<volume>\d+)\s*(?:\(\s*(?P<issue>{_RANGE})\s*\))?'
     rf'\s*:\s*(?P<pages>{_RANGE}){_END}'
 )
-_YEAR = re.compile(r'\(([12]\d{3})\)|(?:^|[,.;])\s*([12]\d{3})(?=\s*[,.;]|\s*$)')
+_YEAR = re.compile(
+    rf'\(({_YEAR_NUMBER})\)|(?:(?<!\w){_MONTH_DATE}|(?:^|[,.;])\s*)({_YEAR_NUMBER}){_YEAR_END}',
+    re.IGNORECASE,
+)
+_DOCUMENT_NUMBER = re.compile(
+    r'\b(?:Tech\.?\s+Rep\.|(?:Report|Patent)(?:\s+(?:No\.|Number))?)\s*[12]\d{3}\b',
+    re.IGNORECASE,
+)
+_VENUE_LOCATION = re.compile(r",\s*[^,;:\d]+,\s*[A-Z]{2}$")
 _TRAILING_LINK = re.compile(
-    r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\[\s*(?:Online|\d+)\s*\]', re.IGNORECASE,
+    r'https?://|\b(?:DOI|arXiv|URL|ISBN|ISSN)\s*:|\bDOI\s+(?=10\.)|\[\s*(?:Online|\d+)\s*\]',
+    re.IGNORECASE,
+)
+# "arXiv:2501.01234, 2025." ends the entry with its year after the identifier.
+_YEAR_AFTER_ARXIV_ID = re.compile(
+    r'\barXiv\s*:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?:\s*\[[\w.-]+\])?'
+    rf'(?:\s*\(({_YEAR_NUMBER})\)|(?:\s*[,.;]\s*|\s+)(?:(?:{_MONTH})\.?\s+)?({_YEAR_NUMBER}))\s*[.;]?\s*$',
+    re.IGNORECASE,
 )
 _PLACE_AND_PUBLISHER = re.compile(
     r'[^,:;\d]+(?:,\s*[^,:;\d]+)?\s*:\s*([^,;]+),\s*[12]\d{3}[.;]?\s*$'
@@ -299,16 +329,25 @@ def compare_publication_fields(reference, evidence):
     return {'fields': fields, 'findings': findings}
 
 
-def parse_publication_tail(tail):
+def parse_publication_tail(tail, *, quoted=False):
     """Return unambiguous fields and competing values from a delimited citation tail."""
     from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
-    tail = ' '.join(_TRAILING_LINK.split(tail, maxsplit=1)[0].split())
+    # Read the tail as classify_document_tail does, so a wrapped marker is recognized.
+    printed = _document_text(tail)
+    tail = ' '.join(_TRAILING_LINK.split(printed, maxsplit=1)[0].split())
+    if quoted:
+        # A citation comma before the year can sit inside the venue's closing quote.
+        tail = re.sub(r',([”"])(?=\s+[12]\d{3}\b)', r'\1,', tail)
     tail = re.sub(r'^\s*[,.;]?\s*(?:In\s*:\s*|In\s+)', '', tail, flags=re.IGNORECASE)
-    labeled = list(_LABELED_FIELD.finditer(tail))
-    compact = list(_COMPACT_LOCATOR.finditer(tail))
+    # "Tech. Rep. No. 31" and "US Patent No. 5" name a document number, not an issue or a year.
+    locator_text = tail
+    if span := _document_number_span(tail):
+        locator_text = tail[:span[0]] + ' ' * (span[1] - span[0]) + tail[span[1]:]
+    labeled = list(_LABELED_FIELD.finditer(locator_text))
+    compact = list(_COMPACT_LOCATOR.finditer(locator_text))
     values = {}
     for match in labeled + compact:
         for field, value in match.groupdict().items():
@@ -328,8 +367,8 @@ def parse_publication_tail(tail):
         volume = book_volume(tail)
         if volume and 'volume' not in ambiguous:
             fields.setdefault('volume', volume)
-    # A numeric locator can be four digits too, so mask locators before finding a year.
-    year_text = tail
+    # Mask locators before date search: a locator can resemble either a day or a year.
+    year_text = _DOCUMENT_NUMBER.sub(lambda match: ' ' * len(match[0]), locator_text)
     matches = sorted(labeled + compact, key=lambda match: match.start())
     for match in reversed(matches):
         year_text = year_text[:match.start()] + ' ' * len(match[0]) + year_text[match.end():]
@@ -356,6 +395,8 @@ def parse_publication_tail(tail):
         venue = tail[:end].strip(' ,;')
         if venue.startswith('.'):
             venue = venue[1:].lstrip()
+        if quoted and 'year' in fields and end == year.start():
+            venue = _VENUE_LOCATION.sub('', venue).rstrip()
         if venue and venue[0] not in ':(' and any(char.isalpha() for char in venue):
             if not {'publisher', 'series'}.intersection(values) or matches[0].lastgroup in PUBLICATION_FIELDS[:4]:
                 fields['venue'] = venue
@@ -364,4 +405,209 @@ def parse_publication_tail(tail):
         if publisher:
             fields['publisher'] = publisher[1].strip()
 
+    if (quoted and 'year' in fields and not fields.keys() & {'venue', 'publisher'}
+            and tail[year.end():].strip() in {'', '.', ';'}):
+        # A quoted work can cite a container without volume or page locators.
+        venue = tail[:year.start()].strip(' ,;').removeprefix('.').lstrip()
+        venue = _VENUE_LOCATION.sub('', venue).rstrip()
+        if re.fullmatch(r'[^,;:]+', venue) and any(char.isalpha() for char in venue):
+            fields['venue'] = venue
+    if not years and (after_link := _YEAR_AFTER_ARXIV_ID.search(printed)):
+        # The text after a trailing link is not parsed; without another year, this one dates the entry.
+        if plausible_bibliography_year(int(after_link[1] or after_link[2])):
+            fields['year'] = int(after_link[1] or after_link[2])
     return fields, ambiguous
+
+
+GENERIC_REFERENCE_TYPES = frozenset({'', 'other', 'unknown', 'misc', 'non-arxiv'})
+DOCUMENT_KIND_TYPES = {
+    'thesis': frozenset({'thesis', 'phdthesis', 'mastersthesis', 'dissertation'}),
+    'report': frozenset({'report', 'techreport'}),
+    'patent': frozenset({'patent'}),
+    'arxiv': frozenset({'arxiv', 'preprint'}),
+}
+# The degrees a specific thesis type admits, the implied one first. BibTeX
+# knows two thesis entries, so "mastersthesis" also holds a diploma or bachelor thesis.
+SPECIFIC_THESIS_TYPES = {'phdthesis': ('phd',), 'mastersthesis': ('master', 'diploma', 'bachelor')}
+_KIND_END = r'(?=\s*(?:[,.;(]|$))'
+_THESIS_MARKER = re.compile(
+    r'^[\s,.;]*(?:'
+    r"(?P<phd>(?:Ph\.?\s*D\.?|Doctoral|Doktor)\s*(?:dissertation|thesis)|Dissertation|Doktorarbeit)|"
+    r"(?P<master>Master(?:['’]?s)?\s+(?:thesis|dissertation)|Masterarbeit|Magisterarbeit)|"
+    r'(?P<diploma>Diplom(?:a)?\s+thesis|Diplomarbeit)|'
+    r"(?P<bachelor>Bachelor(?:['’]?s)?\s+thesis|Bachelorarbeit)"
+    r')' + _KIND_END,
+    re.IGNORECASE,
+)
+_REPORT_MARKER = re.compile(
+    r'^[\s,.;]*(?:(?P<org>[^,;\d]+?)\s*,\s*)?'
+    r'(?P<marker>Tech(?:nical)?\.?\s*Rep(?:ort)?\.?|Technischer\s+Bericht|Forschungsbericht)'
+    r'(?:\s+(?:No\.|Nr\.|Number)?\s*(?P<number>(?=[\w./-]*\d)[A-Za-z0-9](?:[\w/-]|\.(?=\w))*))?\.?' + _KIND_END,
+    re.IGNORECASE,
+)
+# Words that name a container (journal, proceedings): such a segment is
+# neither the issuing body of a thesis or report nor a place.
+_CONTAINER = re.compile(
+    r'\b(?:Proc(?:eedings)?|Journal|Conference|Symposium|Transactions|Workshop|Letters|Review|'
+    r'Bulletin|Annals|Magazine|Zeitschrift)\b', re.IGNORECASE,
+)
+_PATENT_MARKER = re.compile(
+    r'(?<![\w.])(?P<country>U\.?\s?S\.?|EP|DE|WO)\s+Patent(?:\s+(?:No\.|Nr\.|Number))?\s*'
+    r'(?P<number>\d+(?:(?:[,./]|[^\S\r\n](?=\d))\d+)*(?:[^\S\r\n]?(?-i:[A-Z]\d?))?)(?![\w/])',
+    re.IGNORECASE,
+)
+_PREPRINT_MARKER = re.compile(
+    r'^[\s,.;]*arXiv\s+preprint(?:\s+arXiv\s*:\s*[\w./-]+?)?' + _KIND_END, re.IGNORECASE,
+)
+_DATE_RESIDUE = re.compile(rf'(?i:\b(?:{_MONTH})\b)|\d|[\s,.;()]')
+
+
+class DocumentKind(NamedTuple):
+    """A work type printed in a citation tail with the details it names."""
+    kind: str
+    fields: dict
+    type_only: bool
+
+
+_MARKER_WORD = re.compile(
+    r'thesis|dissertation|doctoral|master|bachelor|diploma|\w*arbeit|technical|report|bericht|patent|preprint',
+    re.IGNORECASE,
+)
+
+
+def _document_text(tail):
+    """Read a tail as the parser reads a venue: glued words, umlauts and wraps repaired.
+
+    A wrapped type marker ("Pat-\\nent") is joined; other wraps follow the
+    parser's syllable heuristic, so a compound name keeps its hyphen.
+    """
+    from refchecker.utils.biblatex_parser import _is_syllable_break
+
+    def join(left, right):
+        return bool(_MARKER_WORD.fullmatch(left + right)) or _is_syllable_break(left, right)
+
+    text = normalize_wrapped_hyphens(repair_pdf_reference_glue(tail or ''), join=join)
+    return compose_spacing_accents(text)
+
+
+def _segments(text):
+    return [segment.strip(' .') for segment in re.split(r'[,;]', text) if segment.strip(' .')]
+
+
+def _is_date(segment):
+    return not _DATE_RESIDUE.sub('', segment)
+
+
+def names_container(text):
+    """Whether a printed text names a journal, proceedings or similar container."""
+    return bool(_CONTAINER.search(text or ''))
+
+
+_INSTITUTION = re.compile(
+    r'(?<!\w)(?:Univ\.|Universit\w*|Hochschule|Institut\w*|College|School|Acad[eé]m\w*|Akademie|'
+    r'Polytechni\w*|Labs?|Laborator\w*|Bureau|Agency|Agentur|Office|Amt)(?!\w)',
+    re.IGNORECASE,
+)
+# A press or publishing house may carry a university's name; it does not issue a thesis.
+_PUBLISHER_MARKER = re.compile(r'(?<!\w)(?:Press(?:es)?|Publish\w*|Publications?|\w*verlag\w*)(?!\w)', re.IGNORECASE)
+
+
+def _names_institution(segment):
+    """Whether a segment names a university, institute or agency (not a container or publisher)."""
+    return bool(_INSTITUTION.search(segment)) and not names_container(segment) and not _PUBLISHER_MARKER.search(segment)
+
+
+def _institution(segments):
+    """Read the issuing body from the segments after a type marker.
+
+    Only a segment with an institution word is the issuing body; any other
+    segment may be a container or publisher and is left alone.
+    """
+    if segments and _names_institution(segments[0]):
+        return segments[0], segments[1:]
+    return '', segments
+
+
+def _only_places_and_dates(segments, places=1):
+    names = [segment for segment in segments if not _is_date(segment)]
+    return len(names) <= places and not any(map(names_container, names)) and all(
+        re.fullmatch(r"[^\W\d_][^\W\d_ .'’-]*(?:[ .'’-]+[^\W\d_]+)*", name) for name in names)
+
+
+def thesis_institution(tail):
+    """Read the issuing body of a thesis whose type is printed in its title only.
+
+    The tail must name exactly one university or institute and otherwise only
+    a place and dates ("Univ. of Nordstadt, Nordstadt, 2003"); anything else
+    may be a container or publisher, so nothing is returned.
+    """
+    text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
+    segments = _segments(text)
+    bodies = [segment for segment in segments if _names_institution(segment)]
+    if len(bodies) != 1 or not _only_places_and_dates([segment for segment in segments if segment != bodies[0]]):
+        return ''
+    return bodies[0]
+
+
+def _document_marker(text):
+    """The leading document type marker of a normalized tail as (kind, match), or (None, None)."""
+    if match := _THESIS_MARKER.match(text):
+        return 'thesis', match
+    if (match := _REPORT_MARKER.match(text)) and not names_container(match['org']):
+        return 'report', match
+    match = _PATENT_MARKER.search(text)
+    if match and _is_date(text[:match.start()]):
+        return 'patent', match
+    if match := _PREPRINT_MARKER.match(text):
+        return 'arxiv', match
+    return None, None
+
+
+def _document_number_span(text):
+    """The span of a recognized report or patent marker with its number, or None."""
+    kind, match = _document_marker(text)
+    if kind == 'report' and match['number']:
+        return match.start('marker'), match.end('number')
+    if kind == 'patent':
+        return match.span()
+    return None
+
+
+def classify_document_tail(tail):
+    """Recognize a thesis, report, patent or arXiv preprint marker in a citation tail.
+
+    The marker must lead the tail (a report may follow its issuing body; a
+    patent may follow its date), so a title or a container that merely
+    contains such a word is not a document type. The type_only flag tells
+    whether the text consists only of the marker and its details, i.e.
+    carries no other container that could be the venue.
+    """
+    text = ' '.join(_TRAILING_LINK.split(_document_text(tail), maxsplit=1)[0].split())
+    kind, match = _document_marker(text)
+    if kind == 'thesis':
+        institution, rest = _institution(_segments(text[match.end():]))
+        fields = {'thesis_type': match.lastgroup}
+        if institution:
+            fields['institution'] = institution
+        # Without an issuing body, an unclear segment may be a container, not a place.
+        return DocumentKind('thesis', fields, _only_places_and_dates(rest, places=int(bool(institution))))
+    if kind == 'report':
+        rest = _segments(text[match.end():])
+        leading = (match['org'] or '').strip()
+        # Text before the marker may be a publisher or a place; only an institution word names the issuing body.
+        institution = leading if _names_institution(leading) else ''
+        if not leading:
+            institution, rest = _institution(rest)
+        fields = {'institution': institution} if institution else {}
+        if match['number']:
+            fields['report_number'] = match['number']
+        type_only = bool(institution or not leading) and _only_places_and_dates(rest, places=int(bool(institution)))
+        return DocumentKind('report', fields, type_only)
+    if kind == 'patent':
+        country = re.sub(r'[.\s]', '', match['country']).upper()
+        rest = _segments(text[match.end():])
+        return DocumentKind('patent', {'patent_number': country + ' ' + match['number']},
+                            _only_places_and_dates(rest, places=0))
+    if kind == 'arxiv':
+        return DocumentKind('arxiv', {}, _only_places_and_dates(_segments(text[match.end():]), places=0))
+    return None

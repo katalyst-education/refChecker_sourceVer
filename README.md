@@ -169,6 +169,18 @@ npm run build
 
 When changing behavior, verify that bulk, CLI, and WebUI paths produce the same underlying reference results for the same configuration.
 
+### Extraction probe
+
+`scripts/extraction_probe.py` shows what the numbered PDF text path reads per bibliography entry, without verification. It reuses PDF text extraction, bibliography detection, parsing, and source grounding against the PDF layout. It does not reproduce GROBID or the full-bibliography parse of a normal check.
+
+```bash
+python scripts/extraction_probe.py paper.pdf --refs 1,7,12 --out probe.json
+```
+
+Each row contains the entry number, PDF page, `source_text` from provenance, parser `raw_text` before layout repair, available `layout_text` and `layout_recovered`, extracted fields, and parser/review/change provenance. The paper title uses the normal title extractor. `bibliography_found` reports whether a bibliography was detected; `missing_refs` lists requested numbers for which no row was produced. With `--refs`, ambiguous text that may include an unrequested entry is not passed to the parser. Unreadable PDFs or PDFs without extractable text fail with a diagnostic on stderr. Without `--out`, stdout contains only the JSON result.
+
+The probe runs offline by default. `--llm` can contact the configured LLM provider; it uses the sole stored web-backend default or an explicit `--llm-config ID`. If multiple defaults exist, select an ID explicitly. The probe disables the parser's arXiv year lookup even with `--llm`.
+
 ## Documentation
 
 - [Feature overview](docs/FEATURES.md)

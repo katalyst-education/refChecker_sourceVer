@@ -1,7 +1,10 @@
 // Pure data shaping for the check-detail page (detail-spec §1–§16): one row per
 // reference with its display status, entry text segments, banner copy and the
 // counts the title bar, legend and share dialog show.
-import { exportReferenceAsStyle, filterIssuesForStyle, hasUnresolvedIdentity } from '../../utils/formatters'
+import {
+  citedDocumentKindData, citedSnapshot, exportReferenceAsStyle, filterIssuesForStyle,
+  formatDocumentKindDetail, hasUnresolvedIdentity,
+} from '../../utils/formatters'
 import { citedReferenceShell, hasActionableCorrection } from '../../utils/correctionUtils'
 import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
@@ -297,8 +300,12 @@ export function comparisonFor(row) {
     return field ? { labels: ['Before', 'Now'], cited: showValue(before[field]), actual: showValue(now[field]), strike: true } : null
   }
   if (status === 'unverified') {
-    const cited = [ref.venue, ref.year].filter(Boolean).join(' · ')
-    return cited || ref.cited_url ? { labels: ['Cited'], cited, link: ref.cited_url || null } : null
+    const snapshot = citedSnapshot(ref)
+    const venue = String(snapshot.venue || snapshot.journal || '').trim()
+    const publication = venue && venue !== '0' ? venue : formatDocumentKindDetail(citedDocumentKindData(ref))
+    const cited = [publication, snapshot.year].filter(Boolean).join(' · ')
+    const link = snapshot.cited_url || (snapshot !== ref && snapshot.url) || null
+    return cited || link ? { labels: ['Cited'], cited, link } : null
   }
   if (status !== 'warning' && status !== 'error') return null
   const issue = displayIssues(ref).find(item => {

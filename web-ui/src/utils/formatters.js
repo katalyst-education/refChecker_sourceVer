@@ -144,10 +144,17 @@ function decodeReferenceText(value) {
 export function isEtAlSentinel(value) {
   const t = String(value || '')
     .normalize('NFKC')
+    .trim()
     .replace(/[.,;]+$/, '')
     .trim()
     .toLowerCase()
-  return t === 'et al' || t === 'et. al' || t === 'and others' || t === 'others'
+  return /^et(?:\.\s*|\s+)al$/.test(t) || t === 'and others' || t === 'others'
+}
+
+const attachedEtAl = /\s+et(?:\.\s*|\s+)al\.?$/i
+
+function displayAuthorName(name) {
+  return !name || isEtAlSentinel(name) ? '' : name.trim().replace(attachedEtAl, '')
 }
 
 export function normalizeAuthors(authors) {
@@ -157,14 +164,14 @@ export function normalizeAuthors(authors) {
     if (authors.startsWith('[')) {
       try {
         const parsed = JSON.parse(authors)
-        if (Array.isArray(parsed)) return parsed.map(_authorToString).filter(Boolean).filter(s => !isEtAlSentinel(s))
+        if (Array.isArray(parsed)) return normalizeAuthors(parsed)
       } catch { /* fall through to comma split */ }
     }
-    if (isCorporateAuthor(authors)) return [decodeReferenceText(authors.trim())]
-    return authors.split(/,\s*|\s+and\s+/i).map(s => s.trim()).filter(Boolean).filter(s => !isEtAlSentinel(s))
+    if (isCorporateAuthor(authors)) return [displayAuthorName(decodeReferenceText(authors))].filter(Boolean)
+    return authors.split(/,\s*|\s+and\s+/i).map(displayAuthorName).filter(Boolean)
   }
   if (!Array.isArray(authors)) return []
-  return authors.map(_authorToString).filter(Boolean).filter(s => !isEtAlSentinel(s))
+  return authors.map(_authorToString).map(displayAuthorName).filter(Boolean)
 }
 
 // R09: true when the raw author payload ends with an "et al."/"and others"
@@ -187,21 +194,22 @@ export function hasEtAlSentinel(authors) {
   } else {
     return false
   }
-  return raw.map(s => String(s || '').trim()).filter(Boolean).some(isEtAlSentinel)
+  return raw.some(s => isEtAlSentinel(s) || attachedEtAl.test(String(s || '').trim()))
 }
 
 export function formatAuthors(authors, truncate = false) {
   const list = normalizeAuthors(authors)
-  if (list.length === 0) return 'Unknown authors'
-  if (list.length === 1) return list[0]
-  if (list.length === 2) return `${list[0]} and ${list[1]}`
-  if (truncate) {
+  const incomplete = hasEtAlSentinel(authors)
+  if (list.length === 0) return incomplete ? 'et al.' : 'Unknown authors'
+  if (truncate && list.length > 2) {
     return `${list[0]} et al.`
   }
-  // Show all authors with "et al." suffix if list is very long
-  if (list.length > 10) {
-    return `${list.slice(0, 10).join(', ')}, et al.`
+  if (incomplete || list.length > 10) {
+    const separator = list.length === 1 ? ' ' : ', '
+    return list.slice(0, 10).join(', ') + separator + 'et al.'
   }
+  if (list.length === 1) return list[0]
+  if (list.length === 2) return `${list[0]} and ${list[1]}`
   return list.join(', ')
 }
 
@@ -803,6 +811,49 @@ const isPublicationValue = (value) => (
   (typeof value === 'string' && value !== '') || (typeof value === 'number' && Number.isFinite(value))
 )
 
+// A thesis, report or patent names its issuing body and number outside the
+// venue. Mirrors _document_kind_detail in backend/export.py.
+const _DOCUMENT_KIND_FIELDS = ['type', 'thesis_type', 'institution', 'report_number', 'patent_number']
+const _THESIS_LABELS = {
+  phd: 'Ph.D. thesis', master: "Master's thesis", diploma: 'Diploma thesis', bachelor: "Bachelor's thesis",
+}
+// The extraction keeps a specific parsed type; it reads as [general kind, implied thesis type].
+const _SPECIFIC_KINDS = {
+  phdthesis: ['thesis', 'phd'], mastersthesis: ['thesis', 'master'], dissertation: ['thesis'], techreport: ['report'],
+}
+const _parsedType = data => String(data?.type || '').toLowerCase()
+const _documentKind = data => _SPECIFIC_KINDS[_parsedType(data)]?.[0] || _parsedType(data)
+const _thesisType = data => data?.thesis_type || _SPECIFIC_KINDS[_parsedType(data)]?.[1]
+const _trimmed = value => String(value ?? '').trim()
+
+const _isSnapshot = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// As in backend/export.py, even an empty cited snapshot is authoritative.
+export const citedSnapshot = ref => (_isSnapshot(ref?.cited_metadata) ? ref.cited_metadata
+  : _isSnapshot(ref?.original_reference) ? ref.original_reference : ref)
+
+export function citedDocumentKindData(ref) {
+  const source = citedSnapshot(ref)
+  return Object.fromEntries([..._DOCUMENT_KIND_FIELDS, 'bibtex_type'].map(field => [field, source?.[field]]))
+}
+
+export function formatDocumentKindDetail(data) {
+  // An imported report or thesis may route verification to arXiv; the
+  // BibTeX kind still describes the cited document for display.
+  const bibtexType = String(data?.bibtex_type || '').toLowerCase()
+  if (_parsedType(data) === 'arxiv' && _SPECIFIC_KINDS[bibtexType]) {
+    data = { ...data, type: bibtexType }
+  }
+  const kind = _documentKind(data)
+  const institution = _trimmed(data?.institution)
+  if (kind === 'thesis') return [_THESIS_LABELS[_thesisType(data)] || 'Thesis', institution].filter(Boolean).join(', ')
+  if (kind === 'report') {
+    return [institution, ['Tech. Rep.', _trimmed(data.report_number)].filter(Boolean).join(' ')].filter(Boolean).join(', ')
+  }
+  if (kind === 'patent' && _trimmed(data.patent_number)) return `Patent ${_trimmed(data.patent_number)}`
+  return ''
+}
+
 function getCorrectedReferenceData(ref) {
   // Verifier may attach typed URLs (doi, arxiv, journal) in
   // authoritative_urls. Surface them so the URL picker can prefer DOI
@@ -1007,6 +1058,21 @@ function getCorrectedReferenceData(ref) {
     }
     corrected.hostEditors = normalizeAuthors(host.editors)
     corrected.hostYear = host.year && String(host.year) !== String(corrected.year) ? host.year : null
+  }
+  // Only typed theses, reports and patents carry these fields, so every
+  // other row keeps its previous export shape.
+  const kindData = citedDocumentKindData(ref)
+  corrected.type = kindData.type
+  corrected.bibtex_type = kindData.bibtex_type
+  corrected.publication_type = citedSnapshot(ref)?.publication_type
+  const documentDetail = formatDocumentKindDetail(kindData)
+  if (documentDetail) {
+    for (const field of _DOCUMENT_KIND_FIELDS) {
+      if (kindData[field] != null && kindData[field] !== '') corrected[field] = kindData[field]
+    }
+    corrected.type = _documentKind(kindData)
+    if (_thesisType(kindData)) corrected.thesis_type = _thesisType(kindData)
+    corrected.documentDetail = documentDetail
   }
   return corrected
 }
@@ -1348,13 +1414,32 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   let entryType = 'article'
   if (corrected.isChapter) {
     entryType = 'incollection'
-  } else if (corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type)) {
+  } else if (corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(corrected.bibtex_type || corrected.type)) {
     entryType = 'book'
   } else if (venue.includes('conference') || venue.includes('proceedings') || venue.includes('workshop')) {
     entryType = 'inproceedings'
   } else if (venue.includes('arxiv') || corrected.arxivUrl || ref.cited_url?.includes('arxiv')) {
     entryType = 'misc'
   }
+  // A typed thesis, report or patent uses its own entry, as in backend/export.py.
+  const kindLines = []
+  const kind = corrected.documentDetail ? _documentKind(corrected) : ''
+  if (kind === 'thesis') {
+    entryType = corrected.thesis_type === 'phd' ? 'phdthesis' : 'mastersthesis'
+    if (_trimmed(corrected.institution)) kindLines.push(`  school = {${escapeBibtex(_trimmed(corrected.institution))}},`)
+    if (['diploma', 'bachelor'].includes(corrected.thesis_type)) {
+      kindLines.push(`  type = {${_THESIS_LABELS[corrected.thesis_type]}},`)
+    }
+  } else if (kind === 'report') {
+    entryType = 'techreport'
+    for (const [field, bibtexField] of [['institution', 'institution'], ['report_number', 'number']]) {
+      if (_trimmed(corrected[field])) kindLines.push(`  ${bibtexField} = {${escapeBibtex(_trimmed(corrected[field]))}},`)
+    }
+  } else if (kind === 'patent') {
+    entryType = 'misc'
+    kindLines.push(`  note = {Patent ${escapeBibtex(_trimmed(corrected.patent_number))}},`)
+  }
+  if (['phdthesis', 'mastersthesis'].includes(corrected.bibtex_type)) entryType = corrected.bibtex_type
   
   lines.push(`@${entryType}{${key},`)
   
@@ -1384,11 +1469,14 @@ export function exportReferenceAsBibtex(ref, index = 0) {
   if (corrected.hostEditors?.length) lines.push(`  editor = {${corrected.hostEditors.map(escapeBibtex).join(' and ')}},`)
   if (corrected.hostYear) lines.push(`  note = {Containing book publication year: ${corrected.hostYear}},`)
   for (const [field, bibtexField] of [
-    ['volume', 'volume'], ['issue', 'number'], ['pages', 'pages'],
+    ['volume', 'volume'], ['issue', kind === 'report' ? 'issue' : 'number'], ['pages', 'pages'],
     ['article_number', 'eid'], ['publisher', 'publisher'], ['series', 'series'],
   ]) {
-    if (corrected[field]) lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
+    if (corrected[field]) {
+      lines.push(`  ${bibtexField} = {${escapeBibtex(corrected[field])}},`)
+    }
   }
+  lines.push(...kindLines)
   
   // Venue
   if (corrected.venue) {
@@ -1546,6 +1634,7 @@ export function exportReferenceAsPlainText(ref) {
   if (corrected.title) {
     parts.push(corrected.title)
   }
+  if (corrected.documentDetail) parts.push(corrected.documentDetail)
   if (corrected.edition) parts.push(corrected.edition.replace(/\.$/, ''))
   if (corrected.volume) parts.push(`vol. ${corrected.volume}`)
   if (corrected.issue) parts.push(`no. ${corrected.issue}`)
@@ -1813,7 +1902,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   const opts = { ...(CITATION_STYLE_DEFAULTS[style] || {}), ...(options || {}) }
   const rawUrl = _preferredCitationUrl(corrected)
   const url = opts.include_url === false ? '' : rawUrl
-  const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(ref.bibtex_type || ref.type))
+  const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(corrected.bibtex_type || corrected.type))
   const mainVenue = isBook ? corrected.publisher || corrected.venue : corrected.venue || corrected.publisher
   const title = corrected.title || ''
   const year = corrected.year || ''
@@ -1821,7 +1910,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   const volume = corrected.volume && `vol. ${corrected.volume}`
   const bookDetails = [edition, isBook && volume, isBook && corrected.series].filter(Boolean).join(', ')
   const venue = [
-    mainVenue, !isBook && volume,
+    mainVenue, corrected.documentDetail, !isBook && volume,
     corrected.issue && `no. ${corrected.issue}`,
     corrected.pages && `pp. ${corrected.pages}`,
     corrected.article_number && `article ${corrected.article_number}`,
@@ -1940,6 +2029,9 @@ export function exportReferenceAsMarkdown(ref) {
   if (corrected.venue) {
     lines.push(`**Venue:** *${corrected.venue}*`)
   }
+  if (corrected.documentDetail) {
+    lines.push(`**Details:** ${corrected.documentDetail}`)
+  }
   
   // Year
   if (corrected.year) {
@@ -1960,11 +2052,18 @@ export function exportReferenceAsMarkdown(ref) {
 // major tool (Zotero, EndNote, Mendeley, Rayyan, RefWorks, Papers, etc.)
 // can import it directly via "File → Import" / drag-drop.
 
-function _risTypeFor(ref) {
+const _RIS_DOCUMENT_TYPES = { thesis: 'THES', report: 'RPRT', patent: 'PAT' }
+
+function _risTypeFor(ref, publicationType = '') {
+  // A typed document kind wins; the venue heuristic covers untyped rows.
+  const documentType = ref.documentDetail && _RIS_DOCUMENT_TYPES[_documentKind(ref)]
+  if (documentType) return documentType
   if (ref.isChapter) return 'CHAP'
   if (ref.edition || ref.isbn) return 'BOOK'
+  // A confirmed journal article stays one even if it also has an arXiv identifier.
+  if (String(publicationType || '').toLowerCase() === 'journal-article') return 'JOUR'
   const venue = (ref.venue || '').toLowerCase()
-  if (ref.arxiv_id || venue.includes('arxiv')) return 'GEN'
+  if (ref.arxivId || venue.includes('arxiv')) return 'GEN'
   if (venue.includes('proceedings') || venue.includes('workshop') || venue.includes('conference')) return 'CPAPER'
   if (venue.includes('thesis') || venue.includes('dissertation')) return 'THES'
   if (venue.includes('book')) return 'BOOK'
@@ -1982,7 +2081,7 @@ function _risAuthorList(authors) {
 
 export function exportReferenceAsRIS(ref, index = 0) {
   const corrected = getCorrectedReferenceData(ref)
-  const type = _risTypeFor(corrected)
+  const type = _risTypeFor(corrected, corrected.publication_type || corrected.type)
   const lines = [`TY  - ${type}`]
   if (corrected.title) lines.push(`TI  - ${corrected.title}`)
   for (const a of _risAuthorList(corrected.authors)) {
@@ -2006,8 +2105,15 @@ export function exportReferenceAsRIS(ref, index = 0) {
     }
     if (corrected.hostYear) lines.push(`N1  - Containing book publication year: ${corrected.hostYear}`)
   }
+  if (corrected.documentDetail) {
+    if (corrected.institution && type !== 'PAT') lines.push(`PB  - ${_trimmed(corrected.institution)}`)
+    if (type === 'THES' && _THESIS_LABELS[corrected.thesis_type]) lines.push(`M3  - ${_THESIS_LABELS[corrected.thesis_type]}`)
+    const number = type === 'RPRT' ? corrected.report_number : type === 'PAT' ? corrected.patent_number : null
+    if (_trimmed(number)) lines.push(`M1  - ${_trimmed(number)}`)
+  }
   if (corrected.doi) lines.push(`DO  - ${corrected.doi}`)
-  if (corrected.arxiv_id) lines.push(`AN  - arXiv:${corrected.arxiv_id}`)
+  // getCorrectedReferenceData names the cited or corrected identifier arxivId.
+  if (corrected.arxivId) lines.push(`AN  - arXiv:${String(corrected.arxivId).replace(/^arxiv:/i, '').trim()}`)
   const url = _preferredCitationUrl(corrected)
   if (url) lines.push(`UR  - ${url}`)
   // ID is what Rayyan/EndNote use for de-dup; index is a fine fallback

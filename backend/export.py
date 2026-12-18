@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from refchecker.utils.correction_patch import (
     CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
 )
+from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_THESIS_TYPES
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
@@ -249,6 +250,45 @@ _DOI_LINK = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.I)
 _ARXIV_LINK = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/", re.I)
 
 
+# A thesis, report or patent names its issuing body and number outside the venue.
+_DOCUMENT_KIND_FIELDS = ("thesis_type", "institution", "report_number", "patent_number")
+_THESIS_LABELS = {"phd": "Ph.D. thesis", "master": "Master's thesis",
+                  "diploma": "Diploma thesis", "bachelor": "Bachelor's thesis"}
+# The extraction keeps a specific parsed type ("phdthesis", "techreport"); exports read its general kind.
+_GENERAL_KINDS = {specific: kind for kind, types in DOCUMENT_KIND_TYPES.items() for specific in types}
+
+
+def _document_kind(data: Dict[str, Any]) -> tuple:
+    """The general document kind of a row and its thesis type (a specific type implies one)."""
+    parsed = str(data.get("type") or "").casefold()
+    return _GENERAL_KINDS.get(parsed, parsed), data.get("thesis_type") or SPECIFIC_THESIS_TYPES.get(parsed, (None,))[0]
+
+
+_BIBTEX_SPECIALS = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
+
+
+def _bibtex_escape(value: Any) -> str:
+    """Escape LaTeX special characters of a field value, as escapeBibtex in the web UI does."""
+    return re.sub(r"[\\&%$#_{}~^]", lambda match: _BIBTEX_SPECIALS.get(match[0], "\\" + match[0]), str(value))
+
+
+def _document_kind_detail(data: Dict[str, Any]) -> str:
+    """Render the printed kind of a thesis, report or patent with its details."""
+    bibtex_type = str(data.get("bibtex_type") or "").casefold()
+    if str(data.get("type") or "").casefold() == "arxiv" and bibtex_type in _GENERAL_KINDS:
+        data = {**data, "type": bibtex_type}
+    kind, thesis_type = _document_kind(data)
+    institution = str(data.get("institution") or "").strip()
+    if kind == "thesis":
+        return ", ".join(v for v in (_THESIS_LABELS.get(thesis_type, "Thesis"), institution) if v)
+    if kind == "report":
+        number = str(data.get("report_number") or "").strip()
+        return ", ".join(v for v in (institution, " ".join(v for v in ("Tech. Rep.", number) if v)) if v)
+    if kind == "patent" and data.get("patent_number"):
+        return f"Patent {data['patent_number']}"
+    return ""
+
+
 def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
     # Even a sparse snapshot is authoritative: the outer row can contain
     # recovered authors and identifiers supplied by database lookups.
@@ -265,6 +305,7 @@ def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
         "extraction_provenance": ref.get("extraction_provenance") or cited.get("extraction_provenance"),
         "type": cited.get("type"),
         "bibtex_type": cited.get("bibtex_type"),
+        **{field: cited.get(field) for field in _DOCUMENT_KIND_FIELDS},
         "booktitle": cited.get("booktitle"),
         "chapter": cited.get("chapter"),
     }
@@ -293,7 +334,7 @@ def _apply_corrections(cited: Dict[str, Any], fixes: Dict[str, Any]) -> Dict[str
 
 def _publication_details(data: Dict[str, Any]) -> str:
     data = citation_presentation_values(data)
-    parts = []
+    parts = [detail] if (detail := _document_kind_detail(data)) else []
     for field, prefix in (
         ("edition", ""), ("volume", "vol. "), ("issue", "no. "),
         ("pages", "pp. "), ("article_number", "article "),
@@ -508,6 +549,7 @@ def _style_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
             "literal_authors": [contributor_name(author) for author in raw_authors if is_corporate_author(author)],
             "publication_type": 'book-chapter' if isinstance(data.get('host_book'), dict) and data['host_book'] else resolve_publication_type(data).publication_type,
             "bibtex_type": data.get("bibtex_type"), 'host_editors': data.get('host_editors'),
+            "type": data.get("type"), **{field: data.get(field) for field in _DOCUMENT_KIND_FIELDS},
             'host_year': data.get('host_year')}
 
 
@@ -535,6 +577,21 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             "whole-book": "book", "book-chapter": "incollection",
             "conference-paper": "inproceedings", "thesis": "misc", "preprint": "misc",
         }.get(d["publication_type"], "article")
+        kind, thesis_type = _document_kind(d)
+        kind_fields = []
+        if kind == "thesis":
+            entry_type = "phdthesis" if thesis_type == "phd" else "mastersthesis"
+            if d.get("institution"):
+                kind_fields.append(f"  school = {{{_bibtex_escape(d['institution'])}}}")
+            if thesis_type in {"diploma", "bachelor"}:
+                kind_fields.append(f"  type = {{{_THESIS_LABELS[thesis_type]}}}")
+        elif kind == "report":
+            entry_type = "techreport"
+            kind_fields += [f"  {target} = {{{_bibtex_escape(d[source])}}}" for source, target in
+                            (("institution", "institution"), ("report_number", "number")) if d.get(source)]
+        elif kind == "patent" and d.get("patent_number"):
+            entry_type = "misc"
+            kind_fields.append(f"  note = {{Patent {_bibtex_escape(d['patent_number'])}}}")
         if d["bibtex_type"] in {"phdthesis", "mastersthesis"}:
             entry_type = d["bibtex_type"]
         fields = []
@@ -558,8 +615,12 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             ("article_number", "eid"), ("edition", "edition"),
             ("publisher", "publisher"), ("series", "series"), ("isbn", "isbn"),
         ):
+            # On reports, number is reserved for the report number. The importer accepts issue separately.
+            if source == "issue" and kind == "report":
+                target = "issue"
             if d.get(source):
                 fields.append(f"  {target} = {{{d[source]}}}")
+        fields += kind_fields
         if doi:
             fields.append(f"  doi = {{{doi}}}")
         elif url:

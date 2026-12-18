@@ -11,6 +11,8 @@ import {
   copyToClipboard,
   displayReferenceValue,
   countLabel,
+  citedDocumentKindData,
+  formatDocumentKindDetail,
 } from '../../utils/formatters'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
@@ -605,6 +607,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       }, activeFormat)
     })
   const displayVenue = displayReferenceValue(reference.venue)
+  // Typed theses, reports and patents name their issuing body instead of a venue.
+  const hasVenue = Boolean(displayVenue) && displayVenue !== '0'
+  const documentKindDetail = hasVenue ? '' : formatDocumentKindDetail(citedDocumentKindData(reference))
   const displayYear = displayReferenceValue(reference.year)
 
   return (
@@ -791,6 +796,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   venueOpenalexId={reference.enrichment?.venue_id}
                   activeStyle={activeFormat}
                 />
+              )}
+              {documentKindDetail && (
+                <div style={{ color: 'var(--color-text-secondary)' }}>{documentKindDetail}</div>
               )}
 
               {/* Year — with accessed date if it differs from the
@@ -1275,6 +1283,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const next = nextProps.reference
   if (prev === next) return true
   if (!prev || !next) return false
+  const prevKind = citedDocumentKindData(prev)
+  const nextKind = citedDocumentKindData(next)
   return (
     prev.id === next.id &&
     prev.ref_uid === next.ref_uid &&
@@ -1284,6 +1294,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     prev.authors === next.authors &&
     prev.year === next.year &&
     prev.venue === next.venue &&
+    Object.keys(prevKind).every(field => prevKind[field] === nextKind[field]) &&
     prev.errors === next.errors &&
     prev.warnings === next.warnings &&
     prev.infos === next.infos &&
