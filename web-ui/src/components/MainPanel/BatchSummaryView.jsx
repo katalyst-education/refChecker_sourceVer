@@ -46,6 +46,7 @@ const TONES = {
 }
 
 const isCleanPaper = (c) => c.status === 'completed' && c.total_refs > 0
+  && c.refs_verified === c.total_refs
   && !c.errors_count && !c.warnings_count && !c.unverified_count
 
 // Hoisted to module scope: a pure presentational chip that reads everything
@@ -111,7 +112,7 @@ export default function BatchSummaryView() {
       errorsRefs += c.errors_count || 0
       warningsRefs += c.warnings_count || 0
       unverifiedRefs += c.unverified_count || 0
-      verifiedRefs += Math.max(0, (c.total_refs || 0) - (c.errors_count || 0) - (c.warnings_count || 0) - (c.unverified_count || 0))
+      verifiedRefs += c.refs_verified || 0
     }
     return { total, completed, inProgress, errored, cancelled, totalRefs, errorsRefs, warningsRefs, unverifiedRefs, verifiedRefs }
   }, [checks])
