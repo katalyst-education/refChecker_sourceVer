@@ -71,6 +71,15 @@ def test_report_with_its_own_issue_has_one_number_field():
     assert 'number = {31}' in bibtex
 
 
+def test_report_issue_without_report_number_stays_an_issue_in_bibtex():
+    row = {**REPORT, 'report_number': None, 'issue': '31'}
+    rendered = export.serialize_reference_as_style(row, 'bibtex')
+    [parsed] = parse_bibtex_references(rendered)
+
+    assert 'number = ' not in rendered
+    assert parsed['issue'] == '31' and not parsed.get('report_number')
+
+
 def test_printed_bibtex_thesis_type_wins_over_the_default():
     row = {**THESIS, 'thesis_type': None, 'bibtex_type': 'phdthesis'}
 

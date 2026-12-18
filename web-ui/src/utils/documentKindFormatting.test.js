@@ -229,5 +229,12 @@ describe('typed BibTeX entry fields', () => {
     const text = exportReferenceAsBibtex({ ...report, issue: '4' })
     expect(text.match(/number = /g)).toHaveLength(1)
     expect(text).toContain('number = {TR-42}')
+    expect(text).toContain('issue = {4}')
+  })
+
+  it('does not export an issue as a report number when the report has no number', () => {
+    const text = exportReferenceAsBibtex({ ...report, report_number: null, issue: '31' })
+    expect(text).not.toContain('number = ')
+    expect(text).toContain('issue = {31}')
   })
 })
