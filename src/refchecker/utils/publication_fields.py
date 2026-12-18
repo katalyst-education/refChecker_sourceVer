@@ -65,8 +65,8 @@ _TRAILING_LINK = re.compile(
 )
 # "arXiv:2501.01234, 2025." ends the entry with its year after the identifier.
 _YEAR_AFTER_ARXIV_ID = re.compile(
-    r'\barXiv\s*:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?:\s*\[[\w.-]+\])?\s*'
-    rf'(?:\(({_YEAR_NUMBER})\)|[,.;]?\s*(?:(?:{_MONTH})\.?\s+)?({_YEAR_NUMBER}))\s*[.;]?\s*$',
+    r'\barXiv\s*:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?:\s*\[[\w.-]+\])?'
+    rf'(?:\s*\(({_YEAR_NUMBER})\)|(?:\s*[,.;]\s*|\s+)(?:(?:{_MONTH})\.?\s+)?({_YEAR_NUMBER}))\s*[.;]?\s*$',
     re.IGNORECASE,
 )
 _PLACE_AND_PUBLISHER = re.compile(

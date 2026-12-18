@@ -678,10 +678,17 @@ def test_wrapped_institution_follows_the_document_vocabulary(tail, paper_text, i
     ('arXiv:2501.01234, 2025.', 2025),
     ('arXiv preprint arXiv:2501.01234, 2025.', 2025),
     ('arXiv:2501.01234 (2025).', 2025),
+    ('arXiv:2501.01234v12(2025).', 2025),
+    ('arXiv:2501.01234v12, 2025.', 2025),
+    ('arXiv:2501.01234 2025.', 2025),
     ('arXiv:2501.01234v2 [cs.LG], Jan. 2025.', 2025),
     ('arXiv:zorp-th/9901001, 1999.', 1999),
     # Only a year that ends the entry directly after the identifier is read.
     ('arXiv:2501.01234.', None),
+    ('arXiv:2501.01234v12025.', None),
+    ('arXiv:2501.012342025.', None),
+    ('arXiv:2501.012345, 2025.', None),
+    ('arXiv:zorp-th/99010012000.', None),
     ('arXiv:2501.01234, 2025 revised draft.', None),
     ('arXiv:2501.01234, see also 2025.', None),
 ])
