@@ -33,6 +33,7 @@ from refchecker.utils.correction_patch import (
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
+from backend.reference_status import effective_reference_status
 from backend.user_verdict import user_verdict_label, user_verdict_original_status
 
 # Status / band colours are the SourceVerifier app's REAL design tokens
@@ -709,24 +710,9 @@ def _decision_line(ref: Dict[str, Any]) -> Optional[str]:
 
 def _effective_status(ref: Dict[str, Any]) -> str:
     """Return the observable final status used by the in-app summary."""
-    base = (ref.get("status") or "").strip().lower()
-    has_errors = any(
-        isinstance(issue, dict) and (issue.get("error_type") or "").lower() != "unverified"
-        for issue in (ref.get("errors") or [])
-    )
-    if has_errors:
-        return "error"
-    if ref.get("warnings"):
-        return "warning"
-    if ref.get("suggestions"):
-        return "suggestion"
-    if base in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base == "unverified":
-        return "unverified"
-    if base in _STATUS_COLOR:
-        return base
-    return "verified"
+    status = effective_reference_status(ref)
+    # A report has no "not checked yet" state.
+    return status if status in _STATUS_COLOR else "verified"
 
 
 # --------------------------------------------------------------------------- #

@@ -15,6 +15,8 @@ from pathlib import Path
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend.reference_status import effective_reference_status as _get_effective_reference_status
+
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
 # this definition any check that hits those paths crashes with
@@ -322,33 +324,6 @@ def get_logs_dir() -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir
 
-
-
-_FINAL_REFERENCE_STATUSES = {"error", "warning", "suggestion", "unverified", "verified"}
-
-
-def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> str:
-    base_status = str(ref.get("status") or "").strip().lower()
-    errors = ref.get("errors") or []
-    warnings = ref.get("warnings") or []
-    suggestions = ref.get("suggestions") or []
-    has_errors = any(
-        str((error or {}).get("error_type") or "").lower() != "unverified"
-        for error in errors
-    )
-    if has_errors:
-        return "error"
-    if warnings:
-        return "warning"
-    if suggestions:
-        return "suggestion"
-    if base_status in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base_status in _FINAL_REFERENCE_STATUSES:
-        return base_status
-    if base_status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
-        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
-    return "verified"
 
 
 def _compute_reference_buckets_from_results(
