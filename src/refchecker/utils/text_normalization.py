@@ -105,9 +105,9 @@ def split_title_work_notes(title: str) -> tuple[str, str]:
 
 
 _REPORT_DESIGNATION = re.compile(
-    r'^(?P<title>.+)[.;]\s+(?P<note>(?:[A-Z][\w&-]*\s+){0,3}?'
+    r'^(?P<title>.+)[.;]\s+(?P<note>(?P<series>(?:[A-Z][\w&-]*\s+){0,3}?)'
     r'(?P<kind>(?i:(?:technical|research)\s+report|tech\.?\s*rep\.?|working\s+paper|report))'
-    r'(?:\s*(?i:no\.?|nr\.?|number))?(?:\s+(?P<number>[\w./-]*\d[\w./-]*))?)\s*\.?$'
+    r'(?:\s*(?i:no\.?|nr\.?|number))?(?:\s+(?P<number>[\w./\u2010-\u2014-]*\d[\w./\u2010-\u2014-]*))?)\s*\.?$'
 )
 
 
@@ -121,15 +121,21 @@ def split_title_report_designation(title: str) -> tuple[str, str]:
     least two words. Returns ``(title, designation)``, unchanged with an empty
     designation when none was printed.
     """
+    base, designation, _, _ = title_report_designation_parts(title)
+    return base, designation
+
+
+def title_report_designation_parts(title: str) -> tuple[str, str, str, str]:
+    """Return base title, printed designation, report number and series."""
     title = title or ''
     flat = ' '.join(title.replace('{', '').replace('}', '').split())
     match = _REPORT_DESIGNATION.match(flat)
     if not match or (match['kind'].casefold() == 'report' and not match['number']):
-        return title, ''
+        return title, '', '', ''
     base = match['title'].strip()
     if len(base.split()) < 2 or len(base) < 12:
-        return title, ''
-    return base, match['note'].strip()
+        return title, '', '', ''
+    return base, match['note'].strip(), (match['number'] or '').rstrip('.'), match['series'].strip()
 
 
 def normalize_pdf_typography(text: str) -> str:

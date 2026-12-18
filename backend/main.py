@@ -10779,8 +10779,8 @@ async def remove_seen_reference(identity_key: str,
 async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest,
                                         current_user: UserInfo = Depends(require_user)):
     """Body-based variant of the per-reference removal: accepts a full
-    reference dict, resolves its identity key exactly like the add/upsert
-    path (Database.reference_identity_key), and deletes that one row.
+    reference dict, resolves its stored identity key (including numbered
+    legacy aliases), and deletes that one row.
     Returns {removed: bool}; removed=False when the ref yields no safe
     identity key or no matching row exists. Same auth gating as the other
     /references/seen endpoints."""
@@ -10788,6 +10788,10 @@ async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest,
     ident = db.reference_identity_key(ref)
     if not ident:
         return {"removed": False, "reason": "no identity key"}
+    stored = await db.lookup_reference_identity(ref)
+    if not stored:
+        return {"removed": False, "identity_key": ident}
+    ident = stored["identity_key"]
     removed = await db.delete_verified_reference(ident)
     return {"removed": removed, "identity_key": ident}
 
