@@ -89,6 +89,15 @@ Der unveröffentlichte Cache-Stand bleibt `refparse-v15`.
   Snapshot bleibt autoritativ.
 - `2ec97b6e`: BibTeX-Import und Re-Export erhalten Reportnummer, Institution und Thesis-Grad.
   `article.number` bleibt das Issue.
+- Nachträge aus isoliertem Review: `0df1ce8a` – der Regex-Fallback liest nach `arXiv:` kein
+  Jahr außerhalb der Tail-Regel (z. B. nicht aus `arXiv:1401.2025.`); `f4b9e97b` – BibTeX
+  reserviert `number` bei Reports für die Reportnummer und schreibt ein Issue als `issue`, auch
+  ohne Reportnummer; der Import liest beides getrennt.
+  Ein RIS-Commit liest `publication_type` aus demselben zitierten Snapshot.
+- **BibTeX-Escapes bleiben offen** (strikter `xfail`): Der Import behält LaTeX-Quelltext in allen
+  Feldern, auch in Titel und Journal (`\&` bleibt `\&`). Ein maskiertes unbalanciertes `\{` ist kein
+  gültiges BibTeX und verwirft den Eintrag. Ein Fix gehört in einen gemeinsamen Decoder für alle Felder
+  und betrifft auch den Titelabgleich.
 - **L4 bleibt offen.** Synthetischer Druck `arXiv:2501.01234` und URL mit `2502.05678`:
   Der Fake-Fetch erhält im regulären ArXiv-Citation-Checker `2502.05678` trotz URL-Prüfhinweis;
   bei geparstem `type=arxiv` erhält das Batch-Prefetch dieselbe falsche ID. Auch die lokale
