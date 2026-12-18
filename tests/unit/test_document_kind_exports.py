@@ -181,3 +181,21 @@ def test_bibtex_structured_type_details_survive_import_and_export(entry, fields,
         assert rendered.count('number = ') == 1
     [roundtrip] = parse_bibtex_references(rendered)
     assert {key: roundtrip.get(key) for key in expected} == expected
+
+
+# Open: the importer keeps LaTeX source in every field (titles and journals too), and a
+# backslash-escaped brace is not balanced BibTeX. A fix belongs in a shared decoder for all fields.
+@pytest.mark.xfail(strict=True, reason='BibTeX import does not decode LaTeX escapes')
+@pytest.mark.parametrize('row, fields', [
+    ({**REPORT, 'institution': 'Research & Development', 'report_number': 'TR_31#2'},
+     ('institution', 'report_number')),
+    ({**THESIS, 'institution': 'Institute {North'}, ('institution',)),
+])
+def test_bibtex_document_kind_literal_characters_roundtrip(row, fields):
+    rendered = export.serialize_reference_as_style(row, 'bibtex')
+    sentinel = '@article{after, title = {A Synthetic Sentinel}}'
+    parsed, after = parse_bibtex_references(rendered + '\n' + sentinel)
+
+    assert parsed['raw_text'] == parsed['extraction_provenance']['source_text'] == rendered
+    assert after['raw_text'] == sentinel
+    assert {field: parsed[field] for field in fields} == {field: row[field] for field in fields}
