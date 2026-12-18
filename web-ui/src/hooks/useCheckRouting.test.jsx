@@ -32,6 +32,20 @@ it('loads a batch directly from its path without any browser-history state', asy
   expect(useHistoryStore.getState().selectedBatchId).toBe('synthetic-batch')
 })
 
+it.each([null, 'stale-hint'])('reconstructs the parent of a direct batch child from its detail (hint: %s)', async (hint) => {
+  const batchId = 'synthetic-batch'
+  api.getBatch.mockResolvedValue({ data: { batch_id: batchId, checks: [] } })
+  api.getCheckDetail.mockResolvedValue({ data: { id: 41, batch_id: batchId, status: 'completed' } })
+  window.history.replaceState(hint ? { refcheckerBatchId: hint } : null, '', '/check/41')
+  renderHook(() => useCheckRouting(true))
+  await waitFor(() => expect(useHistoryStore.getState().selectedCheck?.id).toBe(41))
+  expect(useHistoryStore.getState().selectedBatchId).toBe(batchId)
+  expect(window.location.pathname).toBe('/check/41')
+  await act(() => useHistoryStore.getState().backToBatch())
+  expect(window.location.pathname).toBe('/batch/synthetic-batch')
+  expect(api.getBatch).toHaveBeenCalledExactlyOnceWith(batchId)
+})
+
 it('gives a selected batch a URL and preserves confirmed batch context on the child entry', async () => {
   const batchId = 'synthetic-batch'
   api.getBatch.mockResolvedValue({ data: { batch_id: batchId, checks: [] } })

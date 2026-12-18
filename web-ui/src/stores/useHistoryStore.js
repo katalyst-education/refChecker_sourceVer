@@ -643,8 +643,10 @@ export const useHistoryStore = create((set, get) => ({
           isLoadingDetail: false,
           selectedCheckId: id,
           detailBatchCandidate: null,
-          // Restore context only after confirming that the target belongs to that batch.
-          ...(batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
+          // A direct URL has no trusted batch hint. Use the accessible detail
+          // response, not browser history, to restore its parent.
+          ...(verifyAccess ? { selectedBatchId: check.batch_id ?? null }
+            : batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },

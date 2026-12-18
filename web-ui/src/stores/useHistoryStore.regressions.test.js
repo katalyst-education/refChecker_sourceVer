@@ -29,7 +29,7 @@ describe('URL-driven selection', () => {
     expect(store.getState().selectedCheck).toEqual(check(52))
   })
 
-  it.each([null, 'unrelated', 'own'])('only restores an explicit matching batch (%s)', async batchId => {
+  it.each([null, 'unrelated', 'own'])('restores the batch the server confirms, whatever the URL hint (%s)', async batchId => {
     const api = await import('../utils/api')
     const { useHistoryStore: store } = await import('./useHistoryStore')
     const child = check(52, { batch_id: 'own' })
@@ -38,7 +38,7 @@ describe('URL-driven selection', () => {
     const opening = store.getState().selectCheck(52, { verifyAccess: true, batchId })
     expect(store.getState().selectedBatchId).toBeNull()
     await opening
-    expect(store.getState().selectedBatchId).toBe(batchId === 'own' ? 'own' : null)
+    expect(store.getState().selectedBatchId).toBe('own')
     expect(store.getState().selectedBatch).toBeNull()
   })
 
