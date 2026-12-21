@@ -431,6 +431,9 @@ def run_check(args):
 # `library-dedupe` subcommand
 # ----------------------------------------------------------------------------
 
+_NO_ROLLBACK = object()
+
+
 def build_library_dedupe_parser(subparsers):
     parser = subparsers.add_parser(
         "library-dedupe",
@@ -441,7 +444,7 @@ def build_library_dedupe_parser(subparsers):
     parser.add_argument("--db", required=True, help="Path to the history database (refchecker_history.db)")
     parser.add_argument("--apply", action="store_true", help="Write the changes (default: dry-run)")
     parser.add_argument(
-        "--rollback", nargs="?", const="", metavar="MIGRATION_ID",
+        "--rollback", nargs="?", default=_NO_ROLLBACK, const=None, metavar="MIGRATION_ID",
         help="Undo a merge instead (default: the latest one not rolled back)",
     )
     parser.set_defaults(_handler=run_library_dedupe)
@@ -453,10 +456,10 @@ def run_library_dedupe(args):
     from backend import library_dedupe
 
     try:
-        if args.rollback is None:
+        if args.rollback is _NO_ROLLBACK:
             report = library_dedupe.run(args.db, apply=args.apply)
         else:
-            report = library_dedupe.rollback(args.db, args.rollback or None, apply=args.apply)
+            report = library_dedupe.rollback(args.db, args.rollback, apply=args.apply)
     except library_dedupe.RollbackConflict as conflict:
         print(json.dumps(conflict.report, indent=2))
         print(f"Rollback aborted, nothing was written: {conflict}", file=sys.stderr)

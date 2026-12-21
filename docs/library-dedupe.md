@@ -35,8 +35,9 @@ python -m backend library-dedupe --db /path/to/refchecker_history.db --rollback 
 ```
 
 `--rollback` undoes the latest merge that has not been rolled back. Pass a
-`migration_id` from an earlier report to pick another one. Undo several merges
-newest first.
+`migration_id` from an earlier report to pick another one. An explicitly empty
+ID is invalid, not a request for the latest merge. Undo several merges newest
+first.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -94,18 +95,16 @@ report the same groups.
 - It keeps the most recently seen row unchanged. Only `times_seen` (the sum)
   and `first_seen` (the earliest) are combined. `times_seen` counts sightings;
   one check can count more than once, so it is not a number of checks.
-- Each replaced key is stored in `verified_reference_identity_alias`. Lookup,
-  upsert and removal through an old key reach the merged row, with these
-  safeguards:
-  - A row that is stored under the old key itself always wins over the alias.
-  - A replaced title or hash key also fits a different work with the same title
-    and year. A reference arriving under such a key reaches the merged row only
-    if its first author's surname is the one on the merged row. Any other
-    reference, and any reference without authors, is stored and looked up under
-    a key of its own (`<old key>:unmerged:<surname>`). It neither reads nor
-    changes the merged row and does not block the rollback.
-  - Removal and the comparison view receive a stored key, not a reference, and
-    follow every alias.
+- Each replaced key is stored in `verified_reference_identity_alias`. A row
+  that is stored under the old key itself always wins over the alias. Only DOI
+  and arXiv aliases reach their targets in lookup, upsert, removal or saved
+  comparisons. A title or hash alias is not evidence that a new reference is
+  the same work, even if the authors agree. Incoming references under those
+  keys get an `unmerged:` key derived from the replaced key and their author
+  list, independently of the merged row's metadata. The local row can be
+  looked up or removed without changing the merged row or using up the key
+  that rollback will restore. Without a strong key, fuzzy cache lookup also
+  excludes targets of weak aliases; local rows require an exact lookup.
 - Emptying the library removes the aliases as well. The journal stays, and a
   rollback of the emptied merges is refused.
 - `verified_reference_identity_dedupe_journal` stores every row in full as it
@@ -131,18 +130,23 @@ file backup in that case.
   count as the same. Year, authors and identifier still have to agree.
 - A percent-encoded DOI without a resolver URL is not decoded.
 - A DOI stored with a `?` or `#` part is never merged, even when the part is
-  only a tracking parameter.
+  only a tracking parameter. This covers raw DOI resolver entries in
+  `authoritative_urls`, including when a clean resolver URL is also present.
 - An arXiv DOI and the matching arXiv ID are treated as different identifiers.
 - Rows where only one side states an edition, type, version or citation kind
   stay separate, although they may be the same work.
 - The rollback is all or nothing per migration. One changed group blocks the
   rollback of every group of that migration.
 - A new library column added between merge and rollback blocks the rollback.
-- Saved checks are not rewritten. Their stored keys resolve through the aliases.
+- Saved checks are not rewritten. A stored weak key does not resolve through
+  its alias; it can only name a row stored under that exact key.
 - The warning that compares a reference with other library rows matches on the
   key as computed, not on the alias. A reference that arrives under a replaced
   key can therefore be compared against its own merged row.
 - The one-time cleanup of old library rows that the app runs at its first start
   on an old database does not know about merges. Start the app once before
   merging (step 1 above), so that it cannot delete merged rows afterwards.
-- A reference stored under an `:unmerged:` key stays there after a rollback.
+- Rows under `unmerged:` keys stay there after rollback and remain addressable
+  by their exact keys. The restored row has priority for its original key.
+  Formatting differences that change the computed old key, and different
+  author lists (including abbreviated given names), do not imply identity.

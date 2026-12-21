@@ -14,8 +14,9 @@ and publication/preprint kind (stated on both rows or on neither), no differing
 secondary arXiv ID, and no conflicting verdict.
 
 The merged row keeps the most recently seen row unchanged except for the key
-and the sighting counters. Replaced keys stay resolvable through the alias
-table, and the full rows before and after are journalled for the rollback.
+and the sighting counters. Strong replaced keys stay resolvable through the
+alias table; weak keys are reserved for rollback. The full rows before and
+after are journalled for the rollback.
 """
 
 import json
@@ -74,13 +75,14 @@ def _doi(value: Any) -> str:
     from refchecker.utils.doi_utils import normalize_doi
 
     text = str(value or "").strip()
+    # Keep raw URL qualifiers before shared normalization can discard them.
+    cut = re.search(r"[?#].*", text)
     doi = normalize_doi(text)
     # Old keys can carry the prefix twice ("doi:doi:10...").
     if not doi.startswith("10."):
         return ""
     # The shared normalization cuts a DOI at "?" and "#". Keep that part, so
     # two such DOIs stay apart; _facts leaves every row carrying one alone.
-    cut = re.search(r"[?#].*", text)
     return doi + (cut.group(0).lower() if cut else "")
 
 
@@ -89,6 +91,26 @@ def _arxiv(value: Any) -> Tuple[str, str]:
     text = re.sub(r"^arxiv:\s*", "", str(value or "").strip().lower())
     match = re.fullmatch(r"(.+?)(v\d+)?", text)
     return (match.group(1), match.group(2) or "") if match else ("", "")
+
+
+def _doi_url_evidence(result: Dict[str, Any]) -> List[str]:
+    # Read each raw resolver URL: the live lookup strips queries and fragments
+    # and keeps only the first DOI, which is not sufficient merge evidence.
+    urls = result.get("authoritative_urls")
+    if not isinstance(urls, list):
+        return []
+    values = []
+    for entry in urls:
+        raw = entry.get("url") if isinstance(entry, dict) else None
+        if not isinstance(raw, str):
+            continue
+        raw = raw.strip()
+        resolver = re.match(r"^(?:(?:https?:)?//)?(?:(?:dx|www)\.)?doi\.org/", raw, re.IGNORECASE)
+        if resolver:
+            # Bring old resolver spellings into the shared format without
+            # touching the path or its query/fragment.
+            values.append("https://doi.org/" + raw[resolver.end():])
+    return values
 
 
 def _text(value: Any) -> str:
@@ -103,7 +125,7 @@ def _facts(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     cited = Database._cited_fields(result)
     key = row["identity_key"] or ""
     dois = {_doi(value) for value in (
-        row["doi"], result.get("doi"), result.get("verified_doi"), Database._doi_from_authoritative_urls(result),
+        row["doi"], result.get("doi"), result.get("verified_doi"), *_doi_url_evidence(result),
     )} - {""}
     arxiv = [_arxiv(value) for value in (
         row["arxiv_id"], result.get("arxiv_id"), result.get("verified_arxiv_id"),

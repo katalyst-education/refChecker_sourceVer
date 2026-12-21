@@ -271,6 +271,35 @@ def test_removing_an_ambiguous_bare_citation_does_not_delete_a_numbered_legacy_r
     asyncio.run(run())
 
 
+def test_local_undesignated_row_still_wins_after_a_numbered_candidate_disappears(tmp_path, monkeypatch):
+    async def run():
+        from backend import main
+
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        monkeypatch.setattr(main, 'db', db)
+        bare_key = await db.upsert_verified_reference(DOCX)
+        numbered_key = await db.upsert_verified_reference(_structured_report('QRL-04'))
+        assert numbered_key == bare_key
+        other_key = await db.upsert_verified_reference(_structured_report('QRL-05'))
+        doi_key = await db.upsert_verified_reference(dict(DOCX, doi='10.5555/synthetic-report'))
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute('INSERT INTO verified_reference_identity_alias VALUES (?, ?, ?)',
+                               (bare_key + ':undesignated', doi_key, 'synthetic-migration'))
+            await conn.commit()
+        local_key = await db.upsert_verified_reference(DOCX)
+        assert local_key not in (bare_key, other_key, doi_key, bare_key + ':undesignated')
+        assert await db.delete_verified_reference(other_key)
+
+        assert (await db.lookup_reference_identity(DOCX))['identity_key'] == local_key
+        assert await db.upsert_verified_reference(DOCX) == local_key
+        assert await _remove_reference_as_admin(DOCX, monkeypatch) == {'removed': True, 'identity_key': local_key}
+        remaining = {row['identity_key']: row['times_seen'] for row in await db.list_verified_references()}
+        assert remaining == {bare_key: 2, doi_key: 1}
+
+    asyncio.run(run())
+
+
 def test_equal_local_numbers_from_different_printed_series_stay_separate():
     first = dict(BIB, title=SHORT + '. QRL Technical Report 17')
     second = dict(BIB, title=SHORT + '. NRL Technical Report 17')

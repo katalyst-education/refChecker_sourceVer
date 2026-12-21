@@ -32,6 +32,8 @@ _REFERENCE_UID_FIELDS = (
 )
 
 _LIBRARY_REPORT_IDENTITY = "_library_report_identity"
+_LIBRARY_LOCAL_KEY_PREFIX = "unmerged:"
+_LIBRARY_STRONG_KEY_PREFIXES = ("doi:", "arxiv:")
 # Keys replaced by the explicit duplicate merge (backend/library_dedupe.py).
 # The table stays empty until that command is applied.
 LIBRARY_ALIAS_DDL = """
@@ -3407,16 +3409,21 @@ class Database:
     ) -> tuple[str, Optional[str], tuple[str, str]]:
         """Reuse a compatible existing title key without rekeying stored rows."""
         incoming_title = ref.get("title") or ref.get("verified_title")
-        if not ident.startswith("title:"):
+        if not ident.startswith(("title:", _LIBRARY_LOCAL_KEY_PREFIX + "title:")):
             return ident, incoming_title, ("", "")
         report = self._report_title_parts(incoming_title, self._report_snapshot(ref))
         new_row = (ident, incoming_title, (report.number, report.series))
+        if ident.startswith(_LIBRARY_LOCAL_KEY_PREFIX):
+            # Keep the report evidence, but do not rematch a separated citation via a legacy title key.
+            return new_row
         year = str(ref.get("year") or ref.get("verified_year") or "")
         surname = self._first_author_surname(self._author_names(ref.get("authors")))
         family = len(report.base) >= 12 and bool(surname) and re.fullmatch(r"\d{4}", year) is not None
         legacy_exact = self._title_identity_key(ref)
         base_key = f"title:{report.base}:{year}" if family else None
-        bare_key = ident + ":undesignated"
+        # A previous ambiguous citation may live at a local key if the old
+        # undesignated key was reserved by a merge. It must still be a candidate.
+        bare_key = await self._resolve_identity_alias(db, ident + ":undesignated", ref)
         cursor = await db.execute(
             """
             SELECT identity_key, title, authors, result_json FROM verified_reference_identity
@@ -3635,42 +3642,55 @@ class Database:
             return None
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
+            await db.execute("BEGIN")  # Keep the key and its row in the same read snapshot.
             ident = await self._resolve_identity_alias(db, ident, ref)
             row = await self._select_reference_identity(db, ident)
             if not ident.startswith("title:"):
                 return row
             if ":report:" in ident or (row and self._stored_report_parts(row).number):
                 resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
+                resolved = await self._resolve_identity_alias(db, resolved, ref)
                 return row if resolved == ident else await self._select_reference_identity(db, resolved)
-            return row if row is not None else await self._select_reference_identity(db, ident + ":undesignated")
+            if row is not None:
+                return row
+            fallback = await self._resolve_identity_alias(db, ident + ":undesignated", ref)
+            return await self._select_reference_identity(db, fallback)
 
     @classmethod
     async def _resolve_identity_alias(cls, db, ident: str, ref: Optional[Dict[str, Any]] = None) -> str:
-        """Map a key replaced by the duplicate merge to the row that took its place.
+        """Follow strong aliases only, and give exact stored rows precedence.
 
-        A row stored under the key itself always wins over the alias. Without
-        ``ref`` the key is a saved handle to one row and is followed as is.
-        With ``ref``, a DOI or arXiv key is followed too, but a title or hash
-        key also fits other works: it is followed only if the first author of
-        ``ref`` is the one on the merged row. Any other reference gets a key
-        of its own, so it neither reads nor overwrites the merged row and does
-        not occupy the replaced key that a rollback restores.
+        A weak alias reserves its old key for rollback. Derive a separate
+        key from a full reference, never from the mutable alias target. A
+        bare old key cannot address either the target or the separate row.
         """
-        async def one(sql: str, key: str):
-            return await (await db.execute(sql, (key,))).fetchone()
-
-        if not ident or await one("SELECT 1 FROM verified_reference_identity WHERE identity_key = ?", ident):
+        if not ident or ident.startswith(_LIBRARY_LOCAL_KEY_PREFIX):
             return ident
-        alias = await one("SELECT identity_key FROM verified_reference_identity_alias WHERE alias_key = ?", ident)
+        strong = ident.startswith(_LIBRARY_STRONG_KEY_PREFIXES)
+        if not strong and ref is None:
+            return ident
+        cursor = await db.execute(
+            """SELECT alias.identity_key FROM verified_reference_identity_alias AS alias
+            WHERE alias.alias_key = ? AND NOT EXISTS (
+                SELECT 1 FROM verified_reference_identity WHERE identity_key = alias.alias_key
+            )""",
+            (ident,),
+        )
+        alias = await cursor.fetchone()
         if not alias:
             return ident
-        if ref is None or ident.startswith(("doi:", "arxiv:")):
-            return alias[0]
-        surname = cls._first_author_surname(cls._author_names(ref.get("authors")))
-        merged = await one("SELECT authors FROM verified_reference_identity WHERE identity_key = ?", alias[0])
-        if surname and merged and cls._first_author_surname(cls._author_names(merged[0])) == surname:
-            return alias[0]
-        return f"{ident}:unmerged:{surname or '_'}"
+        return alias[0] if strong else cls._local_library_key(ident, ref)
+
+    @classmethod
+    def _local_library_key(cls, ident: str, ref: Dict[str, Any]) -> str:
+        names = []
+        for name in cls._author_names(ref.get("authors")):
+            surname, comma, given = name.partition(",")
+            if comma and given.strip():
+                name = f"{given.strip()} {surname.strip()}"
+            names.append(name.casefold())
+        digest = hashlib.sha256(json.dumps([ident, names]).encode("utf-8")).hexdigest()
+        return f"{_LIBRARY_LOCAL_KEY_PREFIX}{ident.split(':', 1)[0]}:{digest}"
 
     @staticmethod
     async def _select_reference_identity(db, ident: str) -> Optional[Dict[str, Any]]:
@@ -3725,7 +3745,9 @@ class Database:
         same handful of seminal papers across many documents — the
         user's 800-paper batch was the trigger.
 
-        None when no confident match was found.
+        None when no confident match was found. Rows separated from a weak
+        alias require an exact lookup. A weak alias target requires the
+        incoming strong key, not fuzzy evidence.
         """
         import re as _re
         title = (ref.get("title") or "").strip().lower()
@@ -3759,6 +3781,10 @@ class Database:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute("PRAGMA busy_timeout=5000")
                 db.row_factory = aiosqlite.Row
+                await db.execute("BEGIN")
+                strong_key = self.reference_identity_key(ref) or ""
+                if strong_key.startswith(_LIBRARY_STRONG_KEY_PREFIXES):
+                    strong_key = await self._resolve_identity_alias(db, strong_key)
                 cursor = await db.execute(
                     """
                     SELECT identity_key, title, authors, year, doi, arxiv_id, venue,
@@ -3766,9 +3792,15 @@ class Database:
                            times_seen, logic_version
                     FROM verified_reference_identity
                     WHERE LOWER(title) LIKE ?
+                      AND identity_key NOT GLOB ?
+                      AND (identity_key = ? OR NOT EXISTS (
+                          SELECT 1 FROM verified_reference_identity_alias AS alias
+                          WHERE alias.identity_key = verified_reference_identity.identity_key
+                            AND alias.alias_key NOT GLOB 'doi:*' AND alias.alias_key NOT GLOB 'arxiv:*'
+                      ))
                     LIMIT 25
                     """,
-                    (f"{prefix}%",),
+                    (f"{prefix}%", f"{_LIBRARY_LOCAL_KEY_PREFIX}*", strong_key),
                 )
                 rows = await cursor.fetchall()
         except Exception:
@@ -4130,8 +4162,8 @@ class Database:
         """Remove a single reference from the global identity-keyed cache.
 
         Counterpart to :meth:`upsert_verified_reference` — deletes just the
-        one row whose ``identity_key`` matches (the same column the upsert
-        keys on via ``ON CONFLICT(identity_key)``). Powers the per-reference
+        one row addressed by its key or by a strong DOI/arXiv alias. A
+        weak alias alone never addresses its target. Powers the per-reference
         'Remove from Library' control, complementing the whole-library
         :meth:`clear_verified_references` wipe.
 
@@ -4142,6 +4174,7 @@ class Database:
             return False
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute("BEGIN IMMEDIATE")
             cursor = await db.execute(
                 "DELETE FROM verified_reference_identity WHERE identity_key = ?",
                 (await self._resolve_identity_alias(db, identity_key),),

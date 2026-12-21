@@ -11,7 +11,8 @@ from backend import auth, database as database_module, main
 from backend.database import Database
 
 
-REFERENCE = {"title": "Synthetic shared reference", "doi": "10.9999/shared", "status": "verified"}
+REFERENCE = {"title": "Synthetic shared reference", "authors": ["Ada Example"], "year": 2020,
+             "doi": "10.9999/shared", "status": "verified"}
 DELETE_OPERATIONS = [
     pytest.param("DELETE", "/api/references/seen", {}, 2, id="clear"),
     pytest.param("DELETE", "/api/references/seen/doi:10.9999/shared", {}, True, id="by-key"),
@@ -108,3 +109,54 @@ def test_admin_and_single_user_can_delete_from_shared_cache(library, monkeypatch
     assert response.json()["removed"] == removed
     remaining = asyncio.run(database.list_verified_references())
     assert {row["doi"] for row in remaining} == ({"10.9999/other"} if removed is True else set())
+
+
+@pytest.mark.parametrize("by_body", [False, True], ids=["by-key", "by-body"])
+@pytest.mark.parametrize("alias_kind", ["title", "hash", "doi", "arxiv"])
+def test_delete_alias_uses_only_strong_keys_or_real_rows(library, by_body, alias_kind):
+    app, database, _ = library
+    target = Database.reference_identity_key(REFERENCE)
+    ref = {field: value for field, value in REFERENCE.items() if field != "doi"}
+    if alias_kind == "hash":
+        ref = {"id": "synthetic-manual-id", "authors": ref["authors"]}
+    elif alias_kind == "doi":
+        ref["doi"] = "https://doi.org/" + REFERENCE["doi"]
+    elif alias_kind == "arxiv":
+        # Use a legacy arXiv spelling and its canonical arXiv target.
+        ref["arxiv_id"] = "arxiv:2001.00001"
+        target = asyncio.run(database.upsert_verified_reference({**ref, "arxiv_id": "2001.00001"}))
+    alias = Database.reference_identity_key(ref)
+    assert alias.startswith(alias_kind + ":")
+    with sqlite3.connect(database.db_path) as con:
+        con.execute("INSERT INTO verified_reference_identity_alias VALUES (?, ?, ?)", (alias, target, "test"))
+
+    client = _client_for_user(app, 17)
+
+    def remove():
+        if by_body:
+            return client.post("/api/references/seen/remove", json={"reference": ref})
+        return client.delete(f"/api/references/seen/{alias}")
+
+    strong = alias_kind in ("doi", "arxiv")
+    response = remove()
+    assert response.status_code == 200 and response.json()["removed"] is strong
+    remaining = asyncio.run(database.list_verified_references())
+    assert (target in {row["identity_key"] for row in remaining}) is not strong
+    if strong:
+        return
+
+    local_key = asyncio.run(database.upsert_verified_reference(ref))
+    assert local_key not in (alias, target)
+    local_response = remove() if by_body else client.delete(f"/api/references/seen/{local_key}")
+    assert local_response.status_code == 200 and local_response.json()["removed"] is True
+
+    # A real row at the weak key can still be removed without touching its alias target.
+    with sqlite3.connect(database.db_path) as con:
+        con.execute(
+            "INSERT INTO verified_reference_identity (identity_key, title, status, result_json) "
+            "VALUES (?, ?, 'error', '{}')",
+            (alias, ref.get("title")),
+        )
+    assert remove().json()["removed"] is True
+    remaining = asyncio.run(database.list_verified_references())
+    assert {row["identity_key"] for row in remaining} == {target, "doi:10.9999/other"}

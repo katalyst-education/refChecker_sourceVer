@@ -5,7 +5,7 @@ Every fixture below is synthetic. The tests pin the merge rule (same primary
 DOI / arXiv ID evidenced outside the stored key on every row, same title, year
 and authors), every documented non-merge case, and the operational contract:
 dry-run by default, one transaction, idempotent, journalled and reversible,
-old keys stay resolvable as aliases.
+old strong keys stay resolvable and weak keys are reserved for rollback.
 """
 
 import asyncio
@@ -20,7 +20,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 
-from backend.database import Database  # noqa: E402
+from backend.database import Database, current_verification_logic_version  # noqa: E402
 
 DOI = '10.5555/synthetic.1'
 KEY = 'doi:' + DOI
@@ -196,6 +196,25 @@ def test_unsafe_pairs_are_left_alone(db_path, first, second, reason):
     assert report['skipped_groups'] == ({reason: 1} if reason else {})
     assert _rows(db_path) == before
     assert _rows(db_path, ALIASES) == []
+
+
+@pytest.mark.parametrize('suffix', ['', '#chapter', '?download=1', '%23chapter', '%3Fdownload=1'])
+@pytest.mark.parametrize('include_clean_url', [False, True])
+@pytest.mark.parametrize('scheme', ['https://', '//'])
+def test_authoritative_doi_url_must_not_lose_a_query_or_fragment(db_path, suffix, include_clean_url, scheme):
+    raw_url = scheme + 'doi.org/' + DOI + suffix
+    urls = ([{'url': 'https://doi.org/' + DOI}] if include_clean_url else []) + [{'url': raw_url}]
+    _row(db_path, KEY)
+    _row(db_path, OLD_KEY, doi=None, extra={'authoritative_urls': urls})
+    original = _rows(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    if suffix:
+        assert report['merged_groups'] == 0
+        assert _rows(db_path) == original
+    else:
+        assert report['merged_groups'] == 1
 
 
 def test_agreement_is_not_transitive(db_path):
@@ -378,7 +397,7 @@ def test_each_migration_can_be_rolled_back_by_its_id(db_path):
     assert len(_rows(db_path)) == 4 and _rows(db_path, ALIASES) == []
 
 
-@pytest.mark.parametrize('migration_id', ['no-such-migration', 'rolled back'])
+@pytest.mark.parametrize('migration_id', ['', 'no-such-migration', 'rolled back'])
 def test_rollback_of_an_unknown_or_finished_migration_is_refused(db_path, migration_id):
     _pair(db_path)
     dedupe = _dedupe()
@@ -453,35 +472,43 @@ def test_old_key_resolves_for_lookup_upsert_and_delete(db_path):
 
 
 TITLE_KEY = 'title:synthetic widgets a study:2020'
-_SAME_WORK_WITHOUT_DOI = {'title': TITLE, 'authors': list(AUTHORS), 'year': 2020, 'status': 'verified'}
-_TWIN = {'title': TITLE, 'authors': ['Cy Other'], 'year': 2020, 'status': 'verified'}
+_SAME_WORK_WITHOUT_DOI = {'title': 'Synthetic widgets a study', 'authors': list(AUTHORS),
+                          'year': 2020, 'status': 'verified'}
+_TWIN = {**_SAME_WORK_WITHOUT_DOI, 'authors': ['Cy Other']}
+_SAME_SURNAME_TWIN = {**_SAME_WORK_WITHOUT_DOI, 'authors': ['Ayla Example', AUTHORS[1]], 'status': 'error'}
 
 
-def _merge_title_row_onto_doi(path):
-    _row(path, KEY)
-    _row(path, TITLE_KEY)
+def _merge_weak_row_onto_doi(path, key=TITLE_KEY):
+    for row_key in (KEY, key):
+        _row(path, row_key, title='Synthetic widgets a study')  # Also matches the fuzzy title prefix.
+    with sqlite3.connect(path) as con:
+        con.execute('UPDATE verified_reference_identity SET logic_version = ?', (current_verification_logic_version(),))
     assert _dedupe().run(path, apply=True)['merged_groups'] == 1
-    assert [(a['alias_key'], a['identity_key']) for a in _rows(path, ALIASES)] == [(TITLE_KEY, KEY)]
+    assert [(a['alias_key'], a['identity_key']) for a in _rows(path, ALIASES)] == [(key, KEY)]
 
 
-def test_title_alias_resolves_only_for_the_same_first_author(db_path):
-    _merge_title_row_onto_doi(db_path)
+def test_same_authors_without_a_strong_identifier_still_get_a_local_row(db_path):
+    _merge_weak_row_onto_doi(db_path)
     database = Database(db_path)
     assert Database.reference_identity_key(_SAME_WORK_WITHOUT_DOI) == TITLE_KEY
 
-    assert asyncio.run(database.lookup_reference_identity(_SAME_WORK_WITHOUT_DOI))['identity_key'] == KEY
-    assert asyncio.run(database.upsert_verified_reference(_SAME_WORK_WITHOUT_DOI)) == KEY
-    assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
+    assert asyncio.run(database.lookup_reference_identity(_SAME_WORK_WITHOUT_DOI)) is None
+    own_key = asyncio.run(database.upsert_verified_reference(_SAME_WORK_WITHOUT_DOI))
+    assert own_key not in (KEY, TITLE_KEY)
+    assert [row['identity_key'] for row in _rows(db_path) if row['identity_key'] != own_key] == [KEY]
 
 
-@pytest.mark.parametrize('twin', [_TWIN, {**_TWIN, 'authors': []}], ids=['other first author', 'no author'])
+@pytest.mark.parametrize('twin', [_TWIN, {**_TWIN, 'authors': []}, _SAME_SURNAME_TWIN],
+                         ids=['other first author', 'no author', 'same surname, different given name'])
 def test_title_twin_never_reads_or_writes_the_merged_row(db_path, twin):
-    _merge_title_row_onto_doi(db_path)
+    _merge_weak_row_onto_doi(db_path)
     database = Database(db_path)
     [merged] = _rows(db_path)
     assert Database.reference_identity_key(twin) == TITLE_KEY
 
     assert asyncio.run(database.lookup_reference_identity(twin)) is None
+    assert asyncio.run(database.lookup_verified_reference(twin)) is None
+    assert asyncio.run(database.find_verified_by_fuzzy(twin)) is None
     own_key = asyncio.run(database.upsert_verified_reference(twin))
     assert asyncio.run(database.upsert_verified_reference(twin)) == own_key  # and it stays on its own row
 
@@ -489,9 +516,13 @@ def test_title_twin_never_reads_or_writes_the_merged_row(db_path, twin):
     rows = {row['identity_key']: row for row in _rows(db_path)}
     assert rows[KEY] == merged
     assert (json.loads(rows[own_key]['authors']), rows[own_key]['times_seen']) == (twin['authors'], 2)
+    assert (rows[own_key]['status'], rows[own_key]['doi']) == (twin['status'], None)
     assert asyncio.run(database.lookup_reference_identity(twin))['identity_key'] == own_key
-    by_doi = asyncio.run(database.lookup_reference_identity({'title': TITLE, 'doi': DOI}))
+    assert asyncio.run(database.find_verified_by_fuzzy(twin)) is None
+    strong_ref = {**_SAME_WORK_WITHOUT_DOI, 'doi': DOI}
+    by_doi = asyncio.run(database.lookup_verified_reference(strong_ref))
     assert json.loads(by_doi['authors']) == list(AUTHORS)
+    assert asyncio.run(database.find_verified_by_fuzzy(strong_ref))['identity_key'] == KEY
 
     report = _dedupe().rollback(db_path, apply=True)  # the twin did not block the way back
 
@@ -499,8 +530,43 @@ def test_title_twin_never_reads_or_writes_the_merged_row(db_path, twin):
     assert {row['identity_key'] for row in _rows(db_path)} == {KEY, TITLE_KEY, own_key}
 
 
+def test_weak_local_identity_does_not_depend_on_the_merged_rows_author_format(db_path):
+    _merge_weak_row_onto_doi(db_path)
+    database = Database(db_path)
+    weak = _SAME_SURNAME_TWIN
+    refreshed_target = {**_SAME_WORK_WITHOUT_DOI, 'authors': ['Example, Ada', 'Sample, Bo'], 'doi': DOI}
+    assert asyncio.run(database.upsert_verified_reference(refreshed_target)) == KEY
+    [target] = _rows(db_path)
+
+    own_key = asyncio.run(database.upsert_verified_reference(weak))
+    assert own_key not in (KEY, TITLE_KEY)
+    weak_same_work = _SAME_WORK_WITHOUT_DOI
+    same_work_key = asyncio.run(database.upsert_verified_reference(weak_same_work))
+    assert same_work_key not in (KEY, TITLE_KEY, own_key)
+    formatted = {**weak, 'authors': ['Example, Ayla', 'Sample, Bo']}
+    assert asyncio.run(database.upsert_verified_reference(formatted)) == own_key
+    assert asyncio.run(database.lookup_reference_identity(formatted))['times_seen'] == 2
+    assert {row['identity_key']: row for row in _rows(db_path)}[KEY] == target
+
+
+def test_hash_alias_never_reaches_a_doi_target_without_an_identifier(db_path):
+    database = Database(db_path)
+    weak = {'id': 'synthetic-import', 'authors': list(AUTHORS), 'status': 'error'}
+    weak_key = Database.reference_identity_key(weak)
+    assert weak_key.startswith('hash:')
+    _merge_weak_row_onto_doi(db_path, weak_key)
+    [target] = _rows(db_path)
+
+    assert asyncio.run(database.lookup_reference_identity(weak)) is None
+    own_key = asyncio.run(database.upsert_verified_reference(weak))
+    assert own_key not in (weak_key, KEY)
+    assert asyncio.run(database.lookup_reference_identity(weak))['identity_key'] == own_key
+    assert {row['identity_key']: row for row in _rows(db_path)}[KEY] == target
+    assert _dedupe().rollback(db_path, apply=True)['restored_rows'] == 2
+
+
 def test_title_alias_is_not_resolved_when_the_merged_row_is_gone(db_path):
-    _merge_title_row_onto_doi(db_path)
+    _merge_weak_row_onto_doi(db_path)
     database = Database(db_path)
     assert asyncio.run(database.delete_verified_reference(KEY)) is True
 
@@ -636,12 +702,13 @@ def test_command_refuses_a_file_that_is_no_database(tmp_path, capsys, argv):
 
 
 @pytest.mark.parametrize('apply', [[], ['--apply']])
-def test_command_refuses_an_unknown_rollback_id(db_path, capsys, apply):
+@pytest.mark.parametrize('migration_id', ['', 'no-such-migration'])
+def test_command_refuses_an_unknown_rollback_id(db_path, capsys, apply, migration_id):
     _pair(db_path)
     _cli(capsys, '--db', db_path, '--apply')
     merged = _rows(db_path)
 
-    code, output = _cli(capsys, '--db', db_path, '--rollback', 'no-such-migration', *apply)
+    code, output = _cli(capsys, '--db', db_path, '--rollback', migration_id, *apply)
 
     assert code == 1 and output.out == '' and output.err
     assert _rows(db_path) == merged and len(_rows(db_path, ALIASES)) == 1
