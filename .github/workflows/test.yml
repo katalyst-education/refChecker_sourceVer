@@ -85,3 +85,21 @@ jobs:
         name: playwright-report
         path: web-ui/playwright-report/
         retention-days: 14
+
+  docker-smoke:
+    name: Docker smoke (linux/amd64)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+    - name: Build the local image
+      run: |
+        docker build --platform linux/amd64 --tag sourceverifier:smoke \
+          --build-arg "REFCHECKER_GIT_SHA=$GITHUB_SHA" .
+    - name: Smoke-test the container
+      run: python3 scripts/docker_smoke.py sourceverifier:smoke
