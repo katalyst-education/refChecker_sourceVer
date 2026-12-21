@@ -1,0 +1,241 @@
+"""Shared handling of HTTP 429 for OpenAlex, Semantic Scholar and Crossref.
+
+The checkers used to answer HTTP 429 in their own retry loops: a short sleep,
+Retry-After mostly ignored, and nothing shared between threads, so references
+checked in parallel kept sending to a provider that had just asked them to stop.
+
+``request`` is the one place such a request is sent from. Per provider and
+process it keeps
+
+* the earliest start of the next request (a small minimum spacing), and
+* a cooldown after HTTP 429: as long as Retry-After asks, or a jittered backoff
+  that doubles while the provider keeps answering 429, up to a cap.
+
+A lookup sends again after 429 at most ``MAX_ATTEMPTS - 1`` times and waits
+for cooldowns at most ``MAX_WAIT_SECONDS`` in total. When the provider asks
+for more, the lookup ends with ``RateLimited``; nothing is sent before the
+cooldown is over, by this caller or any other.
+
+Only HTTP 429 is handled here. Every other status and every transport error
+goes back to the caller unchanged, so retries for those stay where they were.
+"""
+
+import logging
+import math
+import random
+import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from urllib.parse import urlsplit
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3  # requests per lookup, the first one included
+MAX_WAIT_SECONDS = 5.0  # cooldown one lookup waits out, all its attempts together
+BACKOFF_BASE_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 30.0
+BACKOFF_JITTER = 0.25
+# A daily quota is renewed within a day; a longer Retry-After is cut to this so
+# that one malformed header cannot switch a provider off for the process.
+MAX_COOLDOWN_SECONDS = 86400.0
+_MAX_BACKOFF_DOUBLINGS = 16  # keeps 2 ** n small; the cap is reached long before
+_CANCEL_POLL_SECONDS = 0.1
+
+_LABELS = {'openalex': 'OpenAlex', 'semantic_scholar': 'Semantic Scholar', 'crossref': 'Crossref'}
+_HOSTS = {'api.openalex.org': 'openalex', 'api.semanticscholar.org': 'semantic_scholar',
+          'api.crossref.org': 'crossref'}
+
+
+class RateLimited(requests.exceptions.RequestException):
+    """HTTP 429, or a cooldown that outlasts what this lookup may wait.
+
+    The message names the status, so callers that classify a failure by its
+    text keep reporting a rate limit. It holds no URL and no request data.
+    """
+
+    def __init__(self, provider, retry_after_seconds):
+        super().__init__(
+            f'{_LABELS[provider]} rate limited requests (HTTP 429); '
+            f'next request in {math.ceil(retry_after_seconds)}s at the earliest'
+        )
+        self.provider = provider
+        self.retry_after_seconds = retry_after_seconds
+
+
+class _ProviderState:
+    """Pacing and cooldown of one provider, shared by every thread."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.next_start = 0.0
+        self.cooldown_until = 0.0
+        self.streak = 0  # 429 answers in a row; doubles the backoff
+        self.strikes = 0  # every 429 answer, to recognise answers to one burst
+
+
+_STATES = {provider: _ProviderState() for provider in _LABELS}
+_SCOPE = ContextVar('provider_http_scope', default=(math.inf, ()))
+
+
+def reset():
+    """Forget pacing and cooldowns (for tests)."""
+    for provider in _STATES:
+        _STATES[provider] = _ProviderState()
+
+
+@contextmanager
+def request_scope(*, deadline=None, check_cancelled=None):
+    """Bound the requests made inside the block.
+
+    ``deadline`` is a ``time.monotonic()`` value after which nothing is waited
+    for or sent. ``check_cancelled`` is called before every wait step and every
+    request and raises to abort. Threads started with a copy of the context
+    inherit both.
+    """
+    outer_deadline, outer_checks = _SCOPE.get()
+    token = _SCOPE.set((
+        outer_deadline if deadline is None else min(outer_deadline, deadline),
+        outer_checks if check_cancelled is None else outer_checks + (check_cancelled,),
+    ))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
+def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS):
+    """Send one request through the provider's pacing and HTTP 429 handling.
+
+    ``send(timeout_seconds)`` performs the request and returns the response.
+    The first response that is not HTTP 429 is returned as it is. Raises
+    ``RateLimited`` when the attempts or the waiting time are used up, or the
+    cooldown ends after the deadline of the enclosing ``request_scope``.
+    """
+    state = _STATES[provider]
+    deadline, checks = _SCOPE.get()
+    attempts = max(1, attempts)
+    wait_left = MAX_WAIT_SECONDS
+    for attempt in range(1, attempts + 1):
+        seen_strikes, wait_left = _wait_for_turn(
+            provider, state, attempt, min_interval=min_interval,
+            wait_left=wait_left, deadline=deadline, checks=checks,
+        )
+        response = send(min(timeout, deadline - time.monotonic()))
+        if getattr(response, 'status_code', None) != 429:
+            _note_answered(state, seen_strikes)
+            return response
+
+        cooldown, reason = _open_cooldown(state, seen_strikes, response)
+        _log(logging.WARNING, provider, 'rate_limited', attempt, cooldown, reason)
+        if attempt == attempts:
+            exhausted_by = 'attempt_limit'
+        elif cooldown > wait_left:
+            exhausted_by = 'wait_budget'
+        elif time.monotonic() + cooldown > deadline:
+            exhausted_by = 'deadline'
+        else:
+            _log(logging.INFO, provider, 'retry', attempt + 1, cooldown, reason)
+            continue
+        _log(logging.WARNING, provider, 'exhausted', attempt, cooldown, exhausted_by)
+        raise RateLimited(provider, cooldown)
+
+
+def get(url, *, timeout, attempts=1, **kwargs):
+    """``requests.get`` for lookups made outside the checkers.
+
+    A URL of one of the three providers shares that provider's cooldown. Such
+    a lookup adds detail to an existing result, so by default it is not sent
+    again after HTTP 429. Any other URL is fetched directly.
+    """
+    provider = _HOSTS.get(urlsplit(url).hostname or '')
+    if provider is None:
+        return requests.get(url, timeout=timeout, **kwargs)
+    return request(provider, lambda remaining: requests.get(url, timeout=remaining, **kwargs),
+                   timeout=timeout, attempts=attempts)
+
+
+def _wait_for_turn(provider, state, attempt, *, min_interval, wait_left, deadline, checks):
+    """Block until this caller may send; return the strikes seen and the wait left."""
+    waited_until = 0.0
+    while True:
+        for check in checks:
+            check()
+        with state.lock:
+            now = time.monotonic()
+            cooldown = state.cooldown_until - now
+            start = max(now, state.cooldown_until, state.next_start)
+            too_late = start > deadline or now >= deadline
+            # After sleeping until ``waited_until`` the turn is taken without
+            # asking the clock again: a test that replaces ``time.sleep`` must
+            # not make this loop spin.
+            if not too_late and start <= max(now, waited_until):
+                state.next_start = start + min_interval
+                return state.strikes, wait_left
+            cooldown_too_long = cooldown > 0 and (too_late or cooldown > wait_left)
+            if not too_late and not cooldown_too_long:
+                wait_left -= max(0.0, cooldown)
+        if cooldown_too_long:
+            # No request was sent. Logged below warning level: during a long
+            # cooldown every lookup of the provider ends here.
+            _log(logging.INFO, provider, 'exhausted', attempt, cooldown, 'cooldown')
+            raise RateLimited(provider, cooldown)
+        if too_late:
+            raise requests.exceptions.Timeout(
+                f'{_LABELS[provider]} request not sent: the deadline of this check was reached')
+        _sleep(start - now, checks)
+        waited_until = start
+
+
+def _sleep(seconds, checks):
+    """Sleep, in short steps while a cancellation check has to be asked."""
+    while seconds > 0:
+        step = min(seconds, _CANCEL_POLL_SECONDS) if checks else seconds
+        time.sleep(step)
+        seconds -= step
+        for check in checks:
+            check()
+
+
+def _note_answered(state, seen_strikes):
+    with state.lock:
+        # An answer to a request sent before the latest 429 says nothing about
+        # the time after it.
+        if state.strikes == seen_strikes:
+            state.streak = 0
+
+
+def _open_cooldown(state, seen_strikes, response):
+    """Record an HTTP 429; return the seconds until the cooldown ends and why."""
+    retry_after = _retry_after_seconds(response)
+    with state.lock:
+        # Requests already under way when a 429 arrived are answered 429 as
+        # well; together they are one refusal, not several in a row.
+        if state.strikes == seen_strikes or state.streak == 0:
+            state.streak += 1
+        state.strikes += 1
+        doublings = min(state.streak - 1, _MAX_BACKOFF_DOUBLINGS)
+        jitter = random.uniform(1 - BACKOFF_JITTER, 1 + BACKOFF_JITTER)
+        backoff = min(MAX_BACKOFF_SECONDS, BACKOFF_BASE_SECONDS * 2 ** doublings * jitter)
+        delay = max(backoff, min(retry_after or 0.0, MAX_COOLDOWN_SECONDS))
+        now = time.monotonic()
+        state.cooldown_until = max(state.cooldown_until, now + delay)
+        return state.cooldown_until - now, 'retry_after' if delay > backoff else 'backoff'
+
+
+def _retry_after_seconds(response):
+    """Seconds asked for by Retry-After; None when absent or unreadable."""
+    # Imported here: the checkers package imports this module while it loads.
+    from refchecker.checkers.provider_retry import retry_after_seconds
+    try:
+        return retry_after_seconds(response, None)
+    except Exception:
+        return None
+
+
+def _log(level, provider, event, attempt, delay_seconds, reason):
+    # Fixed words and numbers only: no URL, header text, key or cited data.
+    logger.log(level, '[PROVIDER_RATE_LIMIT] provider=%s event=%s attempt=%d delay_seconds=%.1f reason=%s',
+               provider, event, attempt, delay_seconds, reason)

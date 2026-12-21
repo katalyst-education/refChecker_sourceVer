@@ -108,7 +108,8 @@ def fresh_provider_queues(monkeypatch):
     from refchecker.checkers.dblp import DBLPReferenceChecker
     from refchecker.checkers.provider_retry import ProviderRetryPolicy
     from refchecker.checkers.springer_nature import SpringerNatureReferenceChecker
-    from refchecker.utils import acl_anthology_index
+    from refchecker.utils import acl_anthology_index, provider_http
+    provider_http.reset()
     monkeypatch.setattr(DBLPReferenceChecker, '_next_request_at', 0.0)
     monkeypatch.setattr(DBLPReferenceChecker, '_retry_policy', ProviderRetryPolicy())
     monkeypatch.setattr(SpringerNatureReferenceChecker, '_retry_policy', ProviderRetryPolicy())
