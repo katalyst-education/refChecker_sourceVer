@@ -68,6 +68,14 @@ class RateLimited(requests.exceptions.RequestException):
         self.retry_after_seconds = retry_after_seconds
 
 
+class DeadlineReached(requests.exceptions.Timeout):
+    """The deadline of the enclosing ``request_scope`` passed; nothing was sent.
+
+    A timeout for callers that report one, but not one to try again: every
+    further request of the check ends the same way.
+    """
+
+
 class _ProviderState:
     """Pacing and cooldown of one provider, shared by every thread."""
 
@@ -117,7 +125,8 @@ def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS,
     The first response that is not HTTP 429 is returned as it is. Raises
     ``RateLimited`` when the attempts or ``max_wait`` seconds of cooldown are
     used up, or the cooldown ends after the deadline of the enclosing
-    ``request_scope``.
+    ``request_scope``; ``DeadlineReached`` when that deadline has passed.
+    Whatever a cancellation check of the scope raises ends the request too.
 
     ``queue()`` blocks until a request queue of the provider's own (Semantic
     Scholar) grants a turn; every request, sent again or not, takes one.
@@ -135,6 +144,8 @@ def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS,
             if queue is None:
                 break
             queue()
+            for check in checks:
+                check()
             with state.lock:
                 # A 429 that arrived while this request stood in the queue has
                 # opened a cooldown it has not waited for yet.
@@ -206,7 +217,7 @@ def _wait_for_turn(provider, state, attempt, *, min_interval, wait_left, deadlin
             _log(logging.INFO, provider, 'exhausted', attempt, cooldown, 'cooldown')
             raise RateLimited(provider, cooldown)
         if too_late:
-            raise requests.exceptions.Timeout(
+            raise DeadlineReached(
                 f'{_LABELS[provider]} request not sent: the deadline of this check was reached')
         _sleep(start - now, checks)
         waited_until = start

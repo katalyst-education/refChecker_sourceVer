@@ -134,8 +134,9 @@ class OpenAlexReferenceChecker:
                 logger.debug(f"OpenAlex search returned {len(results)} results for query: {query[:50]}...")
                 return results
                 
-            except provider_http.RateLimited:
-                # HTTP 429 has its own bounded attempts; this loop adds none.
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
+                # HTTP 429 has its own bounded attempts, and past the deadline of the
+                # check nothing is sent: this loop adds no attempt and no wait.
                 raise
             except requests.exceptions.RequestException as e:
                 note_exception('openalex', 'title_search', e)
@@ -197,7 +198,7 @@ class OpenAlexReferenceChecker:
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")
                 return work_data
                 
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 # As before, a lookup the provider keeps refusing finds nothing.
                 break
             except requests.exceptions.RequestException as e:

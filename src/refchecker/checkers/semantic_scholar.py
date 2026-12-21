@@ -281,6 +281,10 @@ class NonArxivReferenceChecker:
                 # HTTP 429 has its own bounded attempts; this loop adds none.
                 last_error = 'HTTP 429'
                 break
+            except provider_http.DeadlineReached:
+                # Nothing was sent and nothing will be: no attempt, no wait.
+                last_error = 'deadline of the check reached'
+                break
             except requests.exceptions.RequestException as e:
                 status = getattr(getattr(e, 'response', None), 'status_code', None)
                 last_error = f'HTTP {status}' if isinstance(status, int) else type(e).__name__
@@ -336,7 +340,7 @@ class NonArxivReferenceChecker:
                 # Parse the response
                 return response.json()
                 
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 # As before, a lookup the provider keeps refusing is a flagged miss.
                 break
             except requests.exceptions.RequestException as e:
@@ -380,7 +384,7 @@ class NonArxivReferenceChecker:
                 if self._drop_rejected_api_key(response):
                     continue
                 return None
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -422,7 +426,7 @@ class NonArxivReferenceChecker:
                 if self._drop_rejected_api_key(response):
                     continue
                 return None
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -467,7 +471,7 @@ class NonArxivReferenceChecker:
                 if self._drop_rejected_api_key(response):
                     continue
                 return None
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -1001,7 +1005,7 @@ class NonArxivReferenceChecker:
                             logger.warning(f"Unexpected status code {response.status_code} for CorpusID: {corpus_id}")
                             break
                             
-                    except provider_http.RateLimited:
+                    except (provider_http.RateLimited, provider_http.DeadlineReached):
                         break
                     except requests.RequestException as e:
                         logger.warning(f"Request failed for CorpusID {corpus_id}: {e}")

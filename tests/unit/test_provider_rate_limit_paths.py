@@ -200,8 +200,9 @@ def test_searches_of_all_checkers_start_a_minimum_interval_apart(connect, name, 
 
 
 @pytest.mark.parametrize('name', PROVIDERS)
-@pytest.mark.parametrize('answer', [_Response(503), requests.exceptions.ConnectionError('connection reset')],
-                         ids=['http_503', 'connection_error'])
+@pytest.mark.parametrize('answer', [_Response(503), requests.exceptions.ConnectionError('connection reset'),
+                                    requests.exceptions.Timeout('read timed out')],
+                         ids=['http_503', 'connection_error', 'transport_timeout'])
 def test_other_failures_keep_their_three_attempts(connect, name, answer):
     new_checker, transport = connect(name, answer)
 
@@ -306,3 +307,74 @@ def test_cancelling_a_check_ends_the_wait_for_a_cooldown(monkeypatch, clock):
         hybrid._try_api_live('openalex', Database(), {'title': 'A cited title'})
 
     assert sent == [1000.0] and clock.now < 1000.5
+
+
+@pytest.mark.parametrize('name', PROVIDERS)
+def test_a_search_past_the_deadline_ends_at_once(connect, clock, caplog, name):
+    """The retry loop took the deadline for a transport failure and slept on."""
+    caplog.set_level('DEBUG')
+    new_checker, transport = connect(name, _Response(200, SEARCH[name][1]))
+    checker = new_checker()
+
+    with provider_http.request_scope(deadline=clock.now - 1):
+        if name == 'semantic_scholar':
+            _assert_search_fails(name, checker)
+        else:
+            with pytest.raises(requests.exceptions.Timeout, match='deadline of this check'):
+                SEARCH[name][0](checker)
+
+    assert transport.sent_at == [] and clock.now == 1000.0
+    assert '[PROVIDER_FAILURE]' not in caplog.text and 'Retrying' not in caplog.text
+
+
+@pytest.mark.parametrize('name', PROVIDERS)
+def test_a_doi_lookup_past_the_deadline_ends_at_once(connect, clock, caplog, name):
+    caplog.set_level('DEBUG')
+    new_checker, transport = connect(name, _Response(200, DOI_LOOKUP[name][1]))
+
+    with provider_http.request_scope(deadline=clock.now - 1):
+        assert DOI_LOOKUP[name][0](new_checker()) is None
+
+    assert transport.sent_at == [] and clock.now == 1000.0
+    assert '[PROVIDER_FAILURE]' not in caplog.text and 'Retrying' not in caplog.text
+
+
+@pytest.mark.parametrize('lookup', [
+    lambda checker: checker._match_paper_by_title_uncached('A cited title'),
+    lambda checker: checker._get_paper_by_arxiv_id_uncached('1706.03762'),
+    lambda checker: checker._get_paper_by_id_uncached('p1'),
+], ids=['title_match', 'arxiv_id', 'paper_id'])
+def test_semantic_scholar_quick_lookups_past_the_deadline_end_at_once(connect, clock, lookup):
+    new_checker, transport = connect('semantic_scholar', _Response(200, {'paperId': 'p1'}))
+
+    with provider_http.request_scope(deadline=clock.now - 1):
+        assert lookup(new_checker()) is None
+
+    assert transport.sent_at == [] and clock.now == 1000.0
+
+
+def test_a_semantic_scholar_reference_past_the_deadline_neither_sends_nor_sleeps(connect, clock):
+    new_checker, transport = connect('semantic_scholar', _Response(200, {'paperId': 'p1'}))
+    reference = {'title': 'A cited title about nothing in particular', 'authors': ['A. Author'], 'year': 2020,
+                 'url': 'https://api.semanticscholar.org/CorpusID:123',
+                 'raw_text': 'A. Author. A cited title about nothing in particular. 2020.'}
+
+    with provider_http.request_scope(deadline=clock.now - 1):
+        verified, _errors, _url = new_checker().verify_reference(reference)
+
+    assert verified is None
+    assert transport.sent_at == [] and clock.now == 1000.0
+
+
+@pytest.mark.parametrize('name', PROVIDERS)
+@pytest.mark.parametrize('lookups', [SEARCH, DOI_LOOKUP], ids=['search', 'doi_lookup'])
+def test_a_cancelled_lookup_ends_at_once(connect, clock, name, lookups):
+    def check_cancelled():
+        raise VerificationCancelled('cancelled')
+
+    new_checker, transport = connect(name, _Response(200, lookups[name][1]))
+
+    with provider_http.request_scope(check_cancelled=check_cancelled), pytest.raises(VerificationCancelled):
+        lookups[name][0](new_checker())
+
+    assert transport.sent_at == [] and clock.now == 1000.0

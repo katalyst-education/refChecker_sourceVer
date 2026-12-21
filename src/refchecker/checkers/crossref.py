@@ -205,8 +205,9 @@ class CrossRefReferenceChecker:
                 results = response.json().get('message', {}).get('items', [])
                 logger.debug(f"CrossRef search returned {len(results)} results")
                 return results
-            except provider_http.RateLimited:
-                # HTTP 429 has its own bounded attempts; this loop adds none.
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
+                # HTTP 429 has its own bounded attempts, and past the deadline of the
+                # check nothing is sent: this loop adds no attempt and no wait.
                 raise
             except requests.exceptions.RequestException as e:
                 note_exception('crossref', 'search', e)
@@ -522,7 +523,7 @@ class CrossRefReferenceChecker:
                 logger.debug(f"Found work by DOI in CrossRef: {doi}")
                 return work_data
                 
-            except provider_http.RateLimited:
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 # As before, a lookup the provider keeps refusing finds nothing.
                 break
             except requests.exceptions.RequestException as e:

@@ -417,6 +417,35 @@ def test_a_deadline_reached_in_the_queue_stops_the_request(clock):
     assert provider.sent_at == []
 
 
+def test_the_deadline_is_told_apart_from_a_transport_timeout(clock):
+    """Callers that retry a timeout must not retry (or sleep for) the end of the check."""
+    provider = _Provider(clock, _Response(200))
+
+    with provider_http.request_scope(deadline=clock.now - 1), pytest.raises(requests.exceptions.Timeout) as caught:
+        provider_http.request('crossref', provider.send, timeout=30)
+
+    assert isinstance(caught.value, provider_http.DeadlineReached)
+    assert provider.sent_at == []
+
+
+def test_a_check_cancelled_in_the_queue_sends_nothing(clock):
+    class Cancelled(Exception):
+        pass
+
+    cancelled = []
+
+    def check_cancelled():
+        if cancelled:
+            raise Cancelled
+
+    provider = _Provider(clock, _Response(200))
+
+    with provider_http.request_scope(check_cancelled=check_cancelled), pytest.raises(Cancelled):
+        provider_http.request('semantic_scholar', provider.send, timeout=30, queue=lambda: cancelled.append(True))
+
+    assert provider.sent_at == []
+
+
 def test_a_request_started_at_the_deadline_gets_a_usable_timeout(clock):
     """requests rejects a timeout of zero or less with ValueError."""
     provider = _Provider(clock, _Response(200))
