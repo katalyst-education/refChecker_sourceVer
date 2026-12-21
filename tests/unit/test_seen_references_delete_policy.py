@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from unittest.mock import AsyncMock
 
 import pytest
@@ -6,7 +7,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from backend import auth, main
+from backend import auth, database as database_module, main
 from backend.database import Database
 
 
@@ -35,8 +36,14 @@ def library(tmp_path, monkeypatch):
     database = Database(str(tmp_path / "synthetic-library.db"))
     team_owner = main.UserInfo(id=18, provider="test", is_admin=False)
 
-    async def seed_library():
-        await database.init_db()
+    asyncio.run(database.init_db())
+    with sqlite3.connect(database.db_path) as connection:
+        connection.executemany(
+            "INSERT INTO users (id, provider, provider_id, is_admin) VALUES (?, 'test', ?, ?)",
+            [(17, "synthetic-admin", True), (team_owner.id, "synthetic-team-owner", False)],
+        )
+
+    async def seed_references():
         team = await database.create_team("Synthetic team", team_owner.id)
         check_id = await database.create_pending_check(
             paper_title="Synthetic team check", paper_source="fixture",
@@ -46,8 +53,10 @@ def library(tmp_path, monkeypatch):
         await database.upsert_verified_reference(REFERENCE, check_id=check_id)
         await database.upsert_verified_reference({**REFERENCE, "doi": "10.9999/other"})
 
-    asyncio.run(seed_library())
+    asyncio.run(seed_references())
     monkeypatch.setattr(main, "db", database)
+    monkeypatch.setattr(database_module, "db", database)
+    monkeypatch.setattr(auth, "get_available_providers", lambda: ["test"])
     # Mount only the real library delete routes; no app startup, middleware or network.
     paths = {"/api/references/seen", "/api/references/seen/{identity_key:path}", "/api/references/seen/remove"}
     router = APIRouter()
@@ -60,19 +69,27 @@ def library(tmp_path, monkeypatch):
     return app, database, team_owner
 
 
+def _client_for_user(app, user_id):
+    if user_id is None:
+        return TestClient(app)
+    token = auth.create_access_token(user_id, None, None)
+    return TestClient(app, cookies={auth.COOKIE_NAME: token})
+
+
 @pytest.mark.parametrize("method,path,kwargs,removed", DELETE_OPERATIONS)
-def test_team_check_owner_cannot_delete_from_shared_cache(library, monkeypatch, method, path, kwargs, removed):
+@pytest.mark.parametrize("role,expected_status", [("team-owner", 403), ("unauthenticated", 401)])
+def test_unprivileged_delete_has_no_side_effects(library, monkeypatch, method, path, kwargs, removed, role, expected_status):
     app, database, team_owner = library
-    app.dependency_overrides[main.require_user] = lambda: team_owner
     writes = []
     for operation in ("clear_verified_references", "delete_verified_reference"):
         write = AsyncMock(wraps=getattr(database, operation))
         monkeypatch.setattr(database, operation, write)
         writes.append(write)
 
-    response = TestClient(app).request(method, path, **kwargs)
+    client = _client_for_user(app, team_owner.id if role == "team-owner" else None)
+    response = client.request(method, path, **kwargs)
 
-    assert response.status_code == 403
+    assert response.status_code == expected_status
     for write in writes:
         write.assert_not_called()
     assert asyncio.run(database.count_verified_references()) == 2
@@ -82,12 +99,10 @@ def test_team_check_owner_cannot_delete_from_shared_cache(library, monkeypatch, 
 @pytest.mark.parametrize("role", ["admin", "local"])
 def test_admin_and_single_user_can_delete_from_shared_cache(library, monkeypatch, method, path, kwargs, removed, role):
     app, database, _ = library
-    if role == "admin":
-        app.dependency_overrides[main.require_user] = lambda: main.UserInfo(id=17, provider="test", is_admin=True)
-    else:
+    if role == "local":
         monkeypatch.setattr(auth, "get_available_providers", lambda: [])
 
-    response = TestClient(app).request(method, path, **kwargs)
+    response = _client_for_user(app, 17 if role == "admin" else None).request(method, path, **kwargs)
 
     assert response.status_code == 200
     assert response.json()["removed"] == removed
