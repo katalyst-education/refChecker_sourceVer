@@ -4247,6 +4247,8 @@ class EnhancedHybridReferenceChecker:
             'sources_checked': sources_checked,
             'sources_negative': sources_negative,
         }
+        if active_failures:
+            search_finding['sources_failed'] = sorted(failed_api_names)
         if locator_outcomes:
             outcome = min(locator_outcomes, key=lambda item: {
                 'locator_collision': 0, 'locator_ambiguous': 1, 'locator_no_match': 2,

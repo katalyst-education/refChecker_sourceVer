@@ -69,7 +69,7 @@ def _format_findings(sanitized: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str
         ):
             if err.get(key):
                 err_obj[key] = err[key]
-        for key in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
+        for key in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'sources_failed', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
             if key in err:
                 err_obj[key] = err[key]
 

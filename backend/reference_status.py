@@ -108,7 +108,7 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
             _san['source_years'] = err.get('source_years')
         if err.get('metadata_classification'):
             _san['metadata_classification'] = err.get('metadata_classification')
-        for field in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
+        for field in ('verification_reason', 'http_status', 'access_failure_type', 'sources_checked', 'sources_negative', 'sources_failed', 'locator_recovery', 'correction_supported', 'author_list_diff', 'identifier_assessment', 'type_assessment', 'structure_issue', 'field', 'source_span', 'entry_number', 'pdf_page', 'pdf_pages', 'component', 'ref_host_book_correct'):
             if field in err:
                 _san[field] = err[field]
         if err.get('requires_user_confirmation'):
@@ -267,6 +267,26 @@ def effective_reference_status(ref: Dict[str, Any], is_complete: bool = True) ->
     # Also a stored error, warning or suggestion status whose findings are gone
     # (dismissed, corrected, replaced by the user's verdict).
     return 'verified'
+
+
+# The search could not be completed: a queried source failed or the check ran
+# out of time. Anything else an unverified row says is a search that ended.
+SOURCE_UNAVAILABLE_REASONS = frozenset({'provider_failure', 'timeout'})
+
+
+def is_source_unavailable(ref: Dict[str, Any]) -> bool:
+    """Whether a row is unverified because a source did not answer.
+
+    Derived, never stored. While the check runs such a row is provisional and
+    is checked again before the check completes; afterwards it reads "Source
+    unavailable" instead of "not found". Mirrored by isSourceUnavailableReference
+    in web-ui/src/utils/referenceStatus.js; both read
+    tests/fixtures/source_unavailable_cases.json.
+    """
+    return effective_reference_status(ref) == 'unverified' and any(
+        _is_unverified_marker(issue) and issue.get('verification_reason') in SOURCE_UNAVAILABLE_REASONS
+        for issue in ref.get('errors') or []
+    )
 
 
 def split_errors_and_warnings(

@@ -3441,7 +3441,8 @@ class ProgressRefChecker:
             except asyncio.TimeoutError:
                 logger.warning(f"Reference {index} verification timed out")
                 verified_data = None
-                errors = [{"error_type": "unverified", "error_details": "Verification timed out"}]
+                errors = [{"error_type": "unverified", "error_details": "Verification timed out",
+                           "verification_reason": "timeout"}]
                 url = None
 
             return self._format_verification_result(reference, index, verified_data, errors, url)
@@ -3731,7 +3732,8 @@ class ProgressRefChecker:
                     "status": "unverified",
                     "errors": [{
                         "error_type": "unverified",
-                        "error_details": "Verification timed out"
+                        "error_details": "Verification timed out",
+                        "verification_reason": "timeout",
                     }],
                     "warnings": [],
                     "suggestions": [],

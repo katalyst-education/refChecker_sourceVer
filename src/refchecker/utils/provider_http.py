@@ -97,6 +97,15 @@ def reset():
         _STATES[provider] = _ProviderState()
 
 
+def cooldown_remaining():
+    """Seconds until the cooldown after HTTP 429 ends, for every provider (0.0 when none is open)."""
+    remaining = {}
+    for provider, state in list(_STATES.items()):
+        with state.lock:
+            remaining[provider] = max(0.0, state.cooldown_until - time.monotonic())
+    return remaining
+
+
 @contextmanager
 def request_scope(*, deadline=None, check_cancelled=None):
     """Bound the requests made inside the block.

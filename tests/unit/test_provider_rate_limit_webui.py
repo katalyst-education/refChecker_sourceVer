@@ -13,7 +13,8 @@ from backend.refchecker_wrapper import ProgressRefChecker
 from refchecker.utils import provider_http
 
 REFERENCE = {'title': 'A cited title', 'authors': ['A. Author'], 'year': 2020}
-TIMED_OUT = [{'error_type': 'unverified', 'error_details': 'Verification timed out'}]
+TIMED_OUT = [{'error_type': 'unverified', 'error_details': 'Verification timed out',
+              'verification_reason': 'timeout'}]
 
 
 class _Response:
