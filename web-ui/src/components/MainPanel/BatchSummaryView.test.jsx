@@ -126,6 +126,19 @@ describe('Batch summary header', () => {
 
 // V4: way back, failure reason per row, and a quieter, confirmed "Delete all".
 describe('Batch summary navigation and failures', () => {
+  it('titles the loading state with an h1 that is not inside the status region', () => {
+    historyState.isLoadingBatch = true
+    try {
+      render(<BatchSummaryView />)
+      const title = screen.getByRole('heading', { level: 1, name: 'Loading batch…' })
+      expect(title.closest('[role="status"]')).toBeNull()
+      expect(screen.getByRole('status')).toHaveTextContent('Loading batch…')
+      expect(screen.getAllByText('Loading batch…')).toHaveLength(1)
+    } finally {
+      historyState.isLoadingBatch = false
+    }
+  })
+
   it('offers Retry and a way back to Recent checks for a missing batch', () => {
     historyState.batchError = 'Batch not found'
     render(<BatchSummaryView />)

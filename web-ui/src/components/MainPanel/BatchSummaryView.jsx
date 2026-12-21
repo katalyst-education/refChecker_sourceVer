@@ -266,12 +266,12 @@ export default function BatchSummaryView() {
 
   if (isLoadingBatch && !selectedBatch) {
     return (
-      <div role="status" className="p-6 text-center text-sm flex flex-col items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
+      <div className="p-6 text-center text-sm flex flex-col items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
         <svg aria-hidden="true" className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
         </svg>
-        <h1>Loading batch…</h1>
+        <h1><span role="status">Loading batch…</span></h1>
       </div>
     )
   }

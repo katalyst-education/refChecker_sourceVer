@@ -191,3 +191,14 @@ describe('reference review', () => {
     expect(icon).toHaveAttribute('focusable', 'false')
   })
 })
+
+describe('loading a check', () => {
+  it('titles the view with an h1 that is not inside the status region', () => {
+    data.history = { ...data.history, selectedCheck: null, isLoadingDetail: true }
+    render(<MainPanel />)
+    const title = screen.getByRole('heading', { level: 1, name: 'Loading check…' })
+    expect(title.closest('[role="status"]')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('Loading check…')
+    expect(screen.getAllByText('Loading check…')).toHaveLength(1)
+  })
+})
