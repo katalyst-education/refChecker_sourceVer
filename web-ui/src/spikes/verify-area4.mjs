@@ -416,7 +416,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await checkA11y(page, 'My folders, empty', 'main')
   await shot(page, 'folders-1440-empty')
   state.folders = 'full'
-  console.log('Production My folders: h2 title, legend, keyboard open, documents sorted with squares, dialog focus, empty state, 390 px passed')
+  console.log('Production My folders: h1 title, legend, keyboard open, documents sorted with squares, dialog focus, empty state, 390 px passed')
 
   // ---- Dark theme (not drawn; the tokens map to Carbon g100 roles) ---------
   await page.emulateMedia({ colorScheme: 'dark' })
