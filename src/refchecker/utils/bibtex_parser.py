@@ -14,7 +14,8 @@ import re
 import logging
 from typing import List, Dict, Any
 
-from refchecker.utils.bibtex_latex import decode_latex_accents, strip_case_protection
+from refchecker.utils.bibtex_latex import decode_latex_accents, decode_text_escapes, strip_case_protection
+from refchecker.utils.publication_fields import SPECIFIC_THESIS_TYPES, classify_document_tail
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,36 @@ def detect_bibtex_format(text: str) -> bool:
     """
     # Look for BibTeX entry patterns
     return bool(re.search(r'@\w+\s*\{', text))
+
+
+def _closing_brace(text: str, opening: int, *, escapes: bool) -> int:
+    """Index of the brace closing the group opened at ``opening``, or -1."""
+    depth = 0
+    i = opening
+    while i < len(text):
+        char = text[i]
+        if escapes and char == '\\':
+            i += 2  # An escaped brace is a literal character.
+            continue
+        if char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _group_end(text: str, opening: int) -> int:
+    """Close a group reading ``\\{`` as a literal; fall back to BibTeX's own plain count.
+
+    BibTeX counts braces without regard to backslashes, so ``{C:\\docs\\}`` is a
+    complete group there. The plain count applies when the escape-aware one
+    leaves the group open.
+    """
+    closing = _closing_brace(text, opening, escapes=True)
+    return closing if closing != -1 else _closing_brace(text, opening, escapes=False)
 
 
 def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
@@ -72,21 +103,11 @@ def parse_bibtex_entries(bib_content: str) -> List[Dict[str, Any]]:
             continue
         
         # Count braces to find the end of this entry
-        brace_count = 0
-        end_pos = brace_start
-        
-        for i, char in enumerate(bib_content[brace_start:], brace_start):
-            if char == '{':
-                brace_count += 1
-            elif char == '}':
-                brace_count -= 1
-                if brace_count == 0:
-                    end_pos = i + 1
-                    break
-        
-        if brace_count != 0:
+        closing = _group_end(bib_content, brace_start)
+        if closing == -1:
             logger.warning(f"Unbalanced braces in BibTeX entry starting at position {start_pos}")
             continue
+        end_pos = closing + 1
         
         # Extract the entry content (inside the outermost braces)
         entry_content = bib_content[brace_start+1:end_pos-1]
@@ -173,21 +194,13 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
                 i += 1  # Skip closing quote
         elif content[i] == '{':
             # Handle braced strings with proper nesting
-            brace_count = 0
             value_start = i + 1  # Skip opening brace
-            i += 1
-            while i < len(content):
-                if content[i] == '{':
-                    brace_count += 1
-                elif content[i] == '}':
-                    if brace_count == 0:
-                        break
-                    brace_count -= 1
-                i += 1
-            
-            if i < len(content):
-                field_value = content[value_start:i]
-                i += 1  # Skip closing brace
+            closing = _group_end(content, i)
+            if closing == -1:
+                i = len(content)
+            else:
+                field_value = content[value_start:closing]
+                i = closing + 1  # Skip closing brace
         else:
             value_start = i
             while i < len(content) and content[i] not in ',}':
@@ -227,6 +240,24 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
         'key': entry_key,
         'fields': fields
     }
+
+
+def _bibtex_document_kind(entry_type, fields):
+    if entry_type == 'techreport':
+        return {'type': entry_type, **{target: fields[source] for source, target in
+                (('institution', 'institution'), ('number', 'report_number')) if fields.get(source)}}
+
+    thesis_entry = 'mastersthesis' if entry_type == 'masterthesis' else entry_type
+    if thesis_entry not in SPECIFIC_THESIS_TYPES:
+        return {}
+    admitted = SPECIFIC_THESIS_TYPES[thesis_entry]
+    thesis_type = admitted[0]
+    if label := classify_document_tail(fields.get('type', '')):
+        printed = label.fields.get('thesis_type')
+        if printed in admitted:
+            thesis_type = printed
+    institution = fields.get('school') or fields.get('institution')
+    return {'type': thesis_entry, 'thesis_type': thesis_type, **({'institution': institution} if institution else {})}
 
 
 _NAME_SEPARATOR_RE = re.compile(r'\s+and\s+', re.IGNORECASE)
@@ -276,6 +307,9 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         # Extract required information
         for name in (_TEXT_FIELDS - {'author', 'editor'}) & fields.keys():
             fields[name] = strip_case_protection(fields[name])
+        if fields.get('number'):
+            # A report number is typed text too ("TR\_31"); it has no case groups.
+            fields['number'] = decode_text_escapes(fields['number'])
         title = clean_title(fields.get('title', ''))
         
         # Parse authors
@@ -455,7 +489,12 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
         publication['issue'] = (reference.get('number') if entry_type == 'article' else None) or fields.get('issue')
         publication['article_number'] = fields.get('eid') or fields.get('articlenumber')
         reference.update({key: value for key, value in publication.items() if value})
-        
+        document_kind = _bibtex_document_kind(entry_type, fields)
+        if ref_type == 'arxiv':
+            # Verification reads the identifier of an 'arxiv' row from its URL, so the details join that type.
+            document_kind.pop('type', None)
+        reference.update(document_kind)
+
         from refchecker.utils.reference_metadata import record_extraction_source
 
         record_extraction_source(reference, 'bib', source_text=entry['raw_text'])

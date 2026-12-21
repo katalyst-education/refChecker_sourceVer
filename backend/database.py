@@ -10,8 +10,9 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, NamedTuple
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -29,6 +30,20 @@ _REFERENCE_UID_FIELDS = (
     "id", "title", "authors", "year", "venue", "journal", "doi", "DOI",
     "arxiv_id", "pmid", "cited_url", "url", "raw", "raw_text", "type",
 )
+
+_LIBRARY_REPORT_IDENTITY = "_library_report_identity"
+
+
+class _ReportDesignation(NamedTuple):
+    base: str
+    label: str
+    number: str
+    series: str
+
+    def compatible_with(self, other: "_ReportDesignation") -> bool:
+        return (not self.number or not other.number or self.number == other.number) and (
+            not self.series or not other.series or self.series == other.series
+        )
 
 
 def ensure_reference_uids(results: Any) -> Any:
@@ -3267,7 +3282,7 @@ class Database:
     def reference_identity_key(cls, ref: Dict[str, Any]) -> Optional[str]:
         """Pick the canonical identity key for a reference.
 
-        Order: DOI -> ArXiv ID -> (normalized title + year) ->
+        Order: DOI -> ArXiv ID -> numbered report -> (normalized title + year) ->
         (normalized title alone) -> (title+authors+year hash).
 
         Falls back to ``authoritative_urls`` when the result dict
@@ -3297,6 +3312,17 @@ class Database:
         )
         if arxiv:
             return f"arxiv:{arxiv}"
+        raw_title = ref.get("title") or ref.get("verified_title")
+        year = ref.get("year") or ref.get("verified_year")
+        report = cls._report_title_parts(raw_title, cls._report_snapshot(ref))
+        if report.base and report.number:
+            surname = cls._first_author_surname(cls._author_names(ref.get("authors")))
+            return f"title:{report.base}:{year or '_'}:report:{surname}:{report.series or '_'}:{quote(report.number, safe='')}"
+        return cls._title_identity_key(ref)
+
+    @classmethod
+    def _title_identity_key(cls, ref: Dict[str, Any]) -> Optional[str]:
+        """The pre-report title/year key, kept for exact legacy matches."""
         title = cls._normalize_title(ref.get("title") or ref.get("verified_title"))
         year = ref.get("year") or ref.get("verified_year")
         if title and year:
@@ -3334,60 +3360,97 @@ class Database:
         return None
 
     @classmethod
-    def _report_title_parts(cls, title: Optional[str]) -> tuple[str, str]:
-        """Normalized base title and any printed report designation."""
+    def _report_title_parts(cls, title: Optional[str], cited: Dict[str, Any], *, saved=("", "")) -> _ReportDesignation:
+        """Normalized base title, printed designation and canonical cited number."""
         from refchecker.utils.text_normalization import (
-            split_title_report_designation, split_title_work_notes,
+            split_title_work_notes, title_report_designation_parts,
         )
 
         title = split_title_work_notes(title or "")[0]
-        base, designation = split_title_report_designation(title)
-        return cls._normalize_title(base), cls._normalize_title(designation)
+        base, label, printed_number, printed_series = title_report_designation_parts(title)
+        number = cited.get("report_number")
+        structured = str(number).strip() if type(number) in (str, int) else ""
+        number = structured or saved[0] or printed_number
+        number = re.sub(r"\s*[-\u2010-\u2014]\s*", "-", number.replace("{", "").replace("}", ""))
+        series = cls._normalize_title(str(cited.get("series") or printed_series or saved[1]))
+        return _ReportDesignation(cls._normalize_title(base), cls._normalize_title(label),
+                                  number.strip().rstrip(".").casefold(), series)
+
+    @classmethod
+    def _report_snapshot(cls, ref: Dict[str, Any]) -> Dict[str, Any]:
+        cited = cls._cited_fields(ref)
+        if cited is ref and isinstance(ref.get("original_reference"), dict):
+            return ref["original_reference"]
+        return cited
+
+    @classmethod
+    def _stored_report_parts(cls, row: Dict[str, Any]) -> _ReportDesignation:
+        result = cls._decode_cached_result(row)
+        saved = result.get(_LIBRARY_REPORT_IDENTITY)
+        if not isinstance(saved, list) or len(saved) != 2 or not all(isinstance(part, str) for part in saved):
+            saved = ("", "")
+        return cls._report_title_parts(row.get("title"), cls._report_snapshot(result), saved=saved)
 
     async def _report_designation_identity(
-        self, db, ref: Dict[str, Any], ident: str,
-    ) -> tuple[str, Optional[str]]:
-        """Return the library key and its most informative report title.
-
-        A title+year key differs when one citation appends the report series
-        and number ("... Technical Report ABC-2007-01") and another does not.
-        Such rows describe one work only when the titles agree without the
-        designation, year and first author match, and any two explicit
-        designations agree. Only then is the
-        existing row's key returned. A shorter citation must not erase the
-        known designation used to decide whether future citations can join.
-        """
+        self, db, ref: Dict[str, Any], ident: str, *, require_number_match: bool = False,
+    ) -> tuple[str, Optional[str], tuple[str, str]]:
+        """Reuse a compatible existing title key without rekeying stored rows."""
         incoming_title = ref.get("title") or ref.get("verified_title")
-        match = re.fullmatch(r"title:(.+):(\d{4})", ident or "")
-        if not match:
-            return ident, incoming_title
-        base, designation = self._report_title_parts(incoming_title)
+        if not ident.startswith("title:"):
+            return ident, incoming_title, ("", "")
+        report = self._report_title_parts(incoming_title, self._report_snapshot(ref))
+        new_row = (ident, incoming_title, (report.number, report.series))
+        year = str(ref.get("year") or ref.get("verified_year") or "")
         surname = self._first_author_surname(self._author_names(ref.get("authors")))
-        if len(base) < 12 or not surname:
-            return ident, incoming_title
-        year = match[2]
+        family = len(report.base) >= 12 and bool(surname) and re.fullmatch(r"\d{4}", year) is not None
+        legacy_exact = self._title_identity_key(ref)
+        base_key = f"title:{report.base}:{year}" if family else None
+        bare_key = ident + ":undesignated"
         cursor = await db.execute(
             """
-            SELECT identity_key, title, authors FROM verified_reference_identity
-            WHERE identity_key = ? OR identity_key = ? OR identity_key LIKE ?
-            ORDER BY first_seen
+            SELECT identity_key, title, authors, result_json FROM verified_reference_identity
+            WHERE identity_key IN (?, ?, ?, ?) OR identity_key LIKE ? OR identity_key LIKE ?
+            ORDER BY identity_key = ? DESC, first_seen, identity_key
             """,
-            (ident, f"title:{base}:{year}", f"title:{base} %:{year}"),
+            (ident, legacy_exact, base_key, bare_key, f"title:{report.base} %:{year}" if family else None,
+             f"{base_key}:report:%" if family else None, ident),
         )
-        rows = await cursor.fetchall()
-        for key, title, _authors in rows:
-            if key == ident:
-                stored_designation = self._report_title_parts(title)[1]
-                return ident, title if stored_designation and not designation else incoming_title
-        for key, title, authors in rows:
-            stored_base, stored_designation = self._report_title_parts(title)
-            if (
-                stored_base == base
-                and (not designation or not stored_designation or designation == stored_designation)
-                and self._first_author_surname(self._author_names(authors)) == surname
-            ):
-                return key, title if stored_designation and not designation else incoming_title
-        return ident, incoming_title
+        candidates = []
+        for key, title, authors, result_json in await cursor.fetchall():
+            stored = self._stored_report_parts({"title": title, "result_json": result_json})
+            exact = key == ident or key == bare_key or (key == legacy_exact and not family)
+            if not exact and (stored.base != report.base or self._first_author_surname(self._author_names(authors)) != surname):
+                continue
+            if report.number and (require_number_match or not family) and report.number != stored.number:
+                continue
+            if not report.compatible_with(stored):
+                continue
+            if not exact and not (report.number or stored.number) and report.label and stored.label and report.label != stored.label:
+                continue
+            candidates.append((key, stored, title if stored.label and not report.label else incoming_title))
+
+        if any(key == bare_key for key, _, _ in candidates):
+            # Keep an already-separated citation stable if one candidate was later removed.
+            return bare_key, incoming_title, (report.number, report.series)
+
+        ambiguous_number = not report.number and len({s.number for _, s, _ in candidates if s.number}) > 1
+        ambiguous_series = not report.series and len({s.series for _, s, _ in candidates if s.series}) > 1
+        if ambiguous_number or ambiguous_series:
+            # A bare citation must not update a numbered legacy row just because its old key is exact.
+            occupied = any(key == ident and ((ambiguous_number and s.number) or (ambiguous_series and s.series))
+                           for key, s, _ in candidates)
+            return (bare_key, incoming_title, (report.number, report.series)) if occupied else new_row
+
+        if require_number_match and not report.number:
+            candidates = [candidate for candidate in candidates if candidate[0] == ident]
+        if not candidates:
+            return new_row
+        key, stored, title = max(candidates, key=lambda entry: (
+            entry[0] == ident,
+            bool(report.number and entry[1].number == report.number),
+            entry[0] == legacy_exact,
+        ))
+        return key, title, (report.number or stored.number, report.series or stored.series)
 
     async def upsert_verified_reference(
         self,
@@ -3433,17 +3496,20 @@ class Database:
         # unverified ones when desired.
         from refchecker.utils.reference_metadata import REFERENCE_SOURCE_FIELDS
 
-        result_json = json.dumps({
+        result = {
             field: value for field, value in ref.items()
             if field not in REFERENCE_SOURCE_FIELDS
-            and field not in {"review_list", "review_revision", "correction_applied"}
-        }, default=str)
+            and field not in {"review_list", "review_revision", "correction_applied", _LIBRARY_REPORT_IDENTITY}
+        }
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             # Serialize matching and writing the designation so concurrent
             # reports cannot both claim an as-yet undesignated row.
             await db.execute("BEGIN IMMEDIATE")
-            ident, library_title = await self._report_designation_identity(db, ref, ident)
+            ident, library_title, report_identity = await self._report_designation_identity(db, ref, ident)
+            if report_identity[0]:
+                # Preserve identity evidence, not citation metadata, across a bare re-citation.
+                result[_LIBRARY_REPORT_IDENTITY] = report_identity
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -3482,7 +3548,7 @@ class Database:
                         or ref.get("_matched_database")
                     ),
                     status,
-                    result_json,
+                    json.dumps(result, default=str),
                     check_id,
                     paper_title,
                     current_verification_logic_version(),
@@ -3556,12 +3622,19 @@ class Database:
             return None
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM verified_reference_identity WHERE identity_key = ?",
-                (ident,),
-            )
-            row = await cursor.fetchone()
-            return dict(row) if row is not None else None
+            row = await self._select_reference_identity(db, ident)
+            if not ident.startswith("title:"):
+                return row
+            if ":report:" in ident or (row and self._stored_report_parts(row).number):
+                resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
+                return row if resolved == ident else await self._select_reference_identity(db, resolved)
+            return row if row is not None else await self._select_reference_identity(db, ident + ":undesignated")
+
+    @staticmethod
+    async def _select_reference_identity(db, ident: str) -> Optional[Dict[str, Any]]:
+        cursor = await db.execute("SELECT * FROM verified_reference_identity WHERE identity_key = ?", (ident,))
+        row = await cursor.fetchone()
+        return dict(row) if row is not None else None
 
     async def lookup_verified_reference(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Return an exact identity hit only if its citation verdict can be replayed."""
@@ -3571,12 +3644,27 @@ class Database:
         result = self._decode_cached_result(data)
         if not result or not self._cached_citation_year_matches(ref, result):
             return None
+        if not self._cached_report_number_matches(ref, data, result):
+            return None
         ref_kind = self._citation_version_kind(self._cited_fields(ref))
         cached_kind = self._citation_version_kind(self._cited_fields(result))
         if ref_kind and cached_kind and ref_kind != cached_kind:
             return None
+        result.pop(_LIBRARY_REPORT_IDENTITY, None)
         data["result"] = result
         return data
+
+    @classmethod
+    def _cached_report_number_matches(cls, ref: Dict[str, Any], row: Dict[str, Any], result: Dict[str, Any]) -> bool:
+        key = row.get("identity_key") or ""
+        if key.startswith(("doi:", "arxiv:")) and key == cls.reference_identity_key(ref):
+            return True
+        # Library identity can preserve evidence across citations. Replay
+        # may only use the number printed in the cached verdict's own citation.
+        cited, cached = cls._report_snapshot(ref), cls._report_snapshot(result)
+        incoming = cls._report_title_parts(cited.get("title"), cited)
+        stored = cls._report_title_parts(cached.get("title"), cached)
+        return incoming.number == stored.number and (not incoming.number or incoming.series == stored.series)
 
     async def find_verified_by_fuzzy(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Pre-LLM fuzzy cache lookup against Seen-Refs.
@@ -3655,6 +3743,8 @@ class Database:
             result = self._decode_cached_result(data)
             if not result or not self._cached_citation_year_matches(ref, result):
                 continue
+            if not self._cached_report_number_matches(ref, data, result):
+                continue
             cached_cited = self._cited_fields(result)
             # The identity key can contain a verified DOI even when the
             # DOI column is empty. Some older rows only have a resolver URL.
@@ -3673,6 +3763,7 @@ class Database:
             score = 1 + (2 if r["year"] is not None else 0) + (r["status"] == "verified")
             if score > best_score:
                 data.pop("result_json", None)
+                result.pop(_LIBRARY_REPORT_IDENTITY, None)
                 data["result"] = result
                 data["_fuzzy_match_score"] = score
                 best = data
