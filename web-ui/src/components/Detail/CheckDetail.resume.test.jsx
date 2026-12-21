@@ -48,6 +48,7 @@ describe('CheckDetail: continuing a cancelled check', () => {
     } })
     renderCancelled()
     expect(screen.getByRole('heading', { name: 'cut.pdf' }).parentElement).toHaveTextContent('Cancelled — 1 of 3 checked')
+    expect(screen.getByText(/reference occurrences in this check, not distinct works/i)).toBeVisible()
     const open = await screen.findByRole('button', { name: 'Re-check open references (2)' })
     await waitFor(() => expect(open).toBeEnabled())
     fireEvent.click(open)

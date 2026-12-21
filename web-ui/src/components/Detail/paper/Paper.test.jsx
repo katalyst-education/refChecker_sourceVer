@@ -27,6 +27,13 @@ const shownNumbers = () => paper().getAllByRole('button', { name: /^\[\d+\] / })
 const allNumbers = references.map(ref => ref.entry_number)
 
 describe('Paper bibliography', () => {
+  it('distinguishes live observations for a reference from availability and a lookup count', () => {
+    const ref = { ...references[0], status: 'pending', scan_checking: true, scan_database_progress: { done: 1, total: 3 } }
+    render(<PaperView inProgress refs={[ref]} />)
+    expect(paper().getByText('Checking databases · 1/3 observed for this reference')).toBeVisible()
+    expect(paper().getByText(/not an availability or lookup count/i)).toBeVisible()
+  })
+
   it('shows all references in document order without expanding when the check finishes', () => {
     const { rerender } = render(<PaperView inProgress />)
     expect(shownNumbers()).not.toEqual(allNumbers)

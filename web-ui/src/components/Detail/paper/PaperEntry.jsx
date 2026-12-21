@@ -31,7 +31,10 @@ const PaperEntry = forwardRef(function PaperEntry({ row, format, selected, onSel
       <span id={statusId} className={checking ? 'sv-entry__db-progress' : 'sv-visually-hidden'}>
         {checking ? <>
           <span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
-          {progress ? 'Checking databases · ' + progress.done + '/' + progress.total + ' observed' : 'Checking…'}
+          {progress ? <span>
+            {'Checking databases · ' + progress.done + '/' + progress.total + ' observed for this reference'}
+            <span className="block">Finished statuses among sources reported so far, not an availability or lookup count.</span>
+          </span> : 'Checking…'}
           {row.label.fallbackHint && <span className="sv-visually-hidden">. {row.label.fallbackHint}</span>}
         </> : [STATUS_LABEL[row.status], row.label.fallbackHint].filter(Boolean).join('. ')}
       </span>

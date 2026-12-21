@@ -163,7 +163,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
         <div className="sv-page__head sv-library__head">
           <div className="sv-page__heading">
             <h2 className="sv-page__title" tabIndex={-1} ref={title}>Reference library</h2>
-            <p className="sv-page__lead">Every reference from your checks, stored once. A reference that is already in the library is recognised in later checks.</p>
+            <p className="sv-page__lead">The library counts works once, even when they appear in multiple checks. “Seen” shows how often a work was recorded.</p>
           </div>
         </div>
 

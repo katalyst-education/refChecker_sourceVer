@@ -64,6 +64,7 @@ describe('Reference library', () => {
 
   it('lists references with status, source, count and the pager', async () => {
     render(<ReferenceLibrary />)
+    expect(screen.getByText(/counts works once, even when they appear in multiple checks/i)).toBeVisible()
     expect(screen.getByRole('heading', { level: 2, name: 'Reference library' })).toBeInTheDocument()
     const first = within(await rowOf('Attention is all you need'))
     expect(first.getByText('Verified')).toBeInTheDocument()

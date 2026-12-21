@@ -92,6 +92,7 @@ function DatabaseDrawer({ health, info, onClose, closeRef, titleId }) {
           </button>
         </div>
         <p className="sv-db__intro">{info.intro}</p>
+        <p className="sv-db__intro">Availability counts configured sources that passed availability probes, not the sources used to check your references. Actual lookups vary by reference.</p>
         <div className="sv-db__body">
           {(info.issues.length > 0 || rows.length > 0) && (
             <ul className="sv-db__list" aria-label="Databases">
@@ -167,7 +168,7 @@ export function DatabaseCoverageNotice({ snapshot }) {
   return (
     <details className="database-availability-run-notice">
       <summary>Database availability needed attention during this check</summary>
-      <p>This observation belongs to the saved run. Some references may have reduced database coverage.</p>
+      <p>This availability observation belongs to the saved run. It is not a record of the lookups made for this check. Some references may have reduced database coverage.</p>
       <ul>{issues.map(provider => <li key={provider.provider}>{provider.label || provider.provider}: {providerStatus(provider).label}{provider.detail ? ` — ${provider.detail}` : ''}</li>)}</ul>
     </details>
   )

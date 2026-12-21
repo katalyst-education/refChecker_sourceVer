@@ -31,6 +31,7 @@ describe('database availability trigger and drawer', () => {
     render(<DatabaseAvailabilityHeader />)
     const drawer = openDrawer()
     expect(within(drawer).getByText('2 of 3 active sources available')).toBeVisible()
+    expect(within(drawer).getByText(/availability probes, not the sources used to check your references/i)).toBeVisible()
     expect(within(drawer).getByText(/Verification can continue/)).toBeVisible()
     const rows = within(within(drawer).getByRole('list', { name: 'Databases' })).getAllByRole('listitem')
     expect(rows.map(row => row.textContent)).toEqual([
@@ -113,6 +114,7 @@ describe('database availability trigger and drawer', () => {
     render(<DatabaseCoverageNotice snapshot={[limited]} />)
     fireEvent.click(screen.getByText('Database availability needed attention during this check'))
     expect(screen.getByText(/Semantic Scholar: Rate limited/)).toBeVisible()
+    expect(screen.getByText(/not a record of the lookups made for this check/i)).toBeVisible()
     mock.health.providers = [healthy]
     expect(screen.getByText(/Semantic Scholar: Rate limited/)).toBeVisible()
   })

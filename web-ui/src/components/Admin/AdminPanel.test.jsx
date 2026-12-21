@@ -157,6 +157,11 @@ describe('AdminPanel', () => {
     mocks.getAdminCheckDetail.mockResolvedValue({ data: checkDetail })
   })
 
+  it('explains that statistics totals add saved reference occurrences in the selected time window', async () => {
+    render(<AdminPanel open />)
+    expect(await screen.findByText(/totals add reference occurrences from saved checks in the selected time window/i)).toBeVisible()
+  })
+
   it('renders nothing and fetches nothing when closed', () => {
     const { container } = render(<AdminPanel open={false} onClose={() => {}} />)
     expect(container.firstChild).toBeNull()
