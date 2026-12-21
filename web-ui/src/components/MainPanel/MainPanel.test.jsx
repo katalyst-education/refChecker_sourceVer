@@ -124,6 +124,37 @@ describe('reference review', () => {
     expect(screen.getByText('Check summary')).toBeVisible()
   })
 
+  it('keeps 36 rows and tiles for 36 UIDs from live through saved detail, including three unnumbered refs', () => {
+    const total = 36
+    const live = Array.from({ length: total }, (_, index) => ({
+      ref_uid: 'synthetic-' + index, index, title: 'Synthetic reference ' + (index + 1), status: 'verified',
+      ...(index < 33 && { entry_number: index + 1 }),
+    }))
+    data.check = { ...data.check, status: 'checking', currentCheckId: 12, references: live,
+      stats: { total_refs: total, processed_refs: total }, databaseProgress: {} }
+    data.history.selectedCheck = { ...data.history.selectedCheck, status: 'in_progress', total_refs: total, results: [] }
+    const { rerender } = render(<MainPanel />)
+
+    const expectCounts = () => {
+      const paper = within(screen.getByRole('region', { name: 'Document' }))
+      const grid = within(screen.getByRole('list', { name: 'References by status' }))
+      expect(paper.getAllByRole('button', { name: /Synthetic reference/ })).toHaveLength(total)
+      expect(grid.getAllByRole('listitem')).toHaveLength(total)
+      expect(grid.getAllByRole('button')).toHaveLength(total)
+      expect(grid.getAllByRole('button', { name: /\(list position\)/ })).toHaveLength(3)
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Show \d+ more references/ }))
+    expectCounts()
+
+    data.check = { ...data.check, status: 'completed' }
+    data.history.selectedCheck = { ...data.history.selectedCheck, status: 'completed',
+      results: live.map((ref, index) => ({ ...ref, index: index + 1, title: index === 0 ? ref.title + ' (saved)' : ref.title })) }
+    rerender(<MainPanel />)
+
+    expectCounts()
+    expect(screen.getByRole('button', { name: /^Reference 1: Synthetic reference 1 \(saved\)/ })).toBeVisible()
+  })
+
   it('opens the document for the selected completed check', () => {
     render(<MainPanel />)
     openView('Original document')
