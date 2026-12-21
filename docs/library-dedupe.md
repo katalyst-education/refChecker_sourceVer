@@ -5,8 +5,20 @@ work can sit under several keys of `verified_reference_identity`. The
 `library-dedupe` command merges the groups that are safe to merge. It never
 runs on its own: not at startup and not as part of a schema migration.
 
-Deploy the code first, then run the command. Older code does not resolve the
-replaced keys. Take a file backup of the database before `--apply`.
+## Order of steps
+
+1. Deploy this code and start the app once, so that its own startup migrations
+   have run.
+2. Take a file backup of the database.
+3. Run the command: preview first, then `--apply`.
+
+Never the other way round: code that does not know the alias table does not
+resolve the replaced keys.
+
+Before a downgrade to such code, undo every merge with `--rollback --apply`,
+newest first, or restore the file backup taken before the merge. Older code
+would store a merged reference under its replaced key again, as a new row next
+to the merged one, and that row then blocks the rollback.
 
 ## Usage
 
@@ -26,8 +38,15 @@ python -m backend library-dedupe --db /path/to/refchecker_history.db --rollback 
 `migration_id` from an earlier report to pick another one. Undo several merges
 newest first.
 
-Exit code 0 means success, 1 a refused rollback, 2 an unusable database. In
-each failure case nothing was written. The database file must already exist.
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, including a preview and a run that found nothing to do |
+| 1 | Rollback refused: rows changed since the merge, or the given `migration_id` does not exist or was rolled back already |
+| 2 | Database unusable: missing, not an SQLite file, without the library table, or locked by another process for more than five seconds |
+
+In each failure case nothing was written. The database file must already
+exist. The output contains counts, reason names and the migration ID only,
+never titles, authors, identifiers or keys.
 
 ## What is merged
 
@@ -40,7 +59,11 @@ third row is not enough.
 - The same title after normalization (case, punctuation and brackets are
   ignored), the same year and the same author list.
 - The same report number and series, including both being absent.
-- No differing edition, type or version, and no mix of publication and preprint.
+- The same edition, type and version, and the same kind of citation
+  (publication or preprint). A value that only one row states counts as a
+  difference; both rows stating none is fine.
+- No row of a DOI group is stored under an arXiv key, and no two rows carry
+  different arXiv IDs next to the DOI.
 - The same checker status and the same user verdict. A user verdict also
   requires the same cited metadata on every row, so it never moves to a
   different citation.
@@ -50,17 +73,20 @@ Everything else stays as it is. The report counts skipped groups by reason:
 | Reason | Meaning |
 | --- | --- |
 | `identifier_one_sided` | A row carries the identifier only in its key |
-| `identifier_ambiguous` | A row carries more than one DOI or arXiv ID |
+| `identifier_ambiguous` | A row carries more than one DOI or arXiv ID, or a DOI with a `?` or `#` part |
 | `title_differs`, `year_differs`, `authors_differ` | Including subtitles and missing values |
 | `report_designation_differs` | Report number or series differs or is missing on one side |
-| `edition_type_version_differs` | Both rows state a value and the values differ |
-| `publication_vs_preprint` | One citation is the publication, the other the preprint |
+| `edition_type_version_differs` | Edition, type, version or arXiv version differs or is stated on one side only |
+| `publication_vs_preprint` | One citation is the publication and the other the preprint, the kind is recognizable on one side only, or a row with a DOI is stored under an arXiv key |
+| `secondary_identifier_differs` | Same DOI, but different arXiv IDs |
 | `conflicting_verdicts` | Status or user verdict differs |
 | `user_verdict_citation_differs` | Same user verdict on different cited metadata |
-| `key_conflict` | A key of the group is already an alias |
+| `user_verdict_without_status` | A row has a user verdict that carries no status |
+| `key_conflict` | A key of the group is already an alias, or the merged key belongs to a row outside the group |
 
 Rows with different identifiers, or without a DOI and arXiv ID, never form a
-group and are not counted.
+group and are not counted. The preview and `--apply` use the same plan and
+report the same groups.
 
 ## What a merge does
 
@@ -69,7 +95,19 @@ group and are not counted.
   and `first_seen` (the earliest) are combined. `times_seen` counts sightings;
   one check can count more than once, so it is not a number of checks.
 - Each replaced key is stored in `verified_reference_identity_alias`. Lookup,
-  upsert and removal through an old key reach the merged row.
+  upsert and removal through an old key reach the merged row, with these
+  safeguards:
+  - A row that is stored under the old key itself always wins over the alias.
+  - A replaced title or hash key also fits a different work with the same title
+    and year. A reference arriving under such a key reaches the merged row only
+    if its first author's surname is the one on the merged row. Any other
+    reference, and any reference without authors, is stored and looked up under
+    a key of its own (`<old key>:unmerged:<surname>`). It neither reads nor
+    changes the merged row and does not block the rollback.
+  - Removal and the comparison view receive a stored key, not a reference, and
+    follow every alias.
+- Emptying the library removes the aliases as well. The journal stays, and a
+  rollback of the emptied merges is refused.
 - `verified_reference_identity_dedupe_journal` stores every row in full as it
   was before and after, with the migration ID, the identifier kind, the rule
   version and the time.
@@ -88,7 +126,23 @@ file backup in that case.
 ## Limits
 
 - Author names are compared as written; "A. Example" and "Example, A." differ.
+- Titles are compared on the letters a to z and digits only. Accented and
+  non-Latin characters are ignored, so two titles that differ only in those
+  count as the same. Year, authors and identifier still have to agree.
 - A percent-encoded DOI without a resolver URL is not decoded.
+- A DOI stored with a `?` or `#` part is never merged, even when the part is
+  only a tracking parameter.
 - An arXiv DOI and the matching arXiv ID are treated as different identifiers.
+- Rows where only one side states an edition, type, version or citation kind
+  stay separate, although they may be the same work.
+- The rollback is all or nothing per migration. One changed group blocks the
+  rollback of every group of that migration.
 - A new library column added between merge and rollback blocks the rollback.
 - Saved checks are not rewritten. Their stored keys resolve through the aliases.
+- The warning that compares a reference with other library rows matches on the
+  key as computed, not on the alias. A reference that arrives under a replaced
+  key can therefore be compared against its own merged row.
+- The one-time cleanup of old library rows that the app runs at its first start
+  on an old database does not know about merges. Start the app once before
+  merging (step 1 above), so that it cannot delete merged rows afterwards.
+- A reference stored under an `:unmerged:` key stays there after a rollback.
