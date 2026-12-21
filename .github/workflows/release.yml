@@ -183,6 +183,7 @@ jobs:
     - name: Create GitHub Release
       run: |
         gh release create "v${{ needs.prepare-main-release.outputs.version }}" \
+          --target "$RELEASE_SHA" \
           --title "Release v${{ needs.prepare-main-release.outputs.version }}" \
           --notes "Automated release v${{ needs.prepare-main-release.outputs.version }}
         
@@ -192,6 +193,7 @@ jobs:
         - Auto-incremented version from ${{ needs.prepare-main-release.outputs.previous_version }} to ${{ needs.prepare-main-release.outputs.version }}"
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RELEASE_SHA: ${{ needs.prepare-main-release.outputs.revision }}
 
   docker-build-smoke:
     # The versioned main image uses the exact bump commit, not whatever is now on main.
@@ -210,6 +212,7 @@ jobs:
     outputs:
       revision: ${{ steps.image.outputs.revision }}
       artifact: ${{ steps.image.outputs.artifact }}
+      checksum: ${{ steps.smoke.outputs.checksum }}
     steps:
     - uses: actions/checkout@v5
       with:
@@ -237,12 +240,15 @@ jobs:
         build-args: |
           REFCHECKER_GIT_SHA=${{ steps.image.outputs.revision }}
     - name: Smoke-test the amd64 image from the exact archive
+      id: smoke
       env:
         ARCHIVE: ${{ runner.temp }}/sourceverifier.oci.tar
       run: |
         skopeo --override-os linux --override-arch amd64 copy \
           "oci-archive:$ARCHIVE" docker-daemon:sourceverifier:smoke
         python3 scripts/docker_smoke.py sourceverifier:smoke
+        checksum=$(sha256sum "$ARCHIVE")
+        echo "checksum=${checksum%% *}" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.image.outputs.artifact }}
@@ -252,8 +258,12 @@ jobs:
         retention-days: 7
 
   docker-publish:
-    needs: [prepare-main-release, docker-build-smoke]
-    if: ${{ !cancelled() && needs.docker-build-smoke.result == 'success' }}
+    # Keep main's legacy publication gate without applying it to the feature branch.
+    needs: [prepare-main-release, docker-build-smoke, publish-pypi]
+    if: >-
+      !cancelled() && needs.docker-build-smoke.result == 'success' &&
+      (github.ref == 'refs/heads/feat/sourceverifier-carbon' ||
+       (github.ref == 'refs/heads/main' && needs.publish-pypi.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -265,6 +275,11 @@ jobs:
       with:
         name: ${{ needs.docker-build-smoke.outputs.artifact }}
         path: ${{ runner.temp }}
+    - name: Verify the smoke-tested archive
+      env:
+        CHECKSUM: ${{ needs.docker-build-smoke.outputs.checksum }}
+        ARCHIVE: ${{ runner.temp }}/sourceverifier.oci.tar
+      run: printf '%s  %s\n' "$CHECKSUM" "$ARCHIVE" | sha256sum --check --strict
     - name: Log in to GHCR
       env:
         GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -281,11 +296,27 @@ jobs:
         else
           tags=("sha-${REVISION:0:12}" feat-sourceverifier-carbon)
         fi
+        push_tag() {
+          local tag="$1" delay
+          local log="$RUNNER_TEMP/ghcr-push.log"
+          for delay in 120 300 0; do
+            if skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" \
+              "oci-archive:$ARCHIVE" "docker://$IMAGE:$tag" >"$log" 2>&1; then
+              cat "$log" >&2
+              return 0
+            fi
+            cat "$log" >&2
+            if (( delay == 0 )) || ! grep -qiE 'secondary rate limit|429 Too Many Requests' "$log"; then
+              return 1
+            fi
+            echo "GHCR rate limited $tag; retrying the same archive after ${delay}s" >&2
+            sleep "$delay"
+          done
+        }
         {
           echo '### SourceVerifier container image'
           for tag in "${tags[@]}"; do
-            skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" \
-              "oci-archive:$ARCHIVE" "docker://$IMAGE:$tag" >&2
+            push_tag "$tag"
             digest=$(cat "$RUNNER_TEMP/image.digest")
             printf -- '- \x60%s:%s\x60 → \x60%s@%s\x60\n' "$IMAGE" "$tag" "$IMAGE" "$digest"
           done

@@ -14,7 +14,8 @@ docker compose ps
 ```
 
 Open <http://127.0.0.1:8000/help>. Compose only publishes the app on loopback.
-Set `REFCHECKER_PORT` to change the host port. Use the same
+Use Docker Engine 28 or newer: older versions can expose loopback-published
+ports to hosts on the same L2 network. Set `REFCHECKER_PORT` to change the host port. Use the same
 `REFCHECKER_IMAGE` setting for pull and up to pin a release, for example put
 `REFCHECKER_IMAGE=ghcr.io/katalyst-education/refchecker_sourcever@sha256:<digest>`
 in the Compose `.env` file using the digest from the workflow summary. A Git
@@ -83,10 +84,12 @@ execute JavaScript in a browser.
   workflow supports it. A reviewed feature-branch push is the rollout path;
   no merge to `main` is needed for it.
 - On `main`, the existing tests and version bump still prepare a versioned
-  release. Docker and PyPI then run independently. Main keeps the version
-  and `latest` tags and its amd64/arm64 build; runtime smoke is amd64 only.
+  release. The Docker build and smoke check can run alongside PyPI, but the
+  `main` publication still waits for the PyPI and GitHub release before
+  updating the version and `latest` tags. Main builds amd64 and arm64; runtime
+  smoke is amd64 only.
 - Only the publish job has `packages: write`. If GHCR denies its
   `GITHUB_TOKEN`, a repository/package administrator must check the package's
   **Manage Actions access** for this repository. Do not work around the grant
-  using a broader token. The publish job writes the pushed digest(s) in its
-  workflow summary.
+  using a broader token. The publish job verifies the smoke-tested archive
+  before pushing and writes the pushed digest(s) in its workflow summary.
