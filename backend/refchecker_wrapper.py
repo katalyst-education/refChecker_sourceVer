@@ -857,34 +857,30 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_heade
     return out
 
 
-def _neighbour_sentences(sentences, sentence, header_noise_re):
-    """Return ``(before, after)`` for a sentence the LLM quoted from the paper.
-
-    The LLM only returns the citing sentence. Locating it in the tokenized paper
-    gives the same neighbour snippets as the heuristic pass. A quote that cannot
-    be found verbatim (paraphrase, merged lines) gets empty neighbours; noisy
-    neighbours (page headers, table/figure captions) are dropped.
-
-    ``sentences`` must already be normalized (``_normalize_context_text``); the
-    caller does that once per paper instead of once per quoted sentence.
-    """
-    target = _normalize_context_text(sentence)
-    if len(target) < 25:
-        return "", ""
-    for i, candidate in enumerate(sentences):
-        if target not in candidate:
+def _unique_quote_position(sentences, quote):
+    """Locate a verbatim, normalized quote by (sentence index, offset), or None."""
+    position = None
+    for i, sentence in enumerate(sentences):
+        offset = sentence.find(quote)
+        if offset < 0:
             continue
+        if position is not None or sentence.find(quote, offset + 1) >= 0:
+            return None
+        position = (i, offset)
+    return position
 
-        def neighbour(j):
-            if not 0 <= j < len(sentences):
-                return ""
-            text = sentences[j]
-            if not text or _is_table_noise(text) or (len(text) >= 12 and header_noise_re.search(text)):
-                return ""
-            return text
 
-        return _context_window(sentences, i, neighbour)
-    return "", ""
+def _neighbour_sentences(sentences, i, header_noise_re):
+    """Return the usable neighbours of a located quote."""
+    def neighbour(j):
+        if not 0 <= j < len(sentences):
+            return ""
+        text = sentences[j]
+        if not text or _is_table_noise(text) or (len(text) >= 12 and header_noise_re.search(text)):
+            return ""
+        return text
+
+    return _context_window(sentences, i, neighbour)
 
 
 def _citing_text(text: str) -> str:
@@ -1734,8 +1730,8 @@ class ProgressRefChecker:
         if not isinstance(parsed, list):
             return 0
 
-        # Neighbour sentences come from the same excerpt the LLM read; no extra call.
-        # Normalized once here, not once per quoted sentence in _neighbour_sentences.
+        # Quote positions and neighbours come from the same excerpt the LLM read.
+        # Normalize the excerpt's sentences once rather than once per quote.
         paper_sentences = [_normalize_context_text(s) for s in _sentence_tokenize(paper_excerpt)]
 
         # Build a refs-by-index map for fast assignment.
@@ -1762,7 +1758,6 @@ class ProgressRefChecker:
             sentences = item.get("sentences") or []
             if not isinstance(sentences, list):
                 continue
-            contexts = []
             # v0.7.67 (Issue 5): same page-header noise pattern used by
             # the heuristic pass — keep the LLM-attached contexts free
             # of journal furniture too. Cheap to compile here; runs once
@@ -1776,9 +1771,8 @@ class ProgressRefChecker:
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
             seen = set()
+            located, unlocated = [], []
             for s in sentences:
-                if len(contexts) >= MAX_CITATION_CONTEXTS:
-                    break
                 if not isinstance(s, str) or not s.strip():
                     continue
                 clean = s.strip()
@@ -1790,9 +1784,22 @@ class ProgressRefChecker:
                 if key in seen:
                     continue
                 seen.add(key)
-                before, after = _neighbour_sentences(paper_sentences, key, _hdr_re)
+                position = _unique_quote_position(paper_sentences, key)
+                if position is None:
+                    unlocated.append((key, None))
+                else:
+                    located.append((position, key))
+
+            # Cap after sorting: keep the earliest located quotes. Retain any
+            # remaining unlocated quotes in response order, without neighbours.
+            ordered = [(quote, pos[0]) for pos, quote in sorted(located)] + unlocated
+            contexts = []
+            for quote, i in ordered[:MAX_CITATION_CONTEXTS]:
+                before, after = "", ""
+                if i is not None and len(quote) >= 25:
+                    before, after = _neighbour_sentences(paper_sentences, i, _hdr_re)
                 contexts.append({
-                    "sentence": _clip_sentence(key, CONTEXT_SENTENCE_CHARS),
+                    "sentence": _clip_sentence(quote, CONTEXT_SENTENCE_CHARS),
                     "marker": "",  # LLM doesn't return a literal marker
                     "before": before,
                     "after": after,

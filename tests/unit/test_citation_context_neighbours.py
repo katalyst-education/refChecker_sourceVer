@@ -196,6 +196,35 @@ def test_llm_neighbour_search_matches_quotes_against_normalized_paper_text():
     assert ctx["after"] == "End."
 
 
+def test_llm_displays_uniquely_located_quotes_and_legacy_preview_in_reading_order():
+    early = "The opening survey supports the approach."
+    late = "A follow-up survey confirmed the approach."
+    paper_text = early + " A separate observation intervenes. " + late
+    llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": [late, early.replace("survey supports", "survey\n supports")]}]))
+    references = _refs(1)
+
+    asyncio.run(_checker_with(llm)._attach_citation_contexts_via_llm(references, paper_text))
+
+    assert [context["sentence"] for context in references[0]["citation_contexts"]] == [early, late]
+    assert references[0]["citation_context"] == early + " … " + late
+
+
+def test_llm_leaves_ambiguous_and_missing_quotes_unplaced_without_neighbours():
+    repeated = "The control samples behaved as expected."
+    early = "The opening survey supports the approach."
+    late = "A follow-up survey confirmed the approach."
+    missing = "The survey used a completely different method."
+    paper_text = " ".join([repeated, early, late, repeated])
+    llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": [missing, late, repeated, early]}]))
+    references = _refs(1)
+
+    asyncio.run(_checker_with(llm)._attach_citation_contexts_via_llm(references, paper_text))
+
+    contexts = references[0]["citation_contexts"]
+    assert [context["sentence"] for context in contexts] == [early, late, missing, repeated]
+    assert all(ctx["before"] == ctx["after"] == "" for ctx in contexts[2:])
+
+
 def test_mixed_citation_styles_are_listed_in_reading_order():
     references = [{"index": 1, "title": "First paper", "authors": ["Smith"], "year": 2020}, *_refs(3)[1:]]
     paper_text = " ".join([

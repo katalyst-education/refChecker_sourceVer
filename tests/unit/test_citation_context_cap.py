@@ -86,7 +86,7 @@ def _checker_with(llm):
 def test_llm_fallback_caps_sentences_and_adds_neighbours():
     body = [f"Observation {n} is described in a separate cohort here." for n in range(OCCURRENCES)]
     paper_text = " ".join(body)
-    quoted = body + ["A paraphrased sentence that never appears verbatim in the paper."]
+    quoted = ["A paraphrased sentence that never appears verbatim in the paper.", *reversed(body)]
     llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": quoted}]))
     references = [{"index": 1, "title": "Cohort study", "authors": ["Doe"], "year": 2021}]
 
@@ -96,6 +96,7 @@ def test_llm_fallback_caps_sentences_and_adds_neighbours():
     assert f"up to {MAX_CITATION_CONTEXTS} sentences" in llm.prompts[0]
     contexts = references[0]["citation_contexts"]
     assert references[0]["citation_count"] == len(contexts) == MAX_CITATION_CONTEXTS
+    assert [context["sentence"] for context in contexts] == body[:MAX_CITATION_CONTEXTS]
     assert contexts[0] == {"sentence": body[0], "marker": "", "before": "", "after": body[1] + " " + body[2]}
     assert contexts[5]["before"] == body[3] + " " + body[4]
     assert contexts[5]["after"] == body[6] + " " + body[7]
