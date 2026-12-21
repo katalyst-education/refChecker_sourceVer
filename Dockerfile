@@ -2,7 +2,7 @@
 # Multi-stage build for a self-contained application with bundled frontend
 #
 # Build: docker build -t refchecker .
-# Run:   docker run -p 8000:8000 refchecker
+# Run:   docker run -p 127.0.0.1:8000:8000 refchecker
 
 # =============================================================================
 # Stage 1: Build the frontend
@@ -50,7 +50,7 @@ FROM python:3.11-slim AS runtime
 
 LABEL org.opencontainers.image.title="SourceVerifier"
 LABEL org.opencontainers.image.description="Academic paper reference validation tool"
-LABEL org.opencontainers.image.source="https://github.com/markrussinovich/refchecker"
+LABEL org.opencontainers.image.source="https://github.com/katalyst-education/refChecker_sourceVer"
 LABEL org.opencontainers.image.licenses="MIT"
 
 # Install runtime dependencies
@@ -97,7 +97,8 @@ ENV PYTHONPATH="/app/src:/app" \
 
 # Commit the image was built from; recorded in debug run metadata (meta.json).
 # Declared late so a new commit only invalidates this cheap layer.
-ARG REFCHECKER_GIT_SHA=""
+ARG REFCHECKER_GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=${REFCHECKER_GIT_SHA}
 ENV REFCHECKER_GIT_SHA=${REFCHECKER_GIT_SHA}
 
 # Switch to non-root user
@@ -108,7 +109,7 @@ EXPOSE 8000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health || exit 1
+    CMD curl --noproxy "*" -fsS "http://127.0.0.1:${PORT:-8000}/api/health" || exit 1
 
 # Default command — reads PORT env var at runtime (Render, Railway, etc.)
 # Falls back to 8000 if PORT is not set

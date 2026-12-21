@@ -1,19 +1,26 @@
-name: Test and Release to PyPI
+name: Release to PyPI and GHCR
 
 on:
   push:
-    branches: [ main ]  # Only release from main branch
+    branches: [main, feat/sourceverifier-carbon]
+  workflow_dispatch:
+
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  test-and-release:
+  prepare-main-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
+    outputs:
+      revision: ${{ steps.commit_version.outputs.revision }}
+      version: ${{ steps.commit_version.outputs.new_version }}
+      previous_version: ${{ steps.increment_version.outputs.current_version }}
     
     steps:
     - name: Checkout code
@@ -33,7 +40,6 @@ jobs:
         pip install -r requirements-dev.txt
         pip install -e ".[webui]"
         pip install pytest pytest-cov
-        pip install build twine
     
     - name: Run tests
       run: |
@@ -108,8 +114,8 @@ jobs:
         sed -i "s/__version__ = \".*\"/__version__ = \"$new_version\"/" src/refchecker/__version__.py
         
         # Set output for later steps
-        echo "new_version=$new_version" >> $GITHUB_OUTPUT
-        echo "current_version=$base_version" >> $GITHUB_OUTPUT
+        echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
+        echo "current_version=$base_version" >> "$GITHUB_OUTPUT"
     
     - name: Commit version bump
       id: commit_version
@@ -126,7 +132,8 @@ jobs:
           git diff --cached --quiet || git commit -m "Bump version to $new_version"
 
           if git push; then
-            echo "new_version=$new_version" >> $GITHUB_OUTPUT
+            echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
+            echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             echo "Pushed version $new_version on attempt $attempt"
             exit 0
           fi
@@ -144,7 +151,23 @@ jobs:
 
         echo "::error::Could not push the version bump after 5 attempts"
         exit 1
-    
+
+  publish-pypi:
+    needs: prepare-main-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ needs.prepare-main-release.outputs.revision }}
+        persist-credentials: false
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+    - name: Install release tools
+      run: python -m pip install build twine
+
     - name: Run build script
       run: |
         chmod +x build.sh
@@ -159,112 +182,111 @@ jobs:
     
     - name: Create GitHub Release
       run: |
-        gh release create "v${{ steps.commit_version.outputs.new_version }}" \
-          --title "Release v${{ steps.commit_version.outputs.new_version }}" \
-          --notes "Automated release v${{ steps.commit_version.outputs.new_version }}
+        gh release create "v${{ needs.prepare-main-release.outputs.version }}" \
+          --title "Release v${{ needs.prepare-main-release.outputs.version }}" \
+          --notes "Automated release v${{ needs.prepare-main-release.outputs.version }}
         
-        Previous version: v${{ steps.increment_version.outputs.current_version }}
+        Previous version: v${{ needs.prepare-main-release.outputs.previous_version }}
         
         Changes:
-        - Auto-incremented version from ${{ steps.increment_version.outputs.current_version }} to ${{ steps.commit_version.outputs.new_version }}"
+        - Auto-incremented version from ${{ needs.prepare-main-release.outputs.previous_version }} to ${{ needs.prepare-main-release.outputs.version }}"
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    outputs:
-      version: ${{ steps.commit_version.outputs.new_version }}
-
-  # Build and publish Docker images to GitHub Container Registry
-  docker-build-publish:
-    needs: test-and-release
-    runs-on: ubuntu-latest
+  docker-build-smoke:
+    # The versioned main image uses the exact bump commit, not whatever is now on main.
+    # Feature builds intentionally run even though prepare-main-release was skipped.
+    needs: prepare-main-release
+    if: >-
+      !cancelled() && github.repository == 'katalyst-education/refchecker_sourcever' &&
+      ((github.ref == 'refs/heads/feat/sourceverifier-carbon' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        needs.prepare-main-release.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
-      packages: write
-    
+    outputs:
+      revision: ${{ steps.image.outputs.revision }}
+      artifact: ${{ steps.image.outputs.artifact }}
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v5
+    - uses: actions/checkout@v5
       with:
-        ref: main  # Get the latest code after version bump
-    
-    - name: Set up QEMU
+        ref: ${{ needs.prepare-main-release.outputs.revision || github.sha }}
+        persist-credentials: false
+    - name: Identify the image artifact
+      id: image
+      run: |
+        echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        echo "artifact=sourceverifier-oci-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+    - name: Set up QEMU for main's arm64 build
+      if: github.ref == 'refs/heads/main'
       uses: docker/setup-qemu-action@v4
       with:
-        platforms: linux/amd64,linux/arm64
-    
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v4
-    
-    - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v4
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    
-    - name: Extract metadata for Docker
-      id: meta
-      uses: docker/metadata-action@v6
-      with:
-        images: ghcr.io/${{ github.repository }}
-        tags: |
-          type=raw,value=latest
-          type=raw,value=${{ needs.test-and-release.outputs.version }}
-    
-    # GHCR intermittently returns HTTP 403 "secondary rate limit" while pushing.
-    # The build itself is cached, so retrying only re-runs the export/push.
-    - name: Build and push standard image (multi-arch)
-      id: docker_push_1
-      continue-on-error: true
+        platforms: arm64
+    - uses: docker/setup-buildx-action@v4
+    - name: Build a local OCI archive (no push)
       uses: docker/build-push-action@v7
       with:
         context: .
-        file: ./Dockerfile
-        platforms: linux/amd64,linux/arm64
-        push: true
+        platforms: ${{ github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+        outputs: type=oci,dest=${{ runner.temp }}/sourceverifier.oci.tar
+        provenance: false
+        tags: sourceverifier:smoke
         build-args: |
-          REFCHECKER_GIT_SHA=${{ github.sha }}
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-
-    - name: Wait before push retry 1
-      if: steps.docker_push_1.outcome == 'failure'
-      run: sleep 120
-
-    - name: Build and push standard image (retry 1)
-      id: docker_push_2
-      if: steps.docker_push_1.outcome == 'failure'
-      continue-on-error: true
-      uses: docker/build-push-action@v7
+          REFCHECKER_GIT_SHA=${{ steps.image.outputs.revision }}
+    - name: Smoke-test the amd64 image from the exact archive
+      env:
+        ARCHIVE: ${{ runner.temp }}/sourceverifier.oci.tar
+      run: |
+        skopeo --override-os linux --override-arch amd64 copy \
+          "oci-archive:$ARCHIVE" docker-daemon:sourceverifier:smoke
+        python3 scripts/docker_smoke.py sourceverifier:smoke
+    - uses: actions/upload-artifact@v4
       with:
-        context: .
-        file: ./Dockerfile
-        platforms: linux/amd64,linux/arm64
-        push: true
-        build-args: |
-          REFCHECKER_GIT_SHA=${{ github.sha }}
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        name: ${{ steps.image.outputs.artifact }}
+        path: ${{ runner.temp }}/sourceverifier.oci.tar
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
 
-    - name: Wait before push retry 2
-      if: steps.docker_push_1.outcome == 'failure' && steps.docker_push_2.outcome == 'failure'
-      run: sleep 300
-
-    - name: Build and push standard image (retry 2)
-      if: steps.docker_push_1.outcome == 'failure' && steps.docker_push_2.outcome == 'failure'
-      uses: docker/build-push-action@v7
+  docker-publish:
+    needs: [prepare-main-release, docker-build-smoke]
+    if: ${{ !cancelled() && needs.docker-build-smoke.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/katalyst-education/refchecker_sourcever
+    steps:
+    - uses: actions/download-artifact@v4
       with:
-        context: .
-        file: ./Dockerfile
-        platforms: linux/amd64,linux/arm64
-        push: true
-        build-args: |
-          REFCHECKER_GIT_SHA=${{ github.sha }}
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        name: ${{ needs.docker-build-smoke.outputs.artifact }}
+        path: ${{ runner.temp }}
+    - name: Log in to GHCR
+      env:
+        GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+    - name: Publish the tested OCI archive and record its digest
+      env:
+        ARCHIVE: ${{ runner.temp }}/sourceverifier.oci.tar
+        REVISION: ${{ needs.docker-build-smoke.outputs.revision }}
+        VERSION: ${{ needs.prepare-main-release.outputs.version }}
+      run: |
+        if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+          : "${VERSION:?missing main release version}"
+          tags=("$VERSION" latest)
+        else
+          tags=("sha-${REVISION:0:12}" feat-sourceverifier-carbon)
+        fi
+        {
+          echo '### SourceVerifier container image'
+          for tag in "${tags[@]}"; do
+            skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" \
+              "oci-archive:$ARCHIVE" "docker://$IMAGE:$tag" >&2
+            digest=$(cat "$RUNNER_TEMP/image.digest")
+            printf -- '- \x60%s:%s\x60 → \x60%s@%s\x60\n' "$IMAGE" "$tag" "$IMAGE" "$digest"
+          done
+        } >> "$GITHUB_STEP_SUMMARY"

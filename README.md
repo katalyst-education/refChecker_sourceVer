@@ -61,6 +61,11 @@ cd web-ui
 npm install
 ```
 
+### Docker
+
+For the bundled web app and API, see [Docker setup](docs/docker.md) for the
+GHCR image, Compose, digest pinning, and local builds.
+
 ## Quick start
 
 Start the Web UI:
