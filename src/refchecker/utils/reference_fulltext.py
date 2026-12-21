@@ -121,11 +121,11 @@ def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
                    timeout: float = _RESOLVE_TIMEOUT_SECONDS) -> Optional[Dict[str, Any]]:
     """GET → parsed JSON dict; None on any failure (soft-fail, no retry)."""
     try:
-        import requests
+        from refchecker.utils import provider_http
     except Exception:  # pragma: no cover - requests is a hard app dep
         return None
     try:
-        resp = requests.get(url, params=params, timeout=timeout)
+        resp = provider_http.get(url, params=params, timeout=timeout)
     except Exception as exc:
         logger.debug("reference-fulltext resolve GET failed for %s: %s", url, exc)
         return None

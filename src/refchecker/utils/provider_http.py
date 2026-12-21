@@ -43,6 +43,9 @@ BACKOFF_JITTER = 0.25
 MAX_COOLDOWN_SECONDS = 86400.0
 _MAX_BACKOFF_DOUBLINGS = 16  # keeps 2 ** n small; the cap is reached long before
 _CANCEL_POLL_SECONDS = 0.1
+# Minimum seconds between the starts of two requests of a provider. Semantic
+# Scholar requests wait in their own queue (SemanticScholarRateLimiter).
+MIN_INTERVAL_SECONDS = {'openalex': 0.1, 'crossref': 0.05, 'semantic_scholar': 0.0}
 
 _LABELS = {'openalex': 'OpenAlex', 'semantic_scholar': 'Semantic Scholar', 'crossref': 'Crossref'}
 _HOSTS = {'api.openalex.org': 'openalex', 'api.semanticscholar.org': 'semantic_scholar',
@@ -106,18 +109,19 @@ def request_scope(*, deadline=None, check_cancelled=None):
         _SCOPE.reset(token)
 
 
-def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS):
+def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS, max_wait=MAX_WAIT_SECONDS):
     """Send one request through the provider's pacing and HTTP 429 handling.
 
     ``send(timeout_seconds)`` performs the request and returns the response.
     The first response that is not HTTP 429 is returned as it is. Raises
-    ``RateLimited`` when the attempts or the waiting time are used up, or the
-    cooldown ends after the deadline of the enclosing ``request_scope``.
+    ``RateLimited`` when the attempts or ``max_wait`` seconds of cooldown are
+    used up, or the cooldown ends after the deadline of the enclosing
+    ``request_scope``.
     """
     state = _STATES[provider]
     deadline, checks = _SCOPE.get()
     attempts = max(1, attempts)
-    wait_left = MAX_WAIT_SECONDS
+    wait_left = max_wait
     for attempt in range(1, attempts + 1):
         seen_strikes, wait_left = _wait_for_turn(
             provider, state, attempt, min_interval=min_interval,
@@ -143,18 +147,19 @@ def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS)
         raise RateLimited(provider, cooldown)
 
 
-def get(url, *, timeout, attempts=1, **kwargs):
+def get(url, *, timeout, **kwargs):
     """``requests.get`` for lookups made outside the checkers.
 
-    A URL of one of the three providers shares that provider's cooldown. Such
-    a lookup adds detail to an existing result, so by default it is not sent
-    again after HTTP 429. Any other URL is fetched directly.
+    A URL of one of the three providers shares that provider's pacing and
+    cooldown. Such a lookup adds detail to a result that already exists, so it
+    neither waits for a cooldown nor is sent again after HTTP 429: it raises
+    ``RateLimited``. Any other URL is fetched directly.
     """
     provider = _HOSTS.get(urlsplit(url).hostname or '')
     if provider is None:
         return requests.get(url, timeout=timeout, **kwargs)
     return request(provider, lambda remaining: requests.get(url, timeout=remaining, **kwargs),
-                   timeout=timeout, attempts=attempts)
+                   timeout=timeout, min_interval=MIN_INTERVAL_SECONDS[provider], attempts=1, max_wait=0.0)
 
 
 def _wait_for_turn(provider, state, attempt, *, min_interval, wait_left, deadline, checks):

@@ -1280,12 +1280,19 @@ def _batch_prefetch_ss_metadata(
 
         try:
             import requests as _requests
-            resp = _requests.post(
-                _SS_BATCH_URL,
-                params={'fields': _SS_BATCH_FIELDS},
-                json={'ids': batch_ids},
-                headers=headers,
-                timeout=30,
+            from refchecker.utils import provider_http
+            # One attempt and no waiting for a cooldown: a refused batch leaves
+            # its references to the ordinary verification.
+            resp = provider_http.request(
+                'semantic_scholar',
+                lambda timeout: _requests.post(
+                    _SS_BATCH_URL,
+                    params={'fields': _SS_BATCH_FIELDS},
+                    json={'ids': batch_ids},
+                    headers=headers,
+                    timeout=timeout,
+                ),
+                timeout=30, attempts=1, max_wait=0.0,
             )
             if resp.status_code != 200:
                 logger.debug('SS batch prefetch failed: HTTP %d', resp.status_code)

@@ -983,6 +983,7 @@ class ArxivReferenceChecker:
         try:
             import requests
             from refchecker.utils.cache_utils import cached_api_response, cache_api_response
+            from refchecker.utils import provider_http
 
             # Check API cache
             cached = cached_api_response(self.cache_dir, 'semantic_scholar', 'paper_metadata', arxiv_id)
@@ -994,15 +995,16 @@ class ArxivReferenceChecker:
                     'fields': 'title,authors,year,externalIds,abstract,url'
                 }
 
-                response = requests.get(url, params=params, timeout=10)
+                try:
+                    response = provider_http.get(url, params=params, timeout=10)
+                except provider_http.RateLimited:
+                    self._api_performance['semantic_scholar']['rate_limited'] += 1
+                    logger.debug(f"Rate limited by Semantic Scholar API for {arxiv_id}")
+                    return None
 
                 if response.status_code == 200:
                     data = response.json()
                     cache_api_response(self.cache_dir, 'semantic_scholar', 'paper_metadata', arxiv_id, data)
-                elif response.status_code == 429:
-                    self._api_performance['semantic_scholar']['rate_limited'] += 1
-                    logger.debug(f"Rate limited by Semantic Scholar API for {arxiv_id}")
-                    return None
                 else:
                     self._api_performance['semantic_scholar']['failed'] += 1
                     return None

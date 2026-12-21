@@ -73,9 +73,9 @@ class OpenAlexReferenceChecker:
         if email:
             self.headers["User-Agent"] += f" mailto:{email}"
         
-        # Minimum spacing between request starts (10 req/sec), kept across all
-        # OpenAlex checkers and threads by provider_http.
-        self.request_delay = 0.1
+        # Minimum spacing between request starts, kept across all OpenAlex
+        # checkers and threads by provider_http.
+        self.request_delay = provider_http.MIN_INTERVAL_SECONDS['openalex']
         self.max_retries = 3
         self.backoff_factor = 2  # Exponential backoff factor
     

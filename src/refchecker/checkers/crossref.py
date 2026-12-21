@@ -116,9 +116,9 @@ class CrossRefReferenceChecker:
         if email:
             self.headers["User-Agent"] += f"; mailto:{email}"
         
-        # Minimum spacing between request starts (20 req/sec), kept across all
-        # Crossref checkers and threads by provider_http.
-        self.request_delay = 0.05
+        # Minimum spacing between request starts, kept across all Crossref
+        # checkers and threads by provider_http.
+        self.request_delay = provider_http.MIN_INTERVAL_SECONDS['crossref']
         self.max_retries = 3
         self.backoff_factor = 2
     
