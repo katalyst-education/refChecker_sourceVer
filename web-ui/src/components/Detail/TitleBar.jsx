@@ -15,7 +15,7 @@ function MetaLine({ total, counts, removed, cancelled }) {
         <span key={status}>{i > 0 && ', '}<strong className={'sv-meta--' + status}>{n + ' ' + word}</strong></span>
       ))}
       {removed > 0 && ' · ' + removed + ' removed'}
-      {total > 0 && <span className="block">Counts reference occurrences in this check, not distinct works.</span>}
+      {total > 0 && <span className="block">Counts entries in this check’s reference list, not in-text citations or distinct works.</span>}
     </p>
   )
 }

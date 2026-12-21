@@ -65,7 +65,8 @@ describe('Reference library', () => {
 
   it('lists references with status, source, count and the pager', async () => {
     render(<ReferenceLibrary />)
-    expect(screen.getByText(/counts works once, even when they appear in multiple checks/i)).toBeVisible()
+    expect(screen.getByText(/merges references it recognizes as the same work, so a work usually appears once even when several checks cite it/i)).toBeVisible()
+    expect(screen.queryByText(/counts works once/i)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toBeInTheDocument()
     const first = within(await rowOf('Attention is all you need'))
     expect(first.getByText('Verified')).toBeInTheDocument()

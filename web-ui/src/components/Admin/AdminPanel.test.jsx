@@ -158,9 +158,13 @@ describe('AdminPanel', () => {
     mocks.getAdminCheckDetail.mockResolvedValue({ data: checkDetail })
   })
 
-  it('explains that statistics totals add saved reference occurrences in the selected time window', async () => {
+  it('explains what the totals of the selected time window add up, including errors and warnings', async () => {
     render(<AdminPanel open />)
-    expect(await screen.findByText(/totals add reference occurrences from saved checks in the selected time window/i)).toBeVisible()
+    const note = await screen.findByText(/Totals sum the saved checks in the selected time window/)
+    expect(note).toBeVisible()
+    expect(note).toHaveTextContent('reference-list entries per check for References and Verified, and recorded findings for Errors and Warnings')
+    expect(note).toHaveTextContent('None of them counts distinct library works.')
+    expect(screen.queryByText(/reference occurrences/i)).not.toBeInTheDocument()
   })
 
   it('renders nothing and fetches nothing when closed', () => {

@@ -43,6 +43,19 @@ describe('database availability trigger and drawer', () => {
     expect(mock.health.refresh).toHaveBeenCalledWith({ force: true })
   })
 
+  it.each([
+    ['while checking', { loading: true }, 'Checking databases…'],
+    ['after a failed refresh', { error: 'Availability check failed.' }, 'Availability refresh failed'],
+    ['before any active source was probed', { providers: [] }, 'Availability unchecked'],
+    ['for an expired observation', { checkedAt: Date.now() - 25 * 60 * 60 * 1000 }, 'Availability observation expired'],
+  ])('explains the availability count only next to a count, not %s', (_name, state, summary) => {
+    Object.assign(mock.health, state)
+    render(<DatabaseAvailabilityHeader />)
+    const drawer = openDrawer(/^Databases/)
+    expect(within(drawer).getByRole('status')).toHaveTextContent(summary)
+    expect(within(drawer).queryByText(/availability probes, not the sources used to check your references/i)).not.toBeInTheDocument()
+  })
+
   it('keeps test-reference misses inconclusive and optional unconfigured sources separate', () => {
     mock.health.providers = [healthy, { provider: 'dblp', label: 'DBLP', status: 'no_match', enabled: true }, { provider: 'paperclip', label: 'Paperclip', status: 'unconfigured', enabled: false }]
     render(<DatabaseAvailabilityHeader />)

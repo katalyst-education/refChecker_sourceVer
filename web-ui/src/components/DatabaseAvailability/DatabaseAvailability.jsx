@@ -63,7 +63,9 @@ function describeHealth(health) {
             : 'Availability checks use real references and the configured database connections.'
   const trigger = health.loading ? 'Checking…' : health.error ? 'Check failed' : stale ? 'Stale'
     : issues.length ? issues.length + (issues.length === 1 ? ' issue' : ' issues') : active.length ? 'Available' : 'Unchecked'
-  return { active, issues, inactive, stale, summary, tone, intro, trigger }
+  // Only this state puts an "n of m available" count into the summary.
+  const counted = !health.loading && !health.error && !stale && active.length > 0
+  return { active, issues, inactive, stale, counted, summary, tone, intro, trigger }
 }
 
 function DatabaseDrawer({ health, info, onClose, closeRef, titleId }) {
@@ -92,7 +94,7 @@ function DatabaseDrawer({ health, info, onClose, closeRef, titleId }) {
           </button>
         </div>
         <p className="sv-db__intro">{info.intro}</p>
-        <p className="sv-db__intro">Availability counts configured sources that passed availability probes, not the sources used to check your references. Actual lookups vary by reference.</p>
+        {info.counted && <p className="sv-db__intro">Availability counts configured sources that passed availability probes, not the sources used to check your references. Actual lookups vary by reference.</p>}
         <div className="sv-db__body">
           {(info.issues.length > 0 || rows.length > 0) && (
             <ul className="sv-db__list" aria-label="Databases">

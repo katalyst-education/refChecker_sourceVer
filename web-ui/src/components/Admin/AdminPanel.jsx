@@ -166,7 +166,7 @@ export default function AdminPanel({ mainId, open, onClose }) {
           <div className="sv-page__heading sv-stats__heading">
             <h1 id="statistics-heading" className="sv-page__title" tabIndex={-1} ref={headingRef}>Statistics</h1>
             <p className="sv-page__lead">How SourceVerifier is used on this server.</p>
-            <p className="sv-page__lead">Totals add reference occurrences from saved checks in the selected time window, not distinct library works.</p>
+            <p className="sv-page__lead">Totals sum the saved checks in the selected time window: reference-list entries per check for References and Verified, and recorded findings for Errors and Warnings. None of them counts distinct library works.</p>
           </div>
           <div className="sv-stats__controls">
             <LastUpdated at={updatedAt} refreshing={refreshing} />
