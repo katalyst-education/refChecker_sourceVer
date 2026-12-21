@@ -16,6 +16,8 @@ from urllib.parse import quote
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend.reference_status import effective_reference_status as _get_effective_reference_status
+
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
 # this definition any check that hits those paths crashes with
@@ -339,33 +341,6 @@ def get_logs_dir() -> Path:
 
 
 
-_FINAL_REFERENCE_STATUSES = {"error", "warning", "suggestion", "unverified", "verified"}
-
-
-def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> str:
-    base_status = str(ref.get("status") or "").strip().lower()
-    errors = ref.get("errors") or []
-    warnings = ref.get("warnings") or []
-    suggestions = ref.get("suggestions") or []
-    has_errors = any(
-        str((error or {}).get("error_type") or "").lower() != "unverified"
-        for error in errors
-    )
-    if has_errors:
-        return "error"
-    if warnings:
-        return "warning"
-    if suggestions:
-        return "suggestion"
-    if base_status in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base_status in _FINAL_REFERENCE_STATUSES:
-        return base_status
-    if base_status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
-        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
-    return "verified"
-
-
 def _compute_reference_buckets_from_results(
     results: List[Dict[str, Any]],
     is_complete: bool,
@@ -377,7 +352,7 @@ def _compute_reference_buckets_from_results(
         if not isinstance(ref, dict):
             continue
         status = str(ref.get("status") or "").strip().lower()
-        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
+        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started", "unchecked"}:
             continue
         cited_identity = {
             key: ref.get(key)
@@ -425,16 +400,7 @@ def _compute_reference_buckets_from_results(
             counters["refs_with_warnings_only"] += 1
         elif effective_status == "suggestion":
             counters["refs_with_suggestions_only"] += 1
-        if (
-            effective_status == "unverified"
-            or (
-                effective_status != "checking"
-                and any(
-                    str((error or {}).get("error_type") or "").lower() == "unverified"
-                    for error in errors
-                )
-            )
-        ):
+        elif effective_status == "unverified":
             counters["unverified_count"] += 1
         if effective_status in {"verified", "suggestion"}:
             counters["refs_verified"] += 1
@@ -1343,6 +1309,24 @@ class Database:
                         result['issue_type_counts'] = json.loads(result['issue_type_counts_json'])
                     return result
                 return None
+
+    async def save_check_citation_order(
+        self, check_id: int, report: Dict[str, Any], *, user_id: Optional[int],
+        expected_results_json: Optional[str], expected_unchecked: List[Dict[str, Any]],
+    ) -> bool:
+        """Store only the citation report, provided its reference snapshot is still current."""
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            self._require_terminal_bibliography(row)
+            if (row["results_json"] != expected_results_json
+                    or json.loads(row["unchecked_references_json"] or "[]") != expected_unchecked):
+                return False
+            await conn.execute(
+                "UPDATE check_history SET citation_order_json = ? WHERE id = ?",
+                (json.dumps(report), check_id),
+            )
+            await conn.commit()
+            return True
 
     async def merge_check_retraction_lookup(self, check_id: int, lookup: Dict[str, Any]) -> None:
         """Merge DOI observations without touching the bibliography or check status."""
@@ -2828,18 +2812,25 @@ class Database:
             return cursor.rowcount > 0
 
     async def get_check_references(self, check_id: int, user_id: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+        return await self._read_reference_rows("results_json", check_id, user_id)
+
+    async def get_unchecked_references(self, check_id: int, user_id: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+        """Rows a cancelled scan never reached; they are kept apart from its results."""
+        return await self._read_reference_rows("unchecked_references_json", check_id, user_id)
+
+    async def _read_reference_rows(self, column: str, check_id: int, user_id: Optional[int]) -> Optional[List[Dict[str, Any]]]:
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             if user_id is None:
-                cursor = await db.execute("SELECT results_json FROM check_history WHERE id = ?", (check_id,))
+                cursor = await db.execute(f"SELECT {column} FROM check_history WHERE id = ?", (check_id,))
             else:
-                cursor = await db.execute("SELECT results_json FROM check_history WHERE id = ? AND user_id = ?", (check_id, user_id))
+                cursor = await db.execute(f"SELECT {column} FROM check_history WHERE id = ? AND user_id = ?", (check_id, user_id))
             row = await cursor.fetchone()
             if not row:
                 return None
             try:
                 return _sanitize_loaded_reference_results(
-                    json.loads(row["results_json"] or "[]")
+                    json.loads(row[column] or "[]")
                 )
             except Exception:
                 return []
@@ -2850,8 +2841,8 @@ class Database:
         await conn.execute("PRAGMA busy_timeout=5000")
         await conn.execute("BEGIN IMMEDIATE")
         conn.row_factory = aiosqlite.Row
-        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json, status "
-                 "FROM check_history WHERE id = ?")
+        query = ("SELECT results_json, total_refs, removed_references_json, reference_lists_json, status, "
+                 "unchecked_references_json FROM check_history WHERE id = ?")
         params = [check_id]
         if user_id is not None:
             query += " AND user_id = ?"
@@ -2938,13 +2929,13 @@ class Database:
         )
 
     # While a check runs, the checker rewrites the whole reference list on each progress write.
-    _FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
+    FINISHED_CHECK_STATUSES = frozenset({"completed", "cancelled", "error"})
 
     @classmethod
     def _require_terminal_bibliography(cls, row):
         if row is None:
             raise LookupError("Check not found")
-        if row["status"] not in cls._FINISHED_CHECK_STATUSES:
+        if row["status"] not in cls.FINISHED_CHECK_STATUSES:
             raise CheckRunningError("Wait for the check to finish, then try again.")
 
     async def remove_check_reference(self, check_id, user_id, find_index):
@@ -3014,7 +3005,7 @@ class Database:
             row = await (await conn.execute(query, params)).fetchone()
             if row is None:
                 return 'not_found'
-            if row[2] not in self._FINISHED_CHECK_STATUSES:
+            if row[2] not in self.FINISHED_CHECK_STATUSES:
                 return 'check_running'
             results = _sanitize_loaded_reference_results(json.loads(row[0] or '[]'))
             matches = [i for i, ref in enumerate(results) if ref.get('ref_uid') == expected.get('ref_uid')]
@@ -3031,6 +3022,41 @@ class Database:
                     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP''',
                     (owner, key, json.dumps(choice)))
+            await conn.commit()
+            return 'saved'
+
+    async def save_first_reference_check(self, check_id, expected, updated, user_id=None):
+        """Move one never-checked row of a cancelled check into its results.
+
+        Decisions as in replace_check_reference_if_unchanged. A cancelled scan
+        saves its results in completion order; the results and the places of
+        removed rows are put in document order, as the reader sees them while
+        unchecked rows remain.
+        """
+        async with aiosqlite.connect(self.db_path) as conn:
+            row = await self._read_bibliography_for_edit(conn, check_id, user_id)
+            if row is None:
+                return 'not_found'
+            if row["status"] not in self.FINISHED_CHECK_STATUSES:
+                return 'check_running'
+            unchecked = _sanitize_loaded_reference_results(json.loads(row["unchecked_references_json"] or "[]"))
+            if expected not in unchecked:
+                return 'reference_changed'
+            unchecked.remove(expected)
+            index = self._stored_reference_index
+            results = _sanitize_loaded_reference_results(json.loads(row["results_json"] or "[]"))
+            results = sorted([*results, updated], key=index)
+            removed = json.loads(row["removed_references_json"] or "[]")
+            bibliography = [*results, *(item["reference"] for item in removed)]
+            for item in removed:
+                item["position"] = sum(index(ref) < index(item["reference"]) for ref in bibliography)
+            if removed:
+                await self._write_removed_references(conn, check_id, removed)
+            await self._write_updated_reference_rows(conn, check_id, results)
+            await conn.execute(
+                "UPDATE check_history SET unchecked_references_json = ? WHERE id = ?",
+                (json.dumps(unchecked, default=str), check_id),
+            )
             await conn.commit()
             return 'saved'
 
@@ -3123,7 +3149,7 @@ class Database:
             )]
             unchanged = len(matches) == 1 and results[matches[0]] == expected
             decision = 'reference_changed' if not unchanged else 'saved' if updated is not None else 'recorded'
-            if decision == 'saved' and row[1] not in self._FINISHED_CHECK_STATUSES:
+            if decision == 'saved' and row[1] not in self.FINISHED_CHECK_STATUSES:
                 decision = 'check_running'
             if decision == 'saved':
                 results[matches[0]] = updated

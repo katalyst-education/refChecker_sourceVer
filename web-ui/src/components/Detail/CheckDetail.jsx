@@ -129,7 +129,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const renameRef = useRef(null)
   const deleteRef = useRef(null)
   const listMutations = useReferenceListMutations(checkId)
-  const reextraction = useReferenceReextraction({ checkId, references })
+  const reextraction = useReferenceReextraction({ checkId, references, finished: isComplete })
   const { canCancel, cancel } = useCancelCheck()
 
   const listId = tab.startsWith('list:') ? tab.slice(5) : null

@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { computeScore } from '../../utils/healthScore'
 
 describe('HealthBadge citation-health score', () => {
+  it.each(['pending', 'unchecked'])('uses the full denominator with a %s row', status => {
+    expect(computeScore([{ status: 'verified' }, { status }], 'apa')).toMatchObject({
+      score: 65, total: 2, verified: 1,
+    })
+  })
+
+  it('does not round a partial check up to 100%', () => {
+    const checked = Array.from({ length: 199 }, () => ({ status: 'verified' }))
+    expect(computeScore([...checked, { status: 'pending' }], 'apa').score).toBe(99)
+  })
+
   it('counts an authoritative web-URL verification as verified', () => {
     const stats = computeScore([{
       status: 'verified',

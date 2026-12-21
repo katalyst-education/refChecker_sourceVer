@@ -8,7 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main, refchecker_wrapper as wrapper
-from backend.auth import UserInfo, require_user
+from backend.auth import UserInfo
+from backend.database import Database
 from refchecker.core.inline_citation_checker import audit_citation_numbering
 
 
@@ -256,7 +257,7 @@ def test_pdf_keeps_the_normal_numbering_audit(tmp_path, monkeypatch):
 
 def _check_client(monkeypatch, check):
     monkeypatch.setattr(main, "_get_accessible_check_or_404", AsyncMock(return_value=check))
-    monkeypatch.setitem(main.app.dependency_overrides, require_user, lambda: UserInfo(id=1, provider="test"))
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: UserInfo(id=1, provider="test"))
     return TestClient(main.app)
 
 
@@ -310,6 +311,37 @@ def test_missing_docx_report_keeps_default_owned_audit(tmp_path, monkeypatch):
     assert response.json() == audit_citation_numbering(text, REFS)
     owned.assert_awaited_once()
     extract.assert_awaited_once_with(1, check)
+
+
+def test_recheck_uses_original_docx_runs_and_refuses_a_lossy_fallback(tmp_path, monkeypatch):
+    text = ["Earlier work established the baseline", "Another team replicated the result",
+            "The next analysis confirmed the comparison", "The final study used a new dataset"]
+    source = _docx(tmp_path, [*text, "References", *BIB], superscripts=(1, 3, 2, 4))
+    converted = main._maybe_convert_to_text(source)
+    database = Database(str(tmp_path / "checks.db"))
+    asyncio.run(database.init_db())
+    check_id = asyncio.run(database.create_pending_check("Synthetic DOCX", str(converted), "file", user_id=1))
+    asyncio.run(database.update_check_results(
+        check_id, "Synthetic DOCX", len(REFS), 0, 0, 0, 0, 0, 0, 0, REFS,
+        citation_order=audit_citation_numbering("", REFS),
+    ))
+    monkeypatch.setattr(main, "db", database)
+    monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: UserInfo(id=1, provider="test"))
+    client = TestClient(main.app)
+    path = f"/api/check/{check_id}/citation-integrity"
+
+    response = client.post(path)
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["scheme"] == "superscript"
+    assert updated["ordering"]["consistent"] is False
+    assert updated["counts"]["out_of_order"] == 1
+    assert client.get(path).json() == updated
+
+    source.rename(tmp_path / "unavailable.docx")
+    assert converted.is_file()
+    assert client.post(path).status_code == 409
+    assert client.get(path).json() == updated
 
 
 PLAIN_STYLE = '<w:style w:type="character" w:styleId="Plain"><w:name w:val="Plain"/></w:style>'

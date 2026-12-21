@@ -236,6 +236,39 @@ def classify_verification_result(
     return status, sanitized
 
 
+_UNFINISHED_STATUSES = frozenset({'pending', 'checking', 'in_progress', 'queued', 'processing', 'started'})
+
+
+def _is_unverified_marker(issue: Any) -> bool:
+    return isinstance(issue, dict) and str(issue.get('error_type') or '').lower() == 'unverified'
+
+
+def effective_reference_status(ref: Dict[str, Any], is_complete: bool = True) -> str:
+    """Return the status a saved reference row counts and displays as.
+
+    The one definition behind the history counters and the reports; the web UI
+    mirrors it in web-ui/src/utils/referenceStatus.js. The precedence is that
+    of `classify_verification_result`: error, then unverified when no record
+    was matched, then warning, suggestion, verified.
+    """
+    base_status = str(ref.get('status') or '').strip().lower()
+    if base_status == 'unchecked':
+        return 'unchecked'
+    if any(not _is_unverified_marker(issue) for issue in ref.get('errors') or []):
+        return 'error'
+    if base_status == 'unverified':
+        return 'unverified'
+    if ref.get('warnings'):
+        return 'warning'
+    if ref.get('suggestions'):
+        return 'suggestion'
+    if base_status in _UNFINISHED_STATUSES:
+        return 'unchecked' if is_complete else ('pending' if base_status == 'pending' else 'checking')
+    # Also a stored error, warning or suggestion status whose findings are gone
+    # (dismissed, corrected, replaced by the user's verdict).
+    return 'verified'
+
+
 def split_errors_and_warnings(
     sanitized: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:

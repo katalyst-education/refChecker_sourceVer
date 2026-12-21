@@ -56,6 +56,7 @@ from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceC
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
 from refchecker.core.issue_policy import count_raw_errors
+from backend.reference_status import effective_reference_status
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
 from refchecker.utils.cache_utils import (
     cache_bibliography,
@@ -3437,28 +3438,18 @@ class ProgressRefChecker:
         num_errors, _, _ = count_raw_errors(result.get('errors', []))
         num_warnings = len(result.get('warnings', []))
         num_suggestions = len(result.get('suggestions', []))
-        status = result.get('status', '')
-        has_unverified_error = any(
-            issue.get('error_type') == 'unverified'
-            for issue in result.get('errors', [])
-        )
-        is_unverified = status == 'unverified' or has_unverified_error
-        is_verified = (
-            status in {'verified', 'suggestion'}
-            or (not is_unverified and num_errors == 0 and num_warnings == 0)
-        )
+        status = effective_reference_status(result, is_complete)
+        is_verified = status in {'verified', 'suggestion'}
         return {
             'errors_count': num_errors,
             'warnings_count': num_warnings,
             'suggestions_count': num_suggestions,
-            'unverified_count': int(is_unverified),
+            'unverified_count': int(status == 'unverified'),
             'verified_count': int(is_verified),
             'refs_verified': int(is_verified),
-            'refs_with_errors': int(num_errors > 0),
-            'refs_with_warnings_only': int(num_errors == 0 and num_warnings > 0),
-            'refs_with_suggestions_only': int(
-                num_errors == 0 and num_warnings == 0 and num_suggestions > 0
-            ),
+            'refs_with_errors': int(status == 'error'),
+            'refs_with_warnings_only': int(status == 'warning'),
+            'refs_with_suggestions_only': int(status == 'suggestion'),
         }
 
     @staticmethod

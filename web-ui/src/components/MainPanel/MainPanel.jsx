@@ -26,7 +26,7 @@ import { savedCheckReferences } from '../../utils/scanReferences'
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange, onStartCheck }) {
+export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange, onStartCheck }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
@@ -240,7 +240,7 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
   const openLibraryCheck = (checkId) => { selectCheck?.(checkId, { force: true }); setGlobalView(null) }
 
   return (
-    <main 
+    <main id={mainId}
       ref={mainRef}
       aria-label="SourceVerifier check workspace"
       tabIndex={-1}
@@ -289,7 +289,8 @@ export default function MainPanel({ checkNavigation = 0, uploadFolder, onCancelF
             {hasSelectedCheckData && displayStatus === 'completed' && (
               <>
                 <RetractionResults key={'ret-' + selectedCheckId} checkId={selectedCheckId} references={selectedCheck.results} />
-                <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order} />
+                <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order}
+                  onRechecked={report => useHistoryStore.getState().updateCheckCitationOrder(selectedCheckId, report)} />
               </>
             )}
           </>}

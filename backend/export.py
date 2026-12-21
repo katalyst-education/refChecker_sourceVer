@@ -34,6 +34,7 @@ from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_TH
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
+from backend.reference_status import effective_reference_status
 from backend.user_verdict import user_verdict_label, user_verdict_original_status
 
 # Status / band colours are the SourceVerifier app's REAL design tokens
@@ -49,6 +50,7 @@ _STATUS_COLOR = {
     "warning": "#f59e0b",
     "error": "#ef4146",
     "unverified": "#8e8ea0",
+    "unchecked": "#8e8ea0",
     "suggestion": "#8b5cf6",
 }
 _BAND_COLOR = {"high": "#ef4146", "medium": "#f59e0b", "low": "#10a37f"}
@@ -61,6 +63,7 @@ _STATUS_EMOJI = {
     "warning": "🟡",
     "error": "🔴",
     "unverified": "⚪",
+    "unchecked": "○",
     "suggestion": "🟣",
 }
 _STATUS_LABEL = {
@@ -68,6 +71,7 @@ _STATUS_LABEL = {
     "warning": "Warning",
     "error": "Error",
     "unverified": "Unverified",
+    "unchecked": "Not checked",
     "suggestion": "Suggestion",
 }
 # Geometric status markers that render CLEANLY in the PyMuPDF (fitz.Story) PDF
@@ -80,6 +84,7 @@ _STATUS_MARK = {
     "warning": "▲",
     "error": "●",
     "unverified": "○",
+    "unchecked": "○",
     "suggestion": "●",
 }
 
@@ -770,24 +775,7 @@ def _decision_line(ref: Dict[str, Any]) -> Optional[str]:
 
 def _effective_status(ref: Dict[str, Any]) -> str:
     """Return the observable final status used by the in-app summary."""
-    base = (ref.get("status") or "").strip().lower()
-    has_errors = any(
-        isinstance(issue, dict) and (issue.get("error_type") or "").lower() != "unverified"
-        for issue in (ref.get("errors") or [])
-    )
-    if has_errors:
-        return "error"
-    if ref.get("warnings"):
-        return "warning"
-    if ref.get("suggestions"):
-        return "suggestion"
-    if base in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base == "unverified":
-        return "unverified"
-    if base in _STATUS_COLOR:
-        return base
-    return "verified"
+    return effective_reference_status(ref)
 
 
 # --------------------------------------------------------------------------- #
@@ -843,6 +831,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
            summary: Any = None) -> Dict[str, Any]:
     title = display_pasted_text_title(check) or check.get("custom_label") or "SourceVerifier results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
+    refs.extend({**ref, "status": "unchecked"} for ref in _as_list(check.get("unchecked_references")))
     ts = check.get("timestamp") or ""
     canonical = _coerce_canonical_summary(summary)
 
@@ -852,7 +841,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
     # as the live "Verified" chip does), while the row keeps its suggestion
     # status for display. This is what makes the exported references/warnings/
     # errors numbers identical to what the user saw in the app.
-    counts = {"verified": 0, "warning": 0, "error": 0, "unverified": 0, "suggestion": 0}
+    counts = {"verified": 0, "warning": 0, "error": 0, "unverified": 0, "suggestion": 0, "unchecked": 0}
     warning_major = 0  # refs whose warnings include a non-trivial (non-year) type
     refs_err = 0       # refs carrying any error (for the health score)
     refs_warn = 0      # refs carrying any warning (major or minor)
@@ -905,6 +894,9 @@ def _model(check: Dict[str, Any], *, corrections: bool,
         # folds suggestions in on the FE, mirroring verified_display.
         total_refs = canonical["total"] or len(refs)
         verified_display = canonical["verified"]
+        if counts["unchecked"]:
+            total_refs = max(total_refs, len(refs))
+            verified_display = min(verified_display, total_refs - counts["unchecked"])
         health_err = canonical["error"]
         health_warn = canonical["warning"]
         stats = {
@@ -915,6 +907,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
             "error": canonical["error"],
             "unverified": canonical["unverified"],
             "suggestion": canonical["suggestion"],
+            "unchecked": counts["unchecked"],
         }
     else:
         total_refs = len(refs)
@@ -923,7 +916,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
         stats = {"total": total_refs, "warning_major": warning_major,
                  "orphans": len(orphans), **counts, "verified": verified_display}
     headline, severity = _verdict(stats)
-    health = compute_health(total_refs, verified_display, health_err, health_warn)
+    health = compute_health(total_refs, verified_display, health_err, health_warn, unchecked=counts["unchecked"])
     return {
         "title": title, "ts": ts, "rows": rows, "stats": stats,
         "corrections": corrections,
@@ -937,12 +930,13 @@ def _model(check: Dict[str, Any], *, corrections: bool,
 # Verified contributes 70, clean 30; warnings
 # shave up to 5.
 
-def compute_health(total: int, verified: int, refs_err: int, refs_warn: int) -> Dict[str, Any]:
+def compute_health(total: int, verified: int, refs_err: int, refs_warn: int, *, unchecked: int = 0) -> Dict[str, Any]:
     if total <= 0:
         return {"score": None, "grade": "n/a", "color": "#676767"}
     verify_ratio = verified / total
     clean_ratio = max(0.0, (total - refs_err) / total)
-    score = max(0, min(100, round(
+    maximum = 99 if unchecked else 100  # Never round an incomplete check up to 100.
+    score = max(0, min(maximum, round(
         verify_ratio * 70 + clean_ratio * 30 - (refs_warn / total) * 5
     )))
     color = ("#22c55e" if score >= 90 else "#84cc16" if score >= 70
@@ -955,15 +949,20 @@ def _verdict(stats: Dict[str, int]) -> Tuple[str, str]:
     total = stats.get("total", 0)
     errors = stats.get("error", 0)
     warnings = stats.get("warning", 0)
+    unchecked = stats.get("unchecked", 0)
     if total == 0:
         return ("No references were extracted from this document.", "neutral")
+    if unchecked:
+        severity = "high" if errors else "medium" if warnings else "neutral"
+        return (f"{total - unchecked} of {total} references checked; {unchecked} still unchecked.", severity)
     if errors:
         return (f"{errors} of {total} references have errors that need attention.", "high")
     if warnings:
-        major = stats.get("warning_major", 0)
         verified = stats.get("verified", 0)
-        if major:
-            return (f"{major} of {total} references have warnings to review; {verified} verified.", "medium")
+        # The count is the summary's warning count in both sentences; whether a
+        # warning is more than minor only selects the wording and the severity.
+        if stats.get("warning_major", 0):
+            return (f"{warnings} of {total} references have warnings to review; {verified} verified.", "medium")
         return (f"{warnings} of {total} references have only minor warnings; {verified} verified.", "low")
     if stats.get("verified", 0) == total:
         return (f"All {total} references verified against external sources.", "low")
@@ -1579,7 +1578,7 @@ _MEDIA = {
 def _select_review_lists(check: Dict[str, Any], list_ids: set[str]) -> Dict[str, Any]:
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     selected = [ref for ref in refs if ref.get("review_list") in list_ids]
-    return {**check, "results": selected, "references": selected}
+    return {**check, "results": selected, "references": selected, "unchecked_references": []}
 
 
 def render_export(check: Dict[str, Any], fmt: str, *, corrections: bool = False,

@@ -38,6 +38,20 @@ it('disables re-extraction when there are no eligible references', () => {
   expect(screen.getByRole('button', { name: 'Re-check open references (0)' })).toBeDisabled()
 })
 
+it('counts the references a cancelled check never checked as open', async () => {
+  const cancelled = ['verified', 'pending', 'error', 'pending'].map((status, index) => ({ index: index + 1, status }))
+  render(<ReferenceReextractionButton checkId={25} references={cancelled} />)
+  const button = await screen.findByRole('button', { name: 'Re-check open references (3)' })
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(button).toHaveAttribute('title', expect.stringContaining('not checked yet'))
+})
+
+it('does not count the references an unfinished check has yet to reach', () => {
+  const running = ['error', 'pending', 'checking', 'pending'].map((status, index) => ({ index: index + 1, status }))
+  render(<ReferenceReextractionButton checkId={25} references={running} disabled />)
+  expect(screen.getByRole('button', { name: 'Re-check open references (1)' })).toBeDisabled()
+})
+
 it('recovers progress and offers cancellation', async () => {
   useReferenceSearchStore.getState().register({
     operation_id: 'batch-1', check_id: 25, reference_key: 'check:reextract-errors', status: 'running',

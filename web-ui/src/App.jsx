@@ -28,13 +28,12 @@ import { routeChain, useCheckRouting } from './hooks/useCheckRouting'
 import { appPageFromPath } from './utils/checkRoute'
 
 /**
- * "Skip to content": focus the visible page's <main>. Hidden pages stay
- * mounted (see below), so the first <main> outside a hidden wrapper wins.
+ * "Skip to content": focus the same visible main as the fragment target.
  */
 function skipToContent(event) {
   event.preventDefault()
-  const main = [...document.querySelectorAll('main')].find(element => !element.closest('[hidden], .hidden'))
-  if (!main) return
+  const main = document.getElementById('main')
+  if (!main || main.closest('[hidden], .hidden')) return
   if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1')
   main.focus()
 }
@@ -242,10 +241,10 @@ function App() {
         
         {/* Main Panel */}
         {(page === 'not-found' || (page === 'statistics' && !canOpenStatistics)) && (
-          <main><RouteError denied={page === 'statistics'} onBack={showChecks} /></main>
+          <main id="main"><RouteError denied={page === 'statistics'} onBack={showChecks} /></main>
         )}
         <div hidden={!checkWorkspaceVisible} className={checkWorkspaceVisible ? 'contents' : 'hidden'}>
-          <MainPanel checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
+          <MainPanel mainId={checkWorkspaceVisible ? 'main' : undefined} checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
             onStartCheck={showChecks}
             view={section === 'library' ? 'seen' : null}
             onViewChange={(view) => view === 'seen' ? navigateRoute('/library') : showSelectedWorkspace()}
@@ -254,15 +253,15 @@ function App() {
         {/* The views below stay mounted (hidden) under an open page, so an open
             folder, a statistics drill-down or unsaved settings input survive. */}
         {foldersOpen && <div className={page === 'folders' ? 'min-h-0 flex flex-1' : 'hidden'}>
-          <MyFolders onUpload={uploadToFolder} onOpenCheck={openExternalCheck} />
+          <MyFolders mainId={page === 'folders' ? 'main' : undefined} onUpload={uploadToFolder} onOpenCheck={openExternalCheck} />
         </div>}
         {/* Settings page (rail / menu / deep links through useSettingsStore); renders nothing while closed */}
         <div className={page === 'settings' ? 'min-h-0 flex flex-1' : 'hidden'}>
-          <SettingsPanel theme={theme} onThemeChange={handleThemeChange} />
+          <SettingsPanel mainId={page === 'settings' ? 'main' : undefined} theme={theme} onThemeChange={handleThemeChange} />
         </div>
         {/* Statistics page (local operator or admin user menu; the API enforces admin access) */}
         {statisticsOpen && <div className={page === 'statistics' ? 'min-h-0 flex flex-1' : 'hidden'}>
-          <AdminPanel open onClose={closeStatisticsPage} />
+          <AdminPanel mainId={page === 'statistics' && canOpenStatistics ? 'main' : undefined} open onClose={closeStatisticsPage} />
         </div>}
       </div>
 

@@ -3764,6 +3764,53 @@ async def get_citation_integrity(check_id: int, current_user: UserInfo = Depends
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _recompute_citation_order(check_id: int, check: dict, references: list) -> dict:
+    from backend.refchecker_wrapper import _audit_docx_citations
+    from refchecker.core.inline_citation_checker import audit_citation_numbering
+
+    source = check.get("paper_source") or ""
+    if check.get("source_type") == "file" and source.lower().endswith((".docx", ".docx.txt")):
+        docx = Path(source)
+        if docx.suffix.lower() == ".txt":
+            docx = docx.with_suffix("")
+        # A plain-text conversion can lose superscript markers; don't replace a
+        # saved Word verdict with one from lossy text if the source is missing.
+        return await asyncio.to_thread(_audit_docx_citations, docx, references)
+    text = await _extract_paper_text_for_check(check_id, check)
+    return await asyncio.to_thread(audit_citation_numbering, text, references)
+
+
+@app.post("/api/check/{check_id}/citation-integrity")
+async def recheck_citation_integrity(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """Recalculate citation numbering in place without re-verifying any references."""
+    check = await _get_owned_check_or_404(check_id, current_user)
+    try:
+        db._require_terminal_bibliography(check)
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    unchecked = check.get("unchecked_references") or []
+    report = await _recompute_citation_order(check_id, check, [*(check.get("results") or []), *unchecked])
+    if not report["has_text"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The document text is unavailable for re-checking citation numbering. The saved report was not changed.",
+        )
+
+    try:
+        saved = await db.save_check_citation_order(
+            check_id, report, user_id=get_user_id_filter(current_user),
+            expected_results_json=check.get("results_json"), expected_unchecked=unchecked,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not saved:
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    return report
+
+
 # --------------------------------------------------------------------------- #
 # EPIC-D: grounded Chat-with-PDF + Summarize                                   #
 # --------------------------------------------------------------------------- #
@@ -8575,11 +8622,11 @@ def _open_reference_positions(refs):
 async def _run_reference_reextraction_job(
     *, operation_id, session_id, check_id, current_user, cancel_event,
 ):
-    """Read one source document and re-extract its error/unverified rows."""
+    """Read one source document, re-extract its error/unverified rows and check its unchecked ones."""
     owner_id = get_user_id_filter(current_user)
     progress = {
         'operation_type': 'reextract-errors', 'status': 'queued', 'sequence': 0,
-        'completed': 0, 'updated': 0, 'unchanged': 0, 'total': 0, 'failures': [],
+        'completed': 0, 'updated': 0, 'unchanged': 0, 'checked': 0, 'total': 0, 'failures': [],
         'message': 'Waiting to re-extract error and unverified references…',
     }
     reference_key = 'check:reextract-errors'
@@ -8609,8 +8656,11 @@ async def _run_reference_reextraction_job(
                 refs = await db.get_check_references(check_id, user_id=owner_id)
                 if check is None or refs is None:
                     raise ValueError('Check not found')
-                targets = [(i, dict(refs[i])) for i in _open_reference_positions(refs)]
-                source_numbers = [ref.get('entry_number') or ref.get('index') for ref in refs]
+                # A cancelled check keeps the rows its scan never reached apart
+                # from its results. They are open too, and continue here.
+                rows = [*refs, *(check.get('unchecked_references') or [])]
+                targets = [(i, dict(rows[i])) for i in (*_open_reference_positions(refs), *range(len(refs), len(rows)))]
+                source_numbers = [ref.get('entry_number') or ref.get('index') for ref in rows]
                 progress.update(status='running', total=len(targets), message='Reading the original document…')
                 await db.update_reference_search_operation(operation_id, status='running', progress=progress)
                 await emit()
@@ -8649,18 +8699,31 @@ async def _run_reference_reextraction_job(
                                 and len(numbered) == 1 and source_numbers.count(number) == 1
                             )
                             candidates = numbered if anchored else fresh_refs
-                            match = 0 if anchored else find_reextracted_reference_index(
-                                candidates, target, preferred_index=position,
-                            )
+                            # The saved rows are grouped by check state, not
+                            # source order; never use their position to break a tie.
+                            match = 0 if anchored else find_reextracted_reference_index(candidates, target)
                             if match is None:
                                 raise ValueError('The source entry could not be matched safely.')
-                            current_refs = await db.get_check_references(check_id, user_id=owner_id)
+                            unchecked = position >= len(refs)
+                            read = db.get_unchecked_references if unchecked else db.get_check_references
+                            current_refs = await read(check_id, user_id=owner_id)
                             uid = target['ref_uid']
                             current = next((ref for ref in current_refs or [] if ref.get('ref_uid') == uid), None)
                             if current is None or _reference_search_fingerprint(current) != _reference_search_fingerprint(target):
                                 raise ValueError('The reference changed while re-extraction was running.')
                             fresh_reference = candidates[match]
-                            if cited_metadata_changed(citation_verification_input(target), fresh_reference):
+                            if unchecked:
+                                # The first check is the ordinary one of the scan.
+                                progress['message'] = f'Checking reference [{number}] for the first time…'
+                                await emit()
+                                result = await _verify_single_reference_impl(
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(), current_user,
+                                    source_reference=fresh_reference, cancel_event=cancel_event,
+                                    expected_reference=current, unchecked=True,
+                                )
+                                progress['checked'] += 1
+                                await emit(reference=result['reference'], updated_reference_key=f'uid:{uid}')
+                            elif cited_metadata_changed(citation_verification_input(target), fresh_reference):
                                 progress['message'] = f'Searching all databases for changed reference [{number}]…'
                                 await emit()
                                 result = await _verify_single_reference_impl(
@@ -8698,6 +8761,8 @@ async def _run_reference_reextraction_job(
                     f'Searched all databases for {progress["updated"]} changed references; '
                     f'{progress["unchanged"]} unchanged.'
                 )
+                if progress['checked']:
+                    progress['message'] += f' Checked {progress["checked"]} references for the first time.'
                 if progress['failures']:
                     progress['message'] += f' {len(progress["failures"])} references need review.'
                 await emit('reference_reextract_completed')
@@ -8731,9 +8796,11 @@ async def get_reference_reextractions(check_id: int, current_user: UserInfo = De
 @app.post('/api/history/{check_id}/reextract-errors', status_code=202)
 async def start_reference_reextraction(check_id: int, current_user: UserInfo = Depends(require_user)):
     owner_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=owner_id)
-    if refs is None:
+    check = await db.get_check_by_id(check_id, user_id=owner_id)
+    if check is None:
         raise HTTPException(status_code=404, detail='Check not found')
+    if check['status'] not in db.FINISHED_CHECK_STATUSES:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
     reference_key = 'check:reextract-errors'
     for op in await db.list_active_reference_search_operations(owner_id):
         if op['check_id'] == check_id and op['reference_key'] == reference_key:
@@ -8744,26 +8811,30 @@ async def start_reference_reextraction(check_id: int, current_user: UserInfo = D
                 error_message='The server restarted before re-extraction completed.', terminal=True,
             )
     operation_id, session_id = str(uuid.uuid4()), f'reference-reextract-{uuid.uuid4()}'
+    cancel_event = threading.Event()
+    # SQLite serializes duplicate starts. Register before its insert is visible
+    # so another start or the active-job listing cannot mistake it for an orphan.
+    registration = active_reference_searches[session_id] = {
+        'cancel_event': cancel_event, 'check_id': check_id,
+        'user_id': owner_id, 'operation_id': operation_id,
+    }
     try:
         operation, created = await db.create_reference_search_operation(
             operation_id, session_id, check_id, reference_key, user_id=owner_id,
             max_active_per_user=MAX_REFERENCE_JOBS_PER_USER,
         )
+        if created:
+            await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
+            registration['task'] = asyncio.create_task(_run_reference_reextraction_job(
+                operation_id=operation_id, session_id=session_id, check_id=check_id,
+                current_user=current_user, cancel_event=cancel_event,
+            ))
+        return {**operation, 'operation_type': 'reextract-errors'}
     except ReferenceSearchLimitReached:
         raise HTTPException(status_code=429, detail='Too many queued reference operations')
-    if not created:
-        return {**operation, 'operation_type': 'reextract-errors'}
-    cancel_event = threading.Event()
-    await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
-    task = asyncio.create_task(_run_reference_reextraction_job(
-        operation_id=operation_id, session_id=session_id, check_id=check_id,
-        current_user=current_user, cancel_event=cancel_event,
-    ))
-    active_reference_searches[session_id] = {
-        'task': task, 'cancel_event': cancel_event, 'check_id': check_id,
-        'user_id': owner_id, 'operation_id': operation_id,
-    }
-    return {**operation, 'operation_type': 'reextract-errors'}
+    finally:
+        if 'task' not in registration:
+            active_reference_searches.pop(session_id, None)
 
 
 async def _run_single_reference_verify_job(
@@ -9428,10 +9499,16 @@ async def verify_single_reference(
 
 async def _verify_single_reference_impl(
     check_id, ref_id, body, current_user, *, source_reference=None, cancel_event=None, expected_reference=None,
+    unchecked=False,
 ):
-    """Shared single-row verification used by card and batch orchestration."""
+    """Shared single-row verification used by card and batch orchestration.
+
+    ``unchecked`` selects a row the cancelled scan never reached; its first
+    result moves it into the results of the check.
+    """
     user_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=user_id)
+    read = db.get_unchecked_references if unchecked else db.get_check_references
+    refs = await read(check_id, user_id=user_id)
     if refs is None:
         raise HTTPException(status_code=404, detail="Check not found")
     idx = _find_ref_index_precise(
@@ -9652,9 +9729,8 @@ async def _verify_single_reference_impl(
         if cancel_event and cancel_event.is_set():
             from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
             raise VerificationCancelled('Reference verification cancelled')
-        decision = await db.replace_check_reference_if_unchanged(
-            check_id, original_reference, updated, user_id=user_id,
-        )
+        save = db.save_first_reference_check if unchecked else db.replace_check_reference_if_unchanged
+        decision = await save(check_id, original_reference, updated, user_id=user_id)
         _refuse_edit_of_running_check(decision)
         if decision != "saved":
             raise HTTPException(status_code=409, detail="The reference changed during verification; its newer data was preserved.")

@@ -39,7 +39,7 @@ import './Statistics.scss'
 // page is not hammering the database.
 const REFRESH_MS = 30000
 
-export default function AdminPanel({ open, onClose }) {
+export default function AdminPanel({ mainId, open, onClose }) {
   const headingRef = useRef(null)
   // Statistics is a page: move focus to its title when it opens.
   useEffect(() => {
@@ -160,7 +160,7 @@ export default function AdminPanel({ open, onClose }) {
   ]
 
   return (
-    <main className="sv-page sv-stats" aria-labelledby="statistics-heading">
+    <main id={mainId} className="sv-page sv-stats" aria-labelledby="statistics-heading">
       <div className="sv-page__column">
         <div className="sv-page__head sv-stats__head">
           <div className="sv-page__heading sv-stats__heading">

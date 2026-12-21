@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import BatchSummaryView from './BatchSummaryView'
 import { contrast } from '../../test/themeContrast'
@@ -32,7 +32,7 @@ const batch = {
   batch_id: 'b1',
   batch_label: 'Synthetic batch',
   checks: [
-    { id: 1, status: 'completed', paper_title: 'Clean paper', total_refs: 3 },
+    { id: 1, status: 'completed', paper_title: 'Clean paper', total_refs: 3, refs_verified: 3 },
     { id: 2, status: 'completed', paper_title: 'Flawed paper', paper_source: 'https://example.org/p.pdf',
       total_refs: 6, errors_count: 1, warnings_count: 2, unverified_count: 1 },
     { id: 3, status: 'in_progress', paper_title: 'Running paper', total_refs: 2 },
@@ -79,6 +79,32 @@ describe('Batch summary text contrast', () => {
       fireEvent.click(screen.getByText(label).closest('button'))
     }
   })
+})
+
+it('distinguishes an empty completed paper from verified clean papers', () => {
+  historyState.selectedBatch = { ...batch, checks: [...batch.checks,
+    { id: 6, status: 'completed', paper_title: 'Empty paper', total_refs: 0 },
+  ] }
+  render(<BatchSummaryView />)
+  expect(screen.getByText('No references found')).toBeInTheDocument()
+  expect(screen.getAllByText('✓ clean')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /Verified clean/ }))
+  expect(screen.getByText('Clean paper')).toBeInTheDocument()
+  expect(screen.queryByText('Empty paper')).not.toBeInTheDocument()
+  expect(screen.queryByText('Flawed paper')).not.toBeInTheDocument()
+})
+
+it('does not count a review-list-only paper as verified clean', () => {
+  historyState.selectedBatch = { ...batch, checks: [
+    { id: 6, status: 'completed', paper_title: 'Review list only', total_refs: 1, refs_verified: 0,
+      errors_count: 0, warnings_count: 0, unverified_count: 0 },
+  ] }
+  render(<BatchSummaryView />)
+  const filter = screen.getByRole('button', { name: /Verified clean/ })
+  expect(within(filter).getByText('0')).toBeInTheDocument()
+  expect(screen.queryByText('✓ clean')).not.toBeInTheDocument()
+  fireEvent.click(filter)
+  expect(screen.queryByText('Review list only')).not.toBeInTheDocument()
 })
 
 // V2: the emoji box rendered as a missing-glyph box without an emoji font.

@@ -3,7 +3,7 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
-import { mergeScanReferences } from '../utils/scanReferences'
+import { mergeScanReferences, withFirstReferenceCheck } from '../utils/scanReferences'
 import { getCorrectionCandidate } from '../utils/formatters'
 import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
 import { computeReferenceStats } from '../utils/referenceStatus'
@@ -22,13 +22,14 @@ const referenceMutationVersions = new Map()
 const referenceMutationVersion = checkId => referenceMutationVersions.get(String(checkId)) || 0
 const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
 const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
+const needsUncheckedDetails = check => check?.status === 'cancelled' && !Array.isArray(check.unchecked_references)
 
 const referenceCountFields = {
   errors_count: 'errorsCount', warnings_count: 'warningsCount', suggestions_count: 'suggestionsCount',
   unverified_count: 'withUnverified', refs_with_errors: 'withErrors', refs_with_warnings_only: 'withWarnings',
   refs_with_suggestions_only: 'withSuggestions', refs_verified: 'verified', verified_count: 'verified',
 }
-const referenceStateFields = ['results', 'reference_lists', 'total_refs', 'processed_refs', ...Object.keys(referenceCountFields)]
+const referenceStateFields = ['results', 'unchecked_references', 'reference_lists', 'total_refs', 'processed_refs', ...Object.keys(referenceCountFields)]
 const withReferenceCounts = (item, results) => {
   const next = computeReferenceStats(results)
   const partial = item.total_refs > results.length
@@ -518,7 +519,8 @@ export const useHistoryStore = create((set, get) => ({
     // If user re-selects the currently shown check, avoid unnecessary work —
     // unless caller forces a refetch (e.g. after Apply Fix / Re-verify, where
     // the live results must update the badge + summary tiles).
-    if (allowLocalDetail && !force && sameCheck && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail) {
+    if (allowLocalDetail && !force && sameCheck && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail &&
+        !needsUncheckedDetails(stateSnapshot.selectedCheck)) {
       if (clearBatch) set(batchPatch)
       return
     }
@@ -558,7 +560,7 @@ export const useHistoryStore = create((set, get) => ({
       // to land so the HealthBadge and Summary counters track the
       // mutation; without this short-circuit bypass, the optimistic UI
       // update gets reverted by stale local data on the next reload.
-      if (!force && hasLocalResults && existingHistoryItem.status !== 'in_progress') {
+      if (!force && hasLocalResults && existingHistoryItem.status !== 'in_progress' && !needsUncheckedDetails(existingHistoryItem)) {
         return
       }
     }
@@ -616,6 +618,7 @@ export const useHistoryStore = create((set, get) => ({
         // For completed/error/cancelled, the API has the authoritative final results.
         const existingResults = existingItem?.results || []
         const fetchedResults = check.results || []
+        const uncheckedDetails = check.status === 'cancelled' ? { unchecked_references: check.unchecked_references ?? [] } : {}
         const isInProgress = existingItem?.status === 'in_progress' || check.status === 'in_progress'
         const useExistingResults = isInProgress && existingResults.length > 0 &&
             (fetchedResults.length === 0 || existingResults.length >= fetchedResults.length)
@@ -634,6 +637,7 @@ export const useHistoryStore = create((set, get) => ({
             }
             : {
               ...check,
+              ...uncheckedDetails,
               // Even if not keeping existing status, preserve results if in-memory has more
               results: useExistingResults ? existingResults : fetchedResults,
             }
@@ -643,8 +647,10 @@ export const useHistoryStore = create((set, get) => ({
           isLoadingDetail: false,
           selectedCheckId: id,
           detailBatchCandidate: null,
-          // Restore context only after confirming that the target belongs to that batch.
-          ...(batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
+          // A direct URL has no trusted batch hint. Use the accessible detail
+          // response, not browser history, to restore its parent.
+          ...(verifyAccess ? { selectedBatchId: check.batch_id ?? null }
+            : batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },
@@ -662,6 +668,7 @@ export const useHistoryStore = create((set, get) => ({
                       }
                       : {
                         ...h,
+                        ...uncheckedDetails,
                         status: check.status,
                         total_refs: check.total_refs,
                         processed_refs: check.processed_refs,
@@ -1033,7 +1040,13 @@ export const useHistoryStore = create((set, get) => ({
     const replace = item => {
       if (String(item?.id) !== String(checkId) || !Array.isArray(item.results)) return item
       const position = findPosition(item.results)
-      if (position < 0) return item
+      if (position < 0) {
+        // The first result of a reference the cancelled check never checked.
+        const moved = withFirstReferenceCheck(item, reference)
+        return moved ? withReferenceCounts({
+          ...item, unchecked_references: moved.unchecked_references, processed_refs: moved.results.length,
+        }, moved.results) : item
+      }
       const results = item.results.slice()
       results[position] = typeof reference === 'function' ? reference(results[position]) : reference
       return withReferenceCounts(item, results)
@@ -1047,6 +1060,20 @@ export const useHistoryStore = create((set, get) => ({
         history: state.history.map(replace),
         selectedCheck: replace(state.selectedCheck),
         detailCache,
+      }
+    })
+  },
+
+  updateCheckCitationOrder: (checkId, report) => {
+    const update = item => item?.id === checkId ? { ...item, citation_order: report } : item
+    set(state => {
+      const cached = state.detailCache[checkId]
+      return {
+        history: state.history.map(update),
+        selectedCheck: update(state.selectedCheck),
+        detailCache: cached
+          ? { ...state.detailCache, [checkId]: { ...cached, check: update(cached.check) } }
+          : state.detailCache,
       }
     })
   },

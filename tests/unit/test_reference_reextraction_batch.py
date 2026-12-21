@@ -212,6 +212,58 @@ def test_central_action_is_owner_scoped_and_recovers_duplicate_job(setup_batch, 
     asyncio.run(scenario())
 
 
+def test_concurrent_reextraction_starts_share_one_worker(setup_batch, monkeypatch):
+    main, database, check_id, _extractor, user = setup_batch
+    original_update = database.update_reference_search_operation
+    persisted = asyncio.Event()
+    release = asyncio.Event()
+    worker = AsyncMock()
+
+    async def hold_first_operation(operation_id, **kwargs):
+        if kwargs.get('progress') == {'operation_type': 'reextract-errors'} and not persisted.is_set():
+            persisted.set()
+            await release.wait()
+        return await original_update(operation_id, **kwargs)
+
+    monkeypatch.setattr(database, 'update_reference_search_operation', hold_first_operation)
+    monkeypatch.setattr(main, '_run_reference_reextraction_job', worker)
+
+    async def second_request():
+        await persisted.wait()
+        try:
+            return await main.start_reference_reextraction(check_id, user)
+        finally:
+            release.set()
+
+    async def scenario():
+        first, second = await asyncio.wait_for(asyncio.gather(
+            main.start_reference_reextraction(check_id, user), second_request(),
+        ), timeout=3)
+        await asyncio.gather(*(job['task'] for job in main.active_reference_searches.values()))
+        assert worker.await_count == 1
+        assert second['operation_id'] == first['operation_id']
+        operation = await database.get_reference_search_operation(first['operation_id'])
+        assert operation['error_code'] is None
+
+    asyncio.run(scenario())
+
+
+def test_reextraction_start_rejects_an_unfinished_scan(setup_batch, monkeypatch):
+    main, database, check_id, _extractor, user = setup_batch
+    worker = AsyncMock()
+    monkeypatch.setattr(main, '_run_reference_reextraction_job', worker)
+
+    async def scenario():
+        await database.update_check_status(check_id, 'in_progress')
+        with pytest.raises(HTTPException) as exc:
+            await main.start_reference_reextraction(check_id, user)
+        assert exc.value.status_code == 409
+        worker.assert_not_awaited()
+        assert await database.list_reference_search_operations_for_check(check_id, 'check:reextract-errors') == []
+
+    asyncio.run(scenario())
+
+
 def test_saved_reextraction_history_restores_active_and_completed_runs(setup_batch, monkeypatch):
     main, database, check_id, _extractor, user = setup_batch
 
@@ -278,3 +330,157 @@ def test_ordinary_card_reverification_runs_fresh_without_document_extraction(set
     main._create_document_reextractor.assert_not_awaited()
     lookup.assert_not_awaited()
     verifier.assert_called_once()
+
+
+@pytest.fixture
+def cancelled_partial(setup_batch):
+    """A scan cancelled after entries 3 and 1 finished (in that order); 2 and 4 were never checked."""
+    main, database, check_id, extractor, user = setup_batch
+
+    async def cancel():
+        rows = await database.get_check_references(check_id)
+        # What the live scan saves for a row it never reached: no DOI, source text or findings.
+        unchecked = [
+            {'index': row['index'], 'ref_uid': row['ref_uid'], 'entry_number': entry_number, 'title': row['title'],
+             'authors': ['A. Author'], 'year': 2020, 'venue': None, 'cited_url': None, 'status': 'pending'}
+            for row, entry_number in ((rows[1], 2), (rows[3], None))
+        ]
+        await database.update_check_status(check_id, 'cancelled', cancelled_snapshot=([rows[2], rows[0]], unchecked))
+        return [row['ref_uid'] for row in rows]
+
+    return main, database, check_id, extractor, user, asyncio.run(cancel())
+
+
+def _stub_verifier(main, monkeypatch):
+    from refchecker.core.refchecker import ArxivReferenceChecker
+
+    verifier = Mock(return_value=([], 'https://example.test/article', {'title': 'Verified title'}))
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference_standard', verifier)
+    monkeypatch.setattr(main, '_create_reference_search_checker', AsyncMock(return_value=object()))
+    monkeypatch.setattr(main, 'project_verification_result', lambda target, *_args, **_kwargs: {
+        **target, 'status': 'verified', 'errors': [], 'warnings': [],
+    })
+    return verifier
+
+
+async def _run_reextraction(main, database, check_id, user):
+    await database.create_reference_search_operation('op', 'session', check_id, 'check:reextract-errors')
+    await main._run_reference_reextraction_job(
+        operation_id='op', session_id='session', check_id=check_id,
+        current_user=user, cancel_event=threading.Event(),
+    )
+    return await database.get_reference_search_operation('op')
+
+
+def test_batch_checks_the_never_checked_rows_of_a_cancelled_check(cancelled_partial, monkeypatch):
+    main, database, check_id, extractor, user, uids = cancelled_partial
+    verifier = _stub_verifier(main, monkeypatch)
+    # Continuing works on the saved rows; it never scans the bibliography anew.
+    monkeypatch.setattr(extractor, '_extract_references', AsyncMock(side_effect=AssertionError('new extraction')))
+
+    async def scenario():
+        before = await database.get_check_by_id(check_id)
+        assert [ref['index'] for ref in before['unchecked_references']] == [2, 4]
+        operation = await _run_reextraction(main, database, check_id, user)
+        assert operation['status'] == 'completed'
+        assert operation['progress']['failures'] == []
+        assert operation['progress']['completed'] == operation['progress']['total'] == 3
+        assert operation['progress']['checked'] == 2
+        assert operation['progress']['message'].endswith('Checked 2 references for the first time.')
+        after = await database.get_check_by_id(check_id)
+        assert not after.get('unchecked_references')
+        # The same rows of the same check, now all checked and in document order.
+        assert [ref['ref_uid'] for ref in after['results']] == uids
+        assert [ref['status'] for ref in after['results']] == ['verified'] * 4
+        assert after['results'][2] == before['results'][0]
+        assert after['processed_refs'] == after['total_refs'] == 4
+        assert [ref['authors'] for ref in after['results']] == [['A. Author']] * 4
+        assert after['results'][1]['extraction_provenance']['source_text'].startswith('[2]')
+        assert after['results'][3]['extraction_provenance']['source_text'].startswith('[4]')
+
+    asyncio.run(scenario())
+    extractor._extract_pdf_text.assert_called_once()
+    # The changed error row is searched everywhere; a first check is the ordinary one.
+    assert {call.args[1]['index']: call.kwargs['force_all_databases'] for call in verifier.call_args_list} == {
+        1: True, 2: False, 4: False,
+    }
+
+
+def test_batch_leaves_a_never_checked_row_unchecked_when_its_source_entry_is_not_found(cancelled_partial, monkeypatch):
+    main, database, check_id, extractor, user, uids = cancelled_partial
+    _stub_verifier(main, monkeypatch)
+    original = extractor._extract_references_for_reverification
+
+    async def partial(text, numbers, **kwargs):
+        refs, _ = await original(text, numbers, **kwargs)
+        return ([ref for ref in refs if ref.get('entry_number') != 2],
+                [{'index': 2, 'message': 'Source entry could not be located safely.'}])
+
+    monkeypatch.setattr(extractor, '_extract_references_for_reverification', partial)
+
+    async def scenario():
+        before = await database.get_check_by_id(check_id)
+        operation = await _run_reextraction(main, database, check_id, user)
+        assert operation['status'] == 'completed'
+        assert operation['progress']['failures'] == [{'index': 2, 'message': 'Source entry could not be located safely.'}]
+        after = await database.get_check_by_id(check_id)
+        assert after['unchecked_references'] == before['unchecked_references'][:1]
+        assert [ref['ref_uid'] for ref in after['results']] == [uids[0], uids[2], uids[3]]
+        assert after['processed_refs'] == 3 and after['total_refs'] == 4
+
+    asyncio.run(scenario())
+
+
+def test_batch_leaves_ambiguous_unnumbered_source_unchecked(setup_batch, monkeypatch):
+    main, database, check_id, extractor, user = setup_batch
+    verifier = _stub_verifier(main, monkeypatch)
+    common = {'title': 'Same title', 'authors': ['A. Author'], 'year': 2024}
+    first = {**common, 'venue': 'Journal A', 'doi': '10.1000/a'}
+    second = {**common, 'venue': 'Journal B', 'doi': '10.1000/b'}
+    monkeypatch.setattr(extractor, '_extract_references_for_reverification', AsyncMock(
+        return_value=([first, second, {'title': 'Other work'}], []),
+    ))
+
+    async def scenario():
+        pending = {**common, 'venue': 'Journal A', 'index': 1, 'ref_uid': 'row-a', 'status': 'pending'}
+        finished = [
+            {**second, 'index': 2, 'ref_uid': 'row-b', 'status': 'verified'},
+            {'title': 'Other work', 'index': 3, 'ref_uid': 'row-c', 'status': 'verified'},
+        ]
+        await database.update_check_status(check_id, 'cancelled', cancelled_snapshot=(finished, [pending]))
+        operation = await _run_reextraction(main, database, check_id, user)
+        after = await database.get_check_by_id(check_id)
+        assert [(row['ref_uid'], row.get('doi')) for row in after['results']] == [
+            ('row-b', '10.1000/b'), ('row-c', None),
+        ]
+        assert after['unchecked_references'] == [pending]
+        assert operation['progress']['failures'] == [
+            {'index': 1, 'message': 'The source entry could not be matched safely.'},
+        ]
+        verifier.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_first_check_moves_one_unchecked_row_into_the_results_in_document_order(cancelled_partial):
+    _main, database, check_id, _extractor, _user, uids = cancelled_partial
+
+    async def scenario():
+        second, fourth = await database.get_unchecked_references(check_id)
+        # Entry 3 is removed while entry 2 is still unchecked; Undo must find its place again.
+        await database.remove_check_reference(check_id, None, lambda rows: 0)
+        checked = {**second, 'status': 'verified', 'errors': [], 'warnings': []}
+        assert await database.save_first_reference_check(check_id, {**second, 'title': 'Stale'}, checked) == 'reference_changed'
+        assert await database.save_first_reference_check(check_id, second, checked) == 'saved'
+        # A row is checked for the first time only once.
+        assert await database.save_first_reference_check(check_id, second, checked) == 'reference_changed'
+        stored = await database.get_check_by_id(check_id)
+        assert stored['unchecked_references'] == [fourth]
+        assert [ref['ref_uid'] for ref in stored['results']] == uids[:2]
+        assert stored['processed_refs'] == 2 and stored['total_refs'] == 4
+        await database.restore_check_reference(check_id, None, uids[2])
+        assert [ref['ref_uid'] for ref in await database.get_check_references(check_id)] == uids[:3]
+        await database.update_check_status(check_id, 'in_progress')
+        assert await database.save_first_reference_check(check_id, fourth, {**fourth, 'status': 'verified'}) == 'check_running'
+
+    asyncio.run(scenario())

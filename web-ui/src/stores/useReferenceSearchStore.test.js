@@ -52,6 +52,25 @@ describe('reference search operation state', () => {
     expect(useCheckStore.getState().references.map(ref => ref.status)).toEqual(['verified', 'verified'])
     expect(store.getForReference(17, 'check:reextract-errors').completed).toBe(1)
   })
+  it('shows the first result of a reference the cancelled check never checked', () => {
+    useReferenceSearchStore.setState({ operations: {} })
+    useCheckStore.setState({ currentCheckId: null, references: [] })
+    useHistoryStore.setState({ selectedCheckId: 17, selectedCheck: {
+      id: 17, status: 'cancelled', total_refs: 3, refs_verified: 1,
+      results: [{ index: 3, ref_uid: 'row-3', status: 'verified' }],
+      unchecked_references: [{ index: 1, ref_uid: 'row-1', status: 'pending' }, { index: 2, ref_uid: 'row-2', status: 'pending' }],
+    } })
+    const store = useReferenceSearchStore.getState()
+    store.register({ operation_id: 'batch-1', check_id: 17, reference_key: 'check:reextract-errors', status: 'running' })
+    store.handleMessage({ type: 'reference_reextract_progress', operation_id: 'batch-1', check_id: 17,
+      reference_key: 'check:reextract-errors', updated_reference_key: 'uid:row-1', sequence: 1,
+      status: 'running', total: 2, completed: 1, reference: { index: 1, ref_uid: 'row-1', status: 'verified' } })
+    const check = useHistoryStore.getState().selectedCheck
+    expect(check.results.map(ref => ref.ref_uid)).toEqual(['row-1', 'row-3'])
+    expect(check.unchecked_references.map(ref => ref.ref_uid)).toEqual(['row-2'])
+    expect(check.refs_verified).toBe(2)
+  })
+
   beforeEach(() => {
     useReferenceSearchStore.setState({ operations: {} })
     useCheckStore.setState({ currentCheckId: 17, references: [{ id: 'ref-1', status: 'warning' }] })

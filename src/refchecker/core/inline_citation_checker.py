@@ -720,7 +720,7 @@ def _extract_numeric_occurrences(body, scheme, ref_count, max_index=0):
 
 
 # --------------------------------------------------------------------------- #
-# Ordering detection (citation-order vs alphabetical-by-author)               #
+# Numeric citation order                                                       #
 # --------------------------------------------------------------------------- #
 
 def _first_author_surname(ref):
@@ -741,8 +741,7 @@ def _first_author_surname(ref):
 
 
 def _looks_alphabetical(references, index_by_pos):
-    """True when reference list is sorted by first-author surname, i.e. the
-    numbering is alphabetical-by-author (non-ascending first mention is OK)."""
+    """Detect first-author sorting for the existing reverse-appearance guard."""
     surnames = []
     for pos, ref in enumerate(references):
         idx = index_by_pos.get(pos)
@@ -755,7 +754,7 @@ def _looks_alphabetical(references, index_by_pos):
     ordered = [s for _, s in surnames]
     # Require genuine surname variety: an all-identical (or near-identical)
     # list is degenerate placeholder data, not a sorted alphabetical
-    # bibliography, and must NOT suppress the out-of-order check.
+    # bibliography.
     distinct = len(set(ordered))
     if distinct < max(3, int(0.5 * len(ordered))):
         return False
@@ -764,26 +763,16 @@ def _looks_alphabetical(references, index_by_pos):
     return (non_dec / float(pairs)) >= 0.8
 
 
-def _classify_ordering(references, index_by_pos, first_mention_order, cited_indices):
-    """Classify the bibliography's ordering convention and whether the inline
-    citations are CONSISTENT with it.
-
-    Two conventions: ALPHABETICAL (sorted by first-author surname — inline
-    numbers are NOT expected to ascend by first mention) and APPEARANCE
-    (order-of-first-use — the first-cited reference has the lowest number, so
-    first-mention order should ascend). Returns
-    ``{convention, consistent, appearance_ratio, alphabetical, reason}``.
-
-    Conservative / abstain-first: when neither signal is strong (or both are),
-    convention='ambiguous' and consistent=None — no affirmative claim.
-    """
+def _classify_ordering(references, index_by_pos, first_mention_order):
+    """Check whether numeric citations ascend by first occurrence."""
     alphabetical = _looks_alphabetical(references, index_by_pos)
 
+    pairs = list(zip(first_mention_order, first_mention_order[1:]))
+    ascending_pairs = sum(1 for a, b in pairs if a <= b)
     appearance_ratio = None
     descending_ratio = None
     if len(first_mention_order) >= 4:
-        pairs = list(zip(first_mention_order, first_mention_order[1:]))
-        appearance_ratio = sum(1 for a, b in pairs if a <= b) / float(len(pairs))
+        appearance_ratio = ascending_pairs / float(len(pairs))
         descending_ratio = sum(1 for a, b in pairs if a >= b) / float(len(pairs))
 
     strong_appearance = appearance_ratio is not None and appearance_ratio >= 0.999
@@ -793,9 +782,8 @@ def _classify_ordering(references, index_by_pos, first_mention_order, cited_indi
     # DESCENDING. This is non-standard and, critically, a perfectly descending
     # run is indistinguishable from a deliberate reverse-appearance scheme — so
     # rather than emit a wrong 'out-of-order' badge we recognise it explicitly
-    # and treat it as consistent (mirrors the alphabetical branch on descending
-    # pairs). Only when it is NOT also strongly ascending (a 4-marker tie would
-    # be ambiguous, handled below).
+    # and treat it as consistent. Keep the existing alphabetical guard so
+    # removing the alphabetical exemption does not widen reverse-appearance.
     if (not alphabetical and not strong_appearance
             and descending_ratio is not None and descending_ratio >= 0.999):
         return {
@@ -806,38 +794,26 @@ def _classify_ordering(references, index_by_pos, first_mention_order, cited_indi
                       "convention, so not flagged as out-of-order.",
         }
 
-    # Alphabetical list — but NOT if it is also strictly ascending (then we can't
-    # tell the two conventions apart -> ambiguous below).
-    if alphabetical and not strong_appearance:
+    if ascending_pairs < len(pairs):
         return {
-            "convention": "alphabetical", "consistent": True,
-            "appearance_ratio": appearance_ratio, "alphabetical": True,
-            "reason": "The reference list is alphabetical by first author, so inline "
-                      "numbers are not expected to ascend by first mention.",
+            "convention": "appearance", "consistent": False,
+            "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
+            "reason": "Citation numbers should increase the first time each reference is cited. "
+                      "Some references are first cited after a higher-numbered reference.",
         }
 
-    if not alphabetical and appearance_ratio is not None:
-        if appearance_ratio >= 0.999:
-            return {
-                "convention": "appearance", "consistent": True,
-                "appearance_ratio": appearance_ratio, "alphabetical": False,
-                "reason": "Inline numbers ascend in order of first appearance — consistent "
-                          "with an order-of-appearance bibliography.",
-            }
-        if appearance_ratio >= 0.6:
-            return {
-                "convention": "appearance", "consistent": False,
-                "appearance_ratio": appearance_ratio, "alphabetical": False,
-                "reason": "Numbering looks appearance-ordered, but some citations appear "
-                          "out of sequence (first-mention order is not ascending) and the "
-                          "reference list is not alphabetical — the numbering does not match "
-                          "either convention.",
-            }
+    if appearance_ratio is not None:
+        return {
+            "convention": "appearance", "consistent": True,
+            "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
+            "reason": "Inline numbers ascend in order of first appearance — consistent "
+                      "with an order-of-appearance bibliography.",
+        }
 
     return {
         "convention": "ambiguous", "consistent": None,
         "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
-        "reason": "Ordering convention is ambiguous; not flagging order mismatches.",
+        "reason": "Too few first mentions to confirm the order.",
     }
 
 
@@ -1311,22 +1287,15 @@ def inline_citation_report(paper_text, references):
                     ref_index=idx,
                 ))
 
-    # Ordering convention (alphabetical / appearance / reverse-appearance). Used
-    # both to gate the out-of-order check below and surfaced as the top-level
-    # ``ordering`` field in STEP 6.
-    ordering = _classify_ordering(references, index_by_pos, first_mention_order, cited_indices)
+    ordering = _classify_ordering(references, index_by_pos, first_mention_order)
 
     # --- STEP 5e: OUT-OF-ORDER (low/medium) ----------------------------------
-    # Only meaningful for citation-order numbering. Suppress for alphabetical
-    # bibliographies (legit non-ascending first mention) AND for a recognised
-    # reverse-appearance ("last-mentioned") convention (legit descending order).
-    if (not _looks_alphabetical(references, index_by_pos)
-            and ordering.get("convention") != "reverse-appearance"):
+    if ordering["consistent"] is False:
         running_max = 0
         violations = []
         for n in first_mention_order:
             if n < running_max:
-                off, marker = first_offset.get(n, (None, None))
+                _, marker = first_offset[n]
                 violations.append((n, running_max, marker))
             else:
                 running_max = n
@@ -1355,10 +1324,6 @@ def inline_citation_report(paper_text, references):
     counts["distinct_cited"] = len(distinct_cited)
     counts["total_markers"] = len(occurrences)
 
-    # Ordering convention (alphabetical / appearance / reverse-appearance) +
-    # whether the inline numbering is consistent with it. Computed above (before
-    # STEP 5e); surfaced as a top-level ``ordering`` field. Additive — does not
-    # change the issues/scheme/badge shape.
     counts["ordering_inconsistent"] = 1 if ordering.get("consistent") is False else 0
     counts["issues"] = len(issues)
 

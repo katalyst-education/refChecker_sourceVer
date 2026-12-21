@@ -5,6 +5,8 @@ import { describeCheck, relativeTime, scaleCounts, summarizeBatch, summarizeChec
 
 // Ported from the former Sidebar/HistoryItem.test.jsx: Recent-checks rows must
 // choose the same reference source and counts as the selected Summary.
+// Buckets are exclusive (B34): a row counts once, by its effective status, so an
+// error or warning that also carries an unverified marker is not unverified too.
 const reference = (status, extra = {}) => ({ status, errors: [], warnings: [], suggestions: [], ...extra })
 const warning = () => ({ warning_type: 'year', cited_value: 2020, actual_value: 2022 })
 const unverified = () => ({ error_type: 'unverified', error_details: 'Source unavailable' })
@@ -49,14 +51,14 @@ afterEach(cleanup)
 describe('Recent-checks rows choose the same reference source as the selected Summary', () => {
   it.each([false, true])('uses saved completed rows when the stale live array is padded=%s', padded => {
     const summary = summarizeCheck(savedCheck(), { live: live('completed', padded), style })
-    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 45 })
+    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 39 })
     expect(summary.totalRefs).toBe(262)
     expect(summary.counts).toEqual({ error: 19, warning: 41, corrected: 0, verified: 163, unverified: 39, pending: 0 })
   })
 
   it.each(['checking', 'in_progress'])('preserves live data while the current check is %s', status => {
     const summary = summarizeCheck(savedCheck([], 'in_progress'), { live: live(status), selectedCheckId: 27, selectedCheck: savedCheck(), style })
-    expect(counts(summary)).toEqual({ verified: 17, errors: 1, warnings: 5, unverified: 7 })
+    expect(counts(summary)).toEqual({ verified: 17, errors: 1, warnings: 5, unverified: 5 })
     expect([summary.processedRefs, summary.totalRefs]).toEqual([28, 262])
     expect(summary.counts.pending).toBe(234)
     expect(describeCheck(summary)).toEqual({ tone: 'progress', headline: 'Checking, 28 of 262', detail: '6 suggestions so far' })
@@ -65,19 +67,19 @@ describe('Recent-checks rows choose the same reference source as the selected Su
   it.each(['completed', 'cancelled', 'error'])('uses matching selected detail after terminal status %s', status => {
     const summary = summarizeCheck(savedCheck(partialLiveReferences(true), status),
       { live: live(status), selectedCheckId: 27, selectedCheck: savedCheck(savedReferences(), status), style })
-    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 45 })
+    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 39 })
   })
 
   it('updates completed counts after the selected detail is edited and reverified', () => {
     const item = savedCheck()
     const results = item.results.map((ref, index) => index === 162 ? reference('verified') : ref)
     const summary = summarizeCheck(item, { selectedCheckId: 27, selectedCheck: { ...item, results }, style })
-    expect(counts(summary)).toEqual({ verified: 164, errors: 18, warnings: 41, unverified: 44 })
+    expect(counts(summary)).toEqual({ verified: 164, errors: 18, warnings: 41, unverified: 39 })
   })
 
   it('uses its saved history item when a different detail is selected', () => {
     const summary = summarizeCheck(savedCheck(), { selectedCheckId: 99, selectedCheck: { ...savedCheck(partialLiveReferences(true)), id: 99 }, style })
-    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 45 })
+    expect(counts(summary)).toEqual({ verified: 163, errors: 19, warnings: 41, unverified: 39 })
   })
 
   it.each(['plaintext', 'apa', 'ieee', 'harvard', 'chicago', 'vancouver', 'bibtex', 'ris'])(
