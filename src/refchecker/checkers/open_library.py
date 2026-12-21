@@ -118,7 +118,9 @@ class OpenLibraryReferenceChecker:
             try:
                 self._wait_for_slot()
                 response = requests.get(f"{self.base_url}/search.json", headers=self.headers, params=params, timeout=30)
-                if response.status_code == 429:
+                # The last 429 falls through to raise_for_status: a lasting
+                # rate limit is a failure, not an empty result.
+                if response.status_code == 429 and attempt < self.max_retries - 1:
                     time.sleep(min(8, 2 ** attempt))
                     continue
                 response.raise_for_status()

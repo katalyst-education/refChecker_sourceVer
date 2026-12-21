@@ -378,7 +378,9 @@ class DnbSruReferenceChecker:
                     params=params,
                     timeout=30,
                 )
-                if response.status_code == 429:
+                # The last 429 falls through to raise_for_status: a lasting
+                # rate limit is a failure, not an empty result.
+                if response.status_code == 429 and attempt < self.max_retries - 1:
                     retry_after = response.headers.get("Retry-After")
                     try:
                         wait = float(retry_after) if retry_after else 2 ** attempt
