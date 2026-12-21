@@ -556,6 +556,16 @@ class OpenReviewReferenceChecker:
 
         if any(self.requires_browser_verification(item) for item in responses):
             raise ProviderUnavailable('OpenReview requires browser verification for this connection.', http_status=403)
+        # Only an answered lookup (found or 404) can say that the record is
+        # missing. A timeout, a server error or an exhausted rate limit leaves
+        # the question open and must not read as "not found".
+        if not any(item.status_code in (200, 404) for item in responses):
+            statuses = [item.status_code for item in responses]
+            if 429 in statuses:
+                raise ProviderUnavailable('OpenReview rate limited requests.', http_status=429)
+            if statuses:
+                raise ProviderUnavailable('OpenReview request failed', http_status=statuses[-1])
+            raise ProviderUnavailable('OpenReview did not answer (timeout or connection failure)')
         return None
 
     def metadata_request(self, paper_id: str) -> Tuple[str, Dict[str, Any]]:
