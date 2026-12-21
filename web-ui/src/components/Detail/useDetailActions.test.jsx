@@ -1,9 +1,12 @@
 import { renderHook } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useAuthStore } from '../../stores/useAuthStore'
+import { removeSeenReference } from '../../utils/api'
 import useDetailActions from './useDetailActions'
 
 const refs = vi.hoisted(() => ({
   getReferenceSearchOperation: () => null, isSuggesting: () => false, handleEditMetadata: vi.fn(() => Promise.resolve({ created: true })),
+  handleRemoveRef: vi.fn(),
 }))
 vi.mock('../../hooks/useReferenceActions', () => ({ default: () => refs }))
 const corrections = vi.hoisted(() => ({
@@ -11,6 +14,22 @@ const corrections = vi.hoisted(() => ({
 }))
 vi.mock('../../hooks/useCorrectionActions', () => ({ default: () => corrections }))
 vi.mock('../../utils/api', () => ({ removeSeenReference: vi.fn() }))
+
+afterEach(() => useAuthStore.setState(useAuthStore.getInitialState()))
+
+it.each([false, true])('removes from the check regardless of library admin role (%s)', async (isAdmin) => {
+  useAuthStore.setState({ isLoading: false, authRequired: true, user: { id: 18, is_admin: isAdmin } })
+  const raw = { title: 'Synthetic reference' }
+  const snapshot = { title: raw.title }
+  refs.handleRemoveRef.mockResolvedValue(snapshot)
+  removeSeenReference.mockClear().mockResolvedValue({ data: { removed: true } })
+  const { result } = renderHook(() => useDetailActions({ checkId: 5 }))
+
+  expect(await result.current.remove({ raw, position: 0 })).toEqual({ snapshot, libraryRemoved: isAdmin })
+  expect(refs.handleRemoveRef).toHaveBeenCalledWith(raw, 0)
+  if (isAdmin) expect(removeSeenReference).toHaveBeenCalledWith(raw)
+  else expect(removeSeenReference).not.toHaveBeenCalled()
+})
 
 // V7: the offer goes through the manual-edit path (re-verified, attributed to the user).
 describe('useDetailActions verified authors', () => {

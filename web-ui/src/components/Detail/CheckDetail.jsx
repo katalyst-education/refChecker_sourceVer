@@ -82,7 +82,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const format = useStyleStore(s => s.format)
   const phase = inProgress ? startPhaseText(statusMessage) : null
   const canMove = checkId > 0 && isComplete && lists.length > 0
-  const { refs, corrections, forRow, remove } = useDetailActions({ checkId, format, canMove })
+  const { refs, corrections, forRow, remove, canDeleteFromLibrary } = useDetailActions({ checkId, format, canMove })
   const rows = useMemo(() => buildDetailRows(references, { format, decisions: corrections.decisions, isComplete }),
     [references, format, corrections.decisions, isComplete])
   const counts = useMemo(() => countStatuses(rows), [rows])
@@ -313,7 +313,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     } : undefined,
   } : null
   const entryPopoverNode = selectedRow && entryPopover?.id === selectedRow.id && refs.canRemoveOrRestore && (
-    <RemovePopover row={selectedRow} onRemove={removeRow} onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
+    <RemovePopover row={selectedRow} onRemove={removeRow} canDeleteFromLibrary={canDeleteFromLibrary}
+      onClose={() => setEntryPopover(null)} returnFocus={entryPopover.anchor} />
   )
 
   // Closing the card returns focus to what opened it: the grid square or the

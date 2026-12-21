@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import useCorrectionActions from '../../hooks/useCorrectionActions'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { hasActionableCorrection } from '../../utils/correctionUtils'
 import { removeSeenReference } from '../../utils/api'
+import { canDeleteLibraryReferences } from '../Library/libraryModel'
 import { deepSearchState, verifiedAuthorsOffer } from './detailModel'
 
 /**
@@ -13,6 +15,7 @@ import { deepSearchState, verifiedAuthorsOffer } from './detailModel'
 export default function useDetailActions({ checkId, format, canMove }) {
   const refs = useReferenceActions()
   const corrections = useCorrectionActions(checkId)
+  const canDeleteFromLibrary = useAuthStore(canDeleteLibraryReferences)
   const [dismissed, setDismissed] = useState({})
 
   const forRow = row => {
@@ -49,11 +52,11 @@ export default function useDetailActions({ checkId, format, canMove }) {
     }
   }
 
-  // Remove from the check and (best effort) from the reference library, as the
-  // confirmation text says; Undo puts the reference back and verifies it again.
+  // Check removal and undo do not depend on access to the shared library.
   const remove = async row => {
     const snapshot = await refs.handleRemoveRef(row.raw, row.position)
     if (!snapshot) return null
+    if (!canDeleteFromLibrary) return { snapshot, libraryRemoved: false }
     let libraryRemoved = false
     try {
       const response = await removeSeenReference(row.raw)
@@ -62,5 +65,5 @@ export default function useDetailActions({ checkId, format, canMove }) {
     return { snapshot, libraryRemoved }
   }
 
-  return { refs, corrections, forRow, remove }
+  return { refs, corrections, forRow, remove, canDeleteFromLibrary }
 }

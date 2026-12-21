@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { backfillSeenReferences, clearSeenReferences, listSeenReferences, removeSeenReference } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import EmptyPanel from '../Pages/EmptyPanel'
 import StartDialog from '../Start/StartDialog'
 import { ArrowLeftIcon, ArrowRightIcon, SearchIcon, TrashCanIcon } from '../Start/StartIcons'
 import { BookIcon, LaunchIcon } from '../Shell/ShellIcons'
-import { PAGE_SIZE, STATUS_FILTERS, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, searchUrl, storedVerdict } from './libraryModel'
+import { PAGE_SIZE, STATUS_FILTERS, canDeleteLibraryReferences, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, searchUrl, storedVerdict } from './libraryModel'
 import '../Start/StartPage.scss'
 import '../Pages/Pages.scss'
 import './Library.scss'
@@ -55,8 +56,8 @@ function LibraryRow({ item, onOpenCheck, onRemove }) {
       </div>
       <div role="cell" className="sv-library__cell sv-library__cell--actions">
         <ExternalLink item={item} />
-        <button type="button" className="no-hover-fx sv-library__action" aria-label={'Remove “' + title + '” from the library'} title="Remove from the library"
-          onClick={() => onRemove(item)}><TrashCanIcon size={16} /></button>
+        {onRemove && <button type="button" className="no-hover-fx sv-library__action" aria-label={'Remove “' + title + '” from the library'} title="Remove from the library"
+          onClick={() => onRemove(item)}><TrashCanIcon size={16} /></button>}
       </div>
     </div>
   )
@@ -68,6 +69,7 @@ function LibraryRow({ item, onOpenCheck, onRemove }) {
  * run on the server (GET /api/references/seen).
  */
 export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
+  const canDelete = useAuthStore(canDeleteLibraryReferences)
   const [request, setRequest] = useState({ q: '', status: 'all', offset: 0, revision: 0 })
   const [term, setTerm] = useState('')
   const [data, setData] = useState(null)
@@ -213,7 +215,8 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
                   <div role="columnheader" className="sv-library__cell sv-library__cell--actions"><span className="sv-visually-hidden">Actions</span></div>
                 </div>
                 {data.items.map(item => (
-                  <LibraryRow key={item.identity_key} item={item} onOpenCheck={onOpenCheck} onRemove={(target) => setDialog({ type: 'remove', item: target })} />
+                  <LibraryRow key={item.identity_key} item={item} onOpenCheck={onOpenCheck}
+                    onRemove={canDelete ? (target) => setDialog({ type: 'remove', item: target }) : undefined} />
                 ))}
                 {!data.items.length && (
                   <div role="row" className="sv-library__row sv-library__row--empty">
@@ -240,21 +243,21 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <button type="button" className="no-hover-fx sv-link" disabled={scanning}
               title="Scans all completed checks again and adds their references. Duplicates are merged."
               onClick={backfill}>Add references from earlier checks</button>
-            {!isEmptyLibrary && <button type="button" className="no-hover-fx sv-link sv-library__danger" onClick={() => setDialog({ type: 'clear' })}>Clear library</button>}
+            {canDelete && !isEmptyLibrary && <button type="button" className="no-hover-fx sv-link sv-library__danger" onClick={() => setDialog({ type: 'clear' })}>Clear library</button>}
             {data.dbPath && <span className="sv-library__file" title={data.dbPath}>Library file: {data.dbPath.split(/[\\/]/).slice(-2).join('/')}</span>}
           </div>
         )}
         {data && notice && <p role="status" className="sv-page__status sv-library__notice">{notice}</p>}
       </div>
 
-      {dialog?.type === 'remove' && (
+      {canDelete && dialog?.type === 'remove' && (
         <StartDialog title="Remove reference" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>
-          <p>Remove “{dialog.item.title || 'this reference'}” from the library? Your checks stay as they are; the reference is added again the next time a check contains it.</p>
+          <p>Remove “{dialog.item.title || 'this reference'}” from the library? Existing checks stay as they are; the reference is added again the next time a check contains it.</p>
         </StartDialog>
       )}
-      {dialog?.type === 'clear' && (
+      {canDelete && dialog?.type === 'clear' && (
         <StartDialog title="Clear library" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>
-          <p>Remove all {formatCount(data?.total)} references from the library? Your checks stay as they are. This cannot be undone.</p>
+          <p>Remove all {formatCount(data?.total)} references from the library? Existing checks stay as they are. This cannot be undone.</p>
         </StartDialog>
       )}
     </div>

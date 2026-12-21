@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { removeSeenReference } from '../../utils/api'
+import { canDeleteLibraryReferences } from '../Library/libraryModel'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
 import CitationChoice from './CitationChoice'
 
@@ -36,6 +38,8 @@ function Pill({ onClick, href, title, color, children, ...buttonProps }) {
 
 export default function AdditionalInfoBar({ reference, checkId, chatCheckId, index }) {
   const e = (reference && reference.enrichment) || {}
+  const canDelete = useAuthStore(canDeleteLibraryReferences)
+  const showChat = chatCheckId > 0
   const [panel, setPanel] = useState(null)  // 'abstract' | 'tldr' | null
   const [rem, setRem] = useState(null)      // null | 'removing' | 'removed' | 'error'
   const [chatPanelHost, setChatPanelHost] = useState(null)
@@ -74,7 +78,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
       ? { label: 'Pending', title: 'Waiting in the verification queue', color: 'var(--color-text-muted)' }
       : null
 
-  const canRemoveFromLibrary = !!(reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title)
+  const canRemoveFromLibrary = canDelete && !!(reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title)
   const removeFromLibrary = async () => {
     if (rem === 'removing') return
     setRem('removing')
@@ -104,7 +108,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
   if (canRemoveFromLibrary) {
     if (rem === 'removed') {
       actions.push(
-        <Pill key="rem" title="Removed from your Seen-References library." color="var(--color-text-muted)">
+        <Pill key="rem" title="Removed from the reference library." color="var(--color-text-muted)">
           Removed
         </Pill>
       )
@@ -116,7 +120,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
           : 'Remove from library'
       const remTitle = rem === 'error'
         ? 'Could not remove this reference from the library — it may already be gone, or the request failed. Try again.'
-        : 'Remove this reference from your Seen-References library.'
+        : 'Remove this reference from the reference library.'
       actions.push(
         <Pill key="rem"
           onClick={rem === 'removing' ? undefined : removeFromLibrary}
@@ -128,7 +132,7 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
     }
   }
 
-  if (badges.length === 0 && actions.length === 0) return null
+  if (!showChat && badges.length === 0 && actions.length === 0) return null
 
   return (
     <div className="mt-2">
@@ -137,13 +141,13 @@ export default function AdditionalInfoBar({ reference, checkId, chatCheckId, ind
           <span className="text-xs font-medium mr-0.5" style={{ color: 'var(--color-text-muted)' }}>Additional Info:</span>
         )}
         {badges.slice(0, chatPosition)}
-        {chatCheckId > 0 && (
+        {showChat && (
           <ArticleAssistant checkId={chatCheckId} reference={reference} referencePanelHost={chatPanelHost} />
         )}
         {badges.slice(chatPosition)}
         {actions}
       </div>
-      {chatCheckId > 0 && <div ref={setChatPanelHost} className="mt-1.5 empty:hidden" />}
+      {showChat && <div ref={setChatPanelHost} className="mt-1.5 empty:hidden" />}
       {panel === 'citations' && citationWarnings.map(warning => (
         <CitationChoice key={warning.cached_identity} reference={reference} warning={warning} checkId={checkId} index={index} />
       ))}

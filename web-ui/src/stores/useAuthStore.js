@@ -56,8 +56,9 @@ export const useAuthStore = create((set, get) => {
   return {
     // ------- State -------
     providers: [],    // ['google', 'github', 'microsoft', ...]
-    user: null,       // { id, email, name, avatar_url, provider }
+    user: null,       // { id, email, name, avatar_url, provider, is_admin }
     authRequired: false, // true when OAuth providers are configured
+    localModeConfirmed: false, // true only when the server reports no auth providers
     multiuser: false, // true when server is in multi-user mode
     isLoading: true,  // true while bootstrapping
     error: null,
@@ -66,7 +67,7 @@ export const useAuthStore = create((set, get) => {
 
     init: async () => {
       logger.info('AuthStore', 'Initialising auth...')
-      set({ isLoading: true })
+      set({ isLoading: true, localModeConfirmed: false })
 
       // Check for OAuth error in URL
       const urlParams = new URLSearchParams(window.location.search)
@@ -89,14 +90,18 @@ export const useAuthStore = create((set, get) => {
 
       try {
         const provResp = await api.getAuthProviders()
-        const providers = provResp.data.providers || []
+        const reportedProviders = provResp.data.providers
+        const providers = reportedProviders || []
         const multiuser = provResp.data.multiuser || false
         logger.info('AuthStore', `Providers: ${providers}, multiuser: ${multiuser}`)
 
         // No OAuth providers configured → single-user mode, skip auth
         if (providers.length === 0) {
           logger.info('AuthStore', 'No providers configured — single-user mode')
-          set({ providers: [], authRequired: false, multiuser, user: null, isLoading: false, error })
+          set({
+            providers: [], authRequired: false, localModeConfirmed: Array.isArray(reportedProviders),
+            multiuser, user: null, isLoading: false, error,
+          })
           return
         }
 

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAuthStore } from '../../stores/useAuthStore'
 import ReferenceLibrary from './ReferenceLibrary'
 
 const api = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ const page = (items, extra = {}) => ({ data: {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  useAuthStore.setState({ isLoading: false, localModeConfirmed: true })
   Object.assign(HTMLDialogElement.prototype, {
     showModal() { this.setAttribute('open', '') },
     close() { this.removeAttribute('open') },
@@ -32,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useAuthStore.setState(useAuthStore.getInitialState())
   vi.useRealTimers()
   delete HTMLDialogElement.prototype.showModal
   delete HTMLDialogElement.prototype.close
@@ -40,6 +43,25 @@ afterEach(() => {
 const rowOf = async (title) => (await screen.findByText(title)).closest('[role="row"]')
 
 describe('Reference library', () => {
+  it('keeps the library readable without offering deletion to a signed-in non-admin', async () => {
+    useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 18, is_admin: false } })
+    render(<ReferenceLibrary />)
+
+    const row = within(await rowOf('Attention is all you need'))
+    expect(row.getByRole('link', { name: /at its source/ })).toBeInTheDocument()
+    expect(row.queryByRole('button', { name: /from the library/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear library' })).not.toBeInTheDocument()
+  })
+
+  it('offers global deletion to a signed-in admin', async () => {
+    useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 17, is_admin: true } })
+    render(<ReferenceLibrary />)
+
+    const row = within(await rowOf('Attention is all you need'))
+    expect(row.getByRole('button', { name: /from the library/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Clear library' })).toBeInTheDocument()
+  })
+
   it('lists references with status, source, count and the pager', async () => {
     render(<ReferenceLibrary />)
     expect(screen.getByRole('heading', { level: 2, name: 'Reference library' })).toBeInTheDocument()

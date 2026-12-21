@@ -85,6 +85,18 @@ describe('useAuthStore', () => {
     expect(result.current.providers).toEqual([])
     expect(result.current.user).toBeNull()
     expect(result.current.isLoading).toBe(false)
+    expect(result.current.localModeConfirmed).toBe(true)
+  })
+
+  it('does not confirm local mode if the providers request fails', async () => {
+    const { getAuthProviders } = await import('../utils/api')
+    getAuthProviders.mockRejectedValueOnce(new Error('offline'))
+    const { useAuthStore } = await import('./useAuthStore')
+    useAuthStore.setState({ localModeConfirmed: true })
+
+    await useAuthStore.getState().init()
+
+    expect(useAuthStore.getState().localModeConfirmed).toBe(false)
   })
 
   it('should handle auth_error in URL', async () => {

@@ -1,4 +1,4 @@
-// Pure helpers for the Reference library rows (GET /api/references/seen).
+// Pure helpers for the Reference library.
 
 export const PAGE_SIZE = 25
 export const STATUS_FILTERS = [
@@ -6,6 +6,11 @@ export const STATUS_FILTERS = [
   { id: 'verified', label: 'Verified' },
   { id: 'unverified', label: 'Unverified' },
 ]
+
+// Presentation only: the API authorizes each deletion against the shared cache.
+export const canDeleteLibraryReferences = ({ isLoading, authRequired, localModeConfirmed, user }) => (
+  !isLoading && (authRequired ? user?.is_admin === true : localModeConfirmed === true)
+)
 
 /** The library knows two states: the stored verdict is "verified", or it is not. */
 export const isVerified = (item) => item?.status === 'verified'
