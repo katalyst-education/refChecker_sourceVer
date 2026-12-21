@@ -38,7 +38,7 @@ describe('Paper bibliography', () => {
     const entry = paper().getByRole('button', { name: /^\[1\] / })
     expect(entry).toHaveAccessibleDescription('Checking databases · 1/3 observed')
     const note = paper().getByText(/not an availability or lookup count/i)
-    expect(note).toHaveTextContent('“Observed” counts the sources that reported a finished status for a reference so far, not an availability or lookup count.')
+    expect(note).toHaveTextContent('“Observed” shows how many of the sources that reported progress for this reference have finished. It is not an availability or lookup count.')
     expect(note.closest('[role="status"], [aria-live]')).toBeNull()
   })
 

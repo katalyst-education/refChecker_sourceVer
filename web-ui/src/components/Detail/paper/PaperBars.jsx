@@ -59,7 +59,7 @@ export function StillChecking({ uncheckedRows }) {
     <li className="sv-stillchecking">
       <div role="status"><span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
         {stillCheckingText(uncheckedRows)}</div>
-      {observing && <p className="sv-helper">“Observed” counts the sources that reported a finished status for a reference so far, not an availability or lookup count.</p>}
+      {observing && <p className="sv-helper">“Observed” shows how many of the sources that reported progress for this reference have finished. It is not an availability or lookup count.</p>}
     </li>
   )
 }

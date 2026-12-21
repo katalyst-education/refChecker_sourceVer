@@ -104,6 +104,7 @@ function App() {
   const checkWorkspaceVisible = page === 'checks' || page === 'library'
   const pageOpener = useRef(null)
   const helpLink = useRef(null)
+  const wasHelpPage = useRef(false)
 
   const openExternalCheck = (id) => {
     const pathname = '/check/' + id
@@ -118,6 +119,15 @@ function App() {
     pageOpener.current = null
     if (opener?.isConnected && opener.offsetParent !== null) opener.focus()
   }, [pageOpen])
+  useEffect(() => {
+    const revealPanel = wasHelpPage.current && (page === 'settings' || page === 'statistics')
+    wasHelpPage.current = page === 'help'
+    // Mounted panels do not refocus on reveal. Help’s own Back and Escape
+    // already focus the Help link, so keep that focus when they were used.
+    if (revealPanel && document.activeElement !== helpLink.current) {
+      document.querySelector('#main h1')?.focus()
+    }
+  }, [page])
   useEffect(() => { setSidebarOpen(false) }, [entry.pathname])
   useEffect(() => {
     if (basePath !== '/') setUploadFolder(null)

@@ -8,13 +8,13 @@ vi.mock('@carbon/react/es/components/Theme/index.js', () => ({ Theme: ({ childre
 vi.mock('./components/MainPanel/MainPanel', () => ({ default: ({ mainId, view }) => <main id={mainId} aria-label="check workspace" data-view={view ?? 'checks'} /> }))
 vi.mock('./components/Shell/MyFolders', () => ({ default: ({ mainId }) => <main id={mainId} aria-label="My folders" /> }))
 vi.mock('./components/Admin/AdminPanel', () => ({
-  default: ({ mainId, open, onClose }) => (open ? <main id={mainId} aria-label="Statistics"><button type="button" onClick={onClose}>Close statistics</button></main> : null),
+  default: ({ mainId, open, onClose }) => (open ? <main id={mainId} aria-label="Statistics"><h1 tabIndex={-1}>Statistics</h1><button type="button" onClick={onClose}>Close statistics</button></main> : null),
 }))
 vi.mock('./components/Settings/SettingsPanel', async () => {
   const { useSettingsStore } = await import('./stores/useSettingsStore')
   function SettingsPanel({ mainId }) {
     const { isSettingsOpen, initialSection, closeSettings } = useSettingsStore()
-    return isSettingsOpen ? <main id={mainId} aria-label="Settings" data-section={initialSection ?? 'General'}><button type="button" onClick={closeSettings}>Close settings</button></main> : null
+    return isSettingsOpen ? <main id={mainId} aria-label="Settings" data-section={initialSection ?? 'General'}><h1 tabIndex={-1}>Settings</h1><button type="button" onClick={closeSettings}>Close settings</button></main> : null
   }
   return { default: SettingsPanel }
 })
@@ -125,6 +125,7 @@ describe('App shell pages', () => {
     expect(shown('Settings')).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Back to previous view' }))
     await waitFor(() => expect(shown('Settings')).toBe(true))
+    expect(helpLink()).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
     await waitFor(() => expect(window.location.pathname).toBe('/library'))
     expect(shown('Settings')).toBe(false)
@@ -150,11 +151,14 @@ describe('App shell pages', () => {
     fireEvent.click(helpLink())
     expect(shown('Settings')).toBe(false)
     const entries = window.history.length
-    fireEvent.click(screen.getByRole('button', { name: /Add a language model key/ }))
+    const shortcut = screen.getByRole('button', { name: /Add a language model key/ })
+    shortcut.focus()
+    fireEvent.click(shortcut)
     await waitFor(() => expect(shown('Settings')).toBe(true))
     expect(window.location.pathname).toBe('/settings')
     expect(screen.queryByRole('main', { name: 'Help' })).toBeNull()
     expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'LLM')
+    expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toHaveFocus()
     expect(window.history.length).toBe(entries)
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
@@ -185,8 +189,10 @@ describe('App shell pages', () => {
     fireEvent.click(statistics)
     fireEvent.click(helpLink())
     expect(shown('Statistics')).toBe(false)
+    statistics.focus()
     fireEvent.click(statistics)
     await waitFor(() => expect(shown('Statistics')).toBe(true))
+    expect(screen.getByRole('heading', { name: 'Statistics', level: 1 })).toHaveFocus()
     expect(screen.queryByRole('main', { name: 'Help' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
     await waitFor(() => expect(window.location.pathname).toBe('/library'))
@@ -218,6 +224,17 @@ describe('App shell pages', () => {
     expect(window.location.pathname).toBe('/settings')
     expect(screen.queryByRole('main', { name: 'Help' })).toBeNull()
     expect(helpLink()).toHaveFocus()
+  })
+
+  it('does not close Help on Escape while the mobile menu is open', () => {
+    render(<App />)
+    fireEvent.click(helpLink())
+    const menu = screen.getByRole('button', { name: 'Open menu' })
+    fireEvent.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(window.location.pathname).toBe('/help')
+    expect(screen.getByRole('main', { name: 'Help' })).toBeVisible()
   })
 
   it('has a named Help page and a deterministic fallback after a direct link and a reload', () => {
