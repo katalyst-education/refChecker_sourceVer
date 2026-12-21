@@ -177,6 +177,18 @@ def test_a_longer_retry_after_ends_the_lookup_and_keeps_every_caller_away(clock,
     assert provider.sent_at == [1000.0, 1012.0]
 
 
+@pytest.mark.parametrize('retry_after', ['1', '2', '3', '4', '5', '6', None])
+def test_a_lookup_never_waits_longer_than_its_budget(clock, retry_after):
+    """Scan 34 (1 Dec 2026): a pause for all callers after each HTTP 429 added
+    up to 160 s for one reference. A lookup now gives up instead."""
+    provider = _Provider(clock, _Response(429, retry_after))
+
+    with pytest.raises(RateLimited):
+        provider_http.request('semantic_scholar', provider.send, timeout=30)
+
+    assert clock.now - 1000.0 <= provider_http.MAX_WAIT_SECONDS
+
+
 def test_an_absurd_retry_after_is_cut_to_one_day(clock):
     provider = _Provider(clock, _Response(429, str(10 ** 9)))
 

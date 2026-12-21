@@ -38,6 +38,7 @@ import threading
 import time
 from concurrent.futures import as_completed
 from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor
+from refchecker.utils import provider_http
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
 
@@ -1781,7 +1782,10 @@ class EnhancedHybridReferenceChecker:
                 attempts = reference.get('_arxiv_verification_attempts')
                 if arxiv_id and isinstance(attempts, list) and arxiv_id not in attempts:
                     attempts.append(arxiv_id)
-            verified_data, errors, url = api_instance.verify_reference(reference)
+            # A cancelled check also ends a wait for a provider's rate limit.
+            cancellable = getattr(self, 'cancel_event', None) is not None
+            with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if cancellable else None):
+                verified_data, errors, url = api_instance.verify_reference(reference)
             self._raise_if_cancelled()
             if api_name == 'arxiv_citation' and isinstance(verified_data, dict):
                 from refchecker.utils.url_utils import extract_arxiv_id_from_url

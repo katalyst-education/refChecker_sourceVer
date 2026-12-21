@@ -46,6 +46,7 @@ from refchecker.utils.locator_recovery import LocatorRecovery
 from refchecker.utils.venue_abbreviations import container_title_candidate, matches_cited_venue, venues_core_match
 from refchecker.utils.venue_utils import crossref_container_titles
 from refchecker.utils.provider_diagnostics import note_exception, note_response
+from refchecker.utils import provider_http
 from refchecker.config.settings import get_config
 
 # Set up logging
@@ -115,11 +116,21 @@ class CrossRefReferenceChecker:
         if email:
             self.headers["User-Agent"] += f"; mailto:{email}"
         
-        # Rate limiting parameters - CrossRef has variable rate limits
-        self.request_delay = 0.05  # 50ms between requests (20 req/sec conservative)
+        # Minimum spacing between request starts (20 req/sec), kept across all
+        # Crossref checkers and threads by provider_http.
+        self.request_delay = 0.05
         self.max_retries = 3
         self.backoff_factor = 2
     
+    def _get(self, endpoint: str, params: Dict[str, Any], stage: str) -> requests.Response:
+        """GET through the pacing and HTTP 429 handling shared by all Crossref requests."""
+        def send(timeout):
+            response = requests.get(endpoint, headers=self.headers, params=params, timeout=timeout)
+            note_response('crossref', stage, response)
+            return response
+
+        return provider_http.request('crossref', send, timeout=30, min_interval=self.request_delay)
+
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response, trace_provider_search
         cache_q = f"{query}|{year}|{limit}|{_LOCATOR_CACHE_TAG}"
@@ -180,9 +191,7 @@ class CrossRefReferenceChecker:
         last_error = 'no response'
         for attempt in range(self.max_retries):
             try:
-                time.sleep(self.request_delay)
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                note_response('crossref', 'search', response)
+                response = self._get(endpoint, params, 'search')
                 if response.status_code == 400 and 'select' in params:
                     logger.warning(
                         "CrossRef rejected the requested field list (HTTP 400: %s); "
@@ -191,22 +200,14 @@ class CrossRefReferenceChecker:
                     )
                     CrossRefReferenceChecker._select_rejected = True
                     params.pop('select')
-                    response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                    note_response('crossref', 'search', response)
-                if response.status_code == 429:
-                    last_error = 'HTTP 429'
-                    retry_after = response.headers.get('Retry-After')
-                    try:
-                        wait_time = min(int(retry_after) + 1, 30)
-                    except (TypeError, ValueError):
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                    logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
-                    time.sleep(wait_time)
-                    continue
+                    response = self._get(endpoint, params, 'search')
                 response.raise_for_status()
                 results = response.json().get('message', {}).get('items', [])
                 logger.debug(f"CrossRef search returned {len(results)} results")
                 return results
+            except provider_http.RateLimited:
+                # HTTP 429 has its own bounded attempts; this loop adds none.
+                raise
             except requests.exceptions.RequestException as e:
                 note_exception('crossref', 'search', e)
                 status = getattr(getattr(e, 'response', None), 'status_code', None)
@@ -505,23 +506,7 @@ class CrossRefReferenceChecker:
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
             try:
-                # Add delay to respect rate limits
-                time.sleep(self.request_delay)
-                
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                note_response('crossref', 'doi_lookup', response)
-                
-                # Check for rate limiting
-                if response.status_code == 429:
-                    retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                    
-                    logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
-                    time.sleep(wait_time)
-                    continue
+                response = self._get(endpoint, params, 'doi_lookup')
                 
                 # If not found, return None
                 if response.status_code == 404:
@@ -537,6 +522,9 @@ class CrossRefReferenceChecker:
                 logger.debug(f"Found work by DOI in CrossRef: {doi}")
                 return work_data
                 
+            except provider_http.RateLimited:
+                # As before, a lookup the provider keeps refusing finds nothing.
+                break
             except requests.exceptions.RequestException as e:
                 note_exception('crossref', 'doi_lookup', e)
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
