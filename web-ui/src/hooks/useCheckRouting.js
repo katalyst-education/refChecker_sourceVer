@@ -67,7 +67,7 @@ export function useCheckRouting(enabled) {
     // Browser Back visits both sections; the explicit Close dismisses both.
     while (chain[index + 1] && appPageFromPath(chain[index + 1].pathname) === page) index++
     if (chain[index].below) {
-      // An outside click can also try to dismiss Help during the same event.
+      // Ignore repeat close requests while traversal is in flight.
       closingOverlay.current = true
       window.history.go(-(index + 1))
     } else {

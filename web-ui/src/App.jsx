@@ -14,7 +14,8 @@ import LoginPage from './components/Auth/LoginPage'
 import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
 import TeamMenu from './components/Auth/TeamMenu'
-import SupportMenu from './components/common/SupportMenu'
+import HelpPage from './components/Pages/HelpPage'
+import { HelpIcon } from './components/Shell/ShellIcons'
 import RouteError from './components/common/RouteError'
 import { DatabaseAvailabilityHeader } from './components/DatabaseAvailability/DatabaseAvailability'
 import { logger } from './utils/logger'
@@ -95,13 +96,14 @@ function App() {
   const chain = routeChain(entry)
   const basePath = chain.at(-1).pathname
   const pages = chain.map(({ pathname }) => appPageFromPath(pathname))
-  const page = pages.find(name => name !== 'help') ?? 'checks'
+  const [page] = pages
   const section = pages.at(-1)
   const foldersOpen = section === 'folders'
   const canOpenStatistics = !authRequired || !!user?.is_admin
   const statisticsOpen = canOpenStatistics && pages.includes('statistics')
   const checkWorkspaceVisible = page === 'checks' || page === 'library'
   const pageOpener = useRef(null)
+  const helpLink = useRef(null)
 
   const openExternalCheck = (id) => {
     const pathname = '/check/' + id
@@ -109,7 +111,7 @@ function App() {
     navigateRoute(pathname, { replace: window.location.pathname === pathname })
     void selectCheck(id, { verifyAccess: true })
   }
-  const pageOpen = page === 'settings' || page === 'statistics'
+  const pageOpen = pages.includes('settings') || pages.includes('statistics')
   useEffect(() => {
     if (pageOpen) return
     const opener = pageOpener.current
@@ -131,6 +133,15 @@ function App() {
   }
   const closeSettingsPage = () => closeOverlay('/settings', { includeAbove: true })
   const closeStatisticsPage = () => closeOverlay('/stats', { includeAbove: true })
+  const openHelpPage = (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (page !== 'help') openOverlay('/help')
+  }
+  const closeHelpPage = () => {
+    closeOverlay('/help')
+    helpLink.current?.focus()
+  }
   const toggleSettings = () => (page === 'settings' ? closeSettingsPage() : openSettingsPage())
   const toggleStatistics = () => (page === 'statistics' ? closeStatisticsPage() : openStatisticsPage())
   const showFolders = () => { setUploadFolder(null); navigateRoute('/folders') }
@@ -228,8 +239,10 @@ function App() {
           onOpenStatistics={!authRequired ? toggleStatistics : undefined}
           statisticsOpen={page === 'statistics'}
         >
-          {/* Help & support: first steps, GitHub issue, email the maintainers */}
-          <SupportMenu open={pages[0] === 'help'} onOpenChange={open => open ? openOverlay('/help') : closeOverlay('/help')} />
+          <a href="/help" ref={helpLink} className="sv-header__icon-button" onClick={openHelpPage}
+            aria-label="Help & support" title="Help & support" aria-current={page === 'help' ? 'page' : undefined}>
+            <HelpIcon size={18} />
+          </a>
           {/* Teams switcher and user menu (only rendered when auth is enabled + signed in) */}
           {authRequired && user && (
             <div className="sv-header__account">
@@ -243,6 +256,7 @@ function App() {
         {(page === 'not-found' || (page === 'statistics' && !canOpenStatistics)) && (
           <main id="main"><RouteError denied={page === 'statistics'} onBack={showChecks} /></main>
         )}
+        {page === 'help' && <HelpPage mainId="main" returnPath={entry.below?.pathname ?? '/'} onBack={closeHelpPage} />}
         <div hidden={!checkWorkspaceVisible} className={checkWorkspaceVisible ? 'contents' : 'hidden'}>
           <MainPanel mainId={checkWorkspaceVisible ? 'main' : undefined} checkNavigation={checkNavigation} uploadFolder={uploadFolder} onCancelFolderUpload={showFolders}
             onStartCheck={showChecks}

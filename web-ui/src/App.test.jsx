@@ -56,6 +56,8 @@ const shown = (name) => {
 }
 const currentTabs = () => ['Recent checks', 'My folders', 'Reference library'].filter(name => tab(name).getAttribute('aria-current') === 'page')
 
+const helpLink = () => screen.getByRole('link', { name: 'Help & support' })
+
 beforeEach(() => {
   window.history.replaceState(null, '', '/')
   vi.clearAllMocks()
@@ -91,7 +93,7 @@ describe('App shell pages', () => {
     ['/library', () => expect(currentTabs()).toEqual(['Reference library'])],
     ['/stats', () => expect(shown('Statistics')).toBe(true)],
     ['/settings', () => expect(shown('Settings')).toBe(true)],
-    ['/help', () => expect(screen.getByRole('group', { name: 'Help & support' })).toBeVisible()],
+    ['/help', () => expect(screen.getByRole('main', { name: 'Help' })).toBeVisible()],
   ])('restores the shell view on a direct link to %s', async (path, assertView) => {
     window.history.replaceState(null, '', path + '?keep=yes#anchor')
     render(<App />)
@@ -102,40 +104,78 @@ describe('App shell pages', () => {
   it('routes Help from Library and lets a first-steps action return from Settings to Library', async () => {
     render(<App />)
     fireEvent.click(tab('Reference library'))
-    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    fireEvent.click(helpLink())
     expect(window.location.pathname).toBe('/help')
-    expect(currentTabs()).toEqual(['Reference library'])
+    expect(currentTabs()).toEqual([])
     fireEvent.click(screen.getByRole('button', { name: /Add a Semantic Scholar key/ }))
     expect(window.location.pathname).toBe('/settings')
     expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
-    expect(screen.queryByRole('group', { name: 'Help & support' })).toBeNull()
+    expect(screen.queryByRole('main', { name: 'Help' })).toBeNull()
     window.history.back()
     await waitFor(() => expect(currentTabs()).toEqual(['Reference library']))
     expect(window.location.pathname).toBe('/library')
   })
 
-  it('closes Settings and its Help popover with the visible Close settings control', async () => {
+  it('returns from Help to the Settings page underneath it', async () => {
     render(<App />)
     fireEvent.click(tab('Reference library'))
     fireEvent.click(rail('Settings'))
-    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    fireEvent.click(helpLink())
     expect(window.location.pathname).toBe('/help')
+    expect(shown('Settings')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Back to previous view' }))
+    await waitFor(() => expect(shown('Settings')).toBe(true))
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
     await waitFor(() => expect(window.location.pathname).toBe('/library'))
     expect(shown('Settings')).toBe(false)
-    expect(screen.queryByRole('group', { name: 'Help & support' })).toBeNull()
   })
 
   it('closes back to Library after a Help shortcut inside Settings changes the section', async () => {
     render(<App />)
     fireEvent.click(tab('Reference library'))
     fireEvent.click(rail('Settings'))
-    fireEvent.click(screen.getByRole('button', { name: 'Help & support' }))
+    fireEvent.click(helpLink())
     fireEvent.click(screen.getByRole('button', { name: /Add a Semantic Scholar key/ }))
     expect(screen.getByRole('main', { name: 'Settings' })).toHaveAttribute('data-section', 'API Keys')
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))
     await waitFor(() => expect(window.location.pathname).toBe('/library'))
     expect(shown('Settings')).toBe(false)
+  })
+
+  it('has a named Help page and a deterministic fallback after a direct link and a reload', () => {
+    window.history.replaceState(null, '', '/help')
+    const app = render(<App />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Help' })).toBeVisible()
+    app.unmount()
+    render(<App />)
+    expect(helpLink()).toHaveAttribute('href', '/help')
+    expect(helpLink()).toHaveAttribute('aria-current', 'page')
+    const main = screen.getByRole('main', { name: 'Help' })
+    expect(screen.getAllByRole('main')).toEqual([main])
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
+    expect(main).toHaveFocus()
+    fireEvent.click(within(main).getByRole('link', { name: 'Back to recent checks' }))
+    expect(window.location.pathname).toBe('/')
+    expect(shown('check workspace')).toBe(true)
+  })
+
+  it('keeps Help tied to the originating check across reload and history traversal', async () => {
+    window.history.replaceState({ refcheckerBatchId: 'fixture-batch' }, '', '/check/42')
+    const app = render(<App />)
+    await waitFor(() => expect(history.selectCheck).toHaveBeenCalledWith(42, { verifyAccess: true, batchId: 'fixture-batch' }))
+    fireEvent.click(helpLink())
+    expect(screen.getByRole('heading', { level: 1, name: 'Help' })).toHaveFocus()
+    expect(shown('check workspace')).toBe(false)
+    app.unmount()
+    history.selectCheck.mockClear()
+    render(<App />)
+    expect(window.location.pathname).toBe('/help')
+    await waitFor(() => expect(history.selectCheck).toHaveBeenCalledWith(42, { verifyAccess: true, batchId: 'fixture-batch' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to check' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/check/42'))
+    expect(shown('check workspace')).toBe(true)
+    act(() => window.history.forward())
+    await waitFor(() => expect(shown('Help')).toBe(true))
   })
 
   it('explains an unknown route and links back to Recent checks', () => {

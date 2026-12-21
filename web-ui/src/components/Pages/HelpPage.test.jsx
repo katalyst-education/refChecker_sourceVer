@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
@@ -13,26 +12,21 @@ vi.mock('../../utils/tauriBridge', () => ({
   openExternal: (...args) => openExternal(...args),
 }))
 
-import SupportMenu from './SupportMenu'
+import HelpPage from './HelpPage'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 
-function openMenu() {
-  function Fixture() {
-    const [open, setOpen] = useState(false)
-    return <SupportMenu open={open} onOpenChange={setOpen} />
-  }
-  render(<Fixture />)
-  fireEvent.click(screen.getByLabelText('Help & support'))
+function renderHelp() {
+  render(<HelpPage mainId="main" returnPath="/" />)
 }
 
-describe('SupportMenu — email support (R46)', () => {
+describe('HelpPage — email support (R46)', () => {
   beforeEach(() => {
     openExternal.mockClear()
     tauriFlag = true
   })
 
   it('renders Email support as a button, not a bare mailto anchor', () => {
-    openMenu()
+    renderHelp()
     const email = screen.getByText('Email support')
     expect(email.closest('a')).toBeNull()
     expect(email.closest('button')).not.toBeNull()
@@ -40,7 +34,7 @@ describe('SupportMenu — email support (R46)', () => {
 
   it('routes the mailto through openExternal in the desktop shell, with both recipients', () => {
     tauriFlag = true
-    openMenu()
+    renderHelp()
     fireEvent.click(screen.getByText('Email support'))
     expect(openExternal).toHaveBeenCalledTimes(1)
     const url = openExternal.mock.calls[0][0]
@@ -55,7 +49,7 @@ describe('SupportMenu — email support (R46)', () => {
     const setHref = vi.fn()
     delete window.location
     window.location = { ...orig, set href(v) { setHref(v) } }
-    openMenu()
+    renderHelp()
     fireEvent.click(screen.getByText('Email support'))
     expect(openExternal).not.toHaveBeenCalled()
     expect(setHref).toHaveBeenCalledTimes(1)
@@ -64,22 +58,17 @@ describe('SupportMenu — email support (R46)', () => {
   })
 })
 
-describe('SupportMenu — first steps and keyboard', () => {
+describe('HelpPage — first steps and keyboard', () => {
   it('deep-links first steps into the matching settings section', () => {
     const openSettings = vi.fn()
     useSettingsStore.setState({ openSettings })
-    openMenu()
+    renderHelp()
     fireEvent.click(screen.getByText('Add a Semantic Scholar key'))
     expect(openSettings).toHaveBeenCalledWith('API Keys')
-    expect(screen.queryByText('Email support')).toBeNull()
   })
 
-  it('closes on Escape and returns focus to the trigger', () => {
-    openMenu()
-    const trigger = screen.getByRole('button', { name: 'Help & support' })
-    expect(trigger.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByText('Email support')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
+  it('focuses its visible primary heading', () => {
+    renderHelp()
+    expect(screen.getByRole('heading', { name: 'Help', level: 1 })).toHaveFocus()
   })
 })
