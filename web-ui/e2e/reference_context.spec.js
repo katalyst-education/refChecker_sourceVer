@@ -63,7 +63,9 @@ async function openSynthetic(page, width, { bib = false } = {}) {
   const state = { results, removed: [] };
   const check = () => ({ id: 481, paper_title: title, paper_source: bib ? 'synthetic.bib' : 'synthetic.docx', source_type: 'file',
     ...(bib && { bibliography_source_kind: 'bib' }),
-    timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results: state.results, removed_references: state.removed });
+    // The saved history total still includes removed snapshots; mutation responses count active rows.
+    timestamp: new Date().toISOString(), status: 'completed', total_refs: state.results.length + state.removed.length,
+    results: state.results, removed_references: state.removed });
   await page.route('**/api/**', route => {
     const pathname = decodeURIComponent(new URL(route.request().url()).pathname);
     switch (pathname) {
@@ -78,14 +80,14 @@ async function openSynthetic(page, width, { bib = false } = {}) {
         const removed = { position, reference: state.results[position] };
         state.removed = [...state.removed, removed];
         state.results = state.results.toSpliced(position, 1);
-        return route.fulfill({ json: { removed: true, removed_reference: removed } });
+        return route.fulfill({ json: { removed: true, total_refs: state.results.length, removed_reference: removed } });
       }
       case '/api/history/481/references/uid:synthetic-0/restore': {
         expect(route.request().method()).toBe('POST');
         const restored = state.removed.find(item => item.reference.ref_uid === 'synthetic-0');
         state.removed = state.removed.filter(item => item !== restored);
         state.results = state.results.toSpliced(restored.position, 0, restored.reference);
-        return route.fulfill({ json: restored });
+        return route.fulfill({ json: { ...restored, total_refs: state.results.length } });
       }
       case '/api/references/seen/remove': return route.fulfill({ json: { removed: false } });
       case '/api/history/481/reextract-errors': return route.fulfill({ json: { operations: [] } });
