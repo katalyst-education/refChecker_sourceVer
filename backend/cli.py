@@ -461,7 +461,11 @@ def run_library_dedupe(args):
         print(json.dumps(conflict.report, indent=2))
         print(f"Rollback aborted, nothing was written: {conflict}", file=sys.stderr)
         return 1
-    except sqlite3.OperationalError as error:
+    except library_dedupe.UnknownMigration as error:
+        print(f"Rollback aborted, nothing was written: {error}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as error:
+        # Also a file that is not a database, or a key that is taken after all.
         print(f"Cannot use the database, nothing was written: {error}", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2))

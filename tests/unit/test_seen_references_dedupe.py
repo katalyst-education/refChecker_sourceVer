@@ -322,6 +322,112 @@ def test_rollback_aborts_when_an_old_key_was_reused(db_path):
     assert len(_rows(db_path)) == 2 and len(_rows(db_path, ALIASES)) == 1
 
 
+def test_group_whose_target_key_belongs_to_another_row_is_skipped(db_path):
+    # The arXiv-keyed row carries a DOI, so it is not part of the arXiv group that wants its key.
+    _row(db_path, 'arxiv:2001.00001', arxiv_id='2001.00001')
+    _row(db_path, TITLE_KEY, doi=None, arxiv_id='2001.00001')
+    _row(db_path, TITLE_KEY + ':undesignated', doi=None, arxiv_id='2001.00001')
+    tables, before = _tables(db_path), _rows(db_path)
+    dedupe = _dedupe()
+
+    preview = dedupe.run(db_path)
+    applied = dedupe.run(db_path, apply=True)
+
+    for report in (preview, applied):
+        assert (report['mergeable_groups'], report['merged_groups']) == (0, 0)
+        assert report['skipped_groups'] == {'key_conflict': 1}
+    assert (_tables(db_path), _rows(db_path)) == (tables, before)
+
+
+def test_dry_run_on_a_database_without_the_alias_table_creates_nothing(db_path):
+    _pair(db_path)
+    with sqlite3.connect(db_path) as con:
+        con.execute(f"DROP TABLE {ALIASES}")
+    tables, before = _tables(db_path), _rows(db_path)
+    dedupe = _dedupe()
+
+    assert dedupe.run(db_path)['mergeable_groups'] == 1
+    assert dedupe.rollback(db_path)['migration_id'] is None
+
+    assert ALIASES not in tables and JOURNAL not in tables
+    assert (_tables(db_path), _rows(db_path)) == (tables, before)
+
+
+def _second_pair(path):
+    for key in ('doi:10.5555/synthetic.2', 'doi:doi:10.5555/synthetic.2'):
+        _row(path, key, doi='10.5555/synthetic.2', title='Another synthetic study')
+
+
+def test_each_migration_can_be_rolled_back_by_its_id(db_path):
+    dedupe = _dedupe()
+    _pair(db_path)
+    pair = _rows(db_path)
+    first = dedupe.run(db_path, apply=True)['migration_id']
+    _second_pair(db_path)
+    second = dedupe.run(db_path, apply=True)['migration_id']
+    assert first != second and len(_rows(db_path)) == 2
+
+    report = dedupe.rollback(db_path, first, apply=True)
+
+    assert (report['migration_id'], report['restored_rows']) == (first, 2)
+    assert [row for row in _rows(db_path) if row['doi'] == DOI] == pair
+    assert [(a['alias_key'], a['migration_id']) for a in _rows(db_path, ALIASES)] == [
+        ('doi:doi:10.5555/synthetic.2', second)]
+    assert dedupe.rollback(db_path)['migration_id'] == second  # the latest one still open
+    assert dedupe.rollback(db_path, apply=True)['restored_rows'] == 2
+    assert len(_rows(db_path)) == 4 and _rows(db_path, ALIASES) == []
+
+
+@pytest.mark.parametrize('migration_id', ['no-such-migration', 'rolled back'])
+def test_rollback_of_an_unknown_or_finished_migration_is_refused(db_path, migration_id):
+    _pair(db_path)
+    dedupe = _dedupe()
+    done = dedupe.run(db_path, apply=True)['migration_id']
+    dedupe.rollback(db_path, apply=True)
+    _second_pair(db_path)
+    dedupe.run(db_path, apply=True)
+    snapshot = [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)]
+
+    for apply in (False, True):
+        with pytest.raises(dedupe.UnknownMigration):
+            dedupe.rollback(db_path, done if migration_id == 'rolled back' else migration_id, apply=apply)
+
+    assert [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)] == snapshot
+
+
+def test_rollback_restores_a_group_of_three(db_path):
+    for number, key in enumerate((OLD_KEY, 'doi:doi:' + DOI, KEY), start=1):
+        _row(db_path, key, times_seen=number, last_seen=f'2024-01-0{number} 00:00:00', check_id=number)
+    before = _rows(db_path)
+    dedupe = _dedupe()
+    assert dedupe.run(db_path, apply=True)['rows_removed'] == 2
+
+    assert dedupe.rollback(db_path, apply=True)['restored_rows'] == 3
+
+    assert _rows(db_path) == before and _rows(db_path, ALIASES) == []
+
+
+@pytest.mark.parametrize('change', [
+    f"DELETE FROM {ALIASES}",
+    f"UPDATE {ALIASES} SET identity_key = 'doi:10.5555/synthetic.9'",
+    f"UPDATE {ALIASES} SET migration_id = 'another-migration'",
+    f"INSERT INTO {ALIASES} SELECT 'doi:doi:{DOI}', identity_key, migration_id FROM {ALIASES}",
+], ids=['alias missing', 'alias points elsewhere', 'alias of another migration', 'additional alias'])
+def test_rollback_aborts_when_an_alias_changed_afterwards(db_path, change):
+    _pair(db_path)
+    dedupe = _dedupe()
+    dedupe.run(db_path, apply=True)
+    with sqlite3.connect(db_path) as con:
+        con.execute(change)
+    changed = [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)]
+
+    assert dedupe.rollback(db_path)['conflicts'] == 1
+    with pytest.raises(dedupe.RollbackConflict):
+        dedupe.rollback(db_path, apply=True)
+
+    assert [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)] == changed
+
+
 # --- old keys stay usable ------------------------------------------------
 
 _OLD_REFERENCE = {'title': TITLE, 'authors': list(AUTHORS), 'year': 2020, 'status': 'verified',
@@ -486,3 +592,78 @@ def test_command_refuses_a_missing_database(tmp_path, capsys):
     code, _ = _cli(capsys, '--db', missing, '--apply')
 
     assert code == 2 and not os.path.exists(missing)
+
+
+_RAW = ('synthetic', 'widgets', 'example', 'sample', '10.5555', 'doi:', 'title:')
+
+
+def _assert_no_raw_data(output):
+    text = (output.out + output.err).lower()
+    assert not [word for word in _RAW if word in text]
+    assert 'traceback' not in text
+
+
+def test_command_output_never_contains_row_data(db_path, capsys):
+    _row(db_path, KEY)
+    _row(db_path, OLD_KEY, authors=('Cy Other',))  # skipped group
+    _row(db_path, 'arxiv:2001.00001', arxiv_id='2001.00001')  # key conflict, see above
+    _row(db_path, TITLE_KEY, doi=None, arxiv_id='2001.00001')
+    _row(db_path, TITLE_KEY + ':undesignated', doi=None, arxiv_id='2001.00001')
+    _second_pair(db_path)
+
+    for argv in ([], ['--apply'], ['--rollback']):
+        code, output = _cli(capsys, '--db', db_path, *argv)
+        assert code == 0
+        _assert_no_raw_data(output)
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE verified_reference_identity SET status = 'error'")
+    code, output = _cli(capsys, '--db', db_path, '--rollback', '--apply')
+    assert code == 1
+    _assert_no_raw_data(output)
+
+
+@pytest.mark.parametrize('argv', [[], ['--apply'], ['--rollback'], ['--rollback', '--apply']])
+def test_command_refuses_a_file_that_is_no_database(tmp_path, capsys, argv):
+    path = tmp_path / 'notes.db'
+    path.write_text('Synthetic widgets, not a database. ' * 40)
+    content = path.read_bytes()
+
+    code, output = _cli(capsys, '--db', str(path), *argv)
+
+    assert code == 2 and output.out == ''
+    _assert_no_raw_data(output)
+    assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize('apply', [[], ['--apply']])
+def test_command_refuses_an_unknown_rollback_id(db_path, capsys, apply):
+    _pair(db_path)
+    _cli(capsys, '--db', db_path, '--apply')
+    merged = _rows(db_path)
+
+    code, output = _cli(capsys, '--db', db_path, '--rollback', 'no-such-migration', *apply)
+
+    assert code == 1 and output.out == '' and output.err
+    assert _rows(db_path) == merged and len(_rows(db_path, ALIASES)) == 1
+
+
+@pytest.mark.parametrize('argv', [['--apply'], ['--rollback', '--apply']])
+def test_command_gives_up_on_a_locked_database_without_changes(db_path, capsys, monkeypatch, argv):
+    _pair(db_path)
+    _second_pair(db_path)
+    _cli(capsys, '--db', db_path, '--apply')
+    _row(db_path, 'doi:10.5555/synthetic.3', doi='10.5555/synthetic.3', title='Third synthetic study')
+    _row(db_path, 'doi:doi:10.5555/synthetic.3', doi='10.5555/synthetic.3', title='Third synthetic study')
+    snapshot = [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)]
+    monkeypatch.setattr(_dedupe(), 'BUSY_TIMEOUT_MS', 50)
+    writer = sqlite3.connect(db_path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        code, output = _cli(capsys, '--db', db_path, *argv)
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+
+    assert code == 2 and output.out == ''
+    _assert_no_raw_data(output)
+    assert [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)] == snapshot

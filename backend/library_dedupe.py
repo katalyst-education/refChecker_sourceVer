@@ -30,6 +30,7 @@ from uuid import uuid4
 from backend.database import Database, LIBRARY_ALIAS_DDL
 
 RULES_VERSION = 1
+BUSY_TIMEOUT_MS = 5000
 TABLE = "verified_reference_identity"
 ALIASES = "verified_reference_identity_alias"
 JOURNAL = "verified_reference_identity_dedupe_journal"
@@ -52,6 +53,13 @@ _DISCRIMINATORS = (
     ("type", "bibtex_type", "publication_type"),
     ("version", "arxiv_version", "cited_version"),
 )
+
+
+class UnknownMigration(Exception):
+    """The named migration does not exist or was rolled back already."""
+
+    def __init__(self):
+        super().__init__("no merge with this ID is waiting to be rolled back")
 
 
 class RollbackConflict(Exception):
@@ -175,9 +183,9 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 def _plan(conn: sqlite3.Connection) -> Tuple[int, List[Tuple[str, str, List[str]]], Counter]:
     """Return the row count, the mergeable groups and the skipped groups by reason."""
     buckets = defaultdict(list)
-    total = 0
+    stored = set()
     for row in conn.execute(f"SELECT * FROM {TABLE} ORDER BY identity_key"):
-        total += 1
+        stored.add(row["identity_key"])
         facts = _facts(dict(row))
         for identifier in (facts or {}).get("identifiers", ()):
             buckets[(facts["kind"], identifier)].append(facts)
@@ -192,13 +200,14 @@ def _plan(conn: sqlite3.Connection) -> Tuple[int, List[Tuple[str, str, List[str]
         keys = [member["key"] for member in members]
         reason = next((member["problem"] for member in members if member["problem"]), None)
         reason = reason or next(filter(None, (_pair_conflict(a, b) for a, b in combinations(members, 2))), None)
-        if not reason and aliases & {target, *keys}:
+        # The target key is taken: by an alias, or by a row that is not part of this group.
+        if not reason and (aliases & {target, *keys} or target in stored - set(keys)):
             reason = "key_conflict"
         if reason:
             skipped[reason] += 1
         else:
             groups.append((kind, target, keys))
-    return total, groups, skipped
+    return len(stored), groups, skipped
 
 
 def _select(conn: sqlite3.Connection, key: str) -> Optional[Dict[str, Any]]:
@@ -240,7 +249,7 @@ def _connect(db_path: str, apply: bool) -> sqlite3.Connection:
     # Never create a database: a mistyped path must not look like an empty library.
     conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=rw", uri=True, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
     if not apply:
         conn.execute("PRAGMA query_only=ON")
     conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
@@ -287,7 +296,8 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
     """Restore the rows of one migration (default: the latest one not rolled back).
 
     Raises :class:`RollbackConflict` and writes nothing if a merged row, a
-    replaced key or an alias changed after the migration.
+    replaced key or an alias changed after the migration, and
+    :class:`UnknownMigration` if ``migration_id`` names nothing to undo.
     """
     conn = _connect(db_path, apply)
     try:
@@ -302,6 +312,8 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
                 f"SELECT * FROM {JOURNAL} WHERE migration_id = ? AND rolled_back_at IS NULL ORDER BY id",
                 (migration_id,),
             )]
+        if migration_id is not None and not entries:
+            raise UnknownMigration()
         targets = defaultdict(lambda: {"before": [], "after": None})
         for entry in entries:
             row = json.loads(entry["row_json"])
