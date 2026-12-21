@@ -74,8 +74,9 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .document_xml import DOCUMENT_TEXT_XML_BYTES, DocumentXmlBudgetExceeded, read_unpacked_xml
+from .document_xml import DocumentXmlBudgetExceeded
 from .docx_text import extract_docx_text
+from .odt_text import extract_odt_text
 from .check_failures import classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
@@ -194,7 +195,6 @@ def _form_default_value(value):
 
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_FILE_BYTES = int(os.environ.get("MAX_UPLOAD_FILE_BYTES", str(25 * 1024 * 1024)))
-_ODT_XML_BYTES = DOCUMENT_TEXT_XML_BYTES
 # Bulk-mode caps. Defaults raised in v0.7.42 after a user reported a
 # 796-paper batch being truncated to 50. The new defaults cover that
 # case with headroom: 1000 papers, 500 MB total post-extract, 250 MB
@@ -1286,12 +1286,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
                 import re as _re
                 text = _re.sub(r"<[^>]+>", "", raw)
         elif suffix == ".odt":
-            import zipfile
-            import xml.etree.ElementTree as ET
-
-            with zipfile.ZipFile(source_path) as archive:
-                xml = read_unpacked_xml(archive, "content.xml", _ODT_XML_BYTES, format_name="ODT")
-            text = "\n".join(el.text for el in ET.fromstring(xml).iter() if el.text and el.text.strip())
+            text = extract_odt_text(source_path)
 
         if not text:
             return None
@@ -4902,14 +4897,25 @@ def _write_cached_paper_text(path: str, text: str) -> None:
         pass
 
 
+def _publish_preview_pdf(render, source: str, pdf_path: str, title: Optional[str]) -> None:
+    """Publish only a complete PDF; the render worker owns its temporary files."""
+    text_dir = os.path.dirname(pdf_path)
+    os.makedirs(text_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=text_dir) as work_dir:
+        temp_pdf = os.path.join(work_dir, "preview.pdf")
+        render(source, temp_pdf, title)
+        if os.path.getsize(temp_pdf) == 0:
+            raise ValueError("PDF conversion produced an empty file")
+        os.replace(temp_pdf, pdf_path)
+
+
 @app.get("/api/paper-pdf/{check_id}")
 async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_user)):
     """Serve the original source PDF for a check (uploaded file or the PDF cached
     during the check), so the frontend can render it natively with PDF.js.
 
-    Returns 404 when the source isn't a PDF (pasted text, .bib/.tex) or the cached
-    file was cleared — the viewer then falls back to the extracted-text view.
-    Real-data only: never synthesises a PDF.
+    Non-PDF sources can render their original text as a PDF. If no preview is
+    available, the viewer falls back to the extracted-text view.
     """
     check = await _get_owned_check_or_404(check_id, current_user)
     source_type = check.get('source_type', '') or ''
@@ -4938,12 +4944,12 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
     if pdf_path:
         return FileResponse(pdf_path, media_type="application/pdf", headers=_private_artifact_headers())
 
-    # 2b) R02 — uploaded non-PDF document (.docx / .html / .htm): convert the
+    # 2b) R02 — uploaded office/HTML document: convert the
     #     real document text to a self-contained PDF so the SAME native pdf.js
     #     viewer renders it (highlights + back-links included). Cached as
     #     {check_id}.gen.pdf. Honesty: only the document's own text is rendered.
     if (source_type == 'file' and paper_source and os.path.exists(paper_source)
-            and paper_source.lower().endswith(('.docx', '.html', '.htm'))):
+            and paper_source.lower().endswith(('.docx', '.odt', '.html', '.htm'))):
         try:
             cache_dir = await _get_configured_cache_dir()
             if cache_dir:
@@ -4953,12 +4959,12 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
                     return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
                 from backend.pdf_convert import convert_to_pdf
                 title = check.get('title') or check.get('paper_title') or None
-                os.makedirs(text_dir, exist_ok=True)
-                await asyncio.to_thread(convert_to_pdf, paper_source, gen_path, title)
-                if os.path.exists(gen_path) and os.path.getsize(gen_path) > 0:
-                    return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
+                await asyncio.to_thread(_publish_preview_pdf, convert_to_pdf, paper_source, gen_path, title)
+                return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
+        except DocumentXmlBudgetExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as _e:  # noqa: BLE001
-            logger.debug("paper-pdf docx/html→PDF conversion failed: %s", _e)
+            logger.debug("paper-pdf office/HTML conversion failed: %s", _e)
             # fall through to the extracted-text render below
 
     # 3) No original PDF (pasted text / .tex / .bib / .txt / .md) — render the
@@ -4985,7 +4991,7 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
                 # Legacy "Pasted Text" rows get the derived label (B12b). PDFs
                 # already cached as {check_id}.gen.pdf keep their old heading.
                 title = check.get('title') or display_pasted_text_title(check) or None
-                await asyncio.to_thread(text_to_pdf, text, gen_path, title)
+                await asyncio.to_thread(_publish_preview_pdf, text_to_pdf, text, gen_path, title)
                 return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
     except Exception as _e:  # noqa: BLE001
         logger.debug("paper-pdf text→PDF conversion failed: %s", _e)

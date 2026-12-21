@@ -36,9 +36,32 @@ class _UnpackedBudget:
 
 def extract_docx_text(path: Path) -> str:
     """Keep the plain-text view used for reference extraction and contexts."""
+    return _paragraph_text(_read_document_xml(path))
+
+
+def extract_docx_preview_text(path: Path) -> str:
+    """Read the body and table paragraphs, retaining tabs and manual line breaks."""
+    spacing = {"tab": "\t", "br": "\n", "cr": "\n"}
+
+    def local_name(node: ET.Element) -> str:
+        return node.tag.rsplit("}", 1)[-1]
+
+    def preview_paragraph(paragraph: ET.Element) -> str:
+        tagged_nodes = ((local_name(node), node) for node in paragraph.iter())
+        return "".join(
+            (node.text or "") if tag == "t" else spacing.get(tag, "")
+            for tag, node in tagged_nodes
+        )
+
+    return "\n".join(
+        preview_paragraph(node) for node in _read_document_xml(path).iter() if local_name(node) == "p"
+    ).strip()
+
+
+def _read_document_xml(path: Path) -> ET.Element:
     with ZipFile(path) as archive:
         xml = read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES, format_name="DOCX")
-    return _paragraph_text(ET.fromstring(xml))
+    return ET.fromstring(xml)
 
 
 def extract_docx_citation_text(path: Path) -> tuple[str, bool]:

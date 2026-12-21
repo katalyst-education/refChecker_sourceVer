@@ -122,12 +122,14 @@ def test_docx_upload_is_converted_off_the_event_loop_and_checks_unpacked_xml(api
 
 
 def test_odt_upload_checks_unpacked_content_xml_budget(api_main, tmp_path, monkeypatch):
+    from backend import odt_text
+
     xml = b'<office><body><p>Ordinary reference text.</p></body></office>'
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         archive.writestr('content.xml', xml)
 
-    monkeypatch.setattr(api_main, '_ODT_XML_BYTES', len(xml) - 1)
+    monkeypatch.setattr(odt_text, '_ODT_XML_BYTES', len(xml) - 1)
     with pytest.raises(HTTPException) as exc:
         _start(api_main, _FakeUpload('refused.odt', buffer.getvalue()))
 
@@ -136,7 +138,7 @@ def test_odt_upload_checks_unpacked_content_xml_budget(api_main, tmp_path, monke
     assert api_main._test_created == []
     assert not list(tmp_path.rglob('*refused.odt*'))
 
-    monkeypatch.setattr(api_main, '_ODT_XML_BYTES', len(xml))
+    monkeypatch.setattr(odt_text, '_ODT_XML_BYTES', len(xml))
     result = _start(api_main, _FakeUpload('valid.odt', buffer.getvalue()))
     assert result['source'].endswith('.odt.txt')
     converted, = tmp_path.rglob('*valid.odt.txt')
