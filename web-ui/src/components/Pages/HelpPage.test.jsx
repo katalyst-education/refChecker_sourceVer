@@ -72,3 +72,65 @@ describe('HelpPage — first steps and keyboard', () => {
     expect(screen.getByRole('heading', { name: 'Help', level: 1 })).toHaveFocus()
   })
 })
+
+describe('HelpPage — Escape', () => {
+  const renderWithBack = () => {
+    const onBack = vi.fn()
+    const view = render(<HelpPage mainId="main" returnPath="/check/4" onBack={onBack} />)
+    return { onBack, ...view }
+  }
+
+  it('closes Help along its return path', () => {
+    const { onBack } = renderWithBack()
+    fireEvent.keyDown(screen.getByRole('heading', { name: 'Help' }), { key: 'Escape' })
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores other keys and stops listening after unmount', () => {
+    const { onBack, unmount } = renderWithBack()
+    fireEvent.keyDown(document.body, { key: 'Enter' })
+    unmount()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an open dialog', () => { const el = document.createElement('dialog'); el.setAttribute('open', ''); return el }],
+    ['a drawer', () => { const el = document.createElement('div'); el.setAttribute('role', 'dialog'); return el }],
+    ['an open menu', () => { const el = document.createElement('div'); el.setAttribute('role', 'menu'); return el }],
+  ])('leaves Escape to %s above the page', (_name, create) => {
+    const { onBack } = renderWithBack()
+    const layer = document.body.appendChild(create())
+    try {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onBack).not.toHaveBeenCalled()
+    } finally {
+      layer.remove()
+    }
+  })
+
+  it('still closes when a sheet is open in the hidden view below Help', () => {
+    const { onBack } = renderWithBack()
+    const below = document.body.appendChild(document.createElement('div'))
+    below.hidden = true
+    below.innerHTML = '<aside role="dialog"></aside>'
+    try {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onBack).toHaveBeenCalledTimes(1)
+    } finally {
+      below.remove()
+    }
+  })
+
+  it('leaves an Escape that another control already consumed', () => {
+    const { onBack } = renderWithBack()
+    const consume = (event) => event.preventDefault()
+    document.addEventListener('keydown', consume)
+    try {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onBack).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', consume)
+    }
+  })
+})

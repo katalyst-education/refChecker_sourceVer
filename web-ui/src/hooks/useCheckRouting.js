@@ -56,7 +56,25 @@ export function useCheckRouting(enabled) {
     if (useSettingsStore.getState().isSettingsOpen) useSettingsStore.getState().closeSettings()
   }, [writeRoute])
 
-  const openOverlay = (pathname) => writeRoute(pathname, { below: readEntry() })
+  // Go back to a page that is already open further down instead of stacking a copy.
+  const revealLayer = useCallback((page) => {
+    const index = routeChain(readEntry()).findIndex(layer => appPageFromPath(layer.pathname) === page)
+    if (index <= 0) return false
+    if (!closingOverlay.current) {
+      closingOverlay.current = true
+      window.history.go(-index)
+    }
+    return true
+  }, [])
+
+  const openOverlay = (pathname) => {
+    if (revealLayer(appPageFromPath(pathname))) return
+    const current = readEntry()
+    // Help is a detour: a page opened from it takes its place, so closing
+    // that page leads to the view below and not back to Help.
+    const replace = appPageFromPath(current.pathname) === 'help'
+    writeRoute(pathname, { below: replace ? current.below : current, replace })
+  }
   const closeOverlay = useCallback((pathname, { includeAbove = false } = {}) => {
     if (closingOverlay.current) return
     const chain = routeChain(readEntry())
@@ -130,9 +148,14 @@ export function useCheckRouting(enabled) {
     const unsubscribeSettings = settingsStore.subscribe((state, previous) => {
       if (restoring) return
       if (!state.isSettingsOpen && previous.isSettingsOpen) closeOverlay('/settings', { includeAbove: true })
-      if (!state.isSettingsOpen || (previous.isSettingsOpen && previous.initialSection === state.initialSection)) return
+      if (!state.isSettingsOpen) return
       const current = readEntry()
       const page = appPageFromPath(current.pathname)
+      if (previous.isSettingsOpen && previous.initialSection === state.initialSection) {
+        // The same section was requested again while another page covers Settings.
+        if (state.openRequests !== previous.openRequests && page !== 'settings') revealLayer('settings')
+        return
+      }
       const replace = page === 'settings' || page === 'help'
       writeRoute('/settings', { below: replace ? current.below : current, settingsSection: state.initialSection, replace })
     })
@@ -154,7 +177,7 @@ export function useCheckRouting(enabled) {
       unsubscribeSettings()
       window.removeEventListener('popstate', onPopState)
     }
-  }, [enabled, closeOverlay, navigate, publish, writeRoute])
+  }, [enabled, closeOverlay, navigate, publish, revealLayer, writeRoute])
 
   const showSelectedWorkspace = () => {
     const { pathname, batchId } = selectionRoute(useHistoryStore.getState())

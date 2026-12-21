@@ -556,7 +556,8 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
       // Escape inside an open dialog closes that dialog, and inside a field it
       // belongs to the field (clear, close a list); neither closes the page.
       if (document.querySelector('dialog[open]') || e.target?.closest?.('input, textarea, select')) return
-      // A page opened over Settings (Statistics, Help) owns Escape.
+      // Only the visible page reacts: Help above Settings closes itself with
+      // Escape, and Settings below Statistics or Help stays open.
       if (e.key === 'Escape' && isSettingsOpen && appPageFromPath(window.location.pathname) === 'settings') {
         closeSettings()
       }
