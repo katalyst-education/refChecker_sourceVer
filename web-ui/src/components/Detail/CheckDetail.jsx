@@ -130,7 +130,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const deleteRef = useRef(null)
   const listMutations = useReferenceListMutations(checkId)
   const reextraction = useReferenceReextraction({ checkId, references, finished: isComplete })
-  const { canCancel, cancel } = useCancelCheck()
+  const { canCancel, cancel, cancelFailed } = useCancelCheck()
 
   const listId = tab.startsWith('list:') ? tab.slice(5) : null
   const activeList = listId ? lists.find(list => list.id === listId) : null
@@ -442,6 +442,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           canCreateList={checkId > 0 && isComplete} listMutations={listMutations}
           onListCreated={list => { if (list) { editor.clear(); setTab('list:' + list.id) } }} />} />
       <div className="sv-detail__notices">
+        {cancelFailed && <p role="alert">Could not confirm cancellation of this check. Check its current status before trying again.</p>}
         {notices}
         {checkId > 0 && <ReextractionFeedback state={reextraction} />}
       </div>

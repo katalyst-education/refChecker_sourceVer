@@ -8,10 +8,8 @@ import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
 import { expectHeadingOutline, headingLevels } from '../../test/headingOutline'
 
 const actions = vi.hoisted(() => ({ current: null }))
-const cancelling = vi.hoisted(() => ({ canCancel: false, cancel: vi.fn() }))
 
 vi.mock('./useDetailActions', () => ({ default: () => actions.current }))
-vi.mock('../../hooks/useCancelCheck', () => ({ default: () => cancelling }))
 vi.mock('../../hooks/useReferenceListMutations', () => ({
   default: () => ({ busy: false, error: '', setError: () => {}, run: async () => ({ ok: true }) }),
 }))
@@ -237,22 +235,39 @@ describe('CheckDetail without any reference entries', () => {
 })
 
 describe('CheckDetail while a check runs', () => {
-  it('asks before cancelling and keeps checking when the reader declines', () => {
-    cancelling.canCancel = true
-    cancelling.cancel.mockClear()
+  it('asks before cancelling, keeps checking on decline and shows a rejected stop on this check only', async () => {
+    const history = useHistoryStore.getState()
+    const cancel = vi.spyOn(api, 'cancelCheck').mockRejectedValueOnce(new Error('Connection lost'))
+    const refresh = vi.fn(async () => {
+      useHistoryStore.setState({ error: 'Could not load history' })
+    })
+    useHistoryStore.setState({ selectedCheckId: 40, selectedCheck: { id: 40, session_id: 'stop-test' }, fetchHistory: refresh })
     try {
-      setup({ all: withPending(15, 16), inProgress: true })
+      const { rerender } = render(<CheckDetail key={40} {...detailProps({ all: withPending(15, 16), inProgress: true })} />)
       fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
       const dialog = screen.getByRole('dialog', { name: 'Cancel this check?' })
       expect(dialog).toHaveTextContent('2 references not checked yet')
       fireEvent.click(within(dialog).getByRole('button', { name: 'Keep checking' }))
-      expect(cancelling.cancel).not.toHaveBeenCalled()
+      expect(cancel).not.toHaveBeenCalled()
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }))
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel check' }))
-      expect(cancelling.cancel).toHaveBeenCalledOnce()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Could not confirm cancellation of this check.')
+      expect(cancel).toHaveBeenCalledExactlyOnceWith('stop-test')
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(screen.getByRole('button', { name: 'Cancel check' })).toBeEnabled()
+      expect(within(paper()).getByRole('status')).toHaveTextContent('References 15 to 16 are still being checked')
+
+      // A server-confirmed completion can replace the progress without hiding the notice.
+      rerender(<CheckDetail key={40} {...detailProps()} />)
+      expect(screen.getByRole('alert')).toBe(alert)
+      expect(screen.queryByRole('button', { name: 'Cancel check' })).not.toBeInTheDocument()
+      rerender(<CheckDetail key={42} {...detailProps({ checkId: 42 })} />)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     } finally {
-      cancelling.canCancel = false
+      cancel.mockRestore()
+      useHistoryStore.setState(history)
     }
   })
 
