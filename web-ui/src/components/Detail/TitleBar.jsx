@@ -40,7 +40,7 @@ function ProgressLine({ processed, total, counts, phase }) {
 }
 
 /**
- * Title bar of the check (§1, §16): back link, file name (the page h2), meta
+ * Title bar of the check (§1, §16): back link, file name (the page title), meta
  * or progress line, tabs, and Re-check / Cancel check / Share results.
  */
 export default function TitleBar({ fileName, onBack, total, counts, removed, cancelled = false, inProgress, progress, tabs,
@@ -51,7 +51,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, can
         <button type="button" className="no-hover-fx sv-title__back" onClick={onBack}>
           <ArrowLeftIcon size={14} /> Recent checks
         </button>
-        <h2 className="sv-title__name">{fileName}</h2>
+        <h1 className="sv-title__name">{fileName}</h1>
         {inProgress ? (
           <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
         ) : cancelledBeforeExtraction ? (

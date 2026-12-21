@@ -266,12 +266,12 @@ export default function BatchSummaryView() {
 
   if (isLoadingBatch && !selectedBatch) {
     return (
-      <div className="p-6 text-center text-sm flex flex-col items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
-        <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+      <div role="status" className="p-6 text-center text-sm flex flex-col items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
+        <svg aria-hidden="true" className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
         </svg>
-        Loading batch…
+        <h1>Loading batch…</h1>
       </div>
     )
   }
@@ -284,7 +284,7 @@ export default function BatchSummaryView() {
         <svg className="w-10 h-10 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         </svg>
-        <p style={{ color: 'var(--color-text-primary)' }}>Couldn’t load this batch</p>
+        <h1 style={{ color: 'var(--color-text-primary)' }}>Couldn’t load this batch</h1>
         <p className="text-xs max-w-xs">{batchError}</p>
         <button
           type="button"
@@ -313,9 +313,9 @@ export default function BatchSummaryView() {
         <div className="flex items-start gap-3 flex-wrap">
           <LayersIcon size={24} className="flex-none" style={{ color: 'var(--color-text-secondary)' }} />
           <div className="flex-1 min-w-0">
-            <div className="text-base font-semibold truncate" style={{ color: 'var(--color-text-primary)' }}>
+            <h1 className="text-base font-semibold truncate" style={{ color: 'var(--color-text-primary)' }}>
               {selectedBatch.batch_label || `Batch of ${agg.total} ${agg.total === 1 ? 'paper' : 'papers'}`}
-            </div>
+            </h1>
             <div className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
               {agg.completed}/{agg.total} completed
               {agg.inProgress > 0 && <span style={{ color: TONES.progress.text }}> · {agg.inProgress} in progress</span>}

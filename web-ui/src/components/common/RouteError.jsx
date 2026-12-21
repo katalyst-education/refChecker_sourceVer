@@ -14,7 +14,7 @@ export default function RouteError({ check = false, status, denied = false, onBa
 
   return (
     <section className="mx-auto w-full max-w-4xl p-4">
-      <h2 className="text-xl font-semibold">{title}</h2>
+      <h1 className="text-xl font-semibold">{title}</h1>
       <p className="my-2" role="alert">{reason}</p>
       <RecentChecksLink onBack={onBack} />
     </section>

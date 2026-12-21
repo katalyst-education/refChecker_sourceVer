@@ -129,6 +129,7 @@ describe('Batch summary navigation and failures', () => {
   it('offers Retry and a way back to Recent checks for a missing batch', () => {
     historyState.batchError = 'Batch not found'
     render(<BatchSummaryView />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Couldn’t load this batch' })).toBeVisible()
     expect(screen.getByText('Batch not found')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(historyState.selectBatch).toHaveBeenCalledWith('b1')

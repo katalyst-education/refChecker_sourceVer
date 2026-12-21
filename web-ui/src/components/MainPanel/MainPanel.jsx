@@ -261,7 +261,7 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
       ) : showDetail && detailError ? (
         <RouteError check status={detailErrorStatus} onBack={onStartCheck} />
       ) : showDetail && isLoadingDetail && !hasSelectedCheckData ? (
-        <p className="sv-detail__loading" role="status"><span className="sv-dspinner" aria-hidden="true" /> Loading check…</p>
+        <div role="status"><h1 className="sv-detail__loading"><span className="sv-dspinner" aria-hidden="true" /> Loading check…</h1></div>
       ) : showDetail ? (
         <CheckDetail
           key={selectedCheckId}

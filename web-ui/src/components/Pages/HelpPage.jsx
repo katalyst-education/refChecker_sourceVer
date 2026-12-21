@@ -12,9 +12,7 @@ import './Pages.scss'
 const UPSTREAM_GITHUB_URL = 'https://github.com/markrussinovich/refchecker'
 const ISSUES_URL = `${UPSTREAM_GITHUB_URL}/issues/new`
 const SUPPORT_EMAILS = ['ariorad.moniri@live.acibadem.edu.tr', 'mark.russinovich@microsoft.com']
-// Basic, reliable mailto: primary recipient + cc so every client parses it (some
-// choke on a bare comma-joined recipient list). Rendered as a real <a href> so
-// the OS / global link handler opens the mail client — a JS handler can no-op.
+// Keep secondary recipients in Cc for clients that do not parse a comma-separated To field.
 const [SUPPORT_TO, ...SUPPORT_CC] = SUPPORT_EMAILS
 const MAILTO_URL = `mailto:${SUPPORT_TO}?cc=${encodeURIComponent(SUPPORT_CC.join(','))}&subject=${encodeURIComponent('SourceVerifier support')}`
 

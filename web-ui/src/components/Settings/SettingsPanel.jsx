@@ -1864,7 +1864,7 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
     <main id={mainId} className="sv-page sv-settings" aria-labelledby="settings-heading">
       <div className="sv-page__column">
         <div className="sv-page__head sv-settings__head">
-          <h2 id="settings-heading" className="sv-page__title sv-page__heading" tabIndex={-1} ref={headingRef}>Settings</h2>
+          <h1 id="settings-heading" className="sv-page__title sv-page__heading" tabIndex={-1} ref={headingRef}>Settings</h1>
           <button type="button" className="no-hover-fx sv-page__close" onClick={closeSettings} aria-label="Close settings" title="Close settings (Esc)">
             <CloseIcon size={20} />
           </button>

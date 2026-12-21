@@ -314,7 +314,7 @@ describe('AdminPanel', () => {
     const onClose = vi.fn()
     render(<AdminPanel open onClose={onClose} />)
     const page = screen.getByRole('main', { name: 'Statistics' })
-    expect(within(page).getByRole('heading', { level: 2, name: 'Statistics' })).toHaveFocus()
+    expect(within(page).getByRole('heading', { level: 1, name: 'Statistics' })).toHaveFocus()
     expect(within(page).getByText('How SourceVerifier is used on this server.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
     expect(onClose).toHaveBeenCalledTimes(1)

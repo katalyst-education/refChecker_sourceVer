@@ -15,7 +15,7 @@ export default function AppHeader({ section, onNavigate, onOpenStatistics, stati
       {menuButton}
       <div className="sv-header__brand">
         <span className="sv-header__mark" aria-hidden="true"><DocumentIcon size={18} /></span>
-        <h1 className="sv-header__name header-title-text">SourceVerifier</h1>
+        <span className="sv-header__name header-title-text">SourceVerifier</span>
       </div>
       <nav className="sv-header__tabs" aria-label="SourceVerifier sections">
         {SHELL_SECTIONS.map(({ id, label }) => (

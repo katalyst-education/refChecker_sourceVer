@@ -72,7 +72,7 @@ describe('Settings page, General', () => {
   it('is a page with the design navigation and General selected', () => {
     open()
     const page = screen.getByRole('main', { name: 'Settings' })
-    expect(within(page).getByRole('heading', { level: 2, name: 'Settings' })).toHaveFocus()
+    expect(within(page).getByRole('heading', { level: 1, name: 'Settings' })).toHaveFocus()
     const nav = within(screen.getByRole('navigation', { name: 'Settings sections' }))
     expect(nav.getAllByRole('button').map(button => button.textContent)).toEqual(['General', 'Language models', 'API keys', 'Accounts & teams'])
     expect(nav.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')

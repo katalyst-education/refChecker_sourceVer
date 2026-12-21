@@ -170,7 +170,7 @@ export default function MyFolders({ mainId, onOpenCheck, onUpload, recentToFile 
       <div className="sv-page__column">
         <div className="sv-page__head my-folders__head">
           <div className="sv-page__heading">
-            <h2 id="my-folders-heading" className="sv-page__title" tabIndex={-1} ref={heading}>My folders</h2>
+            <h1 id="my-folders-heading" className="sv-page__title" tabIndex={-1} ref={heading}>My folders</h1>
             <p className="sv-page__lead">A folder collects the documents of one course, so you see at a glance which of them need a closer look.</p>
           </div>
           {!!folders?.length && newFolderButton}

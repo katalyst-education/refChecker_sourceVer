@@ -128,9 +128,9 @@ test.describe('SourceVerifier Web UI', () => {
   });
 
   test('should load the homepage', async ({ page }) => {
-    await expect(page.locator('h1')).toContainText('SourceVerifier');
-    // Check main panel is visible
-    await expect(page.getByRole('heading', { name: 'Check a document' })).toBeVisible();
+    await expect(page.getByRole('banner')).toContainText('SourceVerifier');
+    // The page title is the one h1; the product name stays in the banner.
+    await expect(page.locator('h1')).toHaveText('Check a document');
     await expect(page.getByRole('region', { name: 'Check a document' })).toBeVisible();
   });
 

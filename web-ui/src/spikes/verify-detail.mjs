@@ -95,7 +95,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   const recent = page.getByRole('region', { name: 'Recent checks' })
   await recent.getByRole('button', { name: 'A Systematic Mapping Study of Reliable Referencing', exact: true }).click()
   const main = page.getByRole('main', { name: 'SourceVerifier check workspace' })
-  await expect(main.getByRole('heading', { level: 2, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
+  await expect(main.getByRole('heading', { level: 1, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
   await expect(page.locator('h1')).toHaveCount(1)
   await expect(main.getByText('36 references: 31 verified, 1 corrected, 2 warnings, 1 error, 1 unverified')).toBeVisible()
   const tabs = main.getByRole('tablist', { name: 'Check views' })
@@ -365,7 +365,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await main.getByRole('button', { name: 'Recent checks' }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await recent.getByRole('button', { name: 'A Systematic Mapping Study of Reliable Referencing', exact: true }).click()
-  await expect(main.getByRole('heading', { level: 2, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
+  await expect(main.getByRole('heading', { level: 1, name: 'ICDTE_DE5031_Bigler_chatti.docx' })).toBeVisible()
   // Opened at 390 px, the check shows [1] with its inline card and no horizontal overflow.
   await expect(paper.getByRole('article', { name: firstTitle })).toBeVisible()
   await expect(unverifiedEntry).toHaveCSS('color', 'rgb(82, 82, 82)')

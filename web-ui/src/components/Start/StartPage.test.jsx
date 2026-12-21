@@ -7,16 +7,14 @@ import StartPage from './StartPage'
 vi.mock('./RecentChecks', () => ({ default: () => <section aria-label="Recent checks" /> }))
 
 describe('StartPage', () => {
-  it('titles the page with an h2 below the single h1 of the header', () => {
+  it('gives the page its own primary heading', () => {
     render(
       <>
         <AppHeader section="checks" onNavigate={() => {}} />
         <StartPage input={<div>input</div>} />
       </>,
     )
-    expect(screen.getByRole('heading', { level: 2, name: 'Check a document' })).toBeTruthy()
-    const h1 = screen.getAllByRole('heading', { level: 1 })
-    expect(h1).toHaveLength(1)
-    expect(h1[0].textContent).toBe('SourceVerifier')
+    const title = screen.getByRole('heading', { level: 1, name: 'Check a document' })
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([title])
   })
 })

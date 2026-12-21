@@ -123,11 +123,11 @@ describe('My folders', () => {
     expect(api.exportFolderFile).toHaveBeenCalledWith(9, 'docx')
   })
 
-  it('titles the page with an h2 and offers the head action only when folders exist', async () => {
+  it('titles the page with an h1 and offers the head action only when folders exist', async () => {
     render(<MyFolders />)
-    const title = screen.getByRole('heading', { level: 2, name: 'My folders' })
+    const title = screen.getByRole('heading', { level: 1, name: 'My folders' })
     expect(title).toHaveFocus()
-    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([title])
     expect(await screen.findByText('1 folder')).toBeInTheDocument()
     expect(screen.getByText('Each square is one reference:').parentElement).toHaveTextContent('Each square is one reference:VerifiedCorrectedWarningErrorUnverified')
     expect(screen.getAllByRole('button', { name: 'New folder' })).toHaveLength(1)

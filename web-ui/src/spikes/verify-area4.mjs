@@ -152,8 +152,8 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await page.reload()
   await sections.getByRole('button', { name: 'Reference library' }).click()
   const library = page.getByRole('main', { name: 'SourceVerifier check workspace' })
-  await expect(library.getByRole('heading', { level: 2, name: 'Reference library' })).toBeVisible()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('SourceVerifier')
+  await expect(library.getByRole('heading', { level: 1, name: 'Reference library' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reference library')
   const table = library.getByRole('table', { name: 'References' })
   await expect(table.getByRole('columnheader')).toHaveText(['Status', 'Reference', 'Found in', 'Seen', 'Last seen in', 'Actions'])
   await expect(table.locator('.sv-library__row')).toHaveCount(9)
@@ -165,7 +165,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await expect(library.getByText('1–9 of 1,284 references')).toBeVisible()
   await expect(library.getByRole('button', { name: 'Previous' })).toBeDisabled()
   // Exact shared tokens: page background, title size, IBM Plex Sans.
-  const look = await library.getByRole('heading', { level: 2 }).evaluate((title) => {
+  const look = await library.getByRole('heading', { level: 1 }).evaluate((title) => {
     const style = getComputedStyle(title)
     return [style.fontSize, style.lineHeight, style.fontWeight, style.fontFamily.split(',')[0].replace(/["']/g, ''),
       getComputedStyle(title.closest('.sv-page')).backgroundColor, document.fonts.check('14px "IBM Plex Sans"')]
@@ -233,7 +233,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await desktop()
   await library.getByRole('button', { name: 'Check a document' }).click()
   await expect(sections.getByRole('button', { name: 'Recent checks' })).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByRole('heading', { level: 2, name: 'Check a document' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Check a document' })).toBeVisible()
   state.library = 'full'
   state.libraryRows = [...LIBRARY]
   console.log('Production Reference library: table, server filter and search, pager, remove dialog, error, empty state, 390 px passed')
@@ -242,7 +242,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   const rail = page.getByRole('navigation', { name: 'Application' })
   await rail.getByRole('button', { name: 'Settings' }).click()
   const settings = page.getByRole('main', { name: 'Settings' })
-  await expect(settings.getByRole('heading', { level: 2, name: 'Settings' })).toBeFocused()
+  await expect(settings.getByRole('heading', { level: 1, name: 'Settings' })).toBeFocused()
   await expect(rail.getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
   await expect(sections.locator('[aria-current="page"]')).toHaveCount(0)
   const settingsNav = settings.getByRole('navigation', { name: 'Settings sections' })
@@ -298,7 +298,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await desktop()
   await rail.getByRole('button', { name: 'Settings' }).click()
   await expect(settings).toHaveCount(0)
-  await expect(page.getByRole('heading', { level: 2, name: 'Check a document' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Check a document' })).toBeVisible()
   // The close control returns to the view below and to the button that opened the page.
   await rail.getByRole('button', { name: 'Settings' }).focus()
   await page.keyboard.press('Enter')
@@ -311,7 +311,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   const statisticsButton = page.getByRole('button', { name: 'Statistics', exact: true })
   await statisticsButton.click()
   const statistics = page.getByRole('main', { name: 'Statistics' })
-  await expect(statistics.getByRole('heading', { level: 2, name: 'Statistics' })).toBeFocused()
+  await expect(statistics.getByRole('heading', { level: 1, name: 'Statistics' })).toBeFocused()
   await expect(statistics.getByText('How SourceVerifier is used on this server.')).toBeVisible()
   await expect(statisticsButton).toHaveAttribute('aria-current', 'page')
   await expect(sections.locator('[aria-current="page"]')).toHaveCount(0)
@@ -361,13 +361,13 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   state.statistics = 'full'
   await statistics.getByRole('button', { name: 'Close statistics' }).click()
   await expect(statistics).toHaveCount(0)
-  await expect(page.getByRole('heading', { level: 2, name: 'Check a document' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Check a document' })).toBeVisible()
   await sections.getByRole('button', { name: 'My folders' }).click()
   console.log('Production Statistics: tiles, chart, breakdowns, range, users and papers, no data, error, 390 px passed')
 
   // ---- My folders --------------------------------------------------------
   const folders = page.getByRole('main', { name: 'My folders' })
-  await expect(folders.getByRole('heading', { level: 2, name: 'My folders' })).toBeFocused()
+  await expect(folders.getByRole('heading', { level: 1, name: 'My folders' })).toBeFocused()
   await expect(folders.getByText('3 folders')).toBeVisible()
   await expect(folders.locator('.sv-legend')).toHaveText('Each square is one reference:VerifiedCorrectedWarningErrorUnverified')
   const seminar = folders.getByRole('button', { name: 'Seminar Medienpädagogik' })

@@ -53,7 +53,7 @@ describe('CheckDetail: continuing a cancelled check', () => {
       reference_key: 'check:reextract-errors', operation_type: 'reextract-errors', status: 'queued',
     } })
     renderCancelled()
-    expect(screen.getByRole('heading', { name: 'cut.pdf' }).parentElement).toHaveTextContent('Cancelled — 1 of 3 checked')
+    expect(screen.getByRole('heading', { level: 1, name: 'cut.pdf' }).parentElement).toHaveTextContent('Cancelled — 1 of 3 checked')
     expect(screen.getByText(/reference occurrences in this check, not distinct works/i)).toBeVisible()
     const open = await screen.findByRole('button', { name: 'Re-check open references (2)' })
     await waitFor(() => expect(open).toBeEnabled())

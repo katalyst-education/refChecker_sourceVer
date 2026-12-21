@@ -11,7 +11,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-.sv-detail :is(p, h2, h3, h4, ul, ol, dl, dd, figure) { margin: 0; }
+.sv-detail :is(p, h1, h2, h3, h4, ul, ol, dl, dd, figure) { margin: 0; }
 .sv-detail :is(ul, ol) { padding: 0; list-style: none; }
 .sv-detail :is(button, a, input, summary):focus-visible,
 .sv-pop :is(button, a, input):focus-visible { outline: 2px solid var(--sv-focus); outline-offset: -2px; }

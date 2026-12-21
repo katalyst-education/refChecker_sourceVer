@@ -65,7 +65,7 @@ describe('Reference library', () => {
   it('lists references with status, source, count and the pager', async () => {
     render(<ReferenceLibrary />)
     expect(screen.getByText(/counts works once, even when they appear in multiple checks/i)).toBeVisible()
-    expect(screen.getByRole('heading', { level: 2, name: 'Reference library' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toBeInTheDocument()
     const first = within(await rowOf('Attention is all you need'))
     expect(first.getByText('Verified')).toBeInTheDocument()
     expect(first.getByText('Vaswani, A., Shazeer, N., Parmar, N. et al. · 2017 · NeurIPS')).toBeInTheDocument()
@@ -221,7 +221,7 @@ describe('Reference library', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear library' }))
     expect(await screen.findByRole('heading', { name: 'Your library is empty' })).toBeInTheDocument()
     expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null)
-    expect(screen.getByRole('heading', { level: 2, name: 'Reference library' })).toHaveFocus()
+    expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toHaveFocus()
   })
 
   it('can still cancel a removal while earlier checks are being scanned', async () => {
