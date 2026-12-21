@@ -7,6 +7,8 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
+
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -14,21 +16,9 @@ _DOCUMENT = "word/document.xml"
 _RAISED_POSITION = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?)(?:mm|cm|in|pt|pc|pi)?")
 # A small archive can unpack to far more than its upload size. Normal
 # conversion reads only document.xml; the optional audit also reads styles.
-_TEXT_XML_BYTES = 32 * 1024 * 1024
+_TEXT_XML_BYTES = DOCUMENT_TEXT_XML_BYTES
 _AUDIT_PART_BYTES = _TEXT_XML_BYTES
 _AUDIT_TOTAL_BYTES = 64 * 1024 * 1024
-
-
-class DocxXmlBudgetExceeded(ValueError):
-    """The size of the unpacked Word XML exceeds the reader's budget."""
-
-
-def _read_unpacked_xml(archive: ZipFile, part: str, limit: int) -> bytes:
-    with archive.open(part) as xml:
-        data = xml.read(limit + 1)
-    if len(data) > limit:
-        raise DocxXmlBudgetExceeded(f"DOCX unpacked XML exceeds the size limit ({part}).")
-    return data
 
 
 class _UnpackedBudget:
@@ -39,7 +29,7 @@ class _UnpackedBudget:
 
     def read(self, archive: ZipFile, part: str) -> bytes:
         limit = min(_AUDIT_PART_BYTES, self.remaining)
-        data = _read_unpacked_xml(archive, part, limit)
+        data = read_unpacked_xml(archive, part, limit, format_name="DOCX")
         self.remaining -= len(data)
         return data
 
@@ -47,7 +37,7 @@ class _UnpackedBudget:
 def extract_docx_text(path: Path) -> str:
     """Keep the plain-text view used for reference extraction and contexts."""
     with ZipFile(path) as archive:
-        xml = _read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES)
+        xml = read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES, format_name="DOCX")
     return _paragraph_text(ET.fromstring(xml))
 
 

@@ -121,6 +121,28 @@ def test_docx_upload_is_converted_off_the_event_loop_and_checks_unpacked_xml(api
     assert all(ident != threading.get_ident() for ident in worker_threads)
 
 
+def test_odt_upload_checks_unpacked_content_xml_budget(api_main, tmp_path, monkeypatch):
+    xml = b'<office><body><p>Ordinary reference text.</p></body></office>'
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('content.xml', xml)
+
+    monkeypatch.setattr(api_main, '_ODT_XML_BYTES', len(xml) - 1)
+    with pytest.raises(HTTPException) as exc:
+        _start(api_main, _FakeUpload('refused.odt', buffer.getvalue()))
+
+    assert exc.value.status_code == 413
+    assert 'ODT unpacked XML' in exc.value.detail
+    assert api_main._test_created == []
+    assert not list(tmp_path.rglob('*refused.odt*'))
+
+    monkeypatch.setattr(api_main, '_ODT_XML_BYTES', len(xml))
+    result = _start(api_main, _FakeUpload('valid.odt', buffer.getvalue()))
+    assert result['source'].endswith('.odt.txt')
+    converted, = tmp_path.rglob('*valid.odt.txt')
+    assert converted.read_text(encoding='utf-8') == 'Ordinary reference text.'
+
+
 def _start_batch(api_main, uploads):
     user = api_main.UserInfo(id=1, email="user@example.com", name="User", provider="github", is_admin=False)
 
@@ -250,7 +272,7 @@ def test_cancelled_upload_reclaims_the_upload_when_its_worker_fails(api_main, tm
             assert release.wait(timeout=5)
             source_was_readable.append(source.read_bytes() == b"harmless stub input")
             if kind == "docx":
-                raise api_main.DocxXmlBudgetExceeded("stub refusal")
+                raise api_main.DocumentXmlBudgetExceeded("stub refusal")
             raise HTTPException(status_code=413, detail="stub refusal")
 
         upload = _FakeUpload(f"stub.{kind}", b"harmless stub input")

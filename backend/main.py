@@ -74,7 +74,8 @@ from .database import (
 )
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .docx_text import DocxXmlBudgetExceeded, extract_docx_text
+from .document_xml import DOCUMENT_TEXT_XML_BYTES, DocumentXmlBudgetExceeded, read_unpacked_xml
+from .docx_text import extract_docx_text
 from .check_failures import classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
@@ -193,6 +194,7 @@ def _form_default_value(value):
 
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_FILE_BYTES = int(os.environ.get("MAX_UPLOAD_FILE_BYTES", str(25 * 1024 * 1024)))
+_ODT_XML_BYTES = DOCUMENT_TEXT_XML_BYTES
 # Bulk-mode caps. Defaults raised in v0.7.42 after a user reported a
 # 796-paper batch being truncated to 50. The new defaults cover that
 # case with headroom: 1000 papers, 500 MB total post-extract, 250 MB
@@ -1284,24 +1286,19 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
                 import re as _re
                 text = _re.sub(r"<[^>]+>", "", raw)
         elif suffix == ".odt":
-            try:
-                import zipfile
-                import xml.etree.ElementTree as ET
-                with zipfile.ZipFile(source_path) as zf:
-                    with zf.open("content.xml") as f:
-                        tree = ET.parse(f)
-                # Concatenate every text node.
-                chunks = [(el.text or "") for el in tree.getroot().iter() if el.text]
-                text = "\n".join(c for c in chunks if c.strip())
-            except Exception as e:
-                logger.warning("ODT extraction failed for %s: %s", source_path.name, e)
+            import zipfile
+            import xml.etree.ElementTree as ET
+
+            with zipfile.ZipFile(source_path) as archive:
+                xml = read_unpacked_xml(archive, "content.xml", _ODT_XML_BYTES, format_name="ODT")
+            text = "\n".join(el.text for el in ET.fromstring(xml).iter() if el.text and el.text.strip())
 
         if not text:
             return None
         out.write_text(text, encoding="utf-8")
         logger.info("Converted %s -> %s (%d chars)", source_path.name, out.name, len(text))
         return out
-    except DocxXmlBudgetExceeded:
+    except DocumentXmlBudgetExceeded:
         raise
     except Exception as e:
         logger.warning("Conversion failed for %s: %s", source_path.name, e)
@@ -1339,7 +1336,7 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
         if suffix in _TEXT_CONVERTIBLE_SUFFIXES:
             try:
                 converted = _maybe_convert_to_text(path)
-            except DocxXmlBudgetExceeded as exc:
+            except DocumentXmlBudgetExceeded as exc:
                 logger.warning("Conversion refused for %s: %s", path.name, exc)
                 return None
             if converted is not None and _existing_file(converted):
@@ -2865,7 +2862,7 @@ async def start_check(
                         _maybe_convert_to_text, file_path,
                         cleanup_paths=(file_path, file_path.with_suffix(file_path.suffix + ".txt")),
                     )
-                except DocxXmlBudgetExceeded as exc:
+                except DocumentXmlBudgetExceeded as exc:
                     file_path.unlink(missing_ok=True)
                     raise HTTPException(status_code=413, detail=str(exc)) from exc
                 if converted is not None:
