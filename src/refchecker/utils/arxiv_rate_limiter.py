@@ -95,7 +95,10 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
 
     try:
         resp = requests.get(url, timeout=timeout)
-        _arxiv_cache.put(url, resp.status_code, resp.text)
+        # Only answers are kept. A cached 429 or 503 page would later be
+        # returned as the content of the page.
+        if resp.status_code in (200, 404):
+            _arxiv_cache.put(url, resp.status_code, resp.text)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
