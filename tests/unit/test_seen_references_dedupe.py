@@ -316,6 +316,78 @@ def test_old_key_resolves_for_lookup_upsert_and_delete(db_path):
     assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
 
 
+TITLE_KEY = 'title:synthetic widgets a study:2020'
+_SAME_WORK_WITHOUT_DOI = {'title': TITLE, 'authors': list(AUTHORS), 'year': 2020, 'status': 'verified'}
+_TWIN = {'title': TITLE, 'authors': ['Cy Other'], 'year': 2020, 'status': 'verified'}
+
+
+def _merge_title_row_onto_doi(path):
+    _row(path, KEY)
+    _row(path, TITLE_KEY)
+    assert _dedupe().run(path, apply=True)['merged_groups'] == 1
+    assert [(a['alias_key'], a['identity_key']) for a in _rows(path, ALIASES)] == [(TITLE_KEY, KEY)]
+
+
+def test_title_alias_resolves_only_for_the_same_first_author(db_path):
+    _merge_title_row_onto_doi(db_path)
+    database = Database(db_path)
+    assert Database.reference_identity_key(_SAME_WORK_WITHOUT_DOI) == TITLE_KEY
+
+    assert asyncio.run(database.lookup_reference_identity(_SAME_WORK_WITHOUT_DOI))['identity_key'] == KEY
+    assert asyncio.run(database.upsert_verified_reference(_SAME_WORK_WITHOUT_DOI)) == KEY
+    assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
+
+
+@pytest.mark.parametrize('twin', [_TWIN, {**_TWIN, 'authors': []}], ids=['other first author', 'no author'])
+def test_title_twin_never_reads_or_writes_the_merged_row(db_path, twin):
+    _merge_title_row_onto_doi(db_path)
+    database = Database(db_path)
+    [merged] = _rows(db_path)
+    assert Database.reference_identity_key(twin) == TITLE_KEY
+
+    assert asyncio.run(database.lookup_reference_identity(twin)) is None
+    own_key = asyncio.run(database.upsert_verified_reference(twin))
+    assert asyncio.run(database.upsert_verified_reference(twin)) == own_key  # and it stays on its own row
+
+    assert own_key not in (KEY, TITLE_KEY)
+    rows = {row['identity_key']: row for row in _rows(db_path)}
+    assert rows[KEY] == merged
+    assert (json.loads(rows[own_key]['authors']), rows[own_key]['times_seen']) == (twin['authors'], 2)
+    assert asyncio.run(database.lookup_reference_identity(twin))['identity_key'] == own_key
+    by_doi = asyncio.run(database.lookup_reference_identity({'title': TITLE, 'doi': DOI}))
+    assert json.loads(by_doi['authors']) == list(AUTHORS)
+
+    report = _dedupe().rollback(db_path, apply=True)  # the twin did not block the way back
+
+    assert (report['restored_rows'], report['conflicts']) == (2, 0)
+    assert {row['identity_key'] for row in _rows(db_path)} == {KEY, TITLE_KEY, own_key}
+
+
+def test_title_alias_is_not_resolved_when_the_merged_row_is_gone(db_path):
+    _merge_title_row_onto_doi(db_path)
+    database = Database(db_path)
+    assert asyncio.run(database.delete_verified_reference(KEY)) is True
+
+    assert asyncio.run(database.lookup_reference_identity(_SAME_WORK_WITHOUT_DOI)) is None
+    assert asyncio.run(database.upsert_verified_reference(_SAME_WORK_WITHOUT_DOI)) != KEY
+
+
+def test_a_real_row_under_an_old_key_takes_precedence_over_the_alias(db_path):
+    _pair(db_path)
+    _dedupe().run(db_path, apply=True)
+    _row(db_path, OLD_KEY, title='Reused synthetic key')
+    database = Database(db_path)
+
+    assert asyncio.run(database.lookup_reference_identity(_OLD_REFERENCE))['identity_key'] == OLD_KEY
+    comparison = asyncio.run(database.citation_comparison(_OLD_REFERENCE, {'cached_identity': OLD_KEY}))
+    assert comparison['previous_citation']['title'] == 'Reused synthetic key'
+    assert asyncio.run(database.upsert_verified_reference(_OLD_REFERENCE)) == OLD_KEY
+    assert {row['identity_key']: row['times_seen'] for row in _rows(db_path)} == {KEY: 5, OLD_KEY: 2}
+
+    assert asyncio.run(database.delete_verified_reference(OLD_KEY)) is True
+    assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
+
+
 def test_starting_the_app_does_not_merge(db_path):
     _pair(db_path)
     before = _rows(db_path)

@@ -3516,9 +3516,9 @@ class Database:
             # Serialize matching and writing the designation so concurrent
             # reports cannot both claim an as-yet undesignated row.
             await db.execute("BEGIN IMMEDIATE")
-            ident = await self._resolve_identity_alias(db, ident)
+            ident = await self._resolve_identity_alias(db, ident, ref)
             ident, library_title, report_identity = await self._report_designation_identity(db, ref, ident)
-            ident = await self._resolve_identity_alias(db, ident)
+            ident = await self._resolve_identity_alias(db, ident, ref)
             if report_identity[0]:
                 # Preserve identity evidence, not citation metadata, across a bare re-citation.
                 result[_LIBRARY_REPORT_IDENTITY] = report_identity
@@ -3634,7 +3634,7 @@ class Database:
             return None
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
-            ident = await self._resolve_identity_alias(db, ident)
+            ident = await self._resolve_identity_alias(db, ident, ref)
             row = await self._select_reference_identity(db, ident)
             if not ident.startswith("title:"):
                 return row
@@ -3643,14 +3643,33 @@ class Database:
                 return row if resolved == ident else await self._select_reference_identity(db, resolved)
             return row if row is not None else await self._select_reference_identity(db, ident + ":undesignated")
 
-    @staticmethod
-    async def _resolve_identity_alias(db, ident: str) -> str:
-        """Map a key replaced by the duplicate merge to the row that took its place."""
-        cursor = await db.execute(
-            "SELECT identity_key FROM verified_reference_identity_alias WHERE alias_key = ?", (ident,),
-        )
-        row = await cursor.fetchone()
-        return row[0] if row else ident
+    @classmethod
+    async def _resolve_identity_alias(cls, db, ident: str, ref: Optional[Dict[str, Any]] = None) -> str:
+        """Map a key replaced by the duplicate merge to the row that took its place.
+
+        A row stored under the key itself always wins over the alias. Without
+        ``ref`` the key is a saved handle to one row and is followed as is.
+        With ``ref``, a DOI or arXiv key is followed too, but a title or hash
+        key also fits other works: it is followed only if the first author of
+        ``ref`` is the one on the merged row. Any other reference gets a key
+        of its own, so it neither reads nor overwrites the merged row and does
+        not occupy the replaced key that a rollback restores.
+        """
+        async def one(sql: str, key: str):
+            return await (await db.execute(sql, (key,))).fetchone()
+
+        if not ident or await one("SELECT 1 FROM verified_reference_identity WHERE identity_key = ?", ident):
+            return ident
+        alias = await one("SELECT identity_key FROM verified_reference_identity_alias WHERE alias_key = ?", ident)
+        if not alias:
+            return ident
+        if ref is None or ident.startswith(("doi:", "arxiv:")):
+            return alias[0]
+        surname = cls._first_author_surname(cls._author_names(ref.get("authors")))
+        merged = await one("SELECT authors FROM verified_reference_identity WHERE identity_key = ?", alias[0])
+        if surname and merged and cls._first_author_surname(cls._author_names(merged[0])) == surname:
+            return alias[0]
+        return f"{ident}:unmerged:{surname or '_'}"
 
     @staticmethod
     async def _select_reference_identity(db, ident: str) -> Optional[Dict[str, Any]]:
