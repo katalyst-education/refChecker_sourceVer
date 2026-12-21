@@ -20,6 +20,7 @@ import urllib3
 
 from .citation_urls import strip_citation_url_punctuation
 from .doi_utils import normalize_doi
+from .web_access_errors import PinnedFetchProxyRequired
 
 logger = logging.getLogger(__name__)
 
@@ -167,8 +168,8 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
 
     Resolve and pin a public address separately for each hop. This prevents
     a second hostname lookup from changing the destination of the fetch.
-    Raises ValueError for a refused hop and
-    requests.exceptions.TooManyRedirects after _MAX_REDIRECTS hops.
+    Raises PinnedFetchProxyRequired if the configured route requires a proxy,
+    ValueError for an invalid endpoint, or TooManyRedirects at the redirect limit.
     """
     current_url = url
     with requests.Session() as session:
@@ -182,6 +183,11 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
         session.mount('http://', adapter)
         session.mount('https://', adapter)
         for _ in range(_MAX_REDIRECTS + 1):
+            # Inspect the route Requests would select, including URL normalization,
+            # without giving its environment settings control of the transport.
+            prepared_url = requests.Request('GET', current_url).prepare().url
+            if requests.utils.select_proxy(prepared_url, requests.utils.get_environ_proxies(prepared_url)):
+                raise PinnedFetchProxyRequired()
             response = _get_from_pinned_addresses(
                 session, adapter, current_url, _resolve_remote_fetch_addresses(current_url),
                 headers=headers, timeout=timeout,
@@ -215,7 +221,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
     the raw PDF bytes on the first success.  Retries with exponential backoff
     on 403/429 responses (common with OpenReview rate limiting) and on
     connection/timeout errors until *max_retry_seconds* have elapsed.
-    Raises on failure.
+    Raises on failure; a proxy policy refusal stops the download immediately.
     """
     import time as _time
 
@@ -276,6 +282,8 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                     logger.warning(f"URL might not be a PDF. Content-Type: {content_type}")
 
                 return response.content
+            except PinnedFetchProxyRequired:
+                raise  # A routing policy refusal is terminal, even with other candidates.
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
                 # Connection-level failures: retry with backoff
                 last_exc = exc

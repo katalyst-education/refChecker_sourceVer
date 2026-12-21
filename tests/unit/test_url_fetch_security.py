@@ -12,6 +12,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 from refchecker.utils import url_utils
 
 
+@pytest.fixture(autouse=True)
+def _isolate_proxy_environment(monkeypatch):
+    for scheme in ('http', 'https', 'all', 'no'):
+        variable = f'{scheme}_proxy'
+        monkeypatch.delenv(variable, raising=False)
+        monkeypatch.delenv(variable.upper(), raising=False)
+
+
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_public_fetch_uses_validated_address_and_original_authority(monkeypatch, scheme):
     lookups = []
@@ -31,8 +39,6 @@ def test_public_fetch_uses_validated_address_and_original_authority(monkeypatch,
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
-    monkeypatch.setenv("no_proxy", "")
-    monkeypatch.setenv(f"{scheme}_proxy", "http://proxy.example:8080")
     response = url_utils.get_public_url(f"{scheme}://public.example:8443/paper", headers={"host": "other.example"})
     assert response.content == b"paper"
     assert lookups == [("public.example", 8443)]
@@ -44,7 +50,6 @@ def test_pinned_tls_keeps_explicit_ca_bundle_without_environment_proxy(monkeypat
     bundle.touch()  # The fake pool records the path without reading a certificate.
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     monkeypatch.setenv(variable, str(bundle))
-    monkeypatch.setenv("https_proxy", "http://proxy.example:8080")
     monkeypatch.setattr(url_utils, "_resolve_remote_fetch_addresses", lambda url: ["192.0.2.1"])
 
     def fake_urlopen(pool, *_args, **_kwargs):
@@ -57,6 +62,73 @@ def test_pinned_tls_keeps_explicit_ca_bundle_without_environment_proxy(monkeypat
 
     monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", fake_urlopen)
     assert url_utils.get_public_url("https://public.example/article").content == b"page"
+
+
+@pytest.mark.parametrize(('url', 'proxy_variable', 'no_proxy'), [
+    ('http://public.example/article', 'http_proxy', ''),
+    ('https://public.example/article', 'HTTPS_PROXY', ''),
+    ('https://public.example/article', 'ALL_PROXY', ''),
+    ('https://bücher.example/article', 'HTTPS_PROXY', 'bücher.example'),
+])
+def test_required_proxy_refuses_pinned_fetch_before_dns_or_send(monkeypatch, url, proxy_variable, no_proxy):
+    proxy = 'http://user:fixture-token@proxy.example:8080'
+    monkeypatch.setenv(proxy_variable, proxy)
+    monkeypatch.setenv('no_proxy', no_proxy)
+
+    def unexpected_use(*args, **kwargs):
+        pytest.fail('A proxy-required hop must not resolve or open a connection')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', unexpected_use)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', unexpected_use)
+
+    with pytest.raises(requests.exceptions.RequestException, match='requires a network proxy') as caught:
+        url_utils.get_public_url(url)
+    assert 'fixture-token' not in str(caught.value)
+
+
+def test_no_proxy_exempts_only_the_matching_hop(monkeypatch):
+    start = 'https://direct.example/article'
+    redirect = 'https://proxied.example/paper'
+    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:8080')
+    monkeypatch.setenv('NO_PROXY', 'direct.example')
+    lookups, seen_urls = [], []
+
+    def fake_resolve(url):
+        lookups.append(url)
+        return ['192.0.2.1']
+
+    monkeypatch.setattr(url_utils, '_resolve_remote_fetch_addresses', fake_resolve)
+    monkeypatch.setattr(
+        requests, 'Session',
+        lambda: _FakeSession([_FakeResponse(status_code=302, headers={'location': redirect})], seen_urls),
+    )
+
+    with pytest.raises(requests.exceptions.RequestException, match='requires a network proxy'):
+        url_utils.get_public_url(start)
+    assert lookups == seen_urls == [start]
+
+
+def test_pdf_download_does_not_retry_or_try_another_candidate_after_proxy_refusal(monkeypatch):
+    start = 'https://openreview.net/forum?id=fixture'
+    candidate = 'https://openreview.net/pdf?id=fixture'
+    redirect = 'https://proxied.example/paper'
+    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:8080')
+    monkeypatch.setenv('NO_PROXY', 'openreview.net')
+    lookups, seen_urls = [], []
+
+    def fake_resolve(url):
+        lookups.append(url)
+        return ['192.0.2.1']
+
+    monkeypatch.setattr(url_utils, '_resolve_remote_fetch_addresses', fake_resolve)
+    monkeypatch.setattr(
+        requests, 'Session',
+        lambda: _FakeSession([_FakeResponse(status_code=302, headers={'location': redirect})], seen_urls),
+    )
+
+    with pytest.raises(requests.exceptions.RequestException, match='requires a network proxy'):
+        url_utils.download_pdf_bytes(start)
+    assert lookups == seen_urls == [candidate]
 
 
 class _FakeResponse:

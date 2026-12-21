@@ -97,6 +97,24 @@ def test_exception_chain_handles_cycles():
     assert request_access_failure(error)['access_failure_type'] == 'connection_error'
 
 
+def test_required_proxy_diagnostic_explains_why_page_access_was_refused(checker, monkeypatch):
+    monkeypatch.setenv('https_proxy', 'http://user:fixture-token@proxy.example:8080')
+    monkeypatch.setenv('no_proxy', '')
+
+    def unexpected_use(*args, **kwargs):
+        pytest.fail('A proxy-required hop must not resolve or open a connection')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', unexpected_use)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', unexpected_use)
+
+    data, findings, _ = checker.verify_reference(REFERENCE)
+    assert data is None
+    assert findings[0]['verification_reason'] == 'url_access_failed'
+    assert findings[0]['access_failure_type'] == 'proxy_error'
+    assert 'requires a network proxy' in findings[0]['error_details']
+    assert 'fixture-token' not in findings[0]['error_details']
+
+
 def test_success_after_failure_has_no_stale_diagnostic(checker, monkeypatch):
     response = requests.Response()
     response.status_code = 200

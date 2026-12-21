@@ -6,6 +6,16 @@ from requests import exceptions as request_errors
 from urllib3 import exceptions as transport_errors
 
 
+class PinnedFetchProxyRequired(request_errors.RequestException):
+    """A configured proxy is required for a hop the pinned transport cannot send."""
+
+    description = ('Could not fetch the URL: this destination requires a network proxy, '
+                   'which the address-pinned fetch does not support.')
+
+    def __init__(self):
+        super().__init__(self.description)
+
+
 def url_access_failure(details, status_code=None, failure_type=None):
     finding = {
         'error_type': 'unverified',
@@ -51,6 +61,9 @@ def request_access_failure(error):
     elif contains(request_errors.SSLError, transport_errors.SSLError, ssl.SSLError):
         kind = 'tls_error'
         message = 'Could not establish a secure connection: the encrypted connection failed.'
+    elif contains(PinnedFetchProxyRequired):
+        kind = 'proxy_error'
+        message = PinnedFetchProxyRequired.description
     elif contains(request_errors.ProxyError, transport_errors.ProxyError):
         kind = 'proxy_error'
         message = 'Could not access the web page: the connection through the network proxy failed.'
