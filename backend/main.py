@@ -2651,6 +2651,19 @@ async def _can_access_presence_room(room_id: str, user_id: int) -> bool:
         return False
 
 
+def _keep_scan_result(accumulated_results: list, row: dict) -> None:
+    """Add a result of the running scan to the rows it saves.
+
+    A reference checked again before the scan completes (its source had not
+    answered) replaces its earlier result in place.
+    """
+    for position, kept in enumerate(accumulated_results):
+        if kept.get("ref_uid") == row["ref_uid"]:
+            accumulated_results[position] = row
+            return
+    accumulated_results.append(row)
+
+
 async def _broadcast_check_event_to_batch_room(check_id: int, event_type: str, data: dict) -> None:
     """Mirror a per-check realtime event (reference_result / summary_update) to
     the batch's presence room so every team member viewing it gets it live (R26).
@@ -3144,7 +3157,7 @@ async def run_check(
                         # Normal scans already assigned durable UIDs in document order.
                         if not uid:
                             data = ensure_reference_uids([*accumulated_results, data])[-1]
-                        accumulated_results.append(data)
+                        _keep_scan_result(accumulated_results, data)
                         scan_rows[data["ref_uid"]] = data
 
             # Always include check_id so the frontend can reliably route messages

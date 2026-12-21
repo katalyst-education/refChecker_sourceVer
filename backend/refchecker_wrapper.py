@@ -56,7 +56,7 @@ from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceC
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
 from refchecker.core.issue_policy import count_raw_errors
-from backend.reference_status import effective_reference_status
+from backend.reference_status import effective_reference_status, is_source_unavailable
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
 from refchecker.utils import provider_http
 from refchecker.utils.cache_utils import (
@@ -1390,6 +1390,18 @@ def _extract_pdf_text_cli_style(pdf_path: str, llm_provider) -> str:
 # This value is now managed by the global concurrency limiter
 DEFAULT_MAX_CONCURRENT_CHECKS = 6
 REFERENCE_TIMEOUT_SECONDS = 120.0
+# Before a scan completes, references whose sources did not answer are checked
+# again: in at most this many rounds, all waiting and checking together within
+# this many seconds.
+RECHECK_MAX_ROUNDS = 2
+RECHECK_BUDGET_SECONDS = 600.0
+_RECHECK_CANCEL_POLL_SECONDS = 0.5
+# A row carrying one of these was edited, judged or moved to a list by the user.
+_USER_CHANGE_FIELDS = ('user_verdict', 'review_list', 'correction_applied')
+
+
+async def _recheck_sleep(seconds):
+    await asyncio.sleep(seconds)
 
 
 async def _run_reference_check(check, *args):
@@ -3551,14 +3563,20 @@ class ProgressRefChecker:
         idx: int,
         total_refs: int,
         loop: asyncio.AbstractEventLoop,
-        limiter=None
-    ) -> Dict[str, Any]:
+        limiter=None,
+        recheck_until: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Check a single reference with per-session concurrency limiting.
         
         First checks the verification cache for a previous result.
         Acquires a slot from the session limiter before starting the check,
         and releases it when done. Stores result in cache on success.
+
+        ``recheck_until`` (a ``time.monotonic()`` value) marks the check of a
+        row that already shows a provisional result: the row is not announced
+        as being checked, and a check whose turn comes after that time is not
+        started and returns None.
         """
         if limiter is None:
             limiter = create_limiter()
@@ -3567,14 +3585,17 @@ class ProgressRefChecker:
         async with limiter:
             # Check for cancellation before starting
             await self._check_cancelled()
-            
-            # Emit that this reference is now being checked
-            await self.emit_progress("checking_reference", {
-                "index": idx + 1,
-                "ref_uid": reference.get("ref_uid"),
-                "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
-                "total": total_refs
-            })
+
+            if recheck_until is None:
+                # Emit that this reference is now being checked
+                await self.emit_progress("checking_reference", {
+                    "index": idx + 1,
+                    "ref_uid": reference.get("ref_uid"),
+                    "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
+                    "total": total_refs
+                })
+            elif time.monotonic() >= recheck_until:
+                return None
 
             # Global cache short-circuit before kicking off network checks.
             # Two layers: strict identity match first (DOI / arXiv /
@@ -3835,6 +3856,85 @@ class ProgressRefChecker:
 
         return result
 
+    async def _recheck_unavailable_references(self, references, results, total_refs, summary_fields):
+        """Check once more the references whose sources did not answer; update ``results`` in place.
+
+        Only rows that are unverified because a source failed or the check
+        timed out (is_source_unavailable) and that the user has not changed.
+        Each takes the path of the scan itself, so the result is the one a scan
+        with answering sources gives. Every round first waits for the cooldown
+        after HTTP 429 to end; a cooldown that outlasts the budget ends the
+        pass at once. What is still unanswered afterwards stays unverified with
+        its reason and is final. A result replaces its row through the events
+        of the scan: reference_result, then summary_update.
+        """
+        deadline = time.monotonic() + RECHECK_BUDGET_SECONDS
+        loop = asyncio.get_event_loop()
+
+        async def recheck(idx):
+            return idx, await self._check_single_reference_with_limit(
+                references[idx], idx, total_refs, loop, limiter=limiter, recheck_until=deadline)
+
+        for _round in range(RECHECK_MAX_ROUNDS):
+            open_indexes = [
+                idx for idx, row in sorted(results.items())
+                if is_source_unavailable(row) and not any(row.get(field) for field in _USER_CHANGE_FIELDS)
+            ]
+            if not open_indexes:
+                return
+            wake = time.monotonic() + max(provider_http.cooldown_remaining().values())
+            if wake >= deadline:
+                return
+            while True:
+                await self._check_cancelled()
+                wait = wake - time.monotonic()
+                if wait <= 0:
+                    break
+                await _recheck_sleep(min(wait, _RECHECK_CANCEL_POLL_SECONDS))
+
+            limiter = create_limiter()
+            # Checks still running when the budget ends send nothing more to
+            # the paced providers; the tasks copy this scope.
+            with provider_http.request_scope(deadline=deadline):
+                tasks = [asyncio.create_task(recheck(idx), name=f"ref-recheck-{idx}") for idx in open_indexes]
+            try:
+                for finished in asyncio.as_completed(tasks):
+                    try:
+                        idx, result = await finished
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        logger.error(f"Unexpected error while rechecking a reference: {e}")
+                        continue
+                    await self._check_cancelled()
+                    if result is None:
+                        continue  # not started within the budget: the provisional result stays
+                    if references[idx].get("ref_uid"):
+                        result["ref_uid"] = references[idx]["ref_uid"]
+                    if not result.get('year'):
+                        result['year'] = None
+                    results[idx] = result
+                    await self.emit_progress("reference_result", result)
+                    await self.emit_progress("summary_update", {
+                        "total_refs": total_refs,
+                        "processed_refs": len(results),
+                        **summary_fields,
+                        **self._sum_ref_stats(results.values(), is_complete=False),
+                        "progress_percent": round((len(results) / total_refs) * 100, 1),
+                    })
+            finally:
+                for task in tasks:
+                    task.cancel()
+
+    @classmethod
+    def _sum_ref_stats(cls, rows, is_complete: bool = True) -> Dict[str, int]:
+        """Add up the counters of settled rows."""
+        totals: Dict[str, int] = {}
+        for row in rows:
+            for name, value in cls._compute_ref_stats(row, is_complete).items():
+                totals[name] = totals.get(name, 0) + value
+        return totals
+
     async def _check_references_parallel(
         self,
         references: List[Dict[str, Any]],
@@ -4024,6 +4124,9 @@ class ProgressRefChecker:
                 # This prevents stalls when many cache hits complete rapidly
                 await asyncio.sleep(0)
         
+        await self._recheck_unavailable_references(
+            references, results, total_refs, {"regex_count": regex_count, "llm_count": llm_count})
+
         total_time = time.time() - start_time
         debug_log(f"[TIMING] Total parallel check completed in {total_time:.3f}s for {total_refs} refs")
         
