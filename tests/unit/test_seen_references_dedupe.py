@@ -44,9 +44,10 @@ def db_path(tmp_path):
 
 def _row(path, key, *, title=TITLE, authors=AUTHORS, year=2020, doi=DOI, arxiv_id=None,
          status='verified', times_seen=1, first_seen='2024-01-01 00:00:00',
-         last_seen='2024-01-02 00:00:00', check_id=None, cited=None, extra=None):
-    result = {'title': title, 'authors': list(authors), 'year': year, 'status': status,
-              'cited_metadata': {'title': title, 'authors': list(authors), 'year': year, **(cited or {})}}
+         last_seen='2024-01-02 00:00:00', check_id=None, cited=None, extra=None, snapshot=True):
+    result = {'title': title, 'authors': list(authors), 'year': year, 'status': status}
+    if snapshot:  # rows written by old versions have no cited_metadata
+        result['cited_metadata'] = {'title': title, 'authors': list(authors), 'year': year, **(cited or {})}
     if doi:
         result['doi'] = doi
     if arxiv_id:
@@ -127,6 +128,21 @@ _NO_MERGE = {
         {'cited': {'doi': DOI}}, {'cited': {'venue': 'arXiv'}}, 'publication_vs_preprint'),
     'publication vs preprint, separate identifiers': (
         {'arxiv_id': '2001.00001'}, {'key': 'arxiv:2001.00001', 'doi': None, 'arxiv_id': '2001.00001'}, None),
+    'preprint citation with a verified DOI vs citation without identifier': (
+        {'key': 'arxiv:2001.00001', 'doi': None, 'arxiv_id': '2001.00001', 'cited': {'arxiv_id': '2001.00001'},
+         'extra': {'verified_doi': DOI}}, {'key': KEY}, 'publication_vs_preprint'),
+    'old arXiv-keyed row vs old journal row, no cited metadata': (
+        {'key': 'arxiv:2001.00001', 'arxiv_id': '2001.00001', 'snapshot': False, 'extra': {'venue': 'arXiv'}},
+        {'key': KEY, 'snapshot': False, 'extra': {'venue': 'Journal of Samples'}}, 'publication_vs_preprint'),
+    'preprint on one side, kind unknown on the other': ({'cited': {'venue': 'arXiv'}}, {}, 'publication_vs_preprint'),
+    'publication on one side, kind unknown on the other': ({'cited': {'doi': DOI}}, {}, 'publication_vs_preprint'),
+    'same DOI, different secondary arXiv IDs': (
+        {'arxiv_id': '2001.00001'}, {'arxiv_id': '2001.00002'}, 'secondary_identifier_differs'),
+    'DOI differs only after #': ({}, {'key': KEY + '#section', 'doi': DOI + '#section'}, None),
+    'DOI differs only after ?': ({}, {'key': OLD_KEY + '?download=1', 'doi': DOI + '?download=1'}, None),
+    'same DOI with the same fragment': (
+        {'key': KEY + '#section', 'doi': DOI + '#section'}, {'key': OLD_KEY + '#section', 'doi': DOI + '#section'},
+        'identifier_ambiguous'),
     'DOI only in the key on one side': ({}, {'doi': None}, 'identifier_one_sided'),
     'second DOI on one side': ({}, {'extra': {'verified_doi': '10.5555/synthetic.9'}}, 'identifier_ambiguous'),
     'first author differs': ({}, {'authors': ('Cy Other', 'Bo Sample')}, 'authors_differ'),
@@ -135,6 +151,15 @@ _NO_MERGE = {
     'edition differs': ({'cited': {'edition': '2'}}, {'cited': {'edition': '3'}}, 'edition_type_version_differs'),
     'type differs': ({'cited': {'type': 'article'}}, {'cited': {'type': 'book'}}, 'edition_type_version_differs'),
     'version differs': ({'cited': {'version': 'v1'}}, {'cited': {'version': 'v2'}}, 'edition_type_version_differs'),
+    'edition on one side': ({'cited': {'edition': '2'}}, {}, 'edition_type_version_differs'),
+    'type on one side': ({'cited': {'type': 'book'}}, {}, 'edition_type_version_differs'),
+    'version on one side': ({'cited': {'version': 'v2'}}, {}, 'edition_type_version_differs'),
+    'arXiv versions v1 and v2': (
+        {'key': 'arxiv:2001.00001v1', 'doi': None, 'arxiv_id': '2001.00001v1'},
+        {'key': 'arxiv:2001.00001', 'doi': None, 'arxiv_id': '2001.00001v2'}, 'edition_type_version_differs'),
+    'arXiv version on one side': (
+        {'key': 'arxiv:2001.00001v1', 'doi': None, 'arxiv_id': '2001.00001v1'},
+        {'key': 'arxiv:2001.00001', 'doi': None, 'arxiv_id': '2001.00001'}, 'edition_type_version_differs'),
     'report number differs': ({'cited': _REPORT}, {'cited': {'report_number': 'TR-2'}}, 'report_designation_differs'),
     'report number on one side': ({'cited': _REPORT}, {}, 'report_designation_differs'),
     'series differs': ({'cited': {**_REPORT, 'series': 'Alpha notes'}},
@@ -147,6 +172,11 @@ _NO_MERGE = {
     'contracted words': ({}, {'title': 'Syntheticwidgets (a study)'}, 'title_differs'),
     'conflicting checker verdicts': ({}, {'status': 'error'}, 'conflicting_verdicts'),
     'user verdict on one side': ({'extra': {'user_verdict': {'status': 'verified'}}}, {}, 'conflicting_verdicts'),
+    'user verdict without a status': (
+        {'extra': {'user_verdict': {'note': 'checked by hand'}}},
+        {'extra': {'user_verdict': {'note': 'checked by hand'}}}, 'user_verdict_without_status'),
+    'user verdict in an unknown shape': (
+        {'extra': {'user_verdict': 'verified'}}, {'extra': {'user_verdict': 'verified'}}, 'user_verdict_without_status'),
     'user verdict on different citations': (
         {'extra': {'user_verdict': {'status': 'verified'}}},
         {'extra': {'user_verdict': {'status': 'verified'}}, 'cited': {'venue': 'Journal of Samples'}},

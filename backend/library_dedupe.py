@@ -9,8 +9,9 @@ run by the app itself: call :func:`run` / :func:`rollback` or the
 A group is merged only if every pair of its rows agrees (no transitive
 conclusions): the same normalized primary DOI, or else arXiv ID, evidenced in
 fields outside the stored key on each row, the same normalized title, year and
-author list, the same report number and series, no conflicting edition, type,
-version or publication/preprint kind, and no conflicting verdict.
+author list, the same report number and series, the same edition, type, version
+and publication/preprint kind (stated on both rows or on neither), no differing
+secondary arXiv ID, and no conflicting verdict.
 
 The merged row keeps the most recently seen row unchanged except for the key
 and the sighting counters. Replaced keys stay resolvable through the alias
@@ -64,9 +65,15 @@ class RollbackConflict(Exception):
 def _doi(value: Any) -> str:
     from refchecker.utils.doi_utils import normalize_doi
 
-    doi = normalize_doi(str(value or ""))
+    text = str(value or "").strip()
+    doi = normalize_doi(text)
     # Old keys can carry the prefix twice ("doi:doi:10...").
-    return doi if doi.startswith("10.") else ""
+    if not doi.startswith("10."):
+        return ""
+    # The shared normalization cuts a DOI at "?" and "#". Keep that part, so
+    # two such DOIs stay apart; _facts leaves every row carrying one alone.
+    cut = re.search(r"[?#].*", text)
+    return doi + (cut.group(0).lower() if cut else "")
 
 
 def _arxiv(value: Any) -> Tuple[str, str]:
@@ -102,13 +109,20 @@ def _facts(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         kind, evidence, in_key = "arxiv", {base for base, _ in arxiv}, key_arxiv
     if not evidence and not in_key:
         return None
+    verdict = result.get("user_verdict")
+    verdict_status = verdict.get("status") if isinstance(verdict, dict) else None
     problem = None
     if not evidence:
         problem = "identifier_one_sided"
-    elif len(evidence) > 1 or (in_key and in_key not in evidence):
+    elif len(evidence) > 1 or (in_key and in_key not in evidence) or any(re.search(r"[?#]", doi) for doi in dois):
         problem = "identifier_ambiguous"
+    elif kind == "doi" and key.startswith("arxiv:"):
+        # Stored as the preprint; the DOI it also carries belongs to the publication.
+        problem = "publication_vs_preprint"
+    elif verdict and not verdict_status:
+        # Not comparable, and merging would drop it on all rows but one.
+        problem = "user_verdict_without_status"
     report = Database._stored_report_parts(row)
-    verdict = result.get("user_verdict")
     return {
         "key": key,
         "kind": kind,
@@ -123,8 +137,9 @@ def _facts(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             for fields in _DISCRIMINATORS
         ] + [next((version for _, version in arxiv if version), "")],
         "version_kind": Database._citation_version_kind(cited),
+        "arxiv": {base for base, _ in arxiv},
         "status": row["status"] or "",
-        "user_verdict": verdict.get("status") if isinstance(verdict, dict) else None,
+        "user_verdict": verdict_status,
         "citation": citation_signature(cited),
     }
 
@@ -138,10 +153,13 @@ def _pair_conflict(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[str]:
         return "authors_differ"
     if a["report"] != b["report"]:
         return "report_designation_differs"
-    if any(x and y and x != y for x, y in zip(a["discriminators"], b["discriminators"])):
+    # A value stated on one side only counts as a difference.
+    if a["discriminators"] != b["discriminators"]:
         return "edition_type_version_differs"
-    if a["version_kind"] and b["version_kind"] and a["version_kind"] != b["version_kind"]:
+    if a["version_kind"] != b["version_kind"]:
         return "publication_vs_preprint"
+    if a["arxiv"] and b["arxiv"] and a["arxiv"] != b["arxiv"]:
+        return "secondary_identifier_differs"
     if a["status"] != b["status"] or a["user_verdict"] != b["user_verdict"]:
         return "conflicting_verdicts"
     # A user's verdict judges one citation; it must not end up on another one.
