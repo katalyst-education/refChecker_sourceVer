@@ -75,6 +75,20 @@ def test_docx_preview_keeps_table_text_and_manual_breaks(tmp_path):
     assert docx_to_text(str(src)) == 'Heading\tNotes\nSecond line\nA table cell'
 
 
+def test_docx_preview_keeps_nested_textbox_content_once(tmp_path):
+    src = tmp_path / 'textbox.docx'
+    xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Start </w:t><w:drawing><w:txbxContent><w:p><w:r>'
+        '<w:t>Sidebar note</w:t></w:r></w:p></w:txbxContent></w:drawing>'
+        '<w:t>end.</w:t></w:r></w:p></w:body></w:document>'
+    )
+    with ZipFile(src, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+
+    assert docx_to_text(str(src)) == 'Start end.\nSidebar note'
+
+
 def test_html_to_text_strips_markup_and_scripts():
     html = (
         "<html><head><style>p{color:red}</style>"

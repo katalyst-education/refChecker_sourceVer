@@ -1,6 +1,7 @@
 """Text extraction for uploaded Word documents."""
 
 import re
+from io import BytesIO
 from pathlib import Path
 from posixpath import join, normpath
 from urllib.parse import unquote
@@ -36,32 +37,40 @@ class _UnpackedBudget:
 
 def extract_docx_text(path: Path) -> str:
     """Keep the plain-text view used for reference extraction and contexts."""
-    return _paragraph_text(_read_document_xml(path))
+    return _paragraph_text(ET.fromstring(_read_document_bytes(path)))
 
 
 def extract_docx_preview_text(path: Path) -> str:
     """Read the body and table paragraphs, retaining tabs and manual line breaks."""
     spacing = {"tab": "\t", "br": "\n", "cr": "\n"}
+    paragraphs: list[list[str]] = []
+    open_paragraphs: list[list[str]] = []
 
-    def local_name(node: ET.Element) -> str:
-        return node.tag.rsplit("}", 1)[-1]
+    # Text boxes can contain paragraphs inside paragraphs. Each text token
+    # belongs only to the innermost open paragraph.
+    with BytesIO(_read_document_bytes(path)) as xml:
+        for event, node in ET.iterparse(xml, events=("start", "end")):
+            tag = node.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                if tag == "p":
+                    paragraph: list[str] = []
+                    paragraphs.append(paragraph)
+                    open_paragraphs.append(paragraph)
+                continue
+            if tag == "p":
+                open_paragraphs.pop()
+            elif open_paragraphs:
+                text = node.text if tag == "t" else spacing.get(tag)
+                if text:
+                    open_paragraphs[-1].append(text)
+            node.clear()
 
-    def preview_paragraph(paragraph: ET.Element) -> str:
-        tagged_nodes = ((local_name(node), node) for node in paragraph.iter())
-        return "".join(
-            (node.text or "") if tag == "t" else spacing.get(tag, "")
-            for tag, node in tagged_nodes
-        )
-
-    return "\n".join(
-        preview_paragraph(node) for node in _read_document_xml(path).iter() if local_name(node) == "p"
-    ).strip()
+    return "\n".join("".join(paragraph) for paragraph in paragraphs).strip()
 
 
-def _read_document_xml(path: Path) -> ET.Element:
+def _read_document_bytes(path: Path) -> bytes:
     with ZipFile(path) as archive:
-        xml = read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES, format_name="DOCX")
-    return ET.fromstring(xml)
+        return read_unpacked_xml(archive, _DOCUMENT, _TEXT_XML_BYTES, format_name="DOCX")
 
 
 def extract_docx_citation_text(path: Path) -> tuple[str, bool]:

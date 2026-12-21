@@ -145,6 +145,16 @@ def test_odt_upload_checks_unpacked_content_xml_budget(api_main, tmp_path, monke
     assert converted.read_text(encoding='utf-8') == 'Ordinary reference text.'
 
 
+def test_odt_extraction_keeps_text_after_inline_formatting(tmp_path):
+    from backend.odt_text import extract_odt_text
+
+    source = tmp_path / 'inline.odt'
+    with zipfile.ZipFile(source, 'w') as archive:
+        archive.writestr('content.xml', '<office><p>Before <span>formatted</span> after.</p></office>')
+
+    assert extract_odt_text(source).split() == ['Before', 'formatted', 'after.']
+
+
 def _start_batch(api_main, uploads):
     user = api_main.UserInfo(id=1, email="user@example.com", name="User", provider="github", is_admin=False)
 
