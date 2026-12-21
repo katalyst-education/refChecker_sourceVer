@@ -350,6 +350,33 @@ def _ok(body=b"paper", status=200, headers=None):
     return urllib3.response.HTTPResponse(body=BytesIO(body), status=status, headers=headers, preload_content=False)
 
 
+@pytest.mark.parametrize(('entry', 'location', 'content_type', 'warns'), [
+    ('/landing', '/published.PDF', 'application/octet-stream', False),
+    ('/landing.pdf', '/download', 'application/octet-stream', True),
+    ('/landing.pdf', '/download', None, True),
+])
+def test_pdf_bytes_with_non_pdf_content_type_use_the_final_url(
+    monkeypatch, caplog, entry, location, content_type, warns,
+):
+    data = b'%PDF-1.4 fixture'
+    paths = []
+
+    def fake_urlopen(pool, method, url, **kwargs):
+        paths.append(url)
+        if url == entry:
+            return _ok(status=302, headers={'location': location})
+        assert url == location
+        headers = {'Content-Type': content_type} if content_type else {}
+        return _ok(data, headers=headers)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', _answers('8.8.8.8'))
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, 'urlopen', fake_urlopen)
+
+    assert url_utils.download_pdf_bytes('https://public.example' + entry) == data
+    assert paths == [entry, location]
+    assert ('URL might not be a PDF' in caplog.text) is warns
+
+
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_public_fetch_falls_back_to_the_next_validated_address_without_a_new_lookup(monkeypatch, scheme):
     answers = {"public.example": ("2001:4860:4860::8888", "8.8.8.8"), "other.example": ("1.1.1.1", "1.0.0.1")}

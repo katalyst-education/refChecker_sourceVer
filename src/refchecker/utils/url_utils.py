@@ -278,7 +278,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                 response.raise_for_status()
 
                 content_type = response.headers.get('content-type', '').lower()
-                if 'application/pdf' not in content_type and not current_url.lower().endswith('.pdf'):
+                if 'application/pdf' not in content_type and not response.url.lower().endswith('.pdf'):
                     logger.warning(f"URL might not be a PDF. Content-Type: {content_type}")
 
                 return response.content
