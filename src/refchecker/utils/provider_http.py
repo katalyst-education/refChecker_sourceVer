@@ -109,7 +109,8 @@ def request_scope(*, deadline=None, check_cancelled=None):
         _SCOPE.reset(token)
 
 
-def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS, max_wait=MAX_WAIT_SECONDS):
+def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS, max_wait=MAX_WAIT_SECONDS,
+            queue=None):
     """Send one request through the provider's pacing and HTTP 429 handling.
 
     ``send(timeout_seconds)`` performs the request and returns the response.
@@ -117,17 +118,30 @@ def request(provider, send, *, timeout, min_interval=0.0, attempts=MAX_ATTEMPTS,
     ``RateLimited`` when the attempts or ``max_wait`` seconds of cooldown are
     used up, or the cooldown ends after the deadline of the enclosing
     ``request_scope``.
+
+    ``queue()`` blocks until a request queue of the provider's own (Semantic
+    Scholar) grants a turn; every request, sent again or not, takes one.
     """
     state = _STATES[provider]
     deadline, checks = _SCOPE.get()
     attempts = max(1, attempts)
     wait_left = max_wait
     for attempt in range(1, attempts + 1):
-        seen_strikes, wait_left = _wait_for_turn(
-            provider, state, attempt, min_interval=min_interval,
-            wait_left=wait_left, deadline=deadline, checks=checks,
-        )
-        response = send(min(timeout, deadline - time.monotonic()))
+        while True:
+            seen_strikes, wait_left, cleared_until = _wait_for_turn(
+                provider, state, attempt, min_interval=min_interval,
+                wait_left=wait_left, deadline=deadline, checks=checks,
+            )
+            if queue is None:
+                break
+            queue()
+            with state.lock:
+                # A 429 that arrived while this request stood in the queue has
+                # opened a cooldown it has not waited for yet.
+                if state.cooldown_until <= cleared_until and time.monotonic() < deadline:
+                    break
+        # A request that starts right at the deadline fails by its own timeout.
+        response = send(min(timeout, max(_CANCEL_POLL_SECONDS, deadline - time.monotonic())))
         if getattr(response, 'status_code', None) != 429:
             _note_answered(state, seen_strikes)
             return response
@@ -163,7 +177,11 @@ def get(url, *, timeout, **kwargs):
 
 
 def _wait_for_turn(provider, state, attempt, *, min_interval, wait_left, deadline, checks):
-    """Block until this caller may send; return the strikes seen and the wait left."""
+    """Block until this caller may send.
+
+    Returns the strikes seen, the cooldown wait left and the end of the
+    cooldown this caller has waited for.
+    """
     waited_until = 0.0
     while True:
         for check in checks:
@@ -178,7 +196,7 @@ def _wait_for_turn(provider, state, attempt, *, min_interval, wait_left, deadlin
             # not make this loop spin.
             if not too_late and start <= max(now, waited_until):
                 state.next_start = start + min_interval
-                return state.strikes, wait_left
+                return state.strikes, wait_left, state.cooldown_until
             cooldown_too_long = cooldown > 0 and (too_late or cooldown > wait_left)
             if not too_late and not cooldown_too_long:
                 wait_left -= max(0.0, cooldown)

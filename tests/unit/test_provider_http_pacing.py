@@ -369,6 +369,71 @@ def test_a_caller_waiting_for_its_turn_sees_a_cooldown_opened_meanwhile(clock):
     assert other.sent_at == [1001.0] and waiting.sent_at == []
 
 
+def test_every_request_takes_one_turn_in_the_providers_own_queue(clock):
+    """Semantic Scholar has a queue of its own; a request sent again queues again."""
+    queued = []
+    provider = _Provider(clock, _Response(429), _Response(200))
+
+    provider_http.request('semantic_scholar', provider.send, timeout=30, queue=lambda: queued.append(clock.now))
+
+    assert queued == provider.sent_at == [1000.0, 1001.0]
+
+
+def test_a_request_standing_in_the_queue_is_not_sent_into_a_new_cooldown(clock):
+    """Requests of other references are already queued when one is refused."""
+    refused, waiting = _Provider(clock, _Response(429, '60')), _Provider(clock, _Response(200))
+
+    def queue_while_another_request_is_refused():
+        with pytest.raises(RateLimited):
+            provider_http.request('semantic_scholar', refused.send, timeout=30, attempts=1)
+
+    with pytest.raises(RateLimited):
+        provider_http.request('semantic_scholar', waiting.send, timeout=30,
+                              queue=queue_while_another_request_is_refused)
+
+    assert refused.sent_at == [1000.0] and waiting.sent_at == []
+
+
+def test_a_short_cooldown_opened_while_queueing_is_waited_out_before_queueing_again(clock):
+    refused, waiting = _Provider(clock, _Response(429, '2')), _Provider(clock, _Response(200))
+    queued = []
+
+    def queue():
+        queued.append(clock.now)
+        if len(queued) == 1:
+            with pytest.raises(RateLimited):
+                provider_http.request('semantic_scholar', refused.send, timeout=30, attempts=1)
+
+    assert provider_http.request('semantic_scholar', waiting.send, timeout=30, queue=queue).status_code == 200
+    assert queued == [1000.0, 1002.0] and waiting.sent_at == [1002.0]
+
+
+def test_a_deadline_reached_in_the_queue_stops_the_request(clock):
+    provider = _Provider(clock, _Response(200))
+
+    with provider_http.request_scope(deadline=clock.now + 2), pytest.raises(requests.exceptions.Timeout):
+        provider_http.request('semantic_scholar', provider.send, timeout=30, queue=lambda: clock.sleep(3))
+
+    assert provider.sent_at == []
+
+
+def test_a_request_started_at_the_deadline_gets_a_usable_timeout(clock):
+    """requests rejects a timeout of zero or less with ValueError."""
+    provider = _Provider(clock, _Response(200))
+    real_monotonic = clock.monotonic
+
+    def monotonic_that_passes_the_deadline_after_the_turn():
+        now = real_monotonic()
+        clock.now += 1.2
+        return now
+
+    with provider_http.request_scope(deadline=clock.now + 1):
+        clock.monotonic = monotonic_that_passes_the_deadline_after_the_turn
+        provider_http.request('openalex', provider.send, timeout=30)
+
+    assert len(provider.timeouts) == 1 and provider.timeouts[0] > 0
+
+
 def test_threads_share_the_spacing():
     interval, sent_at, lock = 0.02, [], threading.Lock()
 

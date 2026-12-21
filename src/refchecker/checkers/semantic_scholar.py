@@ -146,11 +146,10 @@ class NonArxivReferenceChecker:
         answered by the handling shared by all Semantic Scholar requests of the
         process; a request sent again waits for its turn in the queue as well.
         """
-        def send(remaining):
-            self._ss_limiter.wait()
-            return self._session.get(endpoint, timeout=remaining, **kwargs)
-
-        return provider_http.request('semantic_scholar', send, timeout=timeout, attempts=attempts)
+        return provider_http.request(
+            'semantic_scholar', lambda remaining: self._session.get(endpoint, timeout=remaining, **kwargs),
+            timeout=timeout, attempts=attempts, queue=self._ss_limiter.wait,
+        )
 
     def _drop_rejected_api_key(self, response) -> bool:
         """Fall back to anonymous access when S2 rejects our API key.
