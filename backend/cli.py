@@ -2,7 +2,7 @@
 """
 CLI entry point for the SourceVerifier backend.
 
-Two subcommands:
+Subcommands:
 
   * ``serve``  — start the Web UI / API server (the historical default behaviour
                  of ``refchecker-webui``; running with no subcommand still
@@ -12,6 +12,9 @@ Two subcommands:
                  terminal, with automatic inline-citation numbering and retraction screening,
                  and cross-source enrichment backfill. Emits a human report
                  and, with ``--json``, a structured JSON document.
+  * ``library-dedupe`` — preview, apply or roll back the merge of legacy
+                 duplicate rows in the global library (see
+                 ``docs/library-dedupe.md``). Never runs on its own.
 
 The ``check`` subcommand reuses the real backend implementations — it never
 forks or re-implements verification, retraction, inline-citation,
@@ -424,6 +427,54 @@ def run_check(args):
 # Top-level dispatch
 # ----------------------------------------------------------------------------
 
+# ----------------------------------------------------------------------------
+# `library-dedupe` subcommand
+# ----------------------------------------------------------------------------
+
+_NO_ROLLBACK = object()
+
+
+def build_library_dedupe_parser(subparsers):
+    parser = subparsers.add_parser(
+        "library-dedupe",
+        help="Preview, apply or roll back the merge of duplicate library rows",
+        description="Merge legacy duplicate rows of the global library. Prints counts only and "
+                    "writes nothing unless --apply is given.",
+    )
+    parser.add_argument("--db", required=True, help="Path to the history database (refchecker_history.db)")
+    parser.add_argument("--apply", action="store_true", help="Write the changes (default: dry-run)")
+    parser.add_argument(
+        "--rollback", nargs="?", default=_NO_ROLLBACK, const=None, metavar="MIGRATION_ID",
+        help="Undo a merge instead (default: the latest one not rolled back)",
+    )
+    parser.set_defaults(_handler=run_library_dedupe)
+    return parser
+
+
+def run_library_dedupe(args):
+    import sqlite3
+    from backend import library_dedupe
+
+    try:
+        if args.rollback is _NO_ROLLBACK:
+            report = library_dedupe.run(args.db, apply=args.apply)
+        else:
+            report = library_dedupe.rollback(args.db, args.rollback, apply=args.apply)
+    except library_dedupe.RollbackConflict as conflict:
+        print(json.dumps(conflict.report, indent=2))
+        print(f"Rollback aborted, nothing was written: {conflict}", file=sys.stderr)
+        return 1
+    except library_dedupe.UnknownMigration as error:
+        print(f"Rollback aborted, nothing was written: {error}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as error:
+        # Also a file that is not a database, or a key that is taken after all.
+        print(f"Cannot use the database, nothing was written: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="refchecker-webui",
@@ -433,19 +484,20 @@ def build_parser():
     subparsers = parser.add_subparsers(dest="command")
     build_serve_parser(subparsers)
     build_check_parser(subparsers)
+    build_library_dedupe_parser(subparsers)
     return parser
 
 
 def parse_args(argv=None):
     """Parse argv.
 
-    A known subcommand (``serve``/``check``) — or any ``-h``/``--help`` request —
+    A known subcommand (``serve``/``check``/``library-dedupe``) — or any ``-h``/``--help`` request —
     goes through the full subcommand parser. Otherwise the invocation is treated
     as the legacy server form (so historical ``refchecker-webui --port 9000``
     keeps working without an explicit ``serve``)."""
     if argv is None:
         argv = sys.argv[1:]
-    known_subcommands = {"serve", "check"}
+    known_subcommands = {"serve", "check", "library-dedupe"}
     first_positional = next((a for a in argv if not a.startswith("-")), None)
     wants_help = "-h" in argv or "--help" in argv
 
