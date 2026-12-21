@@ -68,6 +68,23 @@ def pytest_collection_modifyitems(config, items):
         if "network" in item.keywords and not run_network:
             item.add_marker(skip_network)
 
+
+@pytest.fixture
+def isolated_proxy_environment(monkeypatch):
+    """Use only the proxy settings declared by the test, not the runner's settings."""
+    from urllib.request import getproxies_environment, proxy_bypass_environment
+
+    from requests import utils
+
+    for scheme in ('http', 'https', 'all', 'no'):
+        variable = f'{scheme}_proxy'
+        monkeypatch.delenv(variable, raising=False)
+        monkeypatch.delenv(variable.upper(), raising=False)
+    # Keep Requests' environment matching, without OS proxy fallback on macOS/Windows.
+    monkeypatch.setattr(utils, 'getproxies', getproxies_environment)
+    monkeypatch.setattr(utils, 'proxy_bypass', proxy_bypass_environment)
+
+
 @pytest.fixture(autouse=True)
 def unpaced_semantic_scholar(request):
     """Tests with a faked Semantic Scholar must not wait in the real queue.

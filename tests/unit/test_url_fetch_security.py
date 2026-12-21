@@ -12,12 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 from refchecker.utils import url_utils
 
 
-@pytest.fixture(autouse=True)
-def _isolate_proxy_environment(monkeypatch):
-    for scheme in ('http', 'https', 'all', 'no'):
-        variable = f'{scheme}_proxy'
-        monkeypatch.delenv(variable, raising=False)
-        monkeypatch.delenv(variable.upper(), raising=False)
+pytestmark = pytest.mark.usefixtures('isolated_proxy_environment')
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])

@@ -11,9 +11,9 @@ The transport checks which proxy Requests would select for each hop before it
 resolves or sends that hop. Configured `HTTP_PROXY`, `HTTPS_PROXY`, and
 `ALL_PROXY` values and explicit `NO_PROXY` exclusions follow Requests' URL
 normalization and environment rules. If a proxy applies, the transport refuses
-the hop: it neither connects directly nor sends the request to that proxy. A PDF
-download stops without retrying or trying another candidate. The diagnostic
-does not include the proxy address or credentials.
+the hop: it neither connects directly nor sends the request to that proxy.
+`download_pdf_bytes` stops on this refusal without retrying or trying another
+candidate. The diagnostic does not include the proxy address or credentials.
 
 Direct pinned fetching is available only where policy permits direct egress.
 In a mandatory-proxy deployment those fetches are intentionally unavailable for

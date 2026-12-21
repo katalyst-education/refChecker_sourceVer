@@ -97,9 +97,9 @@ def test_exception_chain_handles_cycles():
     assert request_access_failure(error)['access_failure_type'] == 'connection_error'
 
 
+@pytest.mark.usefixtures('isolated_proxy_environment')
 def test_required_proxy_diagnostic_explains_why_page_access_was_refused(checker, monkeypatch):
     monkeypatch.setenv('https_proxy', 'http://user:fixture-token@proxy.example:8080')
-    monkeypatch.setenv('no_proxy', '')
 
     def unexpected_use(*args, **kwargs):
         pytest.fail('A proxy-required hop must not resolve or open a connection')
