@@ -11,6 +11,8 @@ from refchecker.utils import url_utils
 
 @pytest.fixture
 def fake_transport(monkeypatch):
+    # These synthetic hops exercise direct pinned fetching, not the runner's proxy policy.
+    monkeypatch.setenv('no_proxy', '*')
     calls = []
     responses = []
 
