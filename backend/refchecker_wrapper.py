@@ -949,11 +949,7 @@ def _attach_citation_contexts(references, paper_text):
         # journal-name + (year) + volume:page → running header
     )
     def _is_header_noise(text: str) -> bool:
-        if not text:
-            return False
-        if len(text) < 12:
-            return False
-        return bool(_HEADER_NOISE_RE.search(text))
+        return bool(text and _HEADER_NOISE_RE.search(text))
     # v0.7.66 (Issue A1): truncate paper_text at the bibliography heading
     # before running the marker scan. The full input includes the
     # references section, where lines like
@@ -1021,7 +1017,11 @@ def _attach_citation_contexts(references, paper_text):
         _marker_pat = _BRACKET_PAT + "|" + _SUPER_PAT
     _numeric_marker_re = re.compile(_marker_pat)
 
-    sentences = _sentence_tokenize(paper_text)
+    # Extracted page counters sometimes run straight into capitalized prose.
+    # Strip only a leading bare counter here, not in the general tokenizer.
+    # The noise filters still reject standalone counters and publisher headers.
+    page_prefix = re.compile(r"^\s*Page[ \t]+\d+[ \t]+of[ \t]+\d+\s+(?=[A-Z][a-z]+\s)")
+    sentences = [page_prefix.sub("", sentence) for sentence in _sentence_tokenize(paper_text)]
 
     def _build_author_year_lookup():
         lookup = {}
