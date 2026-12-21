@@ -33,6 +33,8 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from refchecker.checkers.provider_retry import ProviderUnavailable
+
 logger = logging.getLogger(__name__)
 
 
@@ -146,8 +148,11 @@ class PaperclipReferenceChecker:
 
     def _safe_call(self, func, *args, **kwargs) -> List[Dict[str, Any]]:
         """
-        Wrap an SDK call in a uniform try/except so a transient failure
-        in a secondary verifier never breaks the primary pipeline.
+        Wrap an SDK call and normalise its result to a list.
+
+        A failed call raises ProviderUnavailable: an outage is not "no
+        candidate". verify_reference turns it into an api_failure finding,
+        so a failure of this secondary verifier still never raises there.
         """
         if not self.enabled or self.client is None:
             return []
@@ -170,8 +175,13 @@ class PaperclipReferenceChecker:
             except TypeError:
                 return []
         except Exception as e:
-            logger.debug(f"Paperclip request failed (ignored): {e}")
-            return []
+            logger.debug(f"Paperclip request failed: {e}")
+            # The SDK message may carry request data; only the type is shown.
+            kind = type(e).__name__
+            raise ProviderUnavailable(
+                f'Paperclip request failed ({kind})',
+                http_status=429 if kind == 'RateLimitError' else None,
+            ) from None
 
     def lookup_by_doi(self, doi: str) -> List[Dict[str, Any]]:
         if not doi:
@@ -197,7 +207,12 @@ class PaperclipReferenceChecker:
         """
         if not self.enabled:
             return None, [], None
+        try:
+            return self._match_reference(reference)
+        except ProviderUnavailable as error:
+            return None, [error.finding()], None
 
+    def _match_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         doi = reference.get('doi')
         title = reference.get('title', '')
         year = reference.get('year')
