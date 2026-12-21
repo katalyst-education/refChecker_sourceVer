@@ -32,6 +32,15 @@ _REFERENCE_UID_FIELDS = (
 )
 
 _LIBRARY_REPORT_IDENTITY = "_library_report_identity"
+# Keys replaced by the explicit duplicate merge (backend/library_dedupe.py).
+# The table stays empty until that command is applied.
+LIBRARY_ALIAS_DDL = """
+    CREATE TABLE IF NOT EXISTS verified_reference_identity_alias (
+        alias_key TEXT PRIMARY KEY,
+        identity_key TEXT NOT NULL,
+        migration_id TEXT NOT NULL
+    )
+"""
 
 
 class _ReportDesignation(NamedTuple):
@@ -612,6 +621,7 @@ class Database:
             await db.execute("CREATE INDEX IF NOT EXISTS idx_vri_doi ON verified_reference_identity(doi)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_vri_arxiv ON verified_reference_identity(arxiv_id)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_vri_last_seen ON verified_reference_identity(last_seen DESC)")
+            await db.execute(LIBRARY_ALIAS_DDL)
             # Best-effort column add for existing installs — ignore errors
             # since the columns may already exist from a previous startup.
             for ddl in (
