@@ -260,6 +260,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     return list
   }, [rows, refs.removedRefs])
   const removedCount = refs.removedRefs.length
+  // A cancelled check without stored rows has nothing to count. Only a reported
+  // total of 0 proves that the scan never reached the reference list.
+  const cancelledEmpty = status === 'cancelled' && !rows.length && !removedCount
+  const cancelledBeforeExtraction = cancelledEmpty && stats?.total_refs === 0
   const removedSquare = removedKey == null ? null : squares.find(square => square.removed && square.key === removedKey)
   const removedRow = removedSquare ? removedContextRow(removedSquare.snapshot, removedSquare.label) : null
   const showRemoved = useCallback(key => {
@@ -383,7 +387,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const documentView = (
     <DocumentView narrow={narrow} entryRefs={entryRefs} anchorId={(selectedRow || noteRow)?.id} cardKey={selectedRow ? selectedRow.id + ':' + selectedRow.status : noteRow?.id}
       paper={<Paper rows={viewRows} allRows={rows} view={view} selectedId={selectedRow?.id} onSelect={selectFromExcerpt} onSelectEntry={selectEntry} format={format}
-        entryRefs={entryRefs} selectedContextRef={removedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} failureClass={failureClass} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
+        entryRefs={entryRefs} selectedContextRef={removedContextRef} tools={tools} inProgress={inProgress} phase={phase} checkStatus={status} cancelledBeforeExtraction={cancelledBeforeExtraction} failureClass={failureClass} emphasizedCitationId={noteRow?.id} removedRow={removedRow} expandAll={expandAll} onExpand={() => setExpandAll(true)}
         onClearFilter={() => setFilter(null)} listBar={listBar}
         popover={entryPopoverNode} inlineDetails={narrow ? details : null} />}
       card={narrow ? null : details}
@@ -418,7 +422,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   return (
     <div className="sv-detail">
       <TitleBar fileName={fileName} total={rows.length} counts={counts} removed={removedCount} cancelled={status === 'cancelled'}
-        cancelledBeforeExtraction={status === 'cancelled' && stats?.total_refs === 0 && !rows.length && !removedCount} inProgress={inProgress}
+        cancelledBeforeExtraction={cancelledBeforeExtraction} cancelledWithoutResults={cancelledEmpty && !cancelledBeforeExtraction} inProgress={inProgress}
         progress={{ processed: stats.processed_refs || 0, total: stats.total_refs || rows.length, phase }}
         onBack={() => {
           const history = useHistoryStore.getState()

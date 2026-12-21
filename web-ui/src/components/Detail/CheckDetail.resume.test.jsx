@@ -47,6 +47,34 @@ describe('CheckDetail: continuing a cancelled check', () => {
     expect(screen.queryByText(/0 of 0 checked/)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['the scan reported extracted references', { total_refs: 3, processed_refs: 0 }],
+    ['the scan reported no totals', {}],
+  ])('does not invent 0 of 0 checked when no rows were saved and %s', async (_name, stats) => {
+    renderCancelled({ references: [], stats })
+    const title = screen.getByRole('heading', { level: 1, name: 'cut.pdf' }).parentElement
+    expect(await screen.findByText('Cancelled — no reference results saved')).toBeVisible()
+    expect(title).not.toHaveTextContent(/\d+ of \d+ checked|\d+ references?|Cancelled before extraction|Counts /)
+    expect(screen.getByText('The check was cancelled before any reference results were saved.')).toBeVisible()
+    expect(screen.queryByText(/before any references were extracted/)).not.toBeInTheDocument()
+  })
+
+  it('keeps No references found for a completed check without references', async () => {
+    renderCancelled({ references: [], stats: { total_refs: 0, processed_refs: 0 }, status: 'completed' })
+    const title = screen.getByRole('heading', { level: 1, name: 'cut.pdf' }).parentElement
+    expect(await screen.findByText('No references were found in this document.')).toBeVisible()
+    expect(title).toHaveTextContent('0 references')
+    expect(title).not.toHaveTextContent(/Cancelled/)
+  })
+
+  it('keeps the checked count of a cancelled check that saved rows', async () => {
+    renderCancelled()
+    const title = screen.getByRole('heading', { level: 1, name: 'cut.pdf' }).parentElement
+    expect(title).toHaveTextContent('Cancelled — 1 of 3 checked · 3 references: 1 verified')
+    expect(screen.queryByText(/no reference results saved/)).not.toBeInTheDocument()
+    await screen.findByRole('button', { name: 'Re-check open references (2)' })
+  })
+
   it('offers the references the check never checked as open and continues in the same check', async () => {
     startReferenceReextraction.mockResolvedValue({ data: {
       operation_id: 'continue-1', session_id: 's-1', check_id: 42,

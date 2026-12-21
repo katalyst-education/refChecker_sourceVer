@@ -12,10 +12,13 @@ import PaperEntry from './PaperEntry'
  * stopped by cancel or error says so (with the stored cause when it is known),
  * and an unknown status stays neutral.
  */
-function emptyPaperText(inProgress, phase, checkStatus, failureClass) {
+function emptyPaperText(inProgress, phase, checkStatus, failureClass, cancelledBeforeExtraction) {
   if (inProgress) return (phase || 'Starting the check…') + ' References will appear here shortly.'
   if (checkStatus === 'completed') return 'No references were found in this document.'
-  if (checkStatus === 'cancelled') return 'The check was cancelled before any references were extracted.'
+  if (checkStatus === 'cancelled') {
+    return cancelledBeforeExtraction ? 'The check was cancelled before any references were extracted.'
+      : 'The check was cancelled before any reference results were saved.'
+  }
   if (checkStatus === 'error') {
     const explanation = failureClassExplanation(failureClass)
     return explanation ? 'The check stopped before any references were extracted. ' + explanation
@@ -36,7 +39,7 @@ const UNCHECKED_TOOLS = Object.freeze({ onEdit: undefined, onRemove: undefined }
  * The paper sheet (§4, §6, §14, §16): bibliography and on-demand removed-reference excerpt.
  */
 export default function Paper({ rows, allRows, view, selectedId, onSelect, onSelectEntry = onSelect, format, entryRefs, selectedContextRef, tools, popover, inlineDetails,
-  inProgress, phase, checkStatus, failureClass, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
+  inProgress, phase, checkStatus, cancelledBeforeExtraction, failureClass, emphasizedCitationId, removedRow, expandAll, onExpand, listBar, onClearFilter }) {
   const filtered = !!view.status || !!view.listId
   const items = paperItems(rows, { selectedId, expandAll: !inProgress || filtered || expandAll })
   const firstGap = items.find(item => item.type === 'gap')
@@ -69,7 +72,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
       <h2 className="sv-paper__heading">References</h2>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
-      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : emptyPaperText(inProgress, phase, checkStatus, failureClass)}</p>}
+      {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : emptyPaperText(inProgress, phase, checkStatus, failureClass, cancelledBeforeExtraction)}</p>}
       <ol className="sv-paper__entries">
         {items.map(item => {
           if (item.type === 'gap') {
