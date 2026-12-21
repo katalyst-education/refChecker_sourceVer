@@ -58,6 +58,7 @@ from refchecker.core.inline_citation_checker import audit_citation_numbering, au
 from refchecker.core.issue_policy import count_raw_errors
 from backend.reference_status import effective_reference_status
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
+from refchecker.utils import provider_http
 from refchecker.utils.cache_utils import (
     cache_bibliography,
     cached_bibliography,
@@ -1388,6 +1389,19 @@ def _extract_pdf_text_cli_style(pdf_path: str, llm_provider) -> str:
 # Default max concurrent reference checks (similar to CLI default)
 # This value is now managed by the global concurrency limiter
 DEFAULT_MAX_CONCURRENT_CHECKS = 6
+REFERENCE_TIMEOUT_SECONDS = 120.0
+
+
+async def _run_reference_check(check, *args):
+    """Run the check of one reference in a worker thread, for REFERENCE_TIMEOUT_SECONDS at most.
+
+    The thread of a check that timed out runs on. The deadline travels with
+    the context (to_thread copies it, as it copies the scan recorder), so such
+    a check no longer waits for or sends to OpenAlex, Semantic Scholar or
+    Crossref.
+    """
+    with provider_http.request_scope(deadline=time.monotonic() + REFERENCE_TIMEOUT_SECONDS):
+        return await asyncio.wait_for(asyncio.to_thread(check, *args), timeout=REFERENCE_TIMEOUT_SECONDS)
 
 
 class ProgressRefChecker:
@@ -2066,9 +2080,8 @@ class ProgressRefChecker:
                             await self.emit_progress("extracting", {
                                 "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
                             })
-                            import requests as _req_cr
                             cr_resp = await asyncio.to_thread(
-                                _req_cr.get,
+                                provider_http.get,
                                 f"https://api.crossref.org/works/{extracted_doi}",
                                 **{
                                     "headers": {"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
@@ -2783,7 +2796,7 @@ class ProgressRefChecker:
             import requests as _req
             try:
                 cr = await asyncio.to_thread(
-                    _req.get,
+                    provider_http.get,
                     f"https://api.crossref.org/works/{doi}",
                     headers={"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                     timeout=15,
@@ -3424,10 +3437,7 @@ class ProgressRefChecker:
 
             # Run verification in a thread with timeout and keep run attribution.
             try:
-                verified_data, errors, url = await asyncio.wait_for(
-                    asyncio.to_thread(self._verify_reference, reference),
-                    timeout=120.0  # 120 second timeout per reference
-                )
+                verified_data, errors, url = await _run_reference_check(self._verify_reference, reference)
             except asyncio.TimeoutError:
                 logger.warning(f"Reference {index} verification timed out")
                 verified_data = None
@@ -3709,7 +3719,7 @@ class ProgressRefChecker:
             try:
                 # to_thread copies the scan recorder context; run adds the row
                 # UID before the checker submits its own provider tasks.
-                result = await asyncio.wait_for(asyncio.to_thread(verify, *args), timeout=120.0)
+                result = await _run_reference_check(verify, *args)
             except asyncio.TimeoutError:
                 result = {
                     "index": idx + 1,
