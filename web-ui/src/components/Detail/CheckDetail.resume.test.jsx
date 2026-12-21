@@ -41,6 +41,12 @@ beforeEach(() => {
 })
 
 describe('CheckDetail: continuing a cancelled check', () => {
+  it('names a cancellation before extraction without reporting 0 of 0 checked', async () => {
+    renderCancelled({ references: [], stats: { total_refs: 0, processed_refs: 0 } })
+    expect(await screen.findByText('Cancelled before extraction')).toBeVisible()
+    expect(screen.queryByText(/0 of 0 checked/)).not.toBeInTheDocument()
+  })
+
   it('offers the references the check never checked as open and continues in the same check', async () => {
     startReferenceReextraction.mockResolvedValue({ data: {
       operation_id: 'continue-1', session_id: 's-1', check_id: 42,

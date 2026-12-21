@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import RecentChecksLink from '../common/RecentChecksLink'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
@@ -257,6 +258,12 @@ export default function BatchSummaryView() {
     })
   }, [checks, filter])
 
+  const backToRecentChecks = () => {
+    const history = useHistoryStore.getState()
+    history.ensureNewRefcheckItem?.()
+    history.selectCheck(-1)
+  }
+
   if (isLoadingBatch && !selectedBatch) {
     return (
       <div className="p-6 text-center text-sm flex flex-col items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
@@ -287,17 +294,11 @@ export default function BatchSummaryView() {
         >
           Retry
         </button>
+        <RecentChecksLink onBack={backToRecentChecks} />
       </div>
     )
   }
   if (!selectedBatch) return null
-
-  // Same way back as the check title bar: the start page with Recent checks.
-  const backToRecentChecks = () => {
-    const history = useHistoryStore.getState()
-    history.ensureNewRefcheckItem?.()
-    history.selectCheck(-1)
-  }
 
   return (
     <div className="space-y-3">

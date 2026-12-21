@@ -44,7 +44,7 @@ function ProgressLine({ processed, total, counts, phase }) {
  * or progress line, tabs, and Re-check / Cancel check / Share results.
  */
 export default function TitleBar({ fileName, onBack, total, counts, removed, cancelled = false, inProgress, progress, tabs,
-  recheck, onCancelCheck, canCancel, onShare, canShare, more }) {
+  cancelledBeforeExtraction, recheck, onCancelCheck, canCancel, onShare, canShare, more }) {
   return (
     <header className={'sv-title' + (inProgress ? ' sv-title--progress' : '')}>
       <div className="sv-title__main">
@@ -52,9 +52,13 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, can
           <ArrowLeftIcon size={14} /> Recent checks
         </button>
         <h2 className="sv-title__name">{fileName}</h2>
-        {inProgress
-          ? <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
-          : <MetaLine total={total} counts={counts} removed={removed} cancelled={cancelled} />}
+        {inProgress ? (
+          <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
+        ) : cancelledBeforeExtraction ? (
+          <p className="sv-title__meta"><strong>Cancelled before extraction</strong></p>
+        ) : (
+          <MetaLine total={total} counts={counts} removed={removed} cancelled={cancelled} />
+        )}
         {tabs}
       </div>
       <div className="sv-title__actions">

@@ -1,3 +1,5 @@
+import RecentChecksLink from './RecentChecksLink'
+
 export default function RouteError({ check = false, status, denied = false, onBack }) {
   let title = denied ? 'Access denied' : 'Page not found'
   let reason = denied ? 'Your account does not have permission to open this page.' : 'This address does not match a SourceVerifier page.'
@@ -14,11 +16,7 @@ export default function RouteError({ check = false, status, denied = false, onBa
     <section className="mx-auto w-full max-w-4xl p-4">
       <h2 className="text-xl font-semibold">{title}</h2>
       <p className="my-2" role="alert">{reason}</p>
-      <a href="/" className="underline" onClick={event => {
-        if (!onBack || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        event.preventDefault()
-        onBack()
-      }}>Back to recent checks</a>
+      <RecentChecksLink onBack={onBack} />
     </section>
   )
 }

@@ -55,7 +55,11 @@ const coloredText = (root) => [...root.querySelectorAll('*')].filter(element =>
   (element.style.color || element.classList.contains('sv-dbtn'))
   && [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
 
-afterEach(() => { historyState.selectedBatch = null })
+afterEach(() => {
+  historyState.selectedBatch = null
+  historyState.batchError = null
+  vi.clearAllMocks()
+})
 
 // B27: the batch summary had six serious axe contrast failures (status words,
 // counter chips, Share batch, Delete all).
@@ -122,6 +126,18 @@ describe('Batch summary header', () => {
 
 // V4: way back, failure reason per row, and a quieter, confirmed "Delete all".
 describe('Batch summary navigation and failures', () => {
+  it('offers Retry and a way back to Recent checks for a missing batch', () => {
+    historyState.batchError = 'Batch not found'
+    render(<BatchSummaryView />)
+    expect(screen.getByText('Batch not found')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(historyState.selectBatch).toHaveBeenCalledWith('b1')
+    const back = screen.getByRole('link', { name: 'Back to recent checks' })
+    expect(back).toHaveAttribute('href', '/')
+    fireEvent.click(back)
+    expect(historyState.selectCheck).toHaveBeenCalledWith(-1)
+  })
+
   it('returns to Recent checks from the batch', () => {
     historyState.selectedBatch = batch
     render(<BatchSummaryView />)
