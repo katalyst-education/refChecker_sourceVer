@@ -14,6 +14,7 @@ import tempfile
 
 import aiosqlite
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
@@ -216,6 +217,20 @@ def test_old_title_key_can_match_a_number_without_rekeying_or_erasing_it(tmp_pat
     asyncio.run(run())
 
 
+async def _remove_reference_as_admin(reference, monkeypatch):
+    from backend import main
+
+    monkeypatch.setitem(
+        main.app.dependency_overrides, main.require_user,
+        lambda: main.UserInfo(id=7, provider='test', is_admin=True),
+    )
+    transport = ASGITransport(app=main.app)
+    async with AsyncClient(transport=transport, base_url='http://testserver') as client:
+        response = await client.post('/api/references/seen/remove', json={'reference': reference})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def test_remove_by_reference_uses_the_accepted_legacy_key(tmp_path, monkeypatch):
     async def run():
         from backend import main
@@ -227,8 +242,7 @@ def test_remove_by_reference_uses_the_accepted_legacy_key(tmp_path, monkeypatch)
         report = _structured_report('QRL-04')
         assert await db.upsert_verified_reference(report) == legacy_key
         distinct_key = await db.upsert_verified_reference(_structured_report('QRL-05'))
-        request = main._RemoveSeenReferenceRequest(reference=report)
-        result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
+        result = await _remove_reference_as_admin(report, monkeypatch)
         assert result == {'removed': True, 'identity_key': legacy_key}
         assert [row['identity_key'] for row in await db.list_verified_references()] == [distinct_key]
 
@@ -250,8 +264,7 @@ def test_removing_an_ambiguous_bare_citation_does_not_delete_a_numbered_legacy_r
         monkeypatch.setattr(main, 'db', db)
         for ref in (DOCX, _structured_report('QRL-04'), _structured_report('QRL-05')):
             await db.upsert_verified_reference(ref)
-        request = main._RemoveSeenReferenceRequest(reference=DOCX)
-        result = await main.remove_seen_reference_by_body(request, current_user=main.UserInfo(id=7, provider='test'))
+        result = await _remove_reference_as_admin(DOCX, monkeypatch)
         assert result['removed'] is False
         assert await db.count_verified_references() == 2
 

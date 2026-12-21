@@ -212,7 +212,7 @@ export async function verifyDetail(page, { expect, checkA11y, shot }) {
   await checkA11y(page, 'Remove confirmation', '.sv-detail')
   await shot(page, 'detail-1440-remove-confirm')
   await confirm.getByRole('button', { name: 'Remove' }).click()
-  const toast = page.getByRole('status').filter({ hasText: 'Reference [4] removed from this check and from your library.' })
+  const toast = page.getByRole('status').filter({ hasText: 'Reference [4] removed from this check and from the reference library.' })
   await expect(toast).toBeVisible()
   await expect(side.getByText('35 references · 1 removed')).toBeVisible()
   await expect(side.getByRole('img', { name: `Reference 4: ${removed.get('r4').reference.title} — removed`, exact: true })).toBeVisible()
