@@ -38,11 +38,12 @@ export default function HelpPage({ mainId, returnPath, onBack }) {
 
   // Escape leaves Help the same way as its Back control. Window comes after
   // document, so a drawer or menu that consumes Escape there is respected; a
-  // dialog, drawer or menu that is open above the page keeps the key as well.
+  // dialog, drawer or menu that is open above the page (or announced by an
+  // expanded control) keeps the key as well.
   useEffect(() => {
     const onKey = (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      const layers = document.querySelectorAll('dialog[open], [role="dialog"], [role="menu"]')
+      const layers = document.querySelectorAll('dialog[open], [role="dialog"], [role="menu"], [aria-expanded="true"]')
       // Views below Help stay mounted but hidden; their sheets do not count.
       if ([...layers].some(layer => !layer.closest('[hidden], .hidden'))) return
       onBack?.()

@@ -98,6 +98,7 @@ describe('HelpPage — Escape', () => {
     ['an open dialog', () => { const el = document.createElement('dialog'); el.setAttribute('open', ''); return el }],
     ['a drawer', () => { const el = document.createElement('div'); el.setAttribute('role', 'dialog'); return el }],
     ['an open menu', () => { const el = document.createElement('div'); el.setAttribute('role', 'menu'); return el }],
+    ['an expanded drawer control', () => { const el = document.createElement('button'); el.setAttribute('aria-expanded', 'true'); return el }],
   ])('leaves Escape to %s above the page', (_name, create) => {
     const { onBack } = renderWithBack()
     const layer = document.body.appendChild(create())
