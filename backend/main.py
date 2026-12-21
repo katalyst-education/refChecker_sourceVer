@@ -10826,8 +10826,16 @@ async def list_seen_references(
     }
 
 
-@app.delete("/api/references/seen")
-async def clear_seen_references(current_user: UserInfo = Depends(require_user)):
+async def _require_seen_reference_delete_admin(
+    current_user: UserInfo = Depends(require_user),
+) -> None:
+    # This identity cache is shared, not owned by the user of the last check
+    # that saw an entry. Single-user mode already supplies a local admin.
+    _require_admin(current_user)
+
+
+@app.delete("/api/references/seen", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def clear_seen_references():
     """Wipe the entire Seen References cache. Powers the 'Clear cache'
     button on the Seen Refs tab."""
     removed = await db.clear_verified_references()
@@ -10841,28 +10849,27 @@ class _RemoveSeenReferenceRequest(BaseModel):
     reference: Optional[Dict[str, Any]] = None
 
 
-@app.delete("/api/references/seen/{identity_key:path}")
-async def remove_seen_reference(identity_key: str,
-                                current_user: UserInfo = Depends(require_user)):
+@app.delete(
+    "/api/references/seen/{identity_key:path}",
+    dependencies=[Depends(_require_seen_reference_delete_admin)],
+)
+async def remove_seen_reference(identity_key: str):
     """'Remove from Library' — drop a single reference from the global
     Seen-References cache by its identity key (DOI / arXiv / normalized
     title — the same key the add/upsert path computes). Counterpart to the
     whole-cache wipe above. Idempotent: returns {removed: False} when no
-    matching row exists. Same auth gating as the other /references/seen
-    endpoints."""
+    matching row exists."""
     removed = await db.delete_verified_reference((identity_key or "").strip())
     return {"removed": removed}
 
 
-@app.post("/api/references/seen/remove")
-async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest,
-                                        current_user: UserInfo = Depends(require_user)):
+@app.post("/api/references/seen/remove", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest):
     """Body-based variant of the per-reference removal: accepts a full
     reference dict, resolves its stored identity key (including numbered
     legacy aliases), and deletes that one row.
     Returns {removed: bool}; removed=False when the ref yields no safe
-    identity key or no matching row exists. Same auth gating as the other
-    /references/seen endpoints."""
+    identity key or no matching row exists."""
     ref = req.reference if isinstance(req.reference, dict) else {}
     ident = db.reference_identity_key(ref)
     if not ident:
