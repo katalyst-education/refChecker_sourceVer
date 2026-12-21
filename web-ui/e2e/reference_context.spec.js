@@ -65,15 +65,28 @@ async function openSynthetic(page, width, { bib = false } = {}) {
     ...(bib && { bibliography_source_kind: 'bib' }),
     timestamp: new Date().toISOString(), status: 'completed', total_refs: refs.length, results: state.results, removed_references: state.removed });
   await page.route('**/api/**', route => {
-    switch (decodeURIComponent(new URL(route.request().url()).pathname)) {
+    const pathname = decodeURIComponent(new URL(route.request().url()).pathname);
+    switch (pathname) {
       case '/api/auth/providers': return route.fulfill({ json: { providers: [] } });
       case '/api/history': return route.fulfill({ json: [check()] });
       case '/api/history/481': return route.fulfill({ json: check() });
-      case '/api/history/481/references/uid:synthetic-1':
+      case '/api/history/481/references/uid:synthetic-0':
+      case '/api/history/481/references/uid:synthetic-1': {
         expect(route.request().method()).toBe('DELETE');
-        state.removed = [{ position: 1, reference: refs[1] }];
-        state.results = state.results.filter(ref => ref.ref_uid !== 'synthetic-1');
-        return route.fulfill({ json: { removed: true, removed_reference: state.removed[0] } });
+        const uid = pathname.split(':').at(-1);
+        const position = state.results.findIndex(ref => ref.ref_uid === uid);
+        const removed = { position, reference: state.results[position] };
+        state.removed = [...state.removed, removed];
+        state.results = state.results.toSpliced(position, 1);
+        return route.fulfill({ json: { removed: true, removed_reference: removed } });
+      }
+      case '/api/history/481/references/uid:synthetic-0/restore': {
+        expect(route.request().method()).toBe('POST');
+        const restored = state.removed.find(item => item.reference.ref_uid === 'synthetic-0');
+        state.removed = state.removed.filter(item => item !== restored);
+        state.results = state.results.toSpliced(restored.position, 0, restored.reference);
+        return route.fulfill({ json: restored });
+      }
       case '/api/references/seen/remove': return route.fulfill({ json: { removed: false } });
       case '/api/history/481/reextract-errors': return route.fulfill({ json: { operations: [] } });
       case '/api/llm-configs': return route.fulfill({ json: [] });
@@ -95,6 +108,39 @@ test('BibTeX bibliography alone shows no in-text usage or excerpts', async ({ pa
   await expect(card).toBeVisible();
   await expect(card.getByText(/Used .+ in this paper/i)).toHaveCount(0);
   await expect(page.getByRole('list', { name: /In-text citations of reference/ })).toHaveCount(0);
+});
+
+test('shows a static removed excerpt and restores separately at 390px', async ({ page }) => {
+  await openSynthetic(page, 390);
+  const paper = page.getByRole('region', { name: 'Document' });
+  const side = page.getByRole('complementary', { name: 'References overview' });
+  const grid = side.getByRole('list', { name: 'References by status' });
+  const excerpt = paper.getByRole('list', { name: 'In-text citations of removed reference 1' });
+  const removedTile = grid.getByRole('img', { name: 'Reference 1: Baseline method — removed' });
+
+  await paper.getByRole('button', { name: 'Remove reference' }).click();
+  await page.getByRole('dialog', { name: 'Remove reference [1]?' }).getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(removedTile).toBeVisible();
+  await expect(excerpt).toHaveCount(0);
+  const show = side.getByRole('button', { name: 'Show reference [1] in document' });
+  const restore = side.getByRole('button', { name: 'Restore reference [1]' });
+  await expect(show).not.toBeVisible();
+  await side.getByText('Removed references (1)', { exact: true }).click();
+  await expect(restore).toBeVisible();
+  await show.click();
+  await expect(show).toHaveAttribute('aria-pressed', 'true');
+  await expect(removedTile).toBeVisible();
+  await expect(excerpt).toBeInViewport();
+  const passage = excerpt.getByRole('listitem');
+  await expect(passage).toHaveText(shared);
+  await expect(passage).toHaveCSS('color', 'rgb(82, 82, 82)');
+  await expect(passage.locator('span.sv-chip--removed')).toHaveText('[1]');
+  await expect(excerpt.getByRole('button')).toHaveCount(0);
+  await expect(paper.getByRole('button', { name: 'Open reference 1' })).toHaveCount(0);
+
+  await restore.click();
+  await expect(grid.getByRole('button', { name: /^Reference 1: Baseline method/ })).toBeVisible();
+  await expect(excerpt).toHaveCount(0);
 });
 
 // Scroll the pane so the button sits at `offset` px below the pane's top edge.
