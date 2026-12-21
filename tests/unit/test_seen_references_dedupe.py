@@ -388,6 +388,19 @@ def test_a_real_row_under_an_old_key_takes_precedence_over_the_alias(db_path):
     assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
 
 
+@pytest.mark.parametrize('clear', ['clear_verified_references', 'clear_reference_caches'])
+def test_emptying_the_library_drops_the_aliases_too(db_path, clear):
+    _pair(db_path)
+    _dedupe().run(db_path, apply=True)
+    database = Database(db_path)
+
+    asyncio.run(getattr(database, clear)())
+
+    assert _rows(db_path) == [] and _rows(db_path, ALIASES) == []
+    # A reference seen afterwards is stored under its own key again.
+    assert asyncio.run(database.upsert_verified_reference(_OLD_REFERENCE)) == OLD_KEY
+
+
 def test_starting_the_app_does_not_merge(db_path):
     _pair(db_path)
     before = _rows(db_path)

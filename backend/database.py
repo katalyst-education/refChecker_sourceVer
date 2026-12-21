@@ -3235,6 +3235,7 @@ class Database:
             )
             identity_row = await identity_cursor.fetchone()
             await db.execute("DELETE FROM verified_reference_identity")
+            await db.execute("DELETE FROM verified_reference_identity_alias")
             await db.commit()
 
         return {
@@ -4120,6 +4121,8 @@ class Database:
             row = await cursor.fetchone()
             before = int(row[0] if row else 0)
             await db.execute("DELETE FROM verified_reference_identity")
+            # An emptied library has no merged rows left for an old key to point at.
+            await db.execute("DELETE FROM verified_reference_identity_alias")
             await db.commit()
         return before
 
