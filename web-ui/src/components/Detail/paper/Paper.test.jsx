@@ -29,9 +29,24 @@ const allNumbers = references.map(ref => ref.entry_number)
 describe('Paper bibliography', () => {
   it('distinguishes live observations for a reference from availability and a lookup count', () => {
     const ref = { ...references[0], status: 'pending', scan_checking: true, scan_database_progress: { done: 1, total: 3 } }
-    render(<PaperView inProgress refs={[ref]} />)
-    expect(paper().getByText('Checking databases · 1/3 observed for this reference')).toBeVisible()
-    expect(paper().getByText(/not an availability or lookup count/i)).toBeVisible()
+    const other = { ...references[1], status: 'pending', scan_checking: true, scan_database_progress: { done: 0, total: 2 } }
+    render(<PaperView inProgress refs={[ref, other]} />)
+    expect(paper().getByText('Checking databases · 1/3 observed')).toBeVisible()
+    expect(paper().getByText('Checking databases · 0/2 observed')).toBeVisible()
+    // One explanation for the list, not one per row or per accessible description.
+    expect(paper().getAllByText(/not an availability or lookup count/i)).toHaveLength(1)
+    const entry = paper().getByRole('button', { name: /^\[1\] / })
+    expect(entry).toHaveAccessibleDescription('Checking databases · 1/3 observed')
+    const note = paper().getByText(/not an availability or lookup count/i)
+    expect(note).toHaveTextContent('“Observed” counts the sources that reported a finished status for a reference so far, not an availability or lookup count.')
+    expect(note.closest('[role="status"], [aria-live]')).toBeNull()
+  })
+
+  it('explains live observations only while a row shows them', () => {
+    const waiting = { ...references[0], status: 'pending', scan_checking: true }
+    render(<PaperView inProgress refs={[waiting, { ...references[1], status: 'pending' }]} />)
+    expect(paper().getByText('Checking…')).toBeVisible()
+    expect(paper().queryByText(/not an availability or lookup count/i)).not.toBeInTheDocument()
   })
 
   it('shows all references in document order without expanding when the check finishes', () => {

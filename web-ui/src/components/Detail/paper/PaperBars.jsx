@@ -49,12 +49,17 @@ function stillCheckingText(uncheckedRows) {
   return 'References ' + from + ' to ' + to + ' are still being checked'
 }
 
-/** Dashed row before the first unchecked entry while the check runs (§16). */
+/**
+ * Dashed row before the first unchecked entry while the check runs (§16). It
+ * explains the per-row "n/m observed" once, outside the live region.
+ */
 export function StillChecking({ uncheckedRows }) {
+  const observing = uncheckedRows.some(row => row.raw.scan_checking && row.raw.scan_database_progress)
   return (
     <li className="sv-stillchecking">
       <div role="status"><span className="sv-dspinner sv-dspinner--11" aria-hidden="true" />
         {stillCheckingText(uncheckedRows)}</div>
+      {observing && <p className="sv-helper">“Observed” counts the sources that reported a finished status for a reference so far, not an availability or lookup count.</p>}
     </li>
   )
 }
