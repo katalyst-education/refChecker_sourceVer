@@ -86,7 +86,7 @@ function Legend({ counts, filter, onFilter, showNotChecked }) {
   return (
     <div className="sv-dlegend">
       <div className="sv-dlegend__head">
-        <h3 className="sv-label">Legend</h3>
+        <h2 className="sv-label">Legend</h2>
         {filter && <button type="button" className="no-hover-fx sv-dlink sv-dlink--12" onClick={() => onFilter(null)}>Show all</button>}
       </div>
       <ul className="sv-dlegend__rows" aria-label="Filter references by status">
@@ -113,7 +113,7 @@ export default function SidePanel({ heading, filterSummary, squares, selectedId,
   return (
     <aside className="sv-side" aria-label="References overview">
       <div className="sv-side__inner">
-        <h3 className="sv-label">{heading}</h3>
+        <h2 className="sv-label">{heading}</h2>
         {filterSummary && <p className="sv-grid__key" role="status">{filterSummary}</p>}
         <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} squareRefs={squareRefs} onEscape={onEscape} />
         {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">Dotted underline: list position, not a citation number</p>}

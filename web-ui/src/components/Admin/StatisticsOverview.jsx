@@ -64,7 +64,7 @@ function Breakdown({ title, kind, rows }) {
   const list = breakdownRows(kind, rows)
   return (
     <section>
-      <h3 className="sv-stats__panel-title">{title}</h3>
+      <h2 className="sv-stats__panel-title">{title}</h2>
       {!list.length && <p className="sv-stats__none">No data in this window.</p>}
       {!!list.length && (
         <ul className="sv-stats__shares">
@@ -101,7 +101,7 @@ export default function StatisticsOverview({ overview }) {
       </div>
       <div className="sv-stats__panels">
         <section className="sv-stats__panel">
-          <h3 className="sv-stats__panel-title"><span>Checks per day</span><span>, {windowLabel(overview.window_days)}</span></h3>
+          <h2 className="sv-stats__panel-title"><span>Checks per day</span><span>, {windowLabel(overview.window_days)}</span></h2>
           {daily.length ? <DailyChart daily={daily} /> : <p className="sv-stats__none">No activity in this window.</p>}
           {top && <p className="sv-stats__caption">Highest day: {num(top.checks)} {plural(top.checks, 'check')} ({formatDayLabel(top.day)})</p>}
         </section>

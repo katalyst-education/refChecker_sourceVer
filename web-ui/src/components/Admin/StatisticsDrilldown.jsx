@@ -241,9 +241,9 @@ export function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) 
         ← Back to users
       </button>
       <div>
-        <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+        <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
           {user?.name || user?.email || `User ${user?.id}`}
-        </h3>
+        </h2>
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
           {user?.email}
         </p>
@@ -351,9 +351,9 @@ export function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
       {!loading && check && (
         <>
           <div>
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
               {check.paper_title || check.paper_source}
-            </h3>
+            </h2>
             <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               {formatTime(check.timestamp)} · {check.status} ·{' '}
               {check.llm_model || 'no model recorded'} ·{' '}

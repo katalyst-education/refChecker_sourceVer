@@ -449,7 +449,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           }}>
             <ArrowLeftIcon size={14} /> Back to the document view
           </button>
-          <h3 id="sv-altview-title" className="sv-altview__title">{ALT_VIEWS[altView]}</h3>
+          <h2 id="sv-altview-title" className="sv-altview__title">{ALT_VIEWS[altView]}</h2>
           {altView === 'classic' ? legacy.classic(activeList) : legacy[altView]}
         </section>
       ) : loading && rows.length === 0 ? (

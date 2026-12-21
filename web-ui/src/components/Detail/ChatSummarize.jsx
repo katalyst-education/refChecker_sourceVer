@@ -12,12 +12,12 @@ export default function ChatSummarize({ checkId, rows, counts }) {
   return (
     <div className="sv-chat">
       <section className="sv-chat__panel" aria-labelledby="sv-summary-heading">
-        <h3 id="sv-summary-heading" className="sv-chat__head">Summary</h3>
+        <h2 id="sv-summary-heading" className="sv-chat__head">Summary</h2>
         <div className="sv-chat__body">
-          <h4 className="sv-chat__title">Summary of this check</h4>
+          <h3 className="sv-chat__title">Summary of this check</h3>
           <ul className="sv-chat__list">{checkSummaryLines(rows, counts).map(line => <li key={line}>{line}</li>)}</ul>
           <p className="sv-helper">Written from the check results.</p>
-          <h4 className="sv-chat__title sv-chat__title--gap">Summary of the paper</h4>
+          <h3 className="sv-chat__title sv-chat__title--gap">Summary of the paper</h3>
           {paper && <Markdown className="sv-chat__text" text={paper} />}
           {sum.data?.source === 'none' && <p className="sv-chat__text">No document text is available for this check, so it cannot be summarized.</p>}
           {!sum.data && (
@@ -31,7 +31,7 @@ export default function ChatSummarize({ checkId, rows, counts }) {
         </div>
       </section>
       <section className="sv-chat__panel" aria-labelledby="sv-chat-heading">
-        <h3 id="sv-chat-heading" className="sv-chat__head">Chat</h3>
+        <h2 id="sv-chat-heading" className="sv-chat__head">Chat</h2>
         <div className="sv-chat__body sv-chat__body--chat">
           <ChatThread assistant={assistant} empty="Ask a question about this paper or its references. Answers come from the document text and may be incomplete." />
         </div>

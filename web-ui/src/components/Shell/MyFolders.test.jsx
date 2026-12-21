@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { expectHeadingOutline } from '../../test/headingOutline'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MyFolders from './MyFolders'
 
@@ -132,12 +133,15 @@ describe('My folders', () => {
     expect(screen.getByText('Each square is one reference:').parentElement).toHaveTextContent('Each square is one reference:VerifiedCorrectedWarningErrorUnverified')
     expect(screen.getAllByRole('button', { name: 'New folder' })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Course' })).toHaveAccessibleDescription('0 documents')
+    expect(screen.getByRole('heading', { level: 2, name: 'Course' })).toBeInTheDocument()
+    expectHeadingOutline()
   })
 
   it('shows the empty panel with its own action and no list', async () => {
     api.getFolders.mockResolvedValue({ data: [] })
     render(<MyFolders />)
-    expect(await screen.findByRole('heading', { level: 3, name: 'No folders yet' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: 'No folders yet' })).toBeInTheDocument()
+    expectHeadingOutline()
     expect(screen.getByText('Create a folder for a course or a seminar, then add documents to it or move checks you already ran.')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'New folder' })).toHaveLength(1)
     expect(screen.queryByRole('list', { name: 'Folders' })).not.toBeInTheDocument()

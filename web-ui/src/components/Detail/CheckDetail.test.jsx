@@ -5,6 +5,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import * as api from '../../utils/api'
 import { detailReferences, runningCheck } from '../../spikes/detail-fixture.mjs'
+import { expectHeadingOutline, headingLevels } from '../../test/headingOutline'
 
 const actions = vi.hoisted(() => ({ current: null }))
 const cancelling = vi.hoisted(() => ({ canCancel: false, cancel: vi.fn() }))
@@ -23,7 +24,7 @@ vi.mock('../Modals/ShareModal', () => ({ default: () => null }))
 
 const R4_FIRST = 'The retrieved and included papers are published as a dataset'
 
-function setup({ all = detailReferences(), removed = [], inProgress = false, canApply = () => false } = {}) {
+function setup({ all = detailReferences(), removed = [], inProgress = false, canApply = () => false, legacy = {} } = {}) {
   const snapshots = removed.map(number => {
     const reference = all[number - 1]
     return { ...reference, _stashKey: reference.ref_uid, _originalPosition: number - 1 }
@@ -40,13 +41,40 @@ function setup({ all = detailReferences(), removed = [], inProgress = false, can
   render(
     <CheckDetail checkId={40} references={references} stats={{ total_refs: all.length, processed_refs: processed }}
       isComplete={!inProgress} inProgress={inProgress} lists={[]} fileName="paper.pdf" sourceType="file" paperSource={null}
-      canReviewDocument={false} notices={null} legacy={{}} />,
+      canReviewDocument={false} notices={null} legacy={legacy} />,
   )
   return { handleRestoreRef, snapshots }
 }
 
 const paper = () => screen.getByRole('region', { name: 'Document' })
 const side = () => screen.getByRole('complementary', { name: 'References overview' })
+
+describe('CheckDetail heading outline', () => {
+  it('descends from the document title without skipping a level in the document view', () => {
+    setup()
+    expect(screen.getByRole('heading', { level: 2, name: 'References' })).toBeInTheDocument()
+    expect(within(side()).getAllByRole('heading').map(heading => heading.tagName)).toEqual(['H2', 'H2'])
+    expect(headingLevels()).toContain(3)
+    expectHeadingOutline()
+  })
+
+  it('keeps the outline in the Chat & summarize tab', () => {
+    setup()
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat & summarize' }))
+    expect(screen.getByRole('heading', { level: 2, name: 'Summary' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Chat' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'Summary of this check' })).toBeInTheDocument()
+    expectHeadingOutline()
+  })
+
+  it('titles a view from the More views menu directly below the document title', () => {
+    setup({ legacy: { corrections: <p>Legacy corrections</p> } })
+    fireEvent.click(screen.getByRole('button', { name: 'More views' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Corrections overview' }))
+    expect(screen.getByRole('heading', { level: 2, name: 'Corrections overview' })).toBeInTheDocument()
+    expectHeadingOutline()
+  })
+})
 
 describe('CheckDetail: removed references in the body excerpt', () => {
   it('never shows a removed reference by default, but on request from the disclosure', () => {

@@ -47,7 +47,7 @@ function FolderDocument({ entry, busy, onOpen, onUnlink, onDelete }) {
 /**
  * My folders (Figma 134:3794, empty 152:9926): private folders of completed
  * checks. One folder is open at a time; its documents are loaded on demand.
- * The page title is an h2 below the header's h1, like every section page.
+ * The page title is the view's h1; folders and the empty panel follow as h2.
  */
 export default function MyFolders({ mainId, onOpenCheck, onUpload, recentToFile }) {
   const recent = useHistoryStore((state) => state.history)
@@ -198,10 +198,10 @@ export default function MyFolders({ mainId, onOpenCheck, onUpload, recentToFile 
                   <div className="sv-folder__row">
                     <span className="sv-folder__chevron" aria-hidden="true">{isOpen ? <ChevronDownIcon size={18} /> : <ChevronRightIcon size={18} />}</span>
                     <div className="sv-folder__info">
-                      <h3 className="sv-folder__name" ref={isOpen ? detailHeading : undefined} tabIndex={isOpen ? -1 : undefined}>
+                      <h2 className="sv-folder__name" ref={isOpen ? detailHeading : undefined} tabIndex={isOpen ? -1 : undefined}>
                         <button type="button" className="no-hover-fx sv-folder__toggle" aria-expanded={isOpen} aria-describedby={metaId}
                           disabled={busy} onClick={() => toggleFolder(item.id)}>{item.name}</button>
-                      </h3>
+                      </h2>
                       <p className="sv-folder__meta" id={metaId}>{folderMeta(item)}</p>
                     </div>
                     <div className="sv-folder__strip">{isOpen && overall && <StatusStrip counts={overall.summary.counts} />}</div>

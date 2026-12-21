@@ -8,9 +8,9 @@ export default function SettingsRow({ title, hint, detail, control, controlId, d
     <div className={'sv-settings__row' + (danger ? ' sv-settings__row--danger' : '')}>
       <div className="sv-settings__row-main">
         <div className="sv-settings__text">
-          <h3 className="sv-settings__row-title">
+          <h2 className="sv-settings__row-title">
             {controlId ? <label htmlFor={controlId}>{title}</label> : title}
-          </h3>
+          </h2>
           {hint && <p className="sv-settings__hint">{hint}</p>}
           {detail && <p className="sv-settings__hint">{detail}</p>}
         </div>

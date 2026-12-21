@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { expectHeadingOutline } from '../../test/headingOutline'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../../stores/useAuthStore'
 import ReferenceLibrary from './ReferenceLibrary'
@@ -121,7 +122,8 @@ describe('Reference library', () => {
     api.listSeenReferences.mockResolvedValue(page([], { total: 0, matched: 0, counts: { all: 0, verified: 0, unverified: 0 }, recent_growth: { last_24_hours: 0, last_7_days: 0 } }))
     const onStartCheck = vi.fn()
     render(<ReferenceLibrary onStartCheck={onStartCheck} />)
-    expect(await screen.findByRole('heading', { name: 'Your library is empty' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: 'Your library is empty' })).toBeInTheDocument()
+    expectHeadingOutline()
     expect(screen.getByText('References are added automatically with your first check. There is nothing to set up.')).toBeInTheDocument()
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()

@@ -1,4 +1,5 @@
 import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { expectHeadingOutline } from '../../test/headingOutline'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminPanel from './AdminPanel'
 
@@ -249,6 +250,8 @@ describe('AdminPanel', () => {
 
     await waitFor(() => expect(mocks.getAdminCheckDetail).toHaveBeenCalledWith(501))
     expect(await screen.findByText('An unresolved paper')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'On Computable Numbers' })).toBeInTheDocument()
+    expectHeadingOutline()
   })
 
   it('labels each reference using the shared status precedence', async () => {
@@ -316,6 +319,9 @@ describe('AdminPanel', () => {
     const page = screen.getByRole('main', { name: 'Statistics' })
     expect(within(page).getByRole('heading', { level: 1, name: 'Statistics' })).toHaveFocus()
     expect(within(page).getByText('How SourceVerifier is used on this server.')).toBeInTheDocument()
+    expect(await within(page).findByRole('heading', { level: 2, name: 'Checks per day, last 30 days' })).toBeInTheDocument()
+    expect(within(page).getByRole('heading', { level: 2, name: 'Source of the document' })).toBeInTheDocument()
+    expectHeadingOutline()
     fireEvent.click(screen.getByRole('button', { name: 'Close statistics' }))
     expect(onClose).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())

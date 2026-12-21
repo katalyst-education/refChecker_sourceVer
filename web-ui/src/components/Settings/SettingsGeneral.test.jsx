@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { expectHeadingOutline } from '../../test/headingOutline'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -66,13 +67,15 @@ afterEach(() => {
 })
 
 const open = () => render(<SettingsPanel theme="system" onThemeChange={mocks.onThemeChange = vi.fn()} />)
-const rowTitles = () => screen.getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)
+const rowTitles = () => screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
 
 describe('Settings page, General', () => {
   it('is a page with the design navigation and General selected', () => {
     open()
     const page = screen.getByRole('main', { name: 'Settings' })
     expect(within(page).getByRole('heading', { level: 1, name: 'Settings' })).toHaveFocus()
+    expect(rowTitles()).toContain('Theme')
+    expectHeadingOutline()
     const nav = within(screen.getByRole('navigation', { name: 'Settings sections' }))
     expect(nav.getAllByRole('button').map(button => button.textContent)).toEqual(['General', 'Language models', 'API keys', 'Accounts & teams'])
     expect(nav.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')

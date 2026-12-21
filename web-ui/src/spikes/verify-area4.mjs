@@ -219,7 +219,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await shot(page, 'library-1440-error')
   state.library = 'empty'
   await library.getByRole('button', { name: 'Try again' }).click()
-  await expect(library.getByRole('heading', { level: 3, name: 'Your library is empty' })).toBeVisible()
+  await expect(library.getByRole('heading', { level: 2, name: 'Your library is empty' })).toBeVisible()
   await expect(library.getByRole('searchbox')).toHaveCount(0)
   await expect(library.getByRole('table')).toHaveCount(0)
   await expect(library.locator('.sv-empty-panel')).toHaveCSS('border-top-style', 'dashed')
@@ -248,7 +248,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   const settingsNav = settings.getByRole('navigation', { name: 'Settings sections' })
   await expect(settingsNav.getByRole('button')).toHaveText(['General', 'Language models', 'API keys', 'Accounts & teams'])
   await expect(settingsNav.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')
-  await expect(settings.getByRole('heading', { level: 3 })).toHaveText(['Authenticated sources', 'Theme', 'Reference extraction', 'Concurrent checks',
+  await expect(settings.getByRole('heading', { level: 2 })).toHaveText(['Authenticated sources', 'Theme', 'Reference extraction', 'Concurrent checks',
     'Local reference databases', 'Cache directory', 'Diagnostics', 'Clear cached files'])
   await expect(settings.getByRole('combobox', { name: 'Theme' })).toHaveValue('system')
   await expect(settings.getByRole('spinbutton', { name: 'Concurrent checks' })).toHaveValue('6')
@@ -291,7 +291,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   }
   await settingsNav.getByRole('button', { name: 'General' }).click()
   await phone()
-  await expect(settings.getByRole('heading', { level: 3, name: 'Theme' })).toBeVisible()
+  await expect(settings.getByRole('heading', { level: 2, name: 'Theme' })).toBeVisible()
   await noOverflow('settings 390')
   await checkA11y(page, 'Settings 390', 'main')
   await shot(page, 'settings-390')
@@ -326,7 +326,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   await expect(statistics.getByRole('img', { name: 'Checks per day' }).locator('path')).toHaveCount(30)
   await expect(statistics.getByRole('img', { name: 'Checks per day' }).locator('text')).toHaveText(['Nov 11', 'Nov 26', 'Dec 10'])
   await expect(statistics.getByText('Highest day: 19 checks (Dec 9)')).toBeVisible()
-  await expect(statistics.getByRole('heading', { level: 3 })).toHaveText(['Checks per day, last 30 days', 'Source of the document',
+  await expect(statistics.getByRole('heading', { level: 2 })).toHaveText(['Checks per day, last 30 days', 'Source of the document',
     'How references were extracted', 'Models used', 'Why checks failed'])
   await expect(statistics.locator('.sv-stats__share').first()).toHaveText('Uploaded file71%')
   await noOverflow('statistics 1440')
@@ -408,7 +408,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
   state.folders = 'empty'
   await drawerTo('Recent checks')
   await drawerTo('My folders')
-  await expect(folders.getByRole('heading', { level: 3, name: 'No folders yet' })).toBeVisible()
+  await expect(folders.getByRole('heading', { level: 2, name: 'No folders yet' })).toBeVisible()
   await expect(folders.getByRole('button', { name: 'New folder' })).toHaveCount(1)
   await noOverflow('folders empty 390')
   await shot(page, 'folders-390-empty')
@@ -434,7 +434,7 @@ export async function verifyArea4(page, { expect, checkA11y, shot }) {
     await checkA11y(page, 'Statistics, ' + name.toLowerCase() + ', dark', 'main')
   }
   await rail.getByRole('button', { name: 'Settings' }).click()
-  await expect(settings.getByRole('heading', { level: 3, name: 'Theme' })).toBeVisible()
+  await expect(settings.getByRole('heading', { level: 2, name: 'Theme' })).toBeVisible()
   await checkA11y(page, 'Settings, dark', 'main')
   await shot(page, 'settings-1440-dark')
   for (const name of ['Language models', 'API keys', 'Accounts & teams']) {

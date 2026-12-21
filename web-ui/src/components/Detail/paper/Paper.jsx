@@ -66,7 +66,7 @@ export default function Paper({ rows, allRows, view, selectedId, onSelect, onSel
     <section className="sv-paper" aria-label="Document">
       {selectedId == null && removedRow && <PaperBody rows={allRows} selectedContextRef={selectedContextRef}
         view={view} emphasizedCitationId={emphasizedCitationId} removedRow={removedRow} onSelect={onSelect} />}
-      <h3 className="sv-paper__heading">References</h3>
+      <h2 className="sv-paper__heading">References</h2>
       {view.status && <FilterLine status={view.status} shown={rows.length} total={allRows.length} onClear={onClearFilter} />}
       {listBar}
       {rows.length === 0 && <p className="sv-paper__empty">{view.status ? 'No references match this filter.' : view.listId ? <EmptyListHint /> : emptyPaperText(inProgress, phase, checkStatus, failureClass)}</p>}
