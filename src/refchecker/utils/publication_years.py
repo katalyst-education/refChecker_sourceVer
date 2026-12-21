@@ -17,8 +17,6 @@ from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPool
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-import requests
-
 from refchecker.utils import provider_http
 
 
