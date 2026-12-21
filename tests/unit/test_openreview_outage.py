@@ -95,3 +95,49 @@ def test_outage_is_not_cached(checker, tmp_path):
     _answer_all(checker, lambda url: FakeResponse(200, {'notes': [note]}))
 
     assert checker.get_paper_metadata('abc123XYZ')['title'] == 'Some Paper'
+
+
+def test_long_retry_after_is_not_slept_and_reads_as_throttled(checker):
+    calls = _answer_all(checker, lambda url: FakeResponse(429, headers={'Retry-After': '3600'}))
+
+    data, findings, _ = checker.verify_reference(dict(REFERENCE))
+
+    assert data is None
+    assert findings[0]['error_type'] == 'api_failure'
+    assert findings[0]['http_status'] == 429
+    assert checker.sleeps == []
+    # The server asked for a long pause: no further endpoint is tried.
+    assert len(calls) == 1
+
+
+def test_long_retry_after_ends_a_listing_request_without_sleeping(checker):
+    _answer_all(checker, lambda url: FakeResponse(429, headers={'Retry-After': '3600'}))
+
+    response = checker._respectful_request('https://api2.openreview.net/notes/search', max_attempts=2)
+
+    assert response.status_code == 429
+    assert checker.sleeps == []
+
+
+def test_short_retry_after_is_waited_for(checker):
+    answers = [FakeResponse(429, headers={'Retry-After': '7'}), FakeResponse(200, {'notes': []})]
+    _answer_all(checker, lambda url: answers.pop(0))
+
+    response = checker._respectful_request('https://api2.openreview.net/notes/search', max_attempts=2)
+
+    assert response.status_code == 200
+    assert checker.sleeps == [7.0]
+
+
+def test_waits_use_the_injected_wait_and_can_be_cancelled():
+    class Cancelled(Exception):
+        pass
+
+    def wait(seconds):
+        raise Cancelled()
+
+    instance = orc.OpenReviewReferenceChecker(request_delay=0.0, wait=wait)
+    _answer_all(instance, lambda url: FakeResponse(429, headers={'Retry-After': '5'}))
+
+    with pytest.raises(Cancelled):
+        instance.verify_reference(dict(REFERENCE))

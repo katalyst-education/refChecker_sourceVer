@@ -24,6 +24,7 @@ Usage:
     verified_data, errors, url = checker.verify_reference(reference)
 """
 
+import math
 import requests
 import time
 import logging
@@ -32,7 +33,7 @@ import json
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import urlparse, parse_qs
 from bs4 import BeautifulSoup
-from refchecker.checkers.provider_retry import ProviderUnavailable
+from refchecker.checkers.provider_retry import ProviderRetryPolicy, ProviderUnavailable, retry_after_seconds
 from refchecker.utils.text_utils import (
     normalize_text, clean_title_basic, is_name_match, 
     calculate_title_similarity, compare_authors, 
@@ -92,13 +93,19 @@ class OpenReviewReferenceChecker:
     A class to verify references using OpenReview
     """
     
-    def __init__(self, request_delay: float = 1.0):
+    # A longer Retry-After is not waited for; the lookup ends as rate limited.
+    MAX_RETRY_DELAY = ProviderRetryPolicy.MAX_RETRY_DELAY
+
+    def __init__(self, request_delay: float = 1.0, *, wait=None):
         """
         Initialize the OpenReview client
         
         Args:
             request_delay: Delay between requests to be respectful to OpenReview servers
+            wait: Called with the seconds to wait before a request or a retry.
+                A caller passes a cancellable wait; the default sleeps.
         """
+        self._wait = wait
         self.base_url = "https://openreview.net"
         self.api_url = "https://api.openreview.net"
         self.api_v2_url = "https://api2.openreview.net"
@@ -262,6 +269,22 @@ class OpenReviewReferenceChecker:
         
         return None
     
+    def _pause(self, seconds: float) -> None:
+        # time.sleep is looked up here so that the default stays replaceable.
+        (self._wait or time.sleep)(seconds)
+
+    @staticmethod
+    def _retry_after(response: requests.Response) -> float:
+        return retry_after_seconds(response, 0.0)
+
+    def _raise_if_long_pause_requested(self, response: Optional[requests.Response]) -> None:
+        if response is None or response.status_code != 429:
+            return
+        pause = self._retry_after(response)
+        if pause > self.MAX_RETRY_DELAY:
+            raise ProviderUnavailable(
+                f'OpenReview rate limited requests. Retry after {math.ceil(pause)}s', http_status=429)
+
     def _respectful_request(self, url: str, **kwargs) -> Optional[requests.Response]:
         """Make a respectful HTTP request with rate limiting"""
         max_attempts = kwargs.pop('max_attempts', 4)
@@ -273,7 +296,7 @@ class OpenReviewReferenceChecker:
             time_since_last = current_time - self.last_request_time
 
             if time_since_last < self.request_delay:
-                time.sleep(self.request_delay - time_since_last)
+                self._pause(self.request_delay - time_since_last)
 
             try:
                 logger.debug(f"Making request to: {url}")
@@ -287,19 +310,19 @@ class OpenReviewReferenceChecker:
                 if attempt == max_attempts - 1:
                     return response
 
-                retry_after_header = response.headers.get('Retry-After')
-                try:
-                    retry_after = float(retry_after_header) if retry_after_header else 0.0
-                except ValueError:
-                    retry_after = 0.0
+                retry_after = self._retry_after(response)
+                if retry_after > self.MAX_RETRY_DELAY:
+                    # Not waited for: the caller gets the 429 at once.
+                    logger.debug(f"OpenReview asked to retry after {retry_after:.0f}s; giving up on {url}")
+                    return response
                 backoff = max(retry_after, max(1.0, self.request_delay) * (2 ** attempt))
                 logger.debug(f"OpenReview rate limited request to {url}; retrying in {backoff:.1f}s")
-                time.sleep(backoff)
+                self._pause(backoff)
             except requests.exceptions.RequestException as e:
                 logger.debug(f"Request failed for {url}: {type(e).__name__}: {e}")
                 if attempt == max_attempts - 1:
                     return None
-                time.sleep(max(1.0, self.request_delay) * (attempt + 1))
+                self._pause(max(1.0, self.request_delay) * (attempt + 1))
 
         return None
 
@@ -517,6 +540,7 @@ class OpenReviewReferenceChecker:
         # It also reads records whose /notes GET route requires a challenge.
         url, payload = self.metadata_request(paper_id)
         response = self._respectful_request(url, method='post', json=payload, allow_redirects=False)
+        self._raise_if_long_pause_requested(response)
         responses = [response] if response is not None else []
         if response is not None and response.status_code == 200:
             try:
@@ -531,6 +555,7 @@ class OpenReviewReferenceChecker:
         for api_base in (self.api_v2_url, self.api_url):
             api_url = f"{api_base}/notes?id={paper_id}"
             response = self._respectful_request(api_url, allow_redirects=False)
+            self._raise_if_long_pause_requested(response)
             if response is not None:
                 responses.append(response)
             
@@ -546,6 +571,7 @@ class OpenReviewReferenceChecker:
         # Fall back to web scraping
         forum_url = f"{self.base_url}/forum?id={paper_id}"
         response = self._respectful_request(forum_url, allow_redirects=False)
+        self._raise_if_long_pause_requested(response)
         if response is not None:
             responses.append(response)
 
