@@ -1016,11 +1016,44 @@ def _attach_citation_contexts(references, paper_text):
         _marker_pat = _BRACKET_PAT + "|" + _SUPER_PAT
     _numeric_marker_re = re.compile(_marker_pat)
 
-    # Extracted page counters sometimes run straight into capitalized prose.
-    # Strip only a leading bare counter here, not in the general tokenizer.
-    # The noise filters still reject standalone counters and publisher headers.
-    page_prefix = re.compile(r"^\s*Page[ \t]+\d+[ \t]+of[ \t]+\d+\s+(?=[A-Z][a-z]+\s)")
-    sentences = [page_prefix.sub("", sentence) for sentence in _sentence_tokenize(paper_text)]
+    # A line-start page counter is a boundary even after a heading without a
+    # full stop. Do not treat other PDF line breaks as sentence breaks.
+    page_counter = r"page[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t\r\n]|$)"
+    page_break = re.compile(rf"(?im)(?=^[ \t]*{page_counter})")
+    page_prefix = re.compile(rf"(?i)^[ \t]*{page_counter}[ \t]*")
+    journal_suffix = re.compile(
+        r"\(\d{4}\)[ \t]*\d+[ \t]*:[ \t]*\d+(?:[-–]\d+)?"
+        rf"(?:[ \t]*(?:{_NUMERIC_MARKER_RE.pattern}))?\.?$"
+    )
+
+    def page_remainder(text):
+        prefix = page_prefix.match(text)
+        return text[prefix.end():].strip() if prefix else None
+
+    def is_page_furniture(remainder):
+        return not remainder or bool(journal_suffix.search(remainder))
+
+    sentences = []
+    for block in page_break.split(paper_text):
+        first_line, _, rest = block.partition("\n")
+        remainder = page_remainder(first_line)
+        if remainder is not None and is_page_furniture(remainder):
+            # Keep the header out of the scan, including when it has no period
+            # separating it from the next line. Leave its slot in the window.
+            sentences.append("")
+            block = rest
+        for sentence in _sentence_tokenize(block):
+            if not sentence.strip():
+                continue
+            # A counter can also share the line with prose. Check its suffix
+            # before stripping it so an unlisted journal cannot become a citation.
+            remainder = page_remainder(sentence)
+            if remainder is not None:
+                if is_page_furniture(remainder) or _is_header_noise(remainder):
+                    sentence = ""
+                elif re.match(r"[A-Z][a-z]+\s", remainder):
+                    sentence = remainder
+            sentences.append(sentence)
 
     def _build_author_year_lookup():
         lookup = {}
