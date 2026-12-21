@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""Explicit, reversible merge of legacy duplicate rows in the global library.
+
+Every fixture below is synthetic. The tests pin the merge rule (same primary
+DOI / arXiv ID evidenced outside the stored key on every row, same title, year
+and authors), every documented non-merge case, and the operational contract:
+dry-run by default, one transaction, idempotent, journalled and reversible,
+old keys stay resolvable as aliases.
+"""
+
+import asyncio
+import importlib
+import json
+import os
+import sqlite3
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
+
+from backend.database import Database  # noqa: E402
+
+DOI = '10.5555/synthetic.1'
+KEY = 'doi:' + DOI
+OLD_KEY = 'doi:https://doi.org/' + DOI
+TITLE = 'Synthetic widgets (a study)'
+AUTHORS = ('Ada Example', 'Bo Sample')
+ALIASES = 'verified_reference_identity_alias'
+JOURNAL = 'verified_reference_identity_dedupe_journal'
+
+
+def _dedupe():
+    return importlib.import_module('backend.library_dedupe')
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / 'library.db')
+    asyncio.run(Database(path).init_db())
+    return path
+
+
+def _row(path, key, *, title=TITLE, authors=AUTHORS, year=2020, doi=DOI, arxiv_id=None,
+         status='verified', times_seen=1, first_seen='2024-01-01 00:00:00',
+         last_seen='2024-01-02 00:00:00', check_id=None, cited=None, extra=None):
+    result = {'title': title, 'authors': list(authors), 'year': year, 'status': status,
+              'cited_metadata': {'title': title, 'authors': list(authors), 'year': year, **(cited or {})}}
+    if doi:
+        result['doi'] = doi
+    if arxiv_id:
+        result['arxiv_id'] = arxiv_id
+    result.update(extra or {})
+    with sqlite3.connect(path) as con:
+        con.execute(
+            "INSERT INTO verified_reference_identity (identity_key, title, authors, year, doi, arxiv_id,"
+            " status, result_json, times_seen, first_seen, last_seen, last_seen_check_id, logic_version)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            (key, title, json.dumps(list(authors)), year, doi, arxiv_id, status, json.dumps(result),
+             times_seen, first_seen, last_seen, check_id),
+        )
+
+
+def _tables(path):
+    with sqlite3.connect(path) as con:
+        return {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _rows(path, table='verified_reference_identity'):
+    if table not in _tables(path):
+        return []
+    with sqlite3.connect(path) as con:
+        con.row_factory = sqlite3.Row
+        return [dict(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY 1, 2")]
+
+
+def _pair(path, **second):
+    _row(path, KEY, times_seen=2, first_seen='2024-03-01 00:00:00', last_seen='2024-03-05 00:00:00', check_id=7)
+    _row(path, second.pop('key', OLD_KEY), **{
+        'title': 'Synthetic widgets: a study', 'times_seen': 3, 'first_seen': '2024-02-01 00:00:00',
+        'last_seen': '2024-02-02 00:00:00', 'check_id': 5, **second,
+    })
+
+
+# --- merge cases ---------------------------------------------------------
+
+def test_same_doi_rows_merge_onto_the_canonical_key(db_path):
+    _pair(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert (report['mode'], report['merged_groups'], report['rows_removed']) == ('apply', 1, 1)
+    [row] = _rows(db_path)
+    assert row['identity_key'] == KEY
+    assert row['title'] == TITLE  # the most recently seen citation stays untouched
+    assert row['times_seen'] == 5  # sightings add up; they are not unique checks
+    assert (row['first_seen'], row['last_seen'], row['last_seen_check_id']) == (
+        '2024-02-01 00:00:00', '2024-03-05 00:00:00', 7)
+    assert [(a['alias_key'], a['identity_key']) for a in _rows(db_path, ALIASES)] == [(OLD_KEY, KEY)]
+
+
+def test_same_arxiv_id_rows_merge_onto_the_canonical_key(db_path):
+    _row(db_path, 'arxiv:2001.00001', doi=None, arxiv_id='2001.00001')
+    _row(db_path, 'title:synthetic widgets a study:2020', doi=None, arxiv_id='arXiv:2001.00001')
+
+    assert _dedupe().run(db_path, apply=True)['merged_groups'] == 1
+    assert [row['identity_key'] for row in _rows(db_path)] == ['arxiv:2001.00001']
+
+
+def test_group_without_a_canonical_row_gets_the_canonical_key(db_path):
+    for key in (OLD_KEY, 'doi:doi:' + DOI, 'title:synthetic widgets a study:2020'):
+        _row(db_path, key)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert (report['merged_groups'], report['rows_removed'], report['aliases_created']) == (1, 2, 3)
+    assert [(row['identity_key'], row['times_seen']) for row in _rows(db_path)] == [(KEY, 3)]
+
+
+# --- non-merge cases -----------------------------------------------------
+
+_REPORT = {'report_number': 'TR-1'}
+_NO_MERGE = {
+    'different primary DOIs': ({}, {'key': 'doi:10.5555/synthetic.2', 'doi': '10.5555/synthetic.2'}, None),
+    'publication vs preprint, same DOI': (
+        {'cited': {'doi': DOI}}, {'cited': {'venue': 'arXiv'}}, 'publication_vs_preprint'),
+    'publication vs preprint, separate identifiers': (
+        {'arxiv_id': '2001.00001'}, {'key': 'arxiv:2001.00001', 'doi': None, 'arxiv_id': '2001.00001'}, None),
+    'DOI only in the key on one side': ({}, {'doi': None}, 'identifier_one_sided'),
+    'second DOI on one side': ({}, {'extra': {'verified_doi': '10.5555/synthetic.9'}}, 'identifier_ambiguous'),
+    'first author differs': ({}, {'authors': ('Cy Other', 'Bo Sample')}, 'authors_differ'),
+    'author list differs': ({}, {'authors': ('Ada Example',)}, 'authors_differ'),
+    'year differs': ({}, {'year': 2021}, 'year_differs'),
+    'edition differs': ({'cited': {'edition': '2'}}, {'cited': {'edition': '3'}}, 'edition_type_version_differs'),
+    'type differs': ({'cited': {'type': 'article'}}, {'cited': {'type': 'book'}}, 'edition_type_version_differs'),
+    'version differs': ({'cited': {'version': 'v1'}}, {'cited': {'version': 'v2'}}, 'edition_type_version_differs'),
+    'report number differs': ({'cited': _REPORT}, {'cited': {'report_number': 'TR-2'}}, 'report_designation_differs'),
+    'report number on one side': ({'cited': _REPORT}, {}, 'report_designation_differs'),
+    'series differs': ({'cited': {**_REPORT, 'series': 'Alpha notes'}},
+                       {'cited': {**_REPORT, 'series': 'Beta notes'}}, 'report_designation_differs'),
+    'series on one side': ({'cited': {**_REPORT, 'series': 'Alpha notes'}}, {'cited': _REPORT},
+                           'report_designation_differs'),
+    'title similarity only': ({'key': 'title:synthetic widgets a study:2020', 'doi': None},
+                              {'key': 'title:synthetic widgets a study:2020:undesignated', 'doi': None}, None),
+    'subtitle': ({}, {'title': TITLE + ': extended results'}, 'title_differs'),
+    'contracted words': ({}, {'title': 'Syntheticwidgets (a study)'}, 'title_differs'),
+    'conflicting checker verdicts': ({}, {'status': 'error'}, 'conflicting_verdicts'),
+    'user verdict on one side': ({'extra': {'user_verdict': {'status': 'verified'}}}, {}, 'conflicting_verdicts'),
+    'user verdict on different citations': (
+        {'extra': {'user_verdict': {'status': 'verified'}}},
+        {'extra': {'user_verdict': {'status': 'verified'}}, 'cited': {'venue': 'Journal of Samples'}},
+        'user_verdict_citation_differs'),
+}
+
+
+@pytest.mark.parametrize('first, second, reason', list(_NO_MERGE.values()), ids=list(_NO_MERGE))
+def test_unsafe_pairs_are_left_alone(db_path, first, second, reason):
+    _row(db_path, **{'key': KEY, **first})
+    _row(db_path, **{'key': OLD_KEY, 'title': TITLE, **second})
+    before = _rows(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert report['merged_groups'] == 0
+    assert report['skipped_groups'] == ({reason: 1} if reason else {})
+    assert _rows(db_path) == before
+    assert _rows(db_path, ALIASES) == []
+
+
+def test_agreement_is_not_transitive(db_path):
+    # First and third each agree with the middle row but not with each other.
+    _row(db_path, KEY, cited={'edition': '2'})
+    _row(db_path, OLD_KEY)
+    _row(db_path, 'doi:doi:' + DOI, cited={'edition': '3'})
+    before = _rows(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert report['skipped_groups'] == {'edition_type_version_differs': 1}
+    assert _rows(db_path) == before
+
+
+# --- operation -----------------------------------------------------------
+
+def test_dry_run_is_the_default_and_reports_aggregates_only(db_path):
+    _pair(db_path)
+    tables, before = _tables(db_path), _rows(db_path)
+
+    report = _dedupe().run(db_path)
+
+    assert report['mode'] == 'dry-run'
+    assert (report['rows_total'], report['mergeable_groups'], report['mergeable_rows']) == (2, 1, 2)
+    assert (report['merged_groups'], report['migration_id']) == (0, None)
+    assert (_tables(db_path), _rows(db_path)) == (tables, before)
+    text = json.dumps(report).lower()
+    assert 'synthetic' not in text and 'example' not in text
+
+
+def test_second_apply_changes_nothing(db_path):
+    _pair(db_path)
+    _dedupe().run(db_path, apply=True)
+    snapshot = [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)]
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert (report['merged_groups'], report['mergeable_groups'], report['migration_id']) == (0, 0, None)
+    assert [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)] == snapshot
+
+
+def test_failure_midway_leaves_no_partial_change(db_path, monkeypatch):
+    _pair(db_path)
+    _row(db_path, 'doi:10.5555/synthetic.2', doi='10.5555/synthetic.2', title='Another synthetic study')
+    _row(db_path, 'doi:doi:10.5555/synthetic.2', doi='10.5555/synthetic.2', title='Another synthetic study')
+    before = _rows(db_path)
+    dedupe = _dedupe()
+    merge, calls = dedupe._merge_group, []
+
+    def fail_on_second(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError('injected')
+        return merge(*args, **kwargs)
+
+    monkeypatch.setattr(dedupe, '_merge_group', fail_on_second)
+
+    with pytest.raises(RuntimeError):
+        dedupe.run(db_path, apply=True)
+
+    assert len(calls) == 2
+    assert _rows(db_path) == before
+    assert _rows(db_path, ALIASES) == [] and _rows(db_path, JOURNAL) == []
+
+
+def test_journal_keeps_full_before_rows_with_provenance(db_path):
+    _pair(db_path)
+    before = _rows(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    journal = _rows(db_path, JOURNAL)
+    assert [json.loads(entry['row_json']) for entry in journal if entry['role'] == 'before'] == before
+    assert {(entry['migration_id'], entry['target_key'], entry['identifier_kind']) for entry in journal} == {
+        (report['migration_id'], KEY, 'doi')}
+    assert all(entry['applied_at'] and entry['rules_version'] for entry in journal)
+
+
+def test_rollback_restores_rows_counters_and_keys(db_path):
+    _pair(db_path)
+    before = _rows(db_path)
+    dedupe = _dedupe()
+    migration_id = dedupe.run(db_path, apply=True)['migration_id']
+    merged = _rows(db_path)
+
+    preview = dedupe.rollback(db_path)
+    assert (preview['mode'], preview['migration_id'], preview['restorable_rows']) == ('dry-run', migration_id, 2)
+    assert _rows(db_path) == merged  # preview only
+
+    report = dedupe.rollback(db_path, apply=True)
+
+    assert (report['mode'], report['restored_rows'], report['conflicts']) == ('apply', 2, 0)
+    assert _rows(db_path) == before
+    assert _rows(db_path, ALIASES) == []
+    assert dedupe.rollback(db_path, apply=True)['migration_id'] is None  # nothing left to undo
+    assert dedupe.run(db_path, apply=True)['merged_groups'] == 1  # and the merge can be repeated
+
+
+def test_rollback_aborts_when_a_merged_row_changed_afterwards(db_path):
+    _pair(db_path)
+    dedupe = _dedupe()
+    dedupe.run(db_path, apply=True)
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE verified_reference_identity SET times_seen = times_seen + 1")
+    changed = [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)]
+
+    assert dedupe.rollback(db_path)['conflicts'] == 1
+    with pytest.raises(dedupe.RollbackConflict):
+        dedupe.rollback(db_path, apply=True)
+
+    assert [_rows(db_path, table) for table in ('verified_reference_identity', ALIASES, JOURNAL)] == changed
+
+
+def test_rollback_aborts_when_an_old_key_was_reused(db_path):
+    _pair(db_path)
+    dedupe = _dedupe()
+    dedupe.run(db_path, apply=True)
+    _row(db_path, OLD_KEY)
+
+    with pytest.raises(dedupe.RollbackConflict):
+        dedupe.rollback(db_path, apply=True)
+
+    assert len(_rows(db_path)) == 2 and len(_rows(db_path, ALIASES)) == 1
+
+
+# --- old keys stay usable ------------------------------------------------
+
+_OLD_REFERENCE = {'title': TITLE, 'authors': list(AUTHORS), 'year': 2020, 'status': 'verified',
+                  'doi': 'https://doi.org/' + DOI}
+
+
+def test_old_key_resolves_for_lookup_upsert_and_delete(db_path):
+    _pair(db_path)
+    _dedupe().run(db_path, apply=True)
+    database = Database(db_path)
+    assert Database.reference_identity_key(_OLD_REFERENCE) == OLD_KEY
+
+    assert asyncio.run(database.lookup_reference_identity(_OLD_REFERENCE))['identity_key'] == KEY
+    assert asyncio.run(database.upsert_verified_reference(_OLD_REFERENCE)) == KEY
+    assert [(row['identity_key'], row['times_seen']) for row in _rows(db_path)] == [(KEY, 6)]
+    comparison = asyncio.run(database.citation_comparison(_OLD_REFERENCE, {'cached_identity': OLD_KEY}))
+    assert comparison['previous_citation']['title'] == TITLE
+
+    assert asyncio.run(database.delete_verified_reference(OLD_KEY)) is True
+    assert _rows(db_path) == []
+    assert asyncio.run(database.upsert_verified_reference(_OLD_REFERENCE)) == KEY
+    assert [row['identity_key'] for row in _rows(db_path)] == [KEY]
+
+
+def test_starting_the_app_does_not_merge(db_path):
+    _pair(db_path)
+    before = _rows(db_path)
+
+    asyncio.run(Database(db_path).init_db())
+
+    assert _rows(db_path) == before
+    assert _rows(db_path, ALIASES) == []
+
+
+# --- command line --------------------------------------------------------
+
+def _cli(capsys, *argv):
+    from backend import cli
+
+    args = cli.parse_args(['library-dedupe', *argv])
+    code = args._handler(args)
+    return code, capsys.readouterr()
+
+
+def test_command_previews_by_default_and_writes_only_with_apply(db_path, capsys):
+    _pair(db_path)
+
+    code, output = _cli(capsys, '--db', db_path)
+    assert code == 0 and json.loads(output.out)['mode'] == 'dry-run'
+    assert 'synthetic' not in output.out.lower()
+    assert len(_rows(db_path)) == 2
+
+    code, output = _cli(capsys, '--db', db_path, '--apply')
+    assert code == 0 and json.loads(output.out)['merged_groups'] == 1
+    assert len(_rows(db_path)) == 1
+
+    code, output = _cli(capsys, '--db', db_path, '--rollback', '--apply')
+    assert code == 0 and json.loads(output.out)['restored_rows'] == 2
+    assert len(_rows(db_path)) == 2
+
+
+def test_command_reports_a_rollback_conflict_without_writing(db_path, capsys):
+    _pair(db_path)
+    _cli(capsys, '--db', db_path, '--apply')
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE verified_reference_identity SET status = 'error'")
+
+    code, output = _cli(capsys, '--db', db_path, '--rollback', '--apply')
+
+    assert code == 1 and json.loads(output.out)['conflicts'] == 1
+    assert len(_rows(db_path)) == 1
+
+
+def test_command_refuses_a_missing_database(tmp_path, capsys):
+    missing = str(tmp_path / 'absent.db')
+
+    code, _ = _cli(capsys, '--db', missing, '--apply')
+
+    assert code == 2 and not os.path.exists(missing)
