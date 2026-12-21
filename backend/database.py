@@ -3516,7 +3516,9 @@ class Database:
             # Serialize matching and writing the designation so concurrent
             # reports cannot both claim an as-yet undesignated row.
             await db.execute("BEGIN IMMEDIATE")
+            ident = await self._resolve_identity_alias(db, ident)
             ident, library_title, report_identity = await self._report_designation_identity(db, ref, ident)
+            ident = await self._resolve_identity_alias(db, ident)
             if report_identity[0]:
                 # Preserve identity evidence, not citation metadata, across a bare re-citation.
                 result[_LIBRARY_REPORT_IDENTITY] = report_identity
@@ -3632,6 +3634,7 @@ class Database:
             return None
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
+            ident = await self._resolve_identity_alias(db, ident)
             row = await self._select_reference_identity(db, ident)
             if not ident.startswith("title:"):
                 return row
@@ -3639,6 +3642,15 @@ class Database:
                 resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
                 return row if resolved == ident else await self._select_reference_identity(db, resolved)
             return row if row is not None else await self._select_reference_identity(db, ident + ":undesignated")
+
+    @staticmethod
+    async def _resolve_identity_alias(db, ident: str) -> str:
+        """Map a key replaced by the duplicate merge to the row that took its place."""
+        cursor = await db.execute(
+            "SELECT identity_key FROM verified_reference_identity_alias WHERE alias_key = ?", (ident,),
+        )
+        row = await cursor.fetchone()
+        return row[0] if row else ident
 
     @staticmethod
     async def _select_reference_identity(db, ident: str) -> Optional[Dict[str, Any]]:
@@ -3846,7 +3858,7 @@ class Database:
                 conn.row_factory = aiosqlite.Row
                 cursor = await conn.execute(
                     'SELECT * FROM verified_reference_identity WHERE identity_key = ?',
-                    (warning.get('cached_identity'),),
+                    (await self._resolve_identity_alias(conn, warning.get('cached_identity')),),
                 )
                 row = await cursor.fetchone()
             previous = dict(row) if row else {'title': warning.get('cached_title')}
@@ -4110,7 +4122,7 @@ class Database:
             await db.execute("PRAGMA busy_timeout=5000")
             cursor = await db.execute(
                 "DELETE FROM verified_reference_identity WHERE identity_key = ?",
-                (identity_key,),
+                (await self._resolve_identity_alias(db, identity_key),),
             )
             await db.commit()
             return cursor.rowcount > 0
