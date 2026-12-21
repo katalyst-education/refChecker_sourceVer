@@ -8,6 +8,7 @@ year, and nothing else may collapse because of it.
 """
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -124,9 +125,9 @@ def test_short_title_does_not_erase_a_previously_seen_designation(short_first):
     }
 
 
-def _structured_report(number):
+def _structured_report(number, **designation):
     return dict(DOCX, type='techreport', cited_metadata={
-        **DOCX, 'type': 'techreport', 'report_number': number,
+        **DOCX, 'type': 'techreport', 'report_number': number, **designation,
     })
 
 
@@ -204,6 +205,7 @@ def test_old_title_key_can_match_a_number_without_rekeying_or_erasing_it(tmp_pat
         db = Database(str(path))
         await db.init_db()
         assert [(row['identity_key'], row['times_seen']) for row in await db.list_verified_references()] == [(legacy_key, 7)]
+        assert (await db.lookup_reference_identity(DOCX))['identity_key'] == legacy_key
         assert (await db.lookup_reference_identity(_structured_report('QRL-2019-04')))['identity_key'] == legacy_key
         assert await db.lookup_reference_identity(_structured_report('QRL-2019-05')) is None
         assert await db.upsert_verified_reference(DOCX) == legacy_key
@@ -296,6 +298,103 @@ def test_local_undesignated_row_still_wins_after_a_numbered_candidate_disappears
         assert await _remove_reference_as_admin(DOCX, monkeypatch) == {'removed': True, 'identity_key': local_key}
         remaining = {row['identity_key']: row['times_seen'] for row in await db.list_verified_references()}
         assert remaining == {bare_key: 2, doi_key: 1}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('operation', ['lookup', 'upsert', 'body-delete'])
+@pytest.mark.parametrize(('first', 'second', 'citation'), [
+    (_structured_report('QRL-04'), _structured_report('QRL-05'), DOCX),
+    (_structured_report(None, series='QRL'), _structured_report('NRL-17', series='NRL'), DOCX),
+    (_structured_report('QRL-04', series='QRL'), _structured_report('QRL-05', series='QRL'),
+     _structured_report(None, series='QRL')),
+    (_structured_report(None, series='QRL'), _structured_report('QRL-17', series='QRL'),
+     _structured_report(None, series='QRL')),
+], ids=['number', 'series', 'different-numbers-in-one-series', 'missing-number-in-matching-series'])
+def test_reserved_undesignated_key_remains_ambiguous_without_a_local_row(
+    tmp_path, monkeypatch, operation, first, second, citation,
+):
+    from backend.library_dedupe import run as dedupe
+
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        legacy_key = await db.upsert_verified_reference(DOCX)
+        assert await db.upsert_verified_reference(first) == legacy_key
+        other_key = db.reference_identity_key(second)
+        reserved_key = legacy_key + ':undesignated'
+        doi = '10.5555/synthetic-report'
+        # Two legacy rows for the second report carry the same DOI evidence.
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.executemany(
+                'INSERT INTO verified_reference_identity (identity_key, title, authors, year, doi, status, result_json)'
+                ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [(key, SHORT, json.dumps(DOCX['authors']), DOCX['year'], doi, DOCX['status'], json.dumps(second))
+                 for key in (other_key, reserved_key)],
+            )
+            await conn.commit()
+        assert dedupe(db.db_path, apply=True)['merged_groups'] == 1
+        after_merge = {row['identity_key']: row for row in await db.list_verified_references()}
+        assert set(after_merge) == {legacy_key, 'doi:' + doi}
+        # The surviving numbered report is still addressable by its explicit designation.
+        if first['cited_metadata']['report_number']:
+            assert (await db.lookup_reference_identity(first))['identity_key'] == legacy_key
+
+        expected_keys = set(after_merge)
+        if operation == 'lookup':
+            assert await db.lookup_reference_identity(citation) is None
+        elif operation == 'upsert':
+            local_key = await db.upsert_verified_reference(citation)
+            assert local_key.startswith('unmerged:title:')
+            assert (await db.lookup_reference_identity(citation))['identity_key'] == local_key
+            expected_keys.add(local_key)
+        else:
+            from backend import main
+
+            monkeypatch.setattr(main, 'db', db)
+            assert await _remove_reference_as_admin(citation, monkeypatch) == {'removed': False, 'identity_key': legacy_key}
+
+        remaining = {row['identity_key']: row for row in await db.list_verified_references()}
+        assert set(remaining) == expected_keys
+        assert {key: remaining[key] for key in after_merge} == after_merge
+
+    asyncio.run(run())
+
+
+def test_explicit_series_can_disambiguate_live_candidates_without_a_reservation(tmp_path):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        legacy_key = await db.upsert_verified_reference(DOCX)
+        assert await db.upsert_verified_reference(_structured_report('QRL-04', series='QRL')) == legacy_key
+        other_key = await db.upsert_verified_reference(_structured_report('NRL-17', series='NRL'))
+        assert other_key != legacy_key
+        citation = _structured_report(None, series='QRL')
+
+        assert (await db.lookup_reference_identity(citation))['identity_key'] == legacy_key
+        assert await db.upsert_verified_reference(citation) == legacy_key
+        assert await db.count_verified_references() == 2
+
+    asyncio.run(run())
+
+
+def test_real_undesignated_row_takes_precedence_over_an_alias_at_its_key(tmp_path):
+    async def run():
+        db = Database(str(tmp_path / 'reports.db'))
+        await db.init_db()
+        legacy_key = await db.upsert_verified_reference(DOCX)
+        assert await db.upsert_verified_reference(_structured_report('QRL-04')) == legacy_key
+        await db.upsert_verified_reference(_structured_report('QRL-05'))
+        exact_key = await db.upsert_verified_reference(DOCX)
+        assert exact_key == legacy_key + ':undesignated'
+        doi_key = await db.upsert_verified_reference(dict(DOCX, doi='10.5555/synthetic-report'))
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute('INSERT INTO verified_reference_identity_alias VALUES (?, ?, ?)',
+                               (exact_key, doi_key, 'synthetic-migration'))
+            await conn.commit()
+
+        assert (await db.lookup_reference_identity(DOCX))['identity_key'] == exact_key
+        assert await db.upsert_verified_reference(DOCX) == exact_key
 
     asyncio.run(run())
 

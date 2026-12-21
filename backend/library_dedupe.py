@@ -26,6 +26,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from itertools import combinations
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend.database import Database, LIBRARY_ALIAS_DDL
@@ -100,16 +101,27 @@ def _doi_url_evidence(result: Dict[str, Any]) -> List[str]:
     if not isinstance(urls, list):
         return []
     values = []
+    default_ports = {"http": ("80",), "https": ("443",), "": ("80", "443")}
     for entry in urls:
         raw = entry.get("url") if isinstance(entry, dict) else None
         if not isinstance(raw, str):
             continue
         raw = raw.strip()
-        resolver = re.match(r"^(?:(?:https?:)?//)?(?:(?:dx|www)\.)?doi\.org/", raw, re.IGNORECASE)
-        if resolver:
-            # Bring old resolver spellings into the shared format without
-            # touching the path or its query/fragment.
-            values.append("https://doi.org/" + raw[resolver.end():])
+        prefix = re.match(r"^(?:https?:)?//", raw, re.IGNORECASE)
+        authority, slash, path = (raw[prefix.end():] if prefix else raw).partition("/")
+        if not slash:
+            continue
+        try:
+            url = urlsplit(raw if prefix else "//" + raw)
+        except ValueError:
+            continue
+        host, colon, port = authority.lower().partition(":")
+        if host != url.hostname or host not in {"doi.org", "dx.doi.org", "www.doi.org"}:
+            continue
+        if colon and port not in default_ports[url.scheme]:
+            continue
+        # Retain the raw path, including any query/fragment and empty delimiters.
+        values.append("https://doi.org/" + path)
     return values
 
 

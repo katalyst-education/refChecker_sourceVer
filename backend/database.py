@@ -3416,14 +3416,17 @@ class Database:
         if ident.startswith(_LIBRARY_LOCAL_KEY_PREFIX):
             # Keep the report evidence, but do not rematch a separated citation via a legacy title key.
             return new_row
+        undesignated_key = ident + ":undesignated"
+        bare_key = await self._resolve_identity_alias(db, undesignated_key, ref)
+        if bare_key != undesignated_key:
+            # Keep the split even without a local row. The remaining candidates
+            # cannot establish that the designation is no longer ambiguous.
+            return bare_key, incoming_title, (report.number, report.series)
         year = str(ref.get("year") or ref.get("verified_year") or "")
         surname = self._first_author_surname(self._author_names(ref.get("authors")))
         family = len(report.base) >= 12 and bool(surname) and re.fullmatch(r"\d{4}", year) is not None
         legacy_exact = self._title_identity_key(ref)
         base_key = f"title:{report.base}:{year}" if family else None
-        # A previous ambiguous citation may live at a local key if the old
-        # undesignated key was reserved by a merge. It must still be a candidate.
-        bare_key = await self._resolve_identity_alias(db, ident + ":undesignated", ref)
         cursor = await db.execute(
             """
             SELECT identity_key, title, authors, result_json FROM verified_reference_identity
@@ -3651,9 +3654,10 @@ class Database:
                 resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
                 resolved = await self._resolve_identity_alias(db, resolved, ref)
                 return row if resolved == ident else await self._select_reference_identity(db, resolved)
-            if row is not None:
+            undesignated_key = ident + ":undesignated"
+            fallback = await self._resolve_identity_alias(db, undesignated_key, ref)
+            if row is not None and fallback == undesignated_key:
                 return row
-            fallback = await self._resolve_identity_alias(db, ident + ":undesignated", ref)
             return await self._select_reference_identity(db, fallback)
 
     @classmethod

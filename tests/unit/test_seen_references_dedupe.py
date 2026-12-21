@@ -198,11 +198,14 @@ def test_unsafe_pairs_are_left_alone(db_path, first, second, reason):
     assert _rows(db_path, ALIASES) == []
 
 
-@pytest.mark.parametrize('suffix', ['', '#chapter', '?download=1', '%23chapter', '%3Fdownload=1'])
+@pytest.mark.parametrize('suffix', ['', '#chapter', '?download=1', '%23chapter', '%3Fdownload=1', '?', '#'])
 @pytest.mark.parametrize('include_clean_url', [False, True])
-@pytest.mark.parametrize('scheme', ['https://', '//'])
-def test_authoritative_doi_url_must_not_lose_a_query_or_fragment(db_path, suffix, include_clean_url, scheme):
-    raw_url = scheme + 'doi.org/' + DOI + suffix
+@pytest.mark.parametrize('resolver', [
+    'https://doi.org/', '//doi.org/', 'doi.org/',
+    'https://DOI.org:443/', 'http://dx.doi.org:80/', '//www.doi.org:443/',
+])
+def test_authoritative_doi_url_must_not_lose_a_query_or_fragment(db_path, suffix, include_clean_url, resolver):
+    raw_url = resolver + DOI + suffix
     urls = ([{'url': 'https://doi.org/' + DOI}] if include_clean_url else []) + [{'url': raw_url}]
     _row(db_path, KEY)
     _row(db_path, OLD_KEY, doi=None, extra={'authoritative_urls': urls})
@@ -215,6 +218,24 @@ def test_authoritative_doi_url_must_not_lose_a_query_or_fragment(db_path, suffix
         assert _rows(db_path) == original
     else:
         assert report['merged_groups'] == 1
+
+
+@pytest.mark.parametrize('resolver', [
+    'https://doi.org.example:443/', 'https://doi.org@other.example:443/',
+    'https://other.example@doi.org:443/', 'https://doi.org:80/',
+    'http://doi.org:443/', 'https://doi.org:8443/', 'https://doi.org:0443/',
+    'https://doi.org:/', 'https://doi.org:not-a-port/', 'ftp://doi.org:443/',
+])
+def test_noncanonical_doi_resolver_does_not_supply_identifier_evidence(db_path, resolver):
+    _row(db_path, KEY)
+    _row(db_path, OLD_KEY, doi=None, extra={'authoritative_urls': [{'url': resolver + DOI}]})
+    original = _rows(db_path)
+
+    report = _dedupe().run(db_path, apply=True)
+
+    assert report['merged_groups'] == 0
+    assert report['skipped_groups'] == {'identifier_one_sided': 1}
+    assert _rows(db_path) == original
 
 
 def test_agreement_is_not_transitive(db_path):
