@@ -225,6 +225,30 @@ def test_llm_leaves_ambiguous_and_missing_quotes_unplaced_without_neighbours():
     assert all(ctx["before"] == ctx["after"] == "" for ctx in contexts[2:])
 
 
+def test_llm_does_not_assign_a_position_to_partial_matches_on_either_edge():
+    right_fragment = "We confirmed the results were valid"
+    left_fragment = "lan samples were measured in both groups."
+    whole_words_only = "The results support the previous approach"
+    unicode_quote = "The équipe compared café samples in both groups."
+    paper_text = " ".join([
+        "We confirmed the results were validated only after review.",
+        "The élan samples were measured in both groups.",
+        "The results support the previous approach only under load.",
+        unicode_quote.replace("café samples", "café\u00a0samples"),
+        "A follow-up was planned.",
+    ])
+    fragments = [right_fragment, left_fragment, whole_words_only]
+    llm = _FakeLlm(json.dumps([{"ref_id": "1", "sentences": [*fragments, unicode_quote]}]))
+    references = _refs(1)
+
+    asyncio.run(_checker_with(llm)._attach_citation_contexts_via_llm(references, paper_text))
+
+    contexts = references[0]["citation_contexts"]
+    assert [context["sentence"] for context in contexts] == [unicode_quote, *fragments]
+    assert contexts[0]["after"] == "A follow-up was planned."
+    assert all(ctx["before"] == ctx["after"] == "" for ctx in contexts[1:])
+
+
 def test_mixed_citation_styles_are_listed_in_reading_order():
     references = [{"index": 1, "title": "First paper", "authors": ["Smith"], "year": 2020}, *_refs(3)[1:]]
     paper_text = " ".join([

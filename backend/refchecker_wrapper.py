@@ -857,17 +857,16 @@ def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_heade
     return out
 
 
-def _unique_quote_position(sentences, quote):
-    """Locate a verbatim, normalized quote by (sentence index, offset), or None."""
-    position = None
+def _unique_quote_sentence_index(sentences, quote):
+    """Anchor a quote only to an unambiguous full normalized sentence."""
+    index = None
     for i, sentence in enumerate(sentences):
-        offset = sentence.find(quote)
-        if offset < 0:
+        if sentence != quote:
             continue
-        if position is not None or sentence.find(quote, offset + 1) >= 0:
+        if index is not None:
             return None
-        position = (i, offset)
-    return position
+        index = i
+    return index
 
 
 def _neighbour_sentences(sentences, i, header_noise_re):
@@ -1784,15 +1783,15 @@ class ProgressRefChecker:
                 if key in seen:
                     continue
                 seen.add(key)
-                position = _unique_quote_position(paper_sentences, key)
-                if position is None:
+                sentence_index = _unique_quote_sentence_index(paper_sentences, key)
+                if sentence_index is None:
                     unlocated.append((key, None))
                 else:
-                    located.append((position, key))
+                    located.append((sentence_index, key))
 
             # Cap after sorting: keep the earliest located quotes. Retain any
             # remaining unlocated quotes in response order, without neighbours.
-            ordered = [(quote, pos[0]) for pos, quote in sorted(located)] + unlocated
+            ordered = [(quote, i) for i, quote in sorted(located)] + unlocated
             contexts = []
             for quote, i in ordered[:MAX_CITATION_CONTEXTS]:
                 before, after = "", ""
