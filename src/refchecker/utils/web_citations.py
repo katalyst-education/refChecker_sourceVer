@@ -246,8 +246,9 @@ def _words(text):
 
 def _printed_text(reference):
     text, title = reference.get('raw_text') or '', reference.get('title') or ''
-    if text.lstrip().startswith('@') or ''.join(_words(title)) not in ''.join(_words(text)):
-        text = title  # BibTeX source, or a title the user added
+    known = ''.join(_words(text))  # joined, because a line break can split a word
+    if text.lstrip().startswith('@') or any(word not in known for word in _words(title)):
+        text = title  # BibTeX source, or a title the user added; the parser cuts a year out of its title
     return _LABEL.sub('', without_access_note(text), count=1)
 
 
@@ -290,6 +291,9 @@ def compare_unread_text(reference, record):
     """
     printed = unread_text(reference)
     before_link = ' '.join(_PRINTED_IDENTIFIER.split(_printed_text(reference), maxsplit=1)[0].split())
+    after_link = printed.lstrip(' .,;:-–—')
+    if not _words(before_link) and _printed_names(after_link):
+        before_link = after_link  # the citation follows its link; a note there names no authors
     words = _words(printed)
     found_title = record.get('title') or ''
     titles = [found_title]

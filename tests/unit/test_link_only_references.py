@@ -332,6 +332,41 @@ def test_unread_text_that_contradicts_the_record_is_not_confirmed(web, url, sour
     assert not row['corrected_reference']
 
 
+@pytest.mark.parametrize('text, findings', [
+    ('Quill & Ostrow, Econometrica 47 (2020) 263.', []),
+    ('Stranger & Moser, Econometrica 47 (1979) 263.', ['year']),
+    ('Quill & Ostrow, Econometrica 47 (1979) 263.', ['year']),
+    ('Quill (1979), Econometrica 47, 263.', ['year']),
+])
+def test_a_year_in_the_middle_of_a_parsed_entry_is_compared(web, text, findings):
+    # The parser cuts the year out of the title of such an entry.
+    _found(web)
+    reference = _parse(f'{text} {DOI}')
+    assert '(' not in reference['title'] and reference['authors'] == ['URL Reference']
+    [row] = _scan([reference])
+    assert [warning['error_type'] for warning in row['warnings']] == findings
+
+
+def test_a_parsed_entry_of_a_group_is_no_other_title(web):
+    _found(web)  # the record lists the people instead of the group
+    [row] = _scan([_parse(f'Synthetic Horizon Telescope Collaboration, JHEP 102 (2020) 13. {DOI}')])
+    assert (row['status'], row['warnings']) == ('verified', [])
+
+
+@pytest.mark.parametrize('text, findings', [
+    ('Stranger B, Moser C. Cooking pasta at home. J Food. 2001;3:1-9.', ['title']),
+    ('Stranger B, Moser C. J Food. 2020;3:1-9.', ['author']),
+    ('– Stranger, B. (2001). Cooking pasta at home.', ['title']),
+    (f'Quill A. {TITLE}. J Synth Tests. 2020;3:1-9.', []),
+    ('Open access article distributed under a common license', []),
+    ('Free full text PDF, accessed 3 May 2024', []),
+])
+def test_an_entry_that_starts_with_its_link_is_compared(web, text, findings):
+    _found(web)
+    [row] = _scan([_link(DOI, raw_text=f'[1] {DOI} {text}')])
+    assert [warning['error_type'] for warning in row['warnings']] == findings
+
+
 def test_a_short_title_is_not_found_inside_another_one(web):
     web.answers['api.crossref.org/works/10.5555/pebbles'] = (200, {'message': {**WORK, 'title': ['Introduction']}})
     rows = _scan([_unread('Stranger B. Introduction to quantum pasta. 2020.', DOI), _unread('Quill A. Introduction. 2020.', DOI)])
