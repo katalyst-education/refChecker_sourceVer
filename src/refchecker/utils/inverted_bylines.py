@@ -46,6 +46,7 @@ _BYLINE_END = re.compile(
 )
 # A full stop after one of these words never ends a title.
 _ABBREVIATED = ''.join(rf'(?<!\b{word})' for word in ('vs', 'cf', 'St', 'Dr', 'Mr', 'Mrs', 'Ms', 'Prof'))
+_LAST_DATE = re.compile(rf'(?<![\w.\-/])({_YEAR})\)?\.?\s*$')
 _TITLE_START = re.compile(r'\s+(?=[^\W_])')
 _SENTENCE_END = re.compile(rf'[!?](?=\s|$)|{_ABBREVIATED}\.(?=\s|$)')
 # Nor does one after the initials of a person, as in 'J. S. Bach' or 'The work of J. S. Bach'.
@@ -60,8 +61,10 @@ _CONTAINER = re.compile(
 # title. The name of the venue or publisher stands before it. A number after a
 # preposition belongs to its sentence: 'Lessons from 2020'.
 _NOT_IN_A_PHRASE = ''.join(rf'(?<!\b{word}\s)' for word in ('and', 'from', 'in', 'of', 'since', 'to'))
+# '(Not yet).' behind a question belongs to the title.
+_REMARK = r'(?<=[!?]\s\()[^()\d]+\)'
 _LOCATOR = re.compile(
-    rf'(?<=[.!?])\s+[(\[]'
+    rf'(?<=[.!?])\s+[(\[](?!{_REMARK})'
     rf'|(?<!\w)(?:https?://|www\.|doi\b|(?:Available|Retrieved|Accessed|Advance online)\b)'
     rf'|(?<![\w.\-/]){_NOT_IN_A_PHRASE}{_YEAR}[a-z]?(?=\s*(?:[).,;:]|$)|\s+[A-Z][a-z]{{2}}\b)'
     r'|(?<!\w)(?:[Vv]ol(?:ume)?|[Nn]o|pp?|Bd|Nr|S)\.?\s*\d'
@@ -136,8 +139,8 @@ def has_unclear_initials(raw_text):
 
 
 def _names_venue(text):
-    """Whether the text can name a venue or publisher: not empty, not 'A survey', not 'coli on cells'."""
-    return bool(re.search(_LETTER, text)) and not re.match(r'\s+An?\s', text) and not _LOWER_CASE_WORD.match(text)
+    """Whether the text can name a venue or publisher: not empty, not 'A survey', '(Not yet)' or 'coli on cells'."""
+    return bool(re.search(_LETTER, text)) and not re.match(r'\s+(?:An?\s|\()', text) and not _LOWER_CASE_WORD.match(text)
 
 
 def _title_end(source, start):
@@ -154,8 +157,6 @@ def _title_end(source, start):
         match.start() for match in _SENTENCE_END.finditer(source, start + _SHORTEST_TITLE)
         if match.start() not in initials
     ]
-    # Before a lower-case word a sentence goes on, unless no other end is printed.
-    ends = [end for end in ends if not _LOWER_CASE_WORD.match(source, end + 1)] or ends[:1]
     if not ends:
         return None
     locator = _LOCATOR.search(source, ends[0] + 1)
@@ -169,8 +170,11 @@ def _title_end(source, start):
     def can_name_venue(index):
         # 'Part 1. Notes on boxes. 2022.': after a doubtful end, a whole sentence without
         # the capitals of a name still belongs to the title.
-        doubtful = _DOUBTFUL_END.search(source[start:ends[index] + 1]) and index + 1 < len(ends)
-        return _names_venue(following[index]) and not (
+        if index + 1 == len(ends):
+            return _names_venue(following[index])
+        doubtful = _DOUBTFUL_END.search(source[start:ends[index] + 1])
+        asks = source[ends[index + 1]] in '?!'
+        return _names_venue(following[index]) and not asks and not (
             doubtful and re.search(r'\s[a-zß-öø-ÿ]{4,}', following[index]))
 
     venue = next(filter(can_name_venue, reversed(range(len(ends)))), None)
@@ -188,6 +192,19 @@ def _title_end(source, start):
     return ends[first]
 
 
+def _is_title(source, byline_end):
+    """Whether the number behind the byline is the title, as in 'Orwell, G. 1984. In Penguin Classics, 2003.'
+
+    Publication details follow it without a sentence between them and end with another date.
+    """
+    position = byline_end.end()
+    date = _LAST_DATE.search(source, position)
+    locator = _LOCATOR.search(source, position)
+    if not (date and locator) or date[1] == byline_end['bare_year']:
+        return False
+    return not _SENTENCE_END.search(source, position, locator.start())
+
+
 def parse_inverted_byline_citation(raw_text):
     """Return exact spans for an entry that opens with 'Surname, I.' names.
 
@@ -202,6 +219,8 @@ def parse_inverted_byline_citation(raw_text):
         return CitationParts()
     names, names_end, closed = byline
     byline_end = _BYLINE_END.match(raw_text, names_end)
+    if byline_end['bare_year'] and _is_title(raw_text, byline_end):
+        return CitationParts()
     title_start = _TITLE_START.match(raw_text, byline_end.end())
     title_end = _title_end(raw_text, title_start.end()) if title_start else None
     if title_end is None or not (closed or byline_end.end() > names_end):

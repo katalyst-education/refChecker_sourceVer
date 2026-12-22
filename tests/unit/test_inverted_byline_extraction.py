@@ -413,3 +413,21 @@ def test_a_volume_page_or_identifier_is_not_the_year(publication):
 ])
 def test_the_digits_of_an_identifier_are_not_the_year(citation, year):
     assert parse_biblatex_entry_content("1", citation)["year"] == year
+
+
+@pytest.mark.parametrize(("citation", "title", "year"), [
+    ("Tanaka, H. Do LLMs reason? (Not yet). Journal of Boxes, 12(3):100–110, 2016.", "Do LLMs reason? (Not yet)", 2016),
+    ("Tanaka, H. Do LLMs reason? (Not yet). 2016.", "Do LLMs reason? (Not yet)", 2016),
+    ("Orwell, G. 1984. In Penguin Classics, 2003.", "1984", 2003),
+    ("Novak, P. Attention is not explanation. Or is it? 2016.", "Attention is not explanation. Or is it?", 2016),
+    ("Novak, P. Attention is not explanation. Or is it? Journal of Boxes, 12(3):100–110, 2016.",
+     "Attention is not explanation. Or is it?", 2016),
+    # A date behind the byline stays the date, also where the venue prints another one.
+    ("Novak, P. 2016. Packing small boxes. In Proceedings of the Box Conference, 2017.", "Packing small boxes", 2016),
+    ("Novak, P. 2016. Packing small boxes. Test Press.", "Packing small boxes", 2016),
+    ("Novak, P. 2016. Small boxes in 2008.", "Small boxes in 2008", 2016),
+])
+def test_a_title_keeps_its_last_sentence_and_its_digits(citation, title, year):
+    reference, = _make_cli_checker(None).parse_references(f"[1] {citation}")
+
+    assert (reference["title"], reference["year"]) == (title, year)
