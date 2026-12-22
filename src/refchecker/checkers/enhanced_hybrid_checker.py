@@ -4341,13 +4341,30 @@ class EnhancedHybridReferenceChecker:
             except (provider_http.DeadlineReached, provider_http.RateLimited) as exc:
                 # The page was not asked or had no time to answer; that is no finding about it.
                 logger.debug("Enhanced Hybrid: Cited page not available to this check: %s", exc)
-                if (isinstance(exc, provider_http.DeadlineReached)
-                        and search_finding['verification_reason'] == 'no_match'):
-                    # The page could still have confirmed the paper, so the search is not complete.
+                answered = [name for name in attempted_apis if name not in unresolved_locator_sources]
+                if openreview_page and 'openreview' in answered:
+                    # Its page was still to be asked, so OpenReview is no source without a match.
+                    answered.remove('openreview')
+                searched = self._build_unverified_error_details(answered, active_failures)
+                search_finding.update(
+                    sources_negative=sum(name not in failed_api_names for name in answered),
+                    error_details=search_finding['error_details'].removesuffix(failure_reason) + searched,
+                )
+                if search_finding['verification_reason'] in ('no_match', 'locator_no_match'):
+                    # The page could still have confirmed the paper, so the search is not complete:
+                    # the row stays unavailable and the scan checks it again.
+                    if isinstance(exc, provider_http.DeadlineReached):
+                        reason, cause = 'timeout', 'Verification timed out before the cited page answered.'
+                    else:
+                        reason, cause = 'provider_failure', (
+                            'The cited page was not requested while OpenReview limits requests (HTTP 429).')
                     search_finding.update(
-                        verification_reason='timeout',
-                        error_details=f'Verification timed out before the cited page answered. {failure_reason}',
+                        verification_reason=reason,
+                        error_details=f"{cause} {search_finding['error_details']}",
                     )
+                    if openreview_page:
+                        # The recheck waits for the cooldowns of the sources named here.
+                        search_finding.setdefault('sources_failed', ['openreview'])
             except Exception as exc:
                 logger.debug(f"Enhanced Hybrid: Web page verification failed: {exc}")
 
