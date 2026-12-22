@@ -12,6 +12,7 @@ from backend.docx_text import extract_docx_text
 from backend.refchecker_wrapper import ProgressRefChecker, _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
 from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.utils.biblatex_parser import parse_biblatex_entry_content
 from refchecker.utils.citation_boundaries import CitationParts
 from refchecker.utils.inverted_bylines import parse_inverted_byline_citation
 
@@ -210,6 +211,28 @@ def test_numbered_entries_keep_a_dotted_doi_suffix_and_the_year_before_a_volume(
     reference, = _make_cli_checker(None).parse_references(source)
 
     assert (reference["year"], reference["doi"]) == (2021, "10.1136/bmj.n71")
+
+
+@pytest.mark.parametrize(("printed", "doi"), [
+    # Text glued to the full stop behind the DOI.
+    ("doi:10.1000/abc.In: Proc. Tests.", "10.1000/abc"),
+    ("doi:10.1000/abc.Available at https://example.org/a", "10.1000/abc"),
+    ("doi:10.1000/abc.PMID: 123", "10.1000/abc"),
+    ("doi:10.1000/abc.https://example.org/a", "10.1000/abc"),
+    # Punctuation of the citation around it.
+    ("(doi:10.1101/2021.10.04.463034).", "10.1101/2021.10.04.463034"),
+    ("doi:10.1101/2021.10.04.463034, 2021.", "10.1101/2021.10.04.463034"),
+    # Full stops, capitals and brackets that belong to the suffix.
+    ("doi:10.1016/j.cell.2020.01.001.", "10.1016/j.cell.2020.01.001"),
+    ("doi:10.1136/bmj.n71.", "10.1136/bmj.n71"),
+    ("doi:10.1002/(SICI)1097-0258(19980815)17:15.CO;2-X.", "10.1002/(SICI)1097-0258(19980815)17:15.CO;2-X"),
+    ("doi:10.1016/0370-2693(91)90001(a).", "10.1016/0370-2693(91)90001(a)"),
+    ("doi:10.1145/3292500.\n3330701.", "10.1145/3292500.3330701"),
+])
+def test_a_doi_ends_before_the_text_and_punctuation_of_the_citation(printed, doi):
+    entry = parse_biblatex_entry_content("8", f"A. Author and B. Writer, “Packing small boxes,” J. Tests, 2021, {printed}")
+
+    assert entry["doi"] == doi
 
 
 INNER_PUNCTUATION_TITLES = [

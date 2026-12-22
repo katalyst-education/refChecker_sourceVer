@@ -452,12 +452,16 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     
     # 3. Extract DOI 
     # Handle DOIs that may be split across lines or have spaces
-    # A suffix continues after a full stop, or after a line break before digits.
-    doi_match = re.search(r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:[^\s.]+|\s+\d+))*)', content, re.IGNORECASE)
+    # A suffix continues after a full stop, or after a line break before digits, but
+    # not with a capitalised word, a PubMed label or a link glued to that full stop.
+    doi_match = re.search(
+        r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:(?-i:(?!https?:|[A-Z][a-z]+\b|PM(?:C|ID)))[^\s.]+|\s+\d+))*)',
+        content, re.IGNORECASE,
+    )
     if doi_match:
         doi = doi_match.group(1)
-        # Clean up DOI - remove spaces and trailing periods
-        doi = re.sub(r'\s+', '', doi).rstrip('.')
+        # Clean up DOI - remove spaces, citation punctuation and unmatched brackets
+        doi = strip_citation_url_punctuation(re.sub(r'\s+', '', doi))
         if is_valid_doi_format(doi):
             url = construct_doi_url(doi)
     
