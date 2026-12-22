@@ -182,7 +182,7 @@ def test_missing_archive_is_fetched_although_its_date_is_known(tmp_path, run):
 
 def test_damaged_leftover_archive_is_fetched_again(tmp_path, run, keep):
     run(prepare=_at_record(AFTER_COMMIT))
-    (tmp_path / 'b.gz').write_bytes(FILES['b.gz'][:-12])
+    (tmp_path / 'b.gz').write_bytes(FILES['b.gz'][:-12] + bytes(12))  # any other size is taken for a user's file
 
     assert run()[:3] == (False, ['b.gz not modified', 'c.gz'], None)
     assert run() == (True, ['b.gz'], R1, ALL)

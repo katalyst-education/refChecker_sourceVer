@@ -739,9 +739,9 @@ def test_bootstrap_deletes_each_archive_after_ingest(tmp_path, monkeypatch):
         monkeypatch.setattr(downloader, 'list_files', lambda release, dataset='papers': files)
 
         def _fake_download(file_meta):
-            target = tmp_path / file_meta['path']
-            _make_papers_archive(target, file_meta['path'], f"Paper {file_meta['path']}")
-            (tmp_path / f"{file_meta['path']}.meta").write_text('Thu, 01 Jan 2026 00:00:00 GMT')  # marks it as downloaded
+            partial = tmp_path / f"{file_meta['path']}.part"
+            _make_papers_archive(partial, file_meta['path'], f"Paper {file_meta['path']}")
+            downloader._place_download(str(partial), str(tmp_path / file_meta['path']), None)
             return file_meta['path'], True
 
         monkeypatch.setattr(downloader, 'download_file', _fake_download)

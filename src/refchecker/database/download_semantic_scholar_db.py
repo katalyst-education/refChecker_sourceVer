@@ -1831,16 +1831,45 @@ class SemanticScholarDownloader:
         if not self.keep_dataset_files:
             self._remove_archive(local_path)
 
+    def _fingerprint(self, path: str) -> str:
+        """Tell an archive from another of the same name without reading all of it.
+
+        The start is compared as well since it costs nothing and catches a
+        replacement that happens to have the same size.
+        """
+        return f"length={os.path.getsize(path)}; start={self._get_file_hash(path)}"
+
+    def _read_meta(self, local_path: str) -> tuple[str, str]:
+        """Last-Modified and fingerprint of the download that a .meta describes."""
+        try:
+            with open(local_path + ".meta", encoding="utf-8", errors="replace") as meta:
+                last_modified, _, fingerprint = meta.read().strip().partition("; ")
+        except OSError:
+            return "", ""
+        return last_modified, fingerprint
+
     def _is_own_archive(self, local_path: str) -> bool:
-        """Whether this program downloaded the archive: only then is there a .meta."""
-        return os.path.exists(local_path + ".meta")
+        """Whether this program certainly downloaded the archive, so may delete it."""
+        fingerprint = self._read_meta(local_path)[1]
+        return bool(fingerprint) and os.path.exists(local_path) and fingerprint == self._fingerprint(local_path)
+
+    def _downloaded_version(self, local_path: str) -> str:
+        """Last-Modified of an archive that can stand in for a download, else ''.
+
+        Older versions noted no fingerprint, but wrote the .meta right after the
+        archive. A file put there later is newer, or older by more than a moment.
+        """
+        last_modified, fingerprint = self._read_meta(local_path)
+        if fingerprint:
+            return last_modified if self._is_own_archive(local_path) else ""
+        try:
+            delay = os.path.getmtime(local_path + ".meta") - os.path.getmtime(local_path)
+        except OSError:
+            return ""
+        return last_modified if 0 <= delay <= 60 else ""
 
     def _download_path(self, archive_path: str) -> str:
-        """Where to store a download: under its own name, or next to a user's file of that name.
-
-        The user's file is not imported in its place, as nothing tells which
-        release it belongs to.
-        """
+        """Where to store a download: under its own name, or next to a file that may be the user's."""
         local_path = os.path.join(self.output_dir, archive_path)
         while os.path.exists(local_path) and not self._is_own_archive(local_path):
             directory, name = os.path.split(local_path)
@@ -1848,10 +1877,12 @@ class SemanticScholarDownloader:
         return local_path
 
     def _remove_archive(self, local_path: str) -> None:
-        """Delete an archive with its .meta; never one that the user put there."""
-        if not self._is_own_archive(local_path):
-            return
-        for path in (local_path, local_path + ".meta"):
+        """Delete an archive with its .meta, or the .meta alone if the archive may be the user's.
+
+        Without the .meta, nothing takes that archive for a download any more.
+        """
+        meta_path = local_path + ".meta"
+        for path in (local_path, meta_path) if self._is_own_archive(local_path) else (meta_path,):
             try:
                 if os.path.exists(path):
                     os.remove(path)
@@ -1954,13 +1985,12 @@ class SemanticScholarDownloader:
         file_name = file_meta["path"]
         
         headers = {}
-        if not os.path.exists(local_path):
-            # A date without its archive would only earn a "not modified".
-            self._remove_archive(local_path)
-        # Use conditional request if we have Last-Modified stored
-        if os.path.exists(local_path + ".meta"):
-            last_mod = open(local_path + ".meta").read().strip()
-            headers["If-Modified-Since"] = last_mod
+        # Use conditional request if we have the archive and its Last-Modified
+        for present_path in (local_path, os.path.join(self.output_dir, file_meta["path"])):
+            last_mod = self._downloaded_version(present_path)
+            if last_mod:
+                headers["If-Modified-Since"] = last_mod
+                break
         
         logger.info(f"Downloading {file_name} ({self._format_size(file_size)})")
         start_time = time.time()
@@ -1968,7 +1998,8 @@ class SemanticScholarDownloader:
         resp = self.session.get(url, headers=headers, stream=True, timeout=300)
         if resp.status_code == 304:
             logger.info(f"{file_meta['path']} not modified, skipping.")
-            return os.path.relpath(local_path, self.output_dir), False
+            self._mark_download_started()
+            return os.path.relpath(present_path, self.output_dir), False
         resp.raise_for_status()
         
         # Get actual content length from response headers if available
@@ -2006,15 +2037,17 @@ class SemanticScholarDownloader:
     def _place_download(self, partial_path: str, local_path: str, last_modified) -> None:
         """Move a finished download into place, recognisable as ours from the start.
 
-        The .meta comes first: an archive without one passes for the user's. The
-        version it replaces goes before that: with the new date it would pass for
-        the new one. Killed anywhere in between, the next run downloads again.
+        The .meta comes first: an archive without one passes for the user's. It
+        describes this archive only, so left behind by a kill it claims neither
+        the version replaced here nor a file the user puts there later.
         """
         self._mark_download_started()
+        last_modified = last_modified or datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        fingerprint = self._fingerprint(partial_path)
         if os.path.exists(local_path):
             os.remove(local_path)
-        with open(local_path + ".meta", "w") as meta:
-            meta.write(last_modified or datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"))
+        with open(local_path + ".meta", "w", encoding="utf-8") as meta:
+            meta.write(f"{last_modified}; {fingerprint}")
         os.replace(partial_path, local_path)
     
     def _format_size(self, size_bytes):

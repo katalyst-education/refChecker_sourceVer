@@ -53,11 +53,12 @@ class Server:
     def __init__(self, latest, fault=None):
         self.latest = latest
         self.where, self.what, self.left = fault or (None, None, 0)
-        self.requested = []
+        self.requested, self.not_modified = [], 0
 
     def get(self, url, headers=None, **kwargs):
         point, status, content = self._answer(url, (headers or {}).get('If-Modified-Since'))
         self.requested.append(point)
+        self.not_modified += status == 304
         if point == self.where and self.left:
             self.left -= 1
             if self.what == 'connection':
@@ -290,6 +291,105 @@ def test_kill_while_a_new_version_takes_the_place_of_a_download(tmp_path, run, m
     assert run(Server(MUCH_LATER))[::2] == (True, MUCH_LATER)
     assert run(Server(MUCH_LATER))[3], 'the old version did not pass for the new one'
     assert sorted(path.name for path in tmp_path.glob('*.gz')) == sorted(_shards({}))
+
+
+OWN_PAPERS = {number: f'Not from any release {number}' for number in range(1, 10)}
+
+
+def _killed_while_a_gz_is_put_in_place(tmp_path, run, monkeypatch):
+    def killed(*args):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, 'replace', killed)
+        assert run(Server(R1))[0] == 'killed'
+    assert [path.name for path in tmp_path.glob('*.gz*') if path.suffix != '.part'] == ['a.gz.meta']
+
+
+@pytest.mark.parametrize('content', [_archive(OWN_PAPERS), b'not an archive'], ids=['other papers', 'unreadable'])
+def test_file_put_next_to_an_orphaned_meta_belongs_to_the_user(tmp_path, run, keep, monkeypatch, content):
+    _killed_while_a_gz_is_put_in_place(tmp_path, run, monkeypatch)
+    own_files = _put(tmp_path, {'a.gz': content})
+
+    assert run(Server(R1))[::2] == (True, R1)
+    assert run(Server(R1))[3], 'papers of the user do not pass for papers of the release'
+    assert _untouched(tmp_path, own_files)
+
+
+def _delete_database(tmp_path):
+    for path in tmp_path.glob('s2.db*'):
+        path.unlink()
+
+
+def _as_7c1305c7_left_it(tmp_path):
+    """Its .meta held the date alone and was written right after the archive."""
+    for meta in tmp_path.glob('*.gz.meta'):
+        meta.write_text(meta.read_text().split(';')[0])
+        written = meta.with_suffix('').stat().st_mtime
+        module.os.utime(meta, (written + 1, written + 1))
+
+
+@pytest.mark.parametrize('older_version', [False, True])
+@pytest.mark.parametrize('same_size', [False, True])
+@pytest.mark.parametrize('latest', [R1, MUCH_LATER])
+def test_kept_archive_replaced_by_the_user_is_neither_imported_nor_deleted(
+        tmp_path, run, monkeypatch, older_version, same_size, latest):
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1')
+    run(Server(R1))
+    if older_version:
+        _as_7c1305c7_left_it(tmp_path)
+    if latest == R1:
+        _delete_database(tmp_path)
+    else:
+        _forget_import_records(tmp_path)
+    archive = tmp_path / 'a.gz'
+    own_files = _put(tmp_path, {'a.gz': b'x' * archive.stat().st_size if same_size else _archive(OWN_PAPERS)})
+    replaced = archive.stat().st_mtime + 3600
+    module.os.utime(archive, (replaced, replaced))
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '')
+
+    assert run(Server(latest))[::3] == (True, True)
+    assert _untouched(tmp_path, own_files)
+
+
+# .meta files of 7c1305c7 cannot prove whose archive it is: it is used, but never deleted.
+
+def test_complete_database_with_archives_of_7c1305c7_is_updated_by_diffs(tmp_path, run, monkeypatch):
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1')
+    run(Server(R1))
+    _forget_import_records(tmp_path)
+    _as_7c1305c7_left_it(tmp_path)
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '')
+
+    assert run(Server(R1)) == (True, ['latest'], R1, True)
+    assert run(Server(R2)) == (True, ['latest', 'diffs', 'update_files', 'delete_files'], R2, True)
+    assert _untouched(tmp_path, _shards(FIRST))
+
+
+@pytest.mark.parametrize('killed_at', [3, 1], ids=['first archive', 'second archive'])
+def test_unfinished_download_of_7c1305c7_is_completed(tmp_path, run, keep, killed_at):
+    run(Server(R1), _killed_at(killed_at))
+    _forget_import_records(tmp_path)
+    _as_7c1305c7_left_it(tmp_path)
+    left = {path.name: path.read_bytes() for path in tmp_path.glob('*.gz')}
+    server = Server(R1)
+
+    assert run(server) == (True, ['latest', 'listing'] + ['archive'] * 3, R1, True)
+    assert server.not_modified == len(left), 'what is already there is not downloaded again'
+    assert _untouched(tmp_path, left)
+    assert run(Server(R1)) == (True, ['latest'], R1, True)
+
+
+def test_unreadable_archive_of_7c1305c7_is_downloaded_again(tmp_path, run, keep):
+    run(Server(R1), _killed_at(3))
+    _forget_import_records(tmp_path)
+    left = _put(tmp_path, {'a.gz': b'<html>Bad gateway</html>'})
+    _as_7c1305c7_left_it(tmp_path)
+
+    assert run(Server(R1, ('listing', 'connection', 1)))[0] is False
+    assert run(Server(R1))[::2] == (False, None)
+    assert run(Server(R1))[::3] == (True, True)
+    assert _untouched(tmp_path, left)
 
 
 @pytest.mark.parametrize('operation', [sqlite3.SQLITE_INSERT, sqlite3.SQLITE_DELETE], ids=['update', 'delete'])
