@@ -201,8 +201,8 @@ class PaperclipReferenceChecker:
         full author/year/venue diff. So the return is:
           - work_data: the matched candidate (or None) — callers can use
             this to confirm existence
-          - errors: empty list (we don't surface paperclip-specific
-            mismatches; the primary checkers own that)
+          - errors: an api_failure if a lookup failed and neither matched;
+            otherwise empty (primary checkers own metadata mismatches)
           - url: Paperclip's URL to the paper if available
         """
         if not self.enabled:
@@ -221,17 +221,28 @@ class PaperclipReferenceChecker:
             authors = [a.strip() for a in authors.split(',') if a.strip()]
 
         # 1) DOI lookup — highest confidence, single API call.
+        doi_failure = None
         if doi:
-            candidates = self.lookup_by_doi(doi)
-            for cand in candidates[:3]:
-                if (cand.get('doi') or '').lower() == doi.lower():
-                    return cand, [], cand.get('url')
+            try:
+                candidates = self.lookup_by_doi(doi)
+            except ProviderUnavailable as error:
+                doi_failure = error
+            else:
+                for cand in candidates[:3]:
+                    if (cand.get('doi') or '').lower() == doi.lower():
+                        return cand, [], cand.get('url')
 
         # 2) Title lookup — score each candidate and accept if any clears
         # the threshold. Without an SDK-provided relevance score we score
         # locally on title/year/author overlap.
         if title:
-            candidates = self.lookup_by_title(title, limit=5)
+            try:
+                candidates = self.lookup_by_title(title, limit=5)
+            except ProviderUnavailable:
+                # Preserve a known throttle when the fallback also fails.
+                if doi_failure is not None and doi_failure.http_status == 429:
+                    raise doi_failure from None
+                raise
             best, best_score = None, 0.0
             for cand in candidates:
                 s = _looks_like_match(cand, title, year, authors)
@@ -242,4 +253,6 @@ class PaperclipReferenceChecker:
                 logger.debug(f"Paperclip matched '{title[:50]}' with score {best_score:.2f}")
                 return best, [], best.get('url')
 
+        if doi_failure is not None:
+            raise doi_failure
         return None, [], None
