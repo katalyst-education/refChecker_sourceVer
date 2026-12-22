@@ -313,6 +313,23 @@ def test_initials_between_byline_and_title_cost_no_title(citation, title):
     assert reference["title"] == title
 
 
+@pytest.mark.parametrize("citation", [
+    "Ahrens, J. {}. Journal of Tests 4, 10–19 (2022).",
+    "Ahrens, J., Keller, M., and Ortiz, P. {}. Journal of Tests 4, 10–19 (2022).",
+])
+@pytest.mark.parametrize("parse", ["parse_references", "_parse_references_regex"])
+def test_unclear_initials_read_the_same_alone_and_in_a_list(citation, parse):
+    titles = [f"Packing small boxes, part {number}" for number in range(1, 9)] + ["J. S. Bach and his time"]
+    entries = [f"[{number}] {citation.format(title)}" for number, title in enumerate(titles, 1)]
+    read = getattr(_make_cli_checker(None), parse)
+
+    listed = read("\n".join(entries))
+    alone, = read(entries[-1])
+
+    assert [reference["title"] for reference in listed] == titles
+    assert (listed[-1]["authors"], listed[-1]["title"]) == (alone["authors"], alone["title"])
+
+
 def test_a_third_initial_stays_unresolved_only_where_it_may_name_a_person_in_the_title():
     person = "[8] Ahrens, J. J. S. Bach and his time. Nature 521, 436–444 (2022)."
     author = "[8] Ortiz, P. J. S. Deep learning. Nature 521, 436–444 (2022)."

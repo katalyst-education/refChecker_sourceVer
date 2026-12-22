@@ -31,7 +31,8 @@ _NAME = re.compile(
 )
 # 'Ahrens, J. J. S. Bach and his time': with nothing printed between them, the
 # third initial of an author and those of a person in the title look alike.
-_SPACED_INITIALS = re.compile(rf'{_LETTER}\.(?:\s+{_LETTER}\.){{2,}}')
+_SPACED_INITIALS = re.compile(rf',\s*{_LETTER}\.(?:\s+{_LETTER}\.){{2,}}$')
+_ONE_INITIAL = re.compile(rf', {_LETTER}\.?$')
 _PERSON = re.compile(rf"\s+[^\W\d_a-z]{_LETTER}+(?:[:,.]|['’]s\b|\s+(?:and|as|at|in|on|und)\b)")
 # Only a separator *after* the initials starts another name.
 _SEPARATOR = re.compile(r'\s*(?:[,;]\s*(?:(?:and|und)\b|&)?|(?:and|und)\b|&)\s*')
@@ -108,16 +109,30 @@ def _read_names(source, position):
     if len(units) == 1 and len(initials) > 1 and '.' not in initials:
         # 'Example Research, UK.' names a place; a second name would show the undotted style.
         return None
-    if (
-        _SPACED_INITIALS.fullmatch(initials) and _PERSON.match(source, position)
-        and all(len(other) <= 2 for _, other in units[:-1])
-    ):
-        return None
     closed = initials.endswith('.')
     if closed and len(initials) == 2 and len(units) > 1 and not any('.' in other for _, other in units[:-1]):
         # After undotted initials, the last full stop ends the byline, not the initial.
         units[-1] = (family, initials[0])
     return [f'{family}, {normalize_initial_spacing(initials)}' for family, initials in units], position, closed
+
+
+def _read_byline(raw_text):
+    """Return the offset of the byline and what _read_names finds there."""
+    label = _ENTRY_LABEL.match(raw_text)
+    start = label.end() if label else len(raw_text) - len(raw_text.lstrip())
+    return start, _read_names(raw_text, start)
+
+
+def has_unclear_initials(raw_text):
+    """Whether the last initials of the byline may name a person in the title instead."""
+    start, byline = _read_byline(raw_text)
+    if not byline:
+        return False
+    names, names_end, _ = byline
+    return bool(
+        _SPACED_INITIALS.search(raw_text[start:names_end]) and _PERSON.match(raw_text, names_end)
+        and all(map(_ONE_INITIAL.search, names[:-1]))
+    )
 
 
 def _names_venue(text):
@@ -182,10 +197,8 @@ def parse_inverted_byline_citation(raw_text):
     the publication details begin. Any other shape stays unresolved for the
     remaining parsers. Text and offsets refer to the supplied string.
     """
-    label = _ENTRY_LABEL.match(raw_text)
-    start = label.end() if label else len(raw_text) - len(raw_text.lstrip())
-    byline = _read_names(raw_text, start)
-    if not byline:
+    start, byline = _read_byline(raw_text)
+    if not byline or has_unclear_initials(raw_text):
         return CitationParts()
     names, names_end, closed = byline
     byline_end = _BYLINE_END.match(raw_text, names_end)

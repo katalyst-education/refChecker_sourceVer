@@ -64,7 +64,7 @@ from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_sema
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.correction_patch import CORRECTION_FIELDS
-from refchecker.utils.inverted_bylines import parse_inverted_byline_citation
+from refchecker.utils.inverted_bylines import has_unclear_initials, parse_inverted_byline_citation
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
@@ -5984,6 +5984,13 @@ class ArxivReferenceChecker:
         
         # Extract references using the biblatex parser
         references = parse_biblatex_references(bibliography_text)
+        for reference in references:
+            # The generic parser reads such an entry when it stands alone; its
+            # neighbours in the bibliography must not cost it the title.
+            if reference['title'] == 'Unknown Title' and has_unclear_initials(reference['raw_text']):
+                authors, title = self.extract_authors_title_from_academic_format(reference['raw_text']) or ([], '')
+                if title and all(isinstance(author, str) for author in authors):
+                    reference.update(authors=authors, title=clean_title(title))
         
         logger.debug(f"Extracted {len(references)} biblatex references using dedicated parser")
         return references
