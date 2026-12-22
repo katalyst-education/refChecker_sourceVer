@@ -93,8 +93,9 @@ report the same groups.
 
 - The merged row gets the key `doi:<normalized DOI>` or `arxiv:<id>`.
 - It keeps the most recently seen row unchanged. Only `times_seen` (the sum)
-  and `first_seen` (the earliest) are combined. `times_seen` counts sightings;
-  one check can count more than once, so it is not a number of checks.
+  and `first_seen` (the earliest) are combined. A check counts once per row; one
+  known to have counted on several merged rows counts once in the sum. Counts
+  from older versions can be higher.
 - Each replaced key is stored in `verified_reference_identity_alias`. A row
   that is stored under the old key itself always wins over the alias. Only DOI
   and arXiv aliases reach their targets in lookup, upsert, removal or saved

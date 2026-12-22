@@ -1027,7 +1027,8 @@ class Database:
         await db.execute(LIBRARY_SIGHTING_DDL)
         await db.execute(
             "INSERT INTO verified_reference_sighting (identity_key, check_id) "
-            "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity"
+            "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
+            "WHERE identity_key IS NOT NULL"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):

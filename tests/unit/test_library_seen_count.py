@@ -156,6 +156,18 @@ def test_an_older_database_keeps_its_numbers_and_counts_new_checks(library):
     assert _seen(library) == {WIDGETS["title"]: 9}
 
 
+def test_a_row_without_a_key_does_not_keep_an_older_database_shut(library):
+    """SQLite lets a text primary key be empty; older versions could store such a row."""
+    asyncio.run(_scan(library, [WIDGETS]))
+    _as_written_by_an_older_version(library, 8)
+    with sqlite3.connect(library.db_path) as con:
+        con.execute("INSERT INTO verified_reference_identity (identity_key, title, result_json) VALUES (NULL, 'No key', '{}')")
+
+    asyncio.run(library.init_db())
+    asyncio.run(_scan(library, [WIDGETS]))
+    assert _seen(library) == {WIDGETS["title"]: 9, "No key": 1}
+
+
 def test_a_row_removed_by_an_older_version_is_counted_anew(library):
     for _ in range(2):
         asyncio.run(_scan(library, [WIDGETS]))

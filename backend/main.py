@@ -11038,7 +11038,7 @@ async def get_venue_profile(req: _VenueProfileRequest,
 async def backfill_seen_references(current_user: UserInfo = Depends(require_user)):
     """Re-run the Seen-Refs backfill: walk every completed check_history
     row, upsert every reference into the global identity index. Idempotent
-    — repeated keys just bump times_seen. Used to recover when the
+    — a check counts once per row in times_seen. Used to recover when the
     backstop silently dropped refs in earlier versions (the "120 plateau"
     bug), and as a diagnostic: the response reports how many NEW vs
     DUPLICATE rows landed, so the user can see whether their recent
