@@ -34,7 +34,6 @@ from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import urlparse, parse_qs
 from bs4 import BeautifulSoup
 from refchecker.checkers.provider_retry import ProviderRetryPolicy, ProviderUnavailable, retry_after_seconds
-from refchecker.checkers.webpage_checker import WebPageChecker
 from refchecker.utils import provider_http
 from refchecker.utils.text_utils import (
     normalize_text, clean_title_basic, is_name_match, 
@@ -206,31 +205,18 @@ class OpenReviewReferenceChecker:
         })
         return venue_info
     
-    @staticmethod
-    def is_openreview_url(url: str) -> bool:
+    def is_openreview_url(self, url: str) -> bool:
         """
         Check if URL is from OpenReview
         
         Args:
-            url: URL to check, with or without its scheme
+            url: URL to check
             
         Returns:
-            True if its host is OpenReview's; a lookalike or unparsable URL is not
+            True if it's an OpenReview URL
         """
-        url = (url or '').strip()
-        try:
-            host = (urlparse(url if '://' in url else f'//{url}').hostname or '').rstrip('.')
-        except ValueError:
-            return False
-        return host == 'openreview.net' or host.endswith('.openreview.net')
-
-    def _cited_openreview_url(self, reference: Dict[str, Any]) -> Optional[str]:
-        """The OpenReview link of a reference; its web URL is the one the page fallback requests."""
-        for url in (WebPageChecker.reference_url(reference), reference.get('openreview_url'), reference.get('link')):
-            if url and self.is_openreview_url(url):
-                return url.strip()
-        return None
-
+        return bool(url and 'openreview.net' in url.lower())
+    
     def is_openreview_reference(self, reference: Dict[str, Any]) -> bool:
         """
         Determine if this reference is from OpenReview based on URL patterns
@@ -241,8 +227,12 @@ class OpenReviewReferenceChecker:
         Returns:
             True if reference appears to be from OpenReview
         """
-        if self._cited_openreview_url(reference) or self.is_openreview_url(reference.get('venue_url', '')):
-            return True
+        # Check various URL fields for OpenReview URLs
+        url_fields = ['url', 'openreview_url', 'link', 'venue_url']
+        for field in url_fields:
+            url = reference.get(field, '')
+            if url and self.is_openreview_url(url):
+                return True
         
         # Check raw text for OpenReview URLs  
         raw_text = reference.get('raw_text', '')
@@ -877,7 +867,15 @@ class OpenReviewReferenceChecker:
         """
         logger.debug(f"Verifying OpenReview reference: {reference.get('title', 'Untitled')}")
         
-        openreview_url = self._cited_openreview_url(reference)
+        # Extract OpenReview URL from reference
+        openreview_url = None
+        for url_key in ['url', 'openreview_url', 'link']:
+            if url_key in reference and reference[url_key]:
+                url = reference[url_key].strip()
+                if self.is_openreview_url(url):
+                    openreview_url = url
+                    break
+        
         if not openreview_url:
             logger.debug("No OpenReview URL found in reference")
             return None, [], None

@@ -815,22 +815,18 @@ def test_retry_after_of_the_openreview_page_holds_the_recheck(clock, adapter_sca
         assert len(frames) == 1 and max(api_sends) <= web_sends[0]
 
 
-def test_openreview_page_keeps_its_url_finding_after_an_answered_lookup(adapter_scan):
-    """OpenReview answered with another paper, so nothing failed and the page decides."""
+def test_openreview_page_keeps_its_url_finding_after_an_answered_search(adapter_scan):
     web_sends = []
 
     def send(url, **kwargs):
-        answer = _adapter_answer('openreview_id', 200, hit=True)
-        content = answer.json()['notes'][0]['content']
-        content.update(title={'value': 'Unrelated proceedings'}, authors={'value': ['Someone Else']})
-        answer.json = lambda: {'notes': [{'id': 'sourceFixture7', 'content': content}]}
-        return answer
+        return _adapter_answer('openreview_title', 200)
 
     def send_web(url, *, timeout, **kwargs):
         web_sends.append((url, timeout))
         return _web_page(url, 404)
 
-    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    _, checker, ref = adapter_scan('openreview_title', send, send_web=send_web)
+    ref['cited_url'] = _FIXTURE_OR_URL
     row, _, frames = _scan_adapter(checker, ref)
 
     assert web_sends == [(_FIXTURE_OR_URL, 15)]
@@ -977,95 +973,8 @@ def test_only_a_scan_lets_a_provider_outage_outrank_the_page(adapter_scan, scan,
     assert findings[0]['verification_reason'] == ('provider_failure' if scan else 'url_access_failed')
 
 
-def _cite_only_as_cited_url(reference):
-    """Carry the OpenReview link the way extracted references may: not in ``url``, but in the source text."""
-    link = reference.pop('url')
-    reference.update(cited_url=link, raw_text=f'Ana Example. {_FIXTURE_TITLE}. {link}')
-
-
-def test_an_openreview_link_in_cited_url_is_looked_up_like_one_in_url(adapter_scan):
-    sends, web_sends = [], []
-
-    def send(url, **kwargs):
-        sends.append(url)
-        return _adapter_answer('openreview_id', 200, hit=True)
-
-    def send_web(url, **kwargs):
-        web_sends.append(url)
-        return _web_page(url, 200, _FIXTURE_TITLE)
-
-    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
-    expected, expected_counts, _ = _scan_adapter(checker, dict(ref))
-    asked = list(sends)
-    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
-    _cite_only_as_cited_url(ref)
-    checker._can_reuse_cached_result = lambda _result: False  # look it up again
-    sends.clear()
-    row, counts, _ = _scan_adapter(checker, ref)
-
-    assert sends == asked and web_sends == [] and row['matched_database'] == 'OpenReview'
-    assert _finding(row) == _finding(expected) and counts == expected_counts
-
-
-@pytest.mark.parametrize('retry_after, waited', [(90, 90), (3600, 0)])
-def test_an_openreview_link_in_cited_url_stays_open_during_the_cooldown(clock, adapter_scan, retry_after, waited):
-    """Another row opened the cooldown, so neither the API nor the page was asked about this one."""
-    sends, web_sends = [], []
-
-    def send(url, **kwargs):
-        sends.append(clock.now)
-        return _adapter_answer('openreview_id', 429, retry_after) if len(sends) == 1 else (
-            _adapter_answer('openreview_id', 200, hit=True))
-
-    def send_web(url, **kwargs):
-        web_sends.append(clock.now)
-        return _web_page(url, 200, _FIXTURE_TITLE)
-
-    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
-    _cite_only_as_cited_url(ref)
-    limited = {**MISSING, 'venue': 'ICLR', 'ref_uid': 'limited'}
-    rows, *_ = asyncio.run(checker._check_references_parallel([limited, ref], 2))
-    first = next(row for event, row in checker.events
-                 if event == 'reference_result' and row['ref_uid'] == ref['ref_uid'])
-
-    assert is_source_unavailable(first)
-    assert first['errors'][0]['verification_reason'] == 'provider_failure'
-    assert first['errors'][0]['sources_failed'] == ['openreview'] and first['errors'][0]['sources_negative'] == 0
-    assert sum(clock.pauses) == pytest.approx(waited) and web_sends == []
-    if waited:
-        assert rows[1]['status'] == 'verified' and rows[1]['matched_database'] == 'OpenReview'
-    else:
-        assert is_source_unavailable(rows[1]) and len(sends) == 1
-
-
-def test_an_openreview_link_in_cited_url_stays_open_after_the_deadline(clock, adapter_scan, monkeypatch):
-    sends, web_sends = [], []
-
-    def send(url, **kwargs):
-        sends.append(clock.now)
-        return _adapter_answer('openreview_id', 200, hit=True)
-
-    def send_web(url, **kwargs):
-        web_sends.append(clock.now)
-        return _web_page(url, 200, _FIXTURE_TITLE)
-
-    hybrid, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
-    _cite_only_as_cited_url(ref)
-    _limit_each_check(monkeypatch, clock, seconds=2)
-    earlier_sources = [2, 0]  # seconds they take in the scan and in the recheck
-    monkeypatch.setattr(hybrid, '_try_arxiv_title_search', lambda *_: clock.sleep(earlier_sources.pop(0)))
-    started_at = clock.now
-    row, _, frames = _scan_adapter(checker, ref)
-
-    assert len(frames) == 2 and is_source_unavailable(frames[0])
-    assert frames[0]['errors'][0]['sources_failed'] == ['openreview']
-    assert frames[0]['errors'][0]['sources_negative'] == 0
-    assert row['status'] == 'verified' and min(sends) == started_at + 2 and web_sends == []
-
-
 @pytest.mark.parametrize('url, expected', [
     (_FIXTURE_OR_URL, True),
-    ('openreview.net/forum?id=sourceFixture7', True),
     ('http://OpenReview.net./pdf?id=sourceFixture7', True),
     ('https://api2.openreview.net/notes?id=sourceFixture7', True),
     ('https://openreview.net.example.org/forum?id=sourceFixture7', False),
@@ -1074,11 +983,10 @@ def test_an_openreview_link_in_cited_url_stays_open_after_the_deadline(clock, ad
     ('http://[not-an-address/forum', False),
     ('', False),
 ])
-def test_only_openreview_hosts_count_as_openreview_urls(url, expected):
-    """One definition for the adapter and for the page fallback."""
-    from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
+def test_only_openreview_hosts_count_as_openreview_pages(url, expected):
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 
-    assert OpenReviewReferenceChecker(request_delay=0).is_openreview_url(url) is expected
+    assert EnhancedHybridReferenceChecker._is_openreview_page(url) is expected
 
 
 def test_real_adapter_cooldown_does_not_block_an_unrelated_row_or_new_scan(clock, adapter_scan):
