@@ -10,6 +10,9 @@ from refchecker.utils.text_utils import strip_latex_commands
 
 logger = logging.getLogger(__name__)
 _GITHUB_REPOS_API = 'https://api.github.com/repos'
+# "_" occurs in enterprise-managed accounts (name_company).
+_OWNER_NAME = re.compile(r'[A-Za-z0-9_-]{1,39}')
+_REPO_NAME = re.compile(r'(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}')
 _COMMIT_SHA = re.compile(r'[0-9a-fA-F]{40}')
 _MAX_REF_PREFIXES = 8  # At most 16 exact-ref requests per named blob URL.
 _MAX_TAG_HOPS = 3
@@ -34,6 +37,18 @@ class GitHubChecker:
         if github_token:
             self.base_headers['Authorization'] = f'token {github_token}'
     
+    @staticmethod
+    def _owner_name(segment: str) -> Optional[str]:
+        """Decode a cited URL segment; None unless GitHub allows it as an account name."""
+        name = unquote(segment)
+        return name if _OWNER_NAME.fullmatch(name) else None
+
+    def _repo_names(self, owner_segment: str, repo_segment: str) -> Optional[Tuple[str, str]]:
+        """Decode the cited owner and repository, so that only possible names reach an API address."""
+        owner = self._owner_name(owner_segment)
+        repo = re.sub(r'\.git\Z', '', unquote(repo_segment), flags=re.IGNORECASE)
+        return (owner, repo) if owner and _REPO_NAME.fullmatch(repo) else None
+
     def extract_github_repo_info(self, url: str) -> Optional[Tuple[str, str]]:
         """
         Extract owner and repository name from GitHub URL
@@ -51,17 +66,14 @@ class GitHubChecker:
         
         # Handle various GitHub URL formats
         patterns = [
-            r'https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/.*)?$',
-            r'git@github\.com:([^/]+)/([^/]+?)(?:\.git)?$'
+            r'https?://github\.com/([^/?#]+)/([^/?#]+)(?:[/?#].*)?$',
+            r'git@github\.com:([^/]+)/([^/]+)$'
         ]
         
         for pattern in patterns:
             match = re.match(pattern, url, re.IGNORECASE)
             if match:
-                owner, repo = match.groups()
-                # Remove common suffixes
-                repo = repo.replace('.git', '')
-                return owner, repo
+                return self._repo_names(*match.groups())
         
         return None
 
@@ -82,14 +94,14 @@ class GitHubChecker:
         parts = self._github_blob_parts(url)
         if not parts or len(parts) < 5:
             return None
-        owner, repo, _, *suffix = map(unquote, parts)
-        if not re.fullmatch(r'[A-Za-z0-9-]+', owner) or not re.fullmatch(r'[A-Za-z0-9_.-]+', repo):
-            return None
-        if repo in {'.', '..'} or not suffix[0] or any(
+        # urlsplit drops tabs and line breaks, so take the names from the URL as cited.
+        repo_info = self._repo_names(*url.strip().split('/')[3:5])
+        suffix = [unquote(part) for part in parts[3:]]
+        if not repo_info or not suffix[0] or any(
             part in {'', '.', '..'} or '/' in part for part in suffix[1:]
         ):
             return None
-        return owner, repo, suffix
+        return *repo_info, suffix
 
     @staticmethod
     def _valid_ref_name(name: str) -> bool:
@@ -170,19 +182,20 @@ class GitHubChecker:
         This intentionally only matches root owner URLs (github.com/owner),
         not repository URLs, which are handled by extract_github_repo_info().
         """
-        if not url:
+        # urlparse drops tabs and line breaks, which would join two parts into another name.
+        if not url or re.search(r'[\t\r\n]', url.strip()):
             return None
 
         parsed = urlparse(url.strip())
         if parsed.netloc.lower() not in {'github.com', 'www.github.com'}:
             return None
 
-        parts = [part for part in parsed.path.strip('/').split('/') if part]
+        parts = parsed.path[1:].rstrip('/').split('/')
         if len(parts) != 1:
             return None
 
-        owner = parts[0]
-        if owner.lower() in {'features', 'topics', 'collections', 'trending', 'marketplace', 'explore'}:
+        owner = self._owner_name(parts[0])
+        if owner is None or owner.lower() in {'features', 'topics', 'collections', 'trending', 'marketplace', 'explore'}:
             return None
         return owner
 
