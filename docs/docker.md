@@ -43,7 +43,7 @@ third-party provider availability.
 | --- | --- |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` | Optional LLM API providers (no local GPU/vLLM in this image). |
 | `SEMANTIC_SCHOLAR_API_KEY`, `PAPERCLIP_API_KEY` | Optional shared verification credentials; apply to all sessions in a multi-user instance. |
-| `REFCHECKER_ALLOWED_HOSTS` | Names besides `localhost` and IP addresses under which a single-user instance is opened, comma-separated without wildcards. The host of `SITE_URL` is included. |
+| `REFCHECKER_ALLOWED_HOSTS` | Names besides `localhost` and IP addresses under which the app is opened as long as no sign-in is set up, comma-separated without wildcards. The host of `SITE_URL` is included. |
 | `REFCHECKER_MULTIUSER`, `JWT_SECRET_KEY`, `SITE_URL`, `HTTPS_ONLY` | Defaults are for local single-user operation, not public hosting. For a shared service configure authentication, a strong persistent JWT secret and HTTPS at a reverse proxy before exposing it. |
 | `GOOGLE_*`, `GITHUB_*`, `MS_*` OAuth settings | Configure client ID, secret and redirect URI for the chosen login provider. See the Compose environment for exact names. |
 | `REFCHECKER_ADMINS`, `MAX_CHECKS_PER_USER` | Multi-user access policy and concurrency limit. |

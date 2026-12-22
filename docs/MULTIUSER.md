@@ -102,7 +102,8 @@ PAPERCLIP_API_KEY=...          # enables the Paperclip secondary tier
 By default the callback URL is derived from `SITE_URL` as
 `<SITE_URL>/api/auth/callback/{google,github,microsoft}`; override per provider
 (`GOOGLE_REDIRECT_URI`, `GITHUB_REDIRECT_URI`, `MS_REDIRECT_URI`) only if you
-registered a different redirect URI.
+registered a different redirect URI. Without `SITE_URL`, the address in the browser is
+used; behind the Vite development server that is its own port.
 
 ### 4. Launch & verify
 

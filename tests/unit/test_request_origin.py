@@ -1,6 +1,7 @@
 """Without accounts, only the own web UI and local tools may use the server."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -227,6 +228,30 @@ def test_the_site_url_is_served_and_trusted(site_url):
     for host in ('refs.example', LOCAL):
         assert _send([('host', host), ('origin', 'https://refs.example')], app=app)[0] == 200
         assert _send([('host', host), ('origin', 'https://refs.example:8443')], app=app)[0] == 403
+
+
+@pytest.mark.parametrize('site_url, warned', [
+    ('https://refs.example', False), ('/', False), ('refs.example', True), (' https://refs.example', True),
+])
+def test_an_unusable_setting_is_named_in_the_log(caplog, site_url, warned):
+    _configured(origins=[site_url], hosts='nas.local')
+    assert ('SITE_URL' in caplog.text) == warned and 'REFCHECKER_ALLOWED_HOSTS' not in caplog.text
+    _configured(hosts='nas.local,https://nas.local')
+    assert "REFCHECKER_ALLOWED_HOSTS: 'https://nas.local'" in caplog.text
+
+
+def test_the_scheme_of_the_site_url_counts():
+    app = _configured(origins=['https://refs.example'])
+    assert _send([('host', LOCAL), ('origin', 'http://refs.example')], app=app)[0] == 403
+
+
+def test_the_web_ui_can_show_why_the_api_refused():
+    _, headers, body = _post(origin='http://evil.example')
+    assert headers['content-type'] == 'application/json' and json.loads(body) == {'detail': SITE_REFUSED}
+
+
+def test_one_ipv6_address_may_be_written_in_two_ways():
+    assert _post('[::1]:8000', origin='http://[0:0:0:0:0:0:0:1]:8000')[0] == REACHED
 
 
 @pytest.mark.parametrize('site_url', ['', '/', 'refs.example', 'null'])

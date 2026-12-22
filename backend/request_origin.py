@@ -64,8 +64,13 @@ class RequestOriginMiddleware:
     def __init__(self, app, allowed_origins: Iterable[str] = (), allowed_hosts: str = ""):
         self.app = app
         # SITE_URL may end in a slash or a path.
-        origins = (_split_origin("/".join(origin.split("/")[:3])) for origin in allowed_origins)
-        self.allowed_origins = {origin for origin in origins if origin}
+        self.allowed_origins = set()
+        for address in allowed_origins:
+            origin = _split_origin("/".join(address.split("/")[:3]))
+            if origin:
+                self.allowed_origins.add(origin)
+            elif address != "/":  # the default of SITE_URL
+                logger.warning("SITE_URL: %r is not an address like https://refs.example.org and is ignored", address)
         self.allowed_names = {name for _, name, _ in self.allowed_origins}
         for entry in filter(None, map(str.strip, allowed_hosts.split(","))):
             host = _split_host(entry)
