@@ -2470,6 +2470,7 @@ class ProgressRefChecker:
             references = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
             _from_cache = references is not None
             if _from_cache:
+                self._incomplete_extraction = None  # only complete lists are cached
                 set_extraction_method('cache')
                 logger.info(f"Cache hit: loaded {len(references)} references for {paper_source}")
             else:
@@ -2654,6 +2655,7 @@ class ProgressRefChecker:
             await self.emit_progress("references_extracted", {
                 "total_refs": total_refs,
                 "extraction_method": extraction_method,
+                "incomplete_extraction": self._incomplete_extraction,
                 "references": [
                     {
                         "index": idx,

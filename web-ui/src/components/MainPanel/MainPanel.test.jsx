@@ -124,7 +124,8 @@ describe('reference review', () => {
     expect(screen.getByText('Check summary')).toBeVisible()
   })
 
-  it('says when parts of the bibliography could not be read, and only then', () => {
+  it.each(['completed', 'cancelled'])('says when parts of the bibliography of a %s check could not be read, and only then', status => {
+    data.history.selectedCheck = { ...data.history.selectedCheck, status }
     const { rerender } = render(<MainPanel />)
     expect(screen.queryByText(/reference list may be incomplete/i)).toBeNull()
     data.history.selectedCheck = { ...data.history.selectedCheck, incomplete_extraction: { failed_chunks: 1, total_chunks: 3 } }

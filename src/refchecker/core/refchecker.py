@@ -91,7 +91,9 @@ from refchecker.database.local_database_updater import update_local_database
 
 # Import version
 from refchecker.__version__ import __version__
-from refchecker.llm.base import create_llm_provider, incomplete_extraction, ReferenceExtractor
+from refchecker.llm.base import (
+    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, ReferenceExtractor,
+)
 
 _COMPACT_AUTHOR_YEAR = re.compile(
     r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
@@ -566,6 +568,15 @@ class ArxivReferenceChecker:
                 }
                 for result in bulk_results
                 if result.citation_order is not None
+            ]
+            payload['paper_incomplete_extraction'] = [
+                {
+                    'source_paper_id': result.paper_id,
+                    'source_url': result.source_url,
+                    'incomplete_extraction': result.incomplete_extraction,
+                }
+                for result in bulk_results
+                if result.incomplete_extraction
             ]
             payload['paper_retractions'] = [
                 {
@@ -4383,8 +4394,7 @@ class ArxivReferenceChecker:
                     if not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
                         if self.incomplete_extraction:
-                            print("   ⚠️  Reference list is incomplete: {failed_chunks} of {total_chunks} "
-                                  "LLM blocks could not be read".format(**self.incomplete_extraction))
+                            print(f"   {incomplete_extraction_summary(self.incomplete_extraction)}")
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
                     llm_cache_identity = llm_cache_identity_from_extractor(

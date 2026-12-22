@@ -1,5 +1,7 @@
 """A long bibliography is read in LLM chunks; a lost chunk must not go unnoticed."""
 
+import json
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -248,3 +250,38 @@ def test_cli_prints_the_lost_chunks(entries, text, tmp_path, monkeypatch, capsys
     _run_cli(_checker(FakeProvider(entries, _failing(entries[49].title))), path, monkeypatch)
 
     assert '1 of 3' in capsys.readouterr().out
+
+
+def test_bulk_run_tells_which_paper_lost_chunks(entries, text, tmp_path, monkeypatch, capsys):
+    other = [_entry(number, topic='language alignment') for number in range(1, COUNT + 1)]
+    lossy, complete, report = tmp_path / 'lossy.txt', tmp_path / 'complete.txt', tmp_path / 'report.json'
+    lossy.write_text(text, encoding='utf-8')
+    complete.write_text('\n\n'.join(entry.printed for entry in other), encoding='utf-8')
+    provider = FakeProvider(entries + other, _failing(entries[49].title))
+    root = _checker(provider)
+    root.report_file = root.report_builder.report_file = str(report)
+
+    def worker(_config):
+        checker = _checker(provider)
+        checker.batch_prefetch_arxiv_references = lambda refs: None
+        return checker
+
+    monkeypatch.setattr(bulk_pipeline._BulkCheckerConfig, 'create_worker_checker', worker)
+    monkeypatch.setattr(ArxivReferenceChecker, 'collect_provider_health', lambda self: [])
+    monkeypatch.setattr(bulk_pipeline, '_batch_prefetch_ss_metadata', lambda *args: None)
+    monkeypatch.setattr(bulk_pipeline, '_verify_bibliography_silent', lambda *args, **kwargs: [])
+    monkeypatch.setattr(bulk_pipeline, 'check_retractions', lambda refs: None)
+    level = logging.getLogger().level
+    try:
+        bulk_pipeline.run_bulk_paper_check(root, [str(lossy), str(complete)])
+    finally:
+        logging.getLogger().setLevel(level)
+
+    out = capsys.readouterr().out
+    papers = {name: block for block in out.split('\n📄 ') for name in ('lossy.txt', 'complete.txt') if name in block.splitlines()[0]}
+    assert '1 of 3 LLM blocks' in papers['lossy.txt'] and 'LLM blocks' not in papers['complete.txt'].split('FINAL SUMMARY')[0]
+    assert 'Papers with an incomplete reference list: 1' in out
+    root.write_structured_report()
+    noted = json.loads(report.read_text(encoding='utf-8'))['paper_incomplete_extraction']
+    assert [(item['source_url'], item['incomplete_extraction']) for item in noted] == [
+        (lossy.as_uri(), {'failed_chunks': 1, 'total_chunks': 3})]

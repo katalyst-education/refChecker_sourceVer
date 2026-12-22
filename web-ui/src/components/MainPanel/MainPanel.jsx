@@ -286,14 +286,14 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
               </button>
             )}
             <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
+            {hasSelectedCheckData && selectedCheck.incomplete_extraction && (
+              <p role="status">
+                The reference list may be incomplete: {selectedCheck.incomplete_extraction.failed_chunks} of {selectedCheck.incomplete_extraction.total_chunks} parts
+                of the bibliography could not be read by the language model. Check the document again to retry.
+              </p>
+            )}
             {hasSelectedCheckData && displayStatus === 'completed' && (
               <>
-                {selectedCheck.incomplete_extraction && (
-                  <p role="status">
-                    The reference list may be incomplete: {selectedCheck.incomplete_extraction.failed_chunks} of {selectedCheck.incomplete_extraction.total_chunks} parts
-                    of the bibliography could not be read by the language model. Check the document again to retry.
-                  </p>
-                )}
                 <RetractionResults key={'ret-' + selectedCheckId} checkId={selectedCheckId} references={selectedCheck.results} />
                 <CitationIntegrity key={'cite-' + selectedCheckId} checkId={selectedCheckId} report={selectedCheck.citation_order}
                   onRechecked={report => useHistoryStore.getState().updateCheckCitationOrder(selectedCheckId, report)} />

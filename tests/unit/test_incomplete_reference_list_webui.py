@@ -1,11 +1,12 @@
 """A check whose LLM lost a block of the bibliography says so, and the next check reads the list again."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from backend import main
+from backend import cli, main
 from backend import refchecker_wrapper as wrapper
 from backend.database import Database
 from tests.unit.test_failed_llm_chunks import COUNT, FakeProvider, _entry, _failing
@@ -27,6 +28,7 @@ def database(monkeypatch, tmp_path):
     monkeypatch.setattr(main.manager, 'active_connections', {'s': []})
 
     async def nothing_to_look_up(_self, references, _total, *_args, **_kwargs):
+        await _self._check_cancelled()
         return [{**ref, 'index': i, 'status': 'verified', 'errors': [], 'warnings': []}
                 for i, ref in enumerate(references, 1)], *[0] * 9
 
@@ -34,11 +36,16 @@ def database(monkeypatch, tmp_path):
     return saved
 
 
-def _check(monkeypatch, database, provider, source, source_type):
+def _check(monkeypatch, database, provider, source, source_type, cancel_after_reading=False):
     class Checker(wrapper.ProgressRefChecker):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
             self.llm = provider
+
+        async def emit_progress(self, event, data):
+            await super().emit_progress(event, data)
+            if event == 'references_extracted' and cancel_after_reading:
+                self.cancel_event.set()
 
     async def run():
         monkeypatch.setattr(main, 'ProgressRefChecker', Checker)
@@ -69,3 +76,42 @@ def test_a_lost_block_is_saved_with_the_check_and_read_again_by_the_next(monkeyp
 
     from_cache, _ = _check(monkeypatch, database, FakeProvider([]), source, source_type)
     assert (from_cache['total_refs'], from_cache['extraction_method']) == (COUNT, 'cache')
+
+
+@pytest.mark.parametrize('source_type', ['text', 'file'])
+def test_a_complete_list_from_the_cache_is_not_called_incomplete(monkeypatch, tmp_path, database, source_type):
+    """The list is read before the cache is asked. A block without references is never in the LLM cache."""
+    path = tmp_path / 'list.txt'
+    path.write_text(TEXT + '\n\n' + '\n\n'.join(['A row of an appendix table without any reference.'] * 300))
+    first, _ = _check(monkeypatch, database, FakeProvider(ENTRIES), str(path), source_type)
+    assert first['incomplete_extraction'] is None
+
+    appendix_fails = FakeProvider(ENTRIES, lambda prompt, _attempt: (
+        None if any(entry.printed in prompt for entry in ENTRIES) else RuntimeError('malformed answer')))
+    again, _ = _check(monkeypatch, database, appendix_fails, str(path), source_type)
+
+    assert (again['total_refs'], again['extraction_method']) == (first['total_refs'], 'cache')
+    assert again['incomplete_extraction'] is None
+
+
+def test_a_cancelled_check_keeps_the_note(monkeypatch, database):
+    provider = FakeProvider(ENTRIES, _failing(ENTRIES[49].title))
+    check, in_history = _check(monkeypatch, database, provider, TEXT, 'text', cancel_after_reading=True)
+
+    assert check['status'] == 'cancelled'
+    assert check['incomplete_extraction'] == in_history['incomplete_extraction'] == LOST
+
+
+def test_the_command_line_tells_the_lost_block(monkeypatch, tmp_path, database, capsys):
+    path = tmp_path / 'list.txt'
+    path.write_text(TEXT)
+    checker = wrapper.ProgressRefChecker(use_llm=False, progress_callback=AsyncMock())
+    checker.llm = FakeProvider(ENTRIES, _failing(ENTRIES[49].title))
+    monkeypatch.setattr(cli, '_build_checker', lambda _args: checker)
+    monkeypatch.setattr('refchecker.core.retraction.check_retractions', lambda _refs: None)
+
+    output = asyncio.run(cli._analyze_paper(SimpleNamespace(paper=str(path))))
+    cli._print_human_report(output)
+
+    assert output['incomplete_extraction'] == LOST
+    assert '1 of 3' in capsys.readouterr().out

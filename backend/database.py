@@ -1477,6 +1477,14 @@ class Database:
             await db.commit()
             return cursor.lastrowid
 
+    async def update_check_incomplete_extraction(self, check_id: int, lost: Dict[str, int]) -> None:
+        """Keep how many LLM blocks of the reference list were lost, however the check ends."""
+        async with aiosqlite.connect(self.db_path) as connection:
+            await connection.execute("PRAGMA busy_timeout=5000")
+            await connection.execute(
+                "UPDATE check_history SET incomplete_extraction_json = ? WHERE id = ?", (json.dumps(lost), check_id))
+            await connection.commit()
+
     async def update_check_provider_health(self, check_id: int, providers: List[Dict[str, Any]]) -> bool:
         """Keep the scan's availability observations alongside its reference results."""
         async with aiosqlite.connect(self.db_path) as connection:
@@ -1513,8 +1521,7 @@ class Database:
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
                                     citation_order: Optional[Dict[str, Any]] = None,
-                                    *, incomplete_extraction: Optional[Dict[str, int]] = None,
-                                    complete_folder_upload: bool = False) -> bool:
+                                    *, complete_folder_upload: bool = False) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         results = ensure_reference_uids(results)
         async with aiosqlite.connect(self.db_path) as db:
@@ -1557,9 +1564,6 @@ class Database:
             if citation_order is not None:
                 updates.append("citation_order_json = ?")
                 params.append(json.dumps(citation_order))
-            if incomplete_extraction is not None:
-                updates.append("incomplete_extraction_json = ?")
-                params.append(json.dumps(incomplete_extraction))
             if completed_at is not None:
                 updates.append("completed_at = ?")
                 params.append(completed_at)

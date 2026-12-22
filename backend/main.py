@@ -3152,6 +3152,8 @@ async def run_check(
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
+            if event_type == "references_extracted" and data.get("incomplete_extraction"):
+                await db.update_check_incomplete_extraction(check_id, data["incomplete_extraction"])
             if event_type in {"references_extracted", "checking_reference", "reference_result"}:
                 async with progress_lock:
                     if cancel_event.is_set():
@@ -3319,7 +3321,6 @@ async def run_check(
             refs_verified=result["summary"].get("refs_verified", 0),
             results=result["references"],
             citation_order=result.get("citation_order"),
-            incomplete_extraction=result.get("incomplete_extraction"),
             status='completed',
             extraction_method=result.get("extraction_method"),
             completed_at=completed_at,

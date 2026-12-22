@@ -149,7 +149,7 @@ def test_report_preserves_resumed_paper_health_separately(tmp_path):
     checker.provider_health = []
     result = SimpleNamespace(
         paper_id='old-paper', source_url='old.bib', provider_health=SNAPSHOT,
-        citation_order=None, retractions=None,
+        citation_order=None, retractions=None, incomplete_extraction=None,
     )
     checker._bulk_paper_results = [result]
     checker.total_papers_processed = 1

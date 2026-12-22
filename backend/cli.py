@@ -346,6 +346,7 @@ async def _analyze_paper(args):
         "summary": result.get("summary", {}),
         "references": refs,
         "citation_order": result.get("citation_order"),
+        "incomplete_extraction": result.get("incomplete_extraction"),
         "retractions": await asyncio.to_thread(check_retractions, refs),
         "provider_health": result.get("provider_health") or [],
     }
@@ -367,6 +368,10 @@ def _print_human_report(output):
     print(f"  Warnings:     {s.get('warnings_count', 0)}")
     print(f"  Suggestions:  {s.get('suggestions_count', 0)}")
     print(f"  Unverified:   {s.get('unverified_count', 0)}")
+    if output.get("incomplete_extraction"):
+        from refchecker.llm.base import incomplete_extraction_summary
+
+        print(incomplete_extraction_summary(output["incomplete_extraction"]))
 
     providers = output.get('provider_health') or []
     if providers:

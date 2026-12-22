@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from refchecker.core.inline_citation_checker import citation_numbering_summary
 from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
-from refchecker.llm.base import incomplete_extraction
+from refchecker.llm.base import incomplete_extraction, incomplete_extraction_summary
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
@@ -151,6 +151,7 @@ class BulkPaperResult:
     provider_health: List[Dict[str, Any]] = field(default_factory=list)
     citation_order: Optional[Dict[str, Any]] = None
     retractions: Optional[Dict[str, Any]] = None
+    incomplete_extraction: Optional[Dict[str, int]] = None
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -513,6 +514,8 @@ class BulkProgressReporter:
                     f'({elapsed})'
                 )
 
+                if result.incomplete_extraction:
+                    _safe_print(f'   {incomplete_extraction_summary(result.incomplete_extraction)}')
                 if result.citation_order is not None:
                     _safe_print(f'   {citation_numbering_summary(result.citation_order)}')
                 if result.retractions is not None:
@@ -874,6 +877,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         provider_health=list(getattr(checker, 'provider_health', []) or []),
         citation_order=checker.citation_order,
         retractions=checker.retractions,
+        incomplete_extraction=checker.incomplete_extraction,
     )
 
 
@@ -1611,6 +1615,9 @@ def _print_bulk_final_summary(checker: Any) -> None:
     _safe_print(f'ℹ️  Papers with information: {checker.papers_with_info}')
     _safe_print(f'         Total information: {checker.total_info_found}')
     _safe_print(f'❓ Total unverified: {checker.total_unverified_refs}')
+    incomplete_lists = sum(bool(result.incomplete_extraction) for result in checker._bulk_paper_results)
+    if incomplete_lists:
+        _safe_print(f'⚠️  Papers with an incomplete reference list: {incomplete_lists}')
     if checker.used_unreliable_extraction and checker.total_errors_found > 5:
         _safe_print(f'\nResults might be affected by incorrect reference extraction. Consider using LLM extraction.')
     if checker.verification_output_file:
