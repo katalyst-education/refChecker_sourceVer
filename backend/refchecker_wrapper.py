@@ -1416,6 +1416,20 @@ def _scan_cooldown_for_row(row):
     return provider_http.scan_retry_after_remaining(failed_sources)
 
 
+def _contain_unexpected_error(check, *args):
+    """Run the check of one reference so that its failure stays with that reference.
+
+    An error outside ``Exception`` passes every handler of the scan and would end
+    it for all references. Requests to stop still pass.
+    """
+    try:
+        return check(*args)
+    except (Exception, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as error:
+        raise RuntimeError(f"Unexpected {type(error).__name__}: {error}") from error
+
+
 async def _run_reference_check(check, *args):
     """Run the check of one reference in a worker thread, for REFERENCE_TIMEOUT_SECONDS at most.
 
@@ -1424,7 +1438,8 @@ async def _run_reference_check(check, *args):
     a check no longer waits for or sends to providers that honor the scope.
     """
     with provider_http.request_scope(deadline=time.monotonic() + REFERENCE_TIMEOUT_SECONDS):
-        return await asyncio.wait_for(asyncio.to_thread(check, *args), timeout=REFERENCE_TIMEOUT_SECONDS)
+        return await asyncio.wait_for(
+            asyncio.to_thread(_contain_unexpected_error, check, *args), timeout=REFERENCE_TIMEOUT_SECONDS)
 
 
 class ProgressRefChecker:

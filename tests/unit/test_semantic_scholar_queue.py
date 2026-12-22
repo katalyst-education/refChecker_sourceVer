@@ -232,8 +232,9 @@ def _verify(monkeypatch, *, others=('crossref', 'openalex'), findings=(), matche
         seen_by_databases.update(reference)
         return {'title': 'T'}, [], 'u', True, 'none', ''
 
-    def once(reference, force_all_databases=False):
+    def once(reference, force_all_databases=False, call_state=None):
         runs.append(force_all_databases)
+        reference = {**reference, **(call_state or {})}  # the working copy of this run
         for name in others:
             checker._try_api(name, object(), reference)
         if s2_takes_part and reference.get(hybrid._WITHOUT_S2_KEY):

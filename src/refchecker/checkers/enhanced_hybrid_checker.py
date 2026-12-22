@@ -3516,7 +3516,9 @@ class EnhancedHybridReferenceChecker:
         verified_data, errors = assess_contributors(reference, verified_data, errors)
         return verified_data, errors or [], url
 
-    # Private per-call entries of the reference dict. Databases never see them.
+    # Private entries of one call's working copy of the reference. The caller's
+    # reference never gets them: a check that timed out still runs while the
+    # scan checks the same reference again.
     _CALL_KEY = '_verification_call'            # names this call's reusable answers
     _WITHOUT_S2_KEY = '_without_semantic_scholar'
     _S2_SUPPRESSED = ('', 'semantic_scholar_suppressed')
@@ -3551,7 +3553,6 @@ class EnhancedHybridReferenceChecker:
             force_all_databases
             or not isinstance(reference, dict)
             or not getattr(self, 'semantic_scholar', None)
-            or self._CALL_KEY in reference
         ):
             return self._verify_reference_once(reference, force_all_databases)
         cls = type(self)
@@ -3559,11 +3560,10 @@ class EnhancedHybridReferenceChecker:
             cls._call_counter += 1
             token = f'call-{cls._call_counter}'
             answers = cls._call_answers[token] = {}
-        reference[self._CALL_KEY] = token
-        reference[self._WITHOUT_S2_KEY] = True
         try:
             try:
-                result = self._verify_reference_once(reference)
+                result = self._verify_reference_once(
+                    reference, call_state={self._CALL_KEY: token, self._WITHOUT_S2_KEY: True})
                 if self._S2_SUPPRESSED not in answers:
                     return result  # Semantic Scholar had no part in this reference
                 reason = self._semantic_scholar_needed(result, answers)
@@ -3579,11 +3579,9 @@ class EnhancedHybridReferenceChecker:
                 "[DATABASE_TRACE] stage=semantic_scholar_needed title=%r reason=%s",
                 reference.get('title'), reason,
             )
-            reference.pop(self._WITHOUT_S2_KEY, None)
-            return self._verify_reference_once(reference)
+            return self._verify_reference_once(
+                reference, call_state={self._CALL_KEY: token, self._WITHOUT_S2_KEY: False})
         finally:
-            reference.pop(self._CALL_KEY, None)
-            reference.pop(self._WITHOUT_S2_KEY, None)
             cls._call_answers.pop(token, None)
 
     @classmethod
@@ -3610,11 +3608,13 @@ class EnhancedHybridReferenceChecker:
         self,
         reference: Dict[str, Any],
         force_all_databases: bool = False,
+        call_state: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply post-processing checks.
 
         This is the single entry point used by CLI, WebUI, and bulk paths.
         All verification logic lives here so every mode gets identical results.
+        ``call_state`` holds the private entries of verify_reference.
         """
         self._raise_if_cancelled()
         # Repair field swaps before comparisons. This shared entry point is
@@ -3627,7 +3627,7 @@ class EnhancedHybridReferenceChecker:
         structure = validate_citation_structure(reference)
         # Per-call attempts stay separate from the stored citation and from
         # concurrent checks using this checker instance.
-        reference = dict(reference, _arxiv_verification_attempts=[])
+        reference = dict(reference, _arxiv_verification_attempts=[], **(call_state or {}))
 
         # Configuration tracing is diagnostic only.  Keep it from preventing
         # the verification entry point from reaching its core logic when a
