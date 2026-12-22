@@ -18,7 +18,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
 from backend.reference_status import effective_reference_status as _get_effective_reference_status
-from refchecker.utils.web_citations import URL_REFERENCE, mark_url_reference
+from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
@@ -170,16 +170,12 @@ def _sanitize_loaded_reference_results(results: Any) -> Any:
             normalized["corrected_reference"] = None
         cleaned.append(normalized)
     # The UID of an older row depends on the authors it was stored with.
-    return [_without_url_stand_in(row) for row in ensure_reference_uids(cleaned)]
+    return [without_url_stand_in(row) for row in ensure_reference_uids(cleaned)]
 
 
-def _without_url_stand_in(row: Any) -> Any:
-    """Older rows name the parser's "URL Reference" as an author."""
-    if isinstance(row, dict):
-        mark_url_reference(row)
-        if isinstance(row.get("cited_metadata"), dict):
-            row["cited_metadata"] = mark_url_reference(dict(row["cited_metadata"]))
-    return row
+def _read_kept_references(value: Optional[str]) -> List[Dict[str, Any]]:
+    """Removed or unchecked references of a check; they already carry their UID."""
+    return [without_url_stand_in(item) for item in json.loads(value or "[]")]
 
 
 def _read_provider_health(value: Optional[str]) -> List[Dict[str, Any]]:
@@ -1364,10 +1360,10 @@ class Database:
                     result.pop("folder_id", None)
                     result.pop("pending_folder_id", None)
                     result["reference_lists"] = _read_reference_lists(result.pop("reference_lists_json", None))
-                    result["removed_references"] = json.loads(result.pop("removed_references_json") or "[]")
+                    result["removed_references"] = _read_kept_references(result.pop("removed_references_json"))
                     unchecked_json = result.pop("unchecked_references_json", None)
                     if unchecked_json:
-                        result["unchecked_references"] = json.loads(unchecked_json)
+                        result["unchecked_references"] = _read_kept_references(unchecked_json)
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
                     result["incomplete_extraction"] = json.loads(result.pop("incomplete_extraction_json") or "null")
                     citation_order_json = result.pop("citation_order_json", None)
@@ -1401,7 +1397,7 @@ class Database:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             self._require_terminal_bibliography(row)
             if (row["results_json"] != expected_results_json
-                    or json.loads(row["unchecked_references_json"] or "[]") != expected_unchecked):
+                    or _read_kept_references(row["unchecked_references_json"]) != expected_unchecked):
                 return False
             await conn.execute(
                 "UPDATE check_history SET citation_order_json = ? WHERE id = ?",
@@ -3055,7 +3051,7 @@ class Database:
         async with aiosqlite.connect(self.db_path) as conn:
             row = await self._read_bibliography_for_edit(conn, check_id, user_id)
             self._require_terminal_bibliography(row)
-            removed = json.loads(row["removed_references_json"] or "[]")
+            removed = _read_kept_references(row["removed_references_json"])
             snapshot = next((item for item in removed if item["reference"]["ref_uid"] == ref_uid), None)
             if snapshot is None:
                 raise LookupError("Removed reference not found in check")
@@ -3410,17 +3406,27 @@ class Database:
             return f"arxiv:{arxiv}"
         raw_title = ref.get("title") or ref.get("verified_title")
         year = ref.get("year") or ref.get("verified_year")
+        authors = cls._key_authors(ref) or []
         report = cls._report_title_parts(raw_title, cls._report_snapshot(ref))
         if report.base and report.number:
-            surname = cls._first_author_surname(cls._author_names(ref.get("authors")))
+            surname = cls._first_author_surname(cls._author_names(authors) or list(authors))
             return f"title:{report.base}:{year or '_'}:report:{surname}:{report.series or '_'}:{quote(report.number, safe='')}"
         return cls._title_identity_key(ref)
+
+    @classmethod
+    def _key_authors(cls, ref: Dict[str, Any]) -> Any:
+        """A bare URL keeps the key it had when "URL Reference" was stored as its author."""
+        authors = ref.get("authors")
+        if not authors and (ref.get("url_reference") or cls._cited_fields(ref).get("url_reference")):
+            return [URL_REFERENCE]
+        return authors
 
     @classmethod
     def _title_identity_key(cls, ref: Dict[str, Any]) -> Optional[str]:
         """The pre-report title/year key, kept for exact legacy matches."""
         title = cls._normalize_title(ref.get("title") or ref.get("verified_title"))
         year = ref.get("year") or ref.get("verified_year")
+        authors = cls._key_authors(ref) or []
         if title and year:
             return f"title:{title}:{year}"
         # Title-only fallback for refs without a year. Mix in the
@@ -3432,7 +3438,6 @@ class Database:
         # tracking distinct refs.
         if title and len(title) >= 12:
             first_surname = ""
-            authors = ref.get("authors") or []
             if isinstance(authors, list) and authors:
                 first = str(authors[0] or "")
                 if first:
@@ -3447,7 +3452,7 @@ class Database:
         bits = "|".join(str(v) for v in [
             ref.get("id"),
             (ref.get("title") or "")[:200],
-            (ref.get("authors") or [""])[0] if isinstance(ref.get("authors"), list) else (ref.get("authors") or "")[:80],
+            (authors or [""])[0] if isinstance(authors, list) else authors[:80],
             ref.get("year"),
         ] if v)
         if bits:
@@ -3699,7 +3704,7 @@ class Database:
         if not isinstance(result, dict):
             return {}
         result.pop("correction_applied", None)
-        return _without_url_stand_in(result)
+        return without_url_stand_in(result)
 
     @classmethod
     def _cached_citation_year_matches(cls, ref: Dict[str, Any], result: Dict[str, Any]) -> bool:

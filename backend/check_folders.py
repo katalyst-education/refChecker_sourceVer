@@ -9,6 +9,8 @@ import json
 
 import aiosqlite
 
+from refchecker.utils.web_citations import without_url_stand_in
+
 from .pasted_text_title import apply_display_titles
 
 MAX_MOVE_IDS = 100
@@ -139,6 +141,8 @@ async def load_report(db: aiosqlite.Connection, user_id, folder_id):
         if row["id"] is not None:
             row.pop("name")
             results = json.loads(row.pop("results_json") or "[]")
-            row["results"] = [ref for ref in results if isinstance(ref, dict)] if isinstance(results, list) else []
+            row["results"] = [
+                without_url_stand_in(ref) for ref in results if isinstance(ref, dict)
+            ] if isinstance(results, list) else []
             checks.append(row)
     return label, checks

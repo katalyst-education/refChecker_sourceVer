@@ -5,8 +5,11 @@ import json
 import sqlite3
 from unittest.mock import Mock
 
+import aiosqlite
 import pytest
 
+from backend import check_folders
+from backend.admin_insights import get_check_detail
 from backend.database import Database
 from backend.export import serialize_check_to_markdown
 from backend.reference_result import citation_verification_input, project_verification_result
@@ -45,11 +48,19 @@ PAGE = 'https://example.org/notes/page.html'
      ['Department of Health and Social Care'], 'Winter plan', 2022),
     ('Zabble Labs. Tool overview. 2023. https://zabble-labs.example/overview',
      ['Zabble Labs'], 'Tool overview', 2023),
-    # Persons need an initial, or a date right after the name.
+    ('PebbleChecker Core Team. Tool overview. 2023. https://example.net/overview',
+     ['PebbleChecker Core Team'], 'Tool overview', 2023),
+    ('National Pebble Agency. Tool overview. 2023. https://www.npa.example/overview',
+     ['National Pebble Agency'], 'Tool overview', 2023),
+    ('Pebble Systems GmbH. Handbuch. 2023. https://example.net/handbuch', ['Pebble Systems GmbH'], 'Handbuch', 2023),
+    ('UNESCO. Lagebericht, März 2023. https://example.net/bericht', ['UNESCO'], 'Lagebericht', 2023),
+    # A year that belongs to the title stays there; the parser reads it from the entry.
+    ('OECD. Pebble outlook 2021. https://example.net/outlook', ['OECD'], 'Pebble outlook 2021', None),
+    ('OECD. Pebble use in 2021. https://example.net/use', ['OECD'], 'Pebble use in 2021', None),
+    # Every person needs an initial.
     (f'A. Quill, B. Vemble, and Cy D. Zorn. Lunar pebbles. 2020. {PAGE}',
      ['A. Quill', 'B. Vemble', 'Cy D. Zorn'], 'Lunar pebbles', 2020),
     (f'A. Quill et al. Lunar pebbles. 2020. {PAGE}', ['A. Quill', 'et al'], 'Lunar pebbles', 2020),
-    (f'Ada Quill and Bo Vemble. 2020. Lunar pebbles. {PAGE}', ['Ada Quill', 'Bo Vemble'], 'Lunar pebbles', 2020),
     ('A. Quill. Lunar pebbles. 2020. https://doi.org/10.5555/pebbles', ['A. Quill'], 'Lunar pebbles', 2020),
     ('A. Quill. Lunar pebbles. 2020. https://github.com/quill/pebbles', ['A. Quill'], 'Lunar pebbles', 2020),
     ('A. Quill. Lunar pebbles. 2020. https://arxiv.org/abs/2001.01234', ['A. Quill'], 'Lunar pebbles', 2020),
@@ -71,6 +82,35 @@ def test_a_clearly_printed_citation_is_read(entry, authors, title, year):
     f'Team Building. Ten exercises. 2020. {PAGE}',
     f'University admissions. A guide for applicants. 2021. {PAGE}',
     f'Ada Quill. Lunar pebbles. 2020. {PAGE}',
+    f'Ada Quill and Bo Vemble. 2020. Lunar pebbles. {PAGE}',
+    f'Deep Learning. (2021, May 3). In Wikipedia. {PAGE}',
+    f'Clean Water Act. 1972. Public Law 92-500. {PAGE}',
+    f'Offene Gesellschaft. Eine Einführung. 2010. {PAGE}',
+    f'Offene Gesellschaft. Grundlagen und Kritik. 2010. {PAGE}',
+    f'National Culture and Organization. Theory and practice. 2010. {PAGE}',
+    f'Industrial Organization. Theory and practice. 2010. {PAGE}',
+    f'Focus Group. Planning and moderation. 2010. {PAGE}',
+    f'The Modern University. Past and present. 2010. {PAGE}',
+    f'Inside the University of Pebbles. Past and present. 2010. {PAGE}',
+    'Stone Research Center. An introduction. 2010. https://stone.example/intro',
+    'Stone Science. Past and present. 2010. https://stonescience.example/intro',
+    'Wikipedia. (2021). In Wikipedia. https://en.wikipedia.org/wiki/Wikipedia',
+    'U.S. Food and Drug Administration. Labels. 2020. https://example.org/labels',
+    # A person's entry may print the journal, its volume or a conference instead of a title.
+    'A. Quill. Nature 521 (2015). https://doi.org/10.5555/pebbles',
+    'A. Quill. Physical Review Letters, 2015. https://doi.org/10.5555/pebbles',
+    'A. Quill. Journal of Pebbles. 2015. https://doi.org/10.5555/pebbles',
+    'A. Quill. Nature Pebbles. 2015. https://doi.org/10.5555/pebbles',
+    'A. Quill. Lunar pebbles, Nature 521. 2015. https://doi.org/10.5555/pebbles',
+    f'A. Quill. Lunar pebbles (ICPP 2018). {PAGE}',
+    # A record would be compared with a year that is not the printed date.
+    'A. Quill. Lunar pebbles. https://doi.org/10.5555/j.2015.03.001',
+    'OECD. Pebble outlook 2030. https://doi.org/10.5555/outlook',
+    'A. Quill. Lunar pebbles. https://arxiv.org/abs/2005.01234',
+    # The subject of a work looks like its author.
+    f'S. Aureus. Key facts. 2018. {PAGE}',
+    f'National Pebble Agency. The hidden history. 2009. {PAGE}',
+    f'A. B. Quill. Leben und Werk. 2010. {PAGE}',
     # More is printed than author, title and date.
     f'Example Project Team. Release notes. Example Press. 2022. {PAGE}',
     f'Example Project Team. What is new? A guide. 2022. {PAGE}',
@@ -105,9 +145,40 @@ def test_a_web_page_among_inverted_bylines_keeps_its_fields():
     rows = checker.parse_references(
         '[1] Quill, A., Vemble, B., and Dorn, G. Lunar pebbles. Tests 521, 436–444 (2015). doi:10.5555/pebbles.\n'
         '[2] Zabble, C., et al. Lunar ice. Tests 2021;372:n71. doi:10.5555/ice\n'
-        f'[3] Zabble Project Team. Unreadable project page for the tests. 2024. {PAGE}')
+        f'[3] ZabbleTool Project Team. Unreadable project page for the tests. 2024. {PAGE}')
     assert [(row['authors'], row['title'], row['year'], row['url']) for row in rows[2:]] == [
-        (['Zabble Project Team'], 'Unreadable project page for the tests', 2024, PAGE)]
+        (['ZabbleTool Project Team'], 'Unreadable project page for the tests', 2024, PAGE)]
+
+
+@pytest.mark.parametrize('entry, title, year', [
+    (f'OECD. Pebble outlook 2021. {PAGE}', 'Pebble outlook 2021', 2021),
+    (f'OECD. Pebble use in 2021. {PAGE}', 'Pebble use in 2021', 2021),
+    (f'OECD. Pebble card, March 2023. {PAGE}', 'Pebble card', 2023),
+    (f'OECD. Pebble outlook 2021. {PAGE}. Accessed 3 May 2024.', 'Pebble outlook 2021', 2021),
+    (f'OECD. Pebble outlook. {PAGE}. Accessed 3 May 2024.', 'Pebble outlook', None),
+    ('OECD. Pebble outlook. https://example.org/2019/05/outlook', 'Pebble outlook', 2019),
+    (f'OECD. Pebble outlook. Accessed 3 May 2024. {PAGE}', 'Pebble outlook', None),
+    (f'OECD. Pebble outlook. Retrieved May 3, 2024, from {PAGE}', 'Pebble outlook', None),
+    ('A. Quill. Lunar pebbles (ICPP 2018). https://example.org/icpp', 'A. Quill. Lunar pebbles (ICPP 2018)', 2018),
+])
+def test_a_year_found_in_the_entry_is_kept(entry, title, year):
+    [row] = _parse(entry)
+    assert (row['title'], row['year']) == (title, year)
+
+
+@pytest.mark.parametrize('byline', [
+    'Ministry of Health and Child Care', 'Institute for Global Health and Social Medicine',
+    'University of Pebbles and Stones', 'Pebble Tools and Stone Works Inc', 'World Pebble and Stone Organization',
+])
+def test_no_entry_of_a_numbered_list_is_lost(byline):
+    """The strict check of numbered rows drops a name that it takes for several people."""
+    checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+    checker.debug_mode = checker.fatal_error = False
+    checker.extraction_mode, checker.llm_extractor = 'cascade', None
+    rows = checker.parse_references(
+        '[1] Quill, A., Vemble, B., and Dorn, G. Lunar pebbles. Tests 521, 436–444 (2015). doi:10.5555/pebbles.\n'
+        f'[2] {byline}. Winter plan. 2022. {PAGE}\n[3] Zabble, C. Lunar dust. 2020. doi:10.5555/dust')
+    assert [row['url'] for row in rows][1:2] == [PAGE]
 
 
 def test_the_year_is_neither_an_access_date_nor_part_of_the_url():
@@ -191,3 +262,71 @@ def test_rows_saved_by_older_versions_lose_the_stand_in_on_reading(tmp_path):
     [saved] = check['results']
     assert (saved['authors'], saved['cited_metadata']['authors']) == ([], [])
     assert [item['authors'] for item in library] == ['[]']
+
+
+OLD_ROW = {'title': PAGE, 'authors': ['URL Reference'], 'year': None, 'cited_url': PAGE, 'status': 'unverified',
+           'original_reference': {'title': PAGE, 'authors': ['URL Reference']},
+           'cited_metadata': {'title': PAGE, 'authors': ['URL Reference'], 'url': PAGE}, 'errors': [], 'warnings': []}
+
+
+def _old_check(tmp_path, count=2):
+    """A finished check as an older version stored it, with one removed and one unchecked row."""
+    database = Database(str(tmp_path / 'library.db'))
+    rows = [{**OLD_ROW, 'ref_uid': f'ref-{number}', 'index': number} for number in range(1, count + 1)]
+
+    async def run():
+        await database.init_db()
+        return await database.save_check(
+            'Synthetic paper', 'synthetic.txt', 'file', count, 0, 0, 0, 0, count, 0, 0, rows[1:])
+
+    check_id = asyncio.run(run())
+    with sqlite3.connect(database.db_path) as con:
+        con.execute(
+            "UPDATE check_history SET status = 'completed', removed_references_json = ?, unchecked_references_json = ?",
+            (json.dumps([{'position': 0, 'reference': rows[0]}]), json.dumps([{**rows[0], 'ref_uid': 'ref-u'}])))
+    return database, check_id
+
+
+def test_every_view_of_an_old_check_hides_the_stand_in(tmp_path):
+    database, check_id = _old_check(tmp_path)
+
+    async def run():
+        check = await database.get_check_by_id(check_id)
+        async with aiosqlite.connect(database.db_path) as con:
+            folder = (await check_folders.create_folder(con, None, 'Folder'))['id']
+            await check_folders.move_checks(con, None, folder, [check_id])
+            report = await check_folders.load_report(con, None, folder)
+        detail = await get_check_detail(database.db_path, check_id)
+        current = await database.save_check_citation_order(
+            check_id, {}, user_id=None, expected_results_json=check['results_json'],
+            expected_unchecked=check['unchecked_references'])
+        restored = await database.restore_check_reference(check_id, None, 'ref-1')
+        return check, report, detail, current, restored
+
+    check, report, detail, current, restored = asyncio.run(run())
+    raw = check.pop('results_json')
+    assert 'URL Reference' in raw
+    assert len(check['removed_references']) == len(check['unchecked_references']) == 1
+    assert len(detail['references']) == len(report[1][0]['results']) == 1
+    for view in (check, report, detail, restored):
+        assert 'URL Reference' not in json.dumps(view, default=str)
+    assert current
+
+
+@pytest.mark.parametrize('entry', [PAGE, 'https://a.io/x'])
+def test_a_bare_url_finds_its_old_library_row(tmp_path, entry):
+    database = Database(str(tmp_path / 'library.db'))
+    [reference] = _parse(entry)
+    old = {**OLD_ROW, 'title': entry, 'cited_url': entry,
+           'cited_metadata': {'title': entry, 'authors': ['URL Reference'], 'url': entry}}
+    new = project_verification_result(
+        normalize_reference_fields(reference), None, [], entry, index=1, enrich_enabled=False)
+
+    async def run():
+        await database.init_db()
+        await database.upsert_verified_reference(old, check_id=1)
+        await database.upsert_verified_reference(new, check_id=2)
+        return await database.lookup_reference_identity(new), await database.list_verified_references()
+
+    hit, library = asyncio.run(run())
+    assert hit and [(row['title'], row['times_seen']) for row in library] == [(entry, 2)]

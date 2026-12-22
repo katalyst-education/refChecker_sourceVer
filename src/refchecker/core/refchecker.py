@@ -2554,7 +2554,7 @@ class ArxivReferenceChecker:
         if re.search(r'https?://', cleaned_ref):
             web_citation = read_web_citation(cleaned_ref)
             if web_citation:
-                return web_citation.authors, clean_title_basic(web_citation.title)
+                return web_citation.authors, web_citation.title
             # This is likely a URL reference, not a standard academic citation
             # Handle multi-line URLs by removing newlines and reconstructing
             url_pattern = r'(https?://[^\s]*(?:\n[^\s\[\]]*)*)'
@@ -5877,7 +5877,8 @@ class ArxivReferenceChecker:
                 title = clean_title(title) if title else ""
                 web_citation = read_web_citation(ref)
                 if web_citation and authors == web_citation.authors:
-                    year = web_citation.year or year
+                    # The general cleaning cuts a year off the title.
+                    title, year = web_citation.title, web_citation.year or year
                 if not authors and arxiv_url:
                     authors = ["Unknown Author"]
                 final_authors = []
@@ -5977,7 +5978,7 @@ class ArxivReferenceChecker:
                     title = clean_title(title) if title else ""
                     web_citation = read_web_citation(ref)
                     if web_citation and authors == web_citation.authors:
-                        year = web_citation.year
+                        title, year = web_citation.title, web_citation.year or year
                     is_url_reference = False
                     for author in authors:
                         if isinstance(author, dict) and author.get('is_url_reference', False):

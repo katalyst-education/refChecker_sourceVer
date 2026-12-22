@@ -332,7 +332,9 @@ def compare_publication_fields(reference, evidence):
 def parse_publication_tail(tail, *, quoted=False):
     """Return unambiguous fields and competing values from a delimited citation tail."""
     from refchecker.utils.bibliography_dates import plausible_bibliography_year
+    from refchecker.utils.web_citations import without_access_note
 
+    tail = without_access_note(tail)
     isbn_label = re.search(r'(?:^|[\s,;])ISBN(?:-1[03])?\s*:?\s*(?=\d)', tail, re.IGNORECASE)
     isbn = isbn_digits(tail[isbn_label.end():]) if isbn_label else ''
     # Read the tail as classify_document_tail does, so a wrapped marker is recognized.
