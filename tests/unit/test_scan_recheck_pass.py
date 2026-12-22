@@ -973,6 +973,79 @@ def test_only_a_scan_lets_a_provider_outage_outrank_the_page(adapter_scan, scan,
     assert findings[0]['verification_reason'] == ('provider_failure' if scan else 'url_access_failed')
 
 
+def _verify_by(route, checker, reference):
+    """The row a reference ends with in a scan, in a single check or in "Search all databases"."""
+    if route == 'scan':
+        return _scan_adapter(checker, reference)[0]
+    if route == 'single':
+        return checker._check_reference_sync(dict(reference), 0)
+    shared = wrapper.ArxivReferenceChecker.__new__(wrapper.ArxivReferenceChecker)
+    shared.non_arxiv_checker = checker.checker
+    findings, url, data = shared.verify_reference_standard(None, dict(reference), force_all_databases=True)
+    return checker._format_verification_result(dict(reference), 0, data, findings, url)
+
+
+def _openreview_holding(work_at_link=None):
+    """OpenReview lists the cited work under another ID; ``work_at_link`` is the title behind the cited one."""
+    def send(url, **kwargs):
+        if url.startswith('https://openreview.net/'):
+            return _web_page(url, 404)
+        answer = _adapter_answer('openreview_id', 200)
+        by_id = 'ids' in (kwargs.get('json') or {}) or 'id' in (kwargs.get('params') or {})
+        title = work_at_link if by_id else _FIXTURE_TITLE
+        author = 'Ana Example' if title == _FIXTURE_TITLE else 'Someone Else'
+        notes = [{'id': 'sourceFixture7' if by_id else 'otherFixture9',
+                  'content': {'title': {'value': title}, 'authors': {'value': [author]}}}] if title else []
+        answer.json = lambda: {'notes': notes}
+        return answer
+
+    return send
+
+
+@pytest.mark.parametrize('route', ['scan', 'single', 'search_all'])
+@pytest.mark.parametrize('link, venue, work_at_link, page, database_name', [
+    pytest.param(_FIXTURE_OR_URL, 'ICLR', None, 404, 'OpenReview', id='unknown-id-work-under-another-id'),
+    pytest.param(_FIXTURE_OR_URL, 'ICLR', 'Unrelated proceedings', 404, 'OpenReview', id='id-of-another-work'),
+    pytest.param(_FIXTURE_OR_URL, None, None, 200, 'Web Page', id='unknown-id-page-names-the-work'),
+    pytest.param('https://openreview.net/group?id=ICLR.cc/2024/Conference', None, None, 200, 'Web Page', id='group-page'),
+    pytest.param('https://openreview.net/about', None, None, 200, 'Web Page', id='about-page'),
+])
+def test_a_wrong_openreview_link_in_cited_url_does_not_end_the_search(
+        adapter_scan, route, link, venue, work_at_link, page, database_name):
+    """Manually added rows carry only ``cited_url``: the title search and the cited page still decide."""
+    _, checker, ref = adapter_scan('openreview_id', _openreview_holding(work_at_link),
+                                   send_web=lambda url, **_: _web_page(url, page, _FIXTURE_TITLE))
+    del ref['url']
+    ref['cited_url'] = link
+    if venue:
+        ref['venue'] = venue
+    row = _verify_by(route, checker, ref)
+
+    assert row['status'] == 'verified' and row['matched_database'] == database_name
+
+
+@pytest.mark.parametrize('route, link, expected', [
+    ('scan', 'https://web.archive.org/web/2024/' + _FIXTURE_OR_URL, 'unverified'),
+    ('single', 'https://web.archive.org/web/2024/' + _FIXTURE_OR_URL, 'unverified'),
+    ('search_all', 'https://web.archive.org/web/2024/' + _FIXTURE_OR_URL, 'verified'),
+    ('scan', 'https://doi.org/10.1234/openreview.net/forum?id=sourceFixture7', 'verified'),
+    ('single', 'https://doi.org/10.1234/openreview.net/forum?id=sourceFixture7', 'verified'),
+    ('search_all', 'https://doi.org/10.1234/openreview.net/forum?id=sourceFixture7', 'verified'),
+])
+def test_an_openreview_link_inside_another_url_is_looked_up_by_id(adapter_scan, route, link, expected):
+    """The page is gone. A web archive's link is left to its page unless every database is searched."""
+    _, checker, ref = adapter_scan('openreview_id', _openreview_holding(_FIXTURE_TITLE),
+                                   send_web=lambda url, **_: _web_page(url, 404))
+    ref['url'] = link
+    row = _verify_by(route, checker, ref)
+
+    assert row['status'] == expected
+    if expected == 'verified':
+        assert row['matched_database'] == 'OpenReview'
+    else:
+        assert row['errors'][0]['verification_reason'] == 'url_access_failed'
+
+
 @pytest.mark.parametrize('url, expected', [
     (_FIXTURE_OR_URL, True),
     ('http://OpenReview.net./pdf?id=sourceFixture7', True),
