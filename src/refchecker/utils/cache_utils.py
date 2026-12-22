@@ -127,7 +127,7 @@ _HASHED_JSON = {r'[0-9a-f]{64}\.json': None}
 _CACHE_LAYOUT = {
     r'arxiv_\d{4}\.\d{4,5}(v\d+)?': _CACHE_ENTRY,
     r'arxiv_[A-Za-z-]+': {r'\d{7}': _CACHE_ENTRY},
-    r'openreview_.+': _CACHE_ENTRY,
+    r'openreview_[\w-]+': _CACHE_ENTRY,
     r'(url|spec|file_[\w.-]{0,60})_[0-9a-f]{16}': _CACHE_ENTRY,
     r'llm_responses': _HASHED_JSON,
     r'api_cache': {r'[a-z_]+': _HASHED_JSON},
@@ -138,7 +138,8 @@ _CACHE_LAYOUT = {
     r'annotated': {r'\d+-(corrections|highlighted)\.pdf': None},
     r'provider_state\.sqlite3(-journal|-wal|-shm)?': None,
 }
-_FILE_MANAGER_FILES = {'.DS_Store', 'Thumbs.db', 'desktop.ini'}
+# Put into any folder by the system or a NAS; neither ours nor a sign of other use.
+_SYSTEM_ENTRIES = {'.DS_Store', 'Thumbs.db', 'desktop.ini', 'lost+found', '@eaDir'}
 
 
 def scan_cache_dir(cache_dir: str, layout: Optional[Dict[str, Any]] = None) -> Tuple[List[str], List[str], bool]:
@@ -150,19 +151,18 @@ def scan_cache_dir(cache_dir: str, layout: Optional[Dict[str, Any]] = None) -> T
         for entry in entries:
             children = next((value for pattern, value in (layout or _CACHE_LAYOUT).items()
                              if re.fullmatch(pattern, entry.name)), False)
-            if children is None and entry.is_file(follow_symlinks=False):
-                files.append(entry.path)
-            # realpath differs for symlinks and Windows junctions: never enter those.
-            elif children and entry.is_dir() and os.path.realpath(entry.path) == entry.path:
-                try:
+            try:
+                if children is None and entry.is_file(follow_symlinks=False):
+                    files.append(entry.path)
+                # realpath differs for symlinks and Windows junctions: never enter those.
+                elif children and entry.is_dir() and os.path.realpath(entry.path) == entry.path:
                     inner_files, inner_folders, inner_other = scan_cache_dir(entry.path, children)
-                except OSError:
+                    files += inner_files
+                    folders += [*inner_folders, entry.path]
+                    has_other = has_other or inner_other
+                elif entry.name not in _SYSTEM_ENTRIES:
                     has_other = True
-                    continue
-                files += inner_files
-                folders += [*inner_folders, entry.path]
-                has_other = has_other or inner_other
-            elif entry.name not in _FILE_MANAGER_FILES:
+            except OSError:  # unreadable, or a link that leads nowhere
                 has_other = True
     return files, folders, has_other
 

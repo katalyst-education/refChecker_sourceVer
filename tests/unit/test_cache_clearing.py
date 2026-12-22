@@ -267,6 +267,55 @@ def test_saving_refuses_a_folder_with_other_files(app, tmp_path, name):
     assert not app.saved()
 
 
+@pytest.mark.parametrize("name", [
+    "openreview_my papers/paper.pdf", "openreview_a.b/paper.pdf", "url_0123456789abcdef-old/paper.pdf",
+    "arxiv_2312.02091/paper.pdf.bak", "llm_responses/" + LLM_FILE + ".bak",
+])
+def test_a_name_that_only_resembles_ours_is_foreign(app, tmp_path, name):
+    mixed = tmp_path / "mixed"
+    foreign = _put(mixed / name)
+    assert cache_utils.scan_cache_dir(str(mixed))[2]
+    assert _clear_cache_directory(mixed) == 0 and foreign.read_text(encoding="utf-8") == "foreign"
+
+
+def test_folders_of_the_system_neither_refuse_nor_leave_the_cache(app, tmp_path):
+    cache = tmp_path / "cache"
+    own = _put(cache / "arxiv_2312.02091" / "paper.pdf")
+    kept = [_put(cache / "@eaDir" / "index"), _put(cache / "arxiv_2312.02091" / "@eaDir" / "index")]
+    (cache / "lost+found").mkdir()
+    app.save(cache)
+    assert _clear_cache_directory(cache) == 1 and not own.exists() and all(path.exists() for path in kept)
+    app.save(tmp_path / "other")
+    app.save(cache)  # still recognized
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra rights on Windows")
+@pytest.mark.parametrize("name", ["annotated", "api_cache/crossref"])
+def test_a_link_to_itself_is_foreign_and_does_not_stop_the_clearing(tmp_path, name):
+    cache = tmp_path / "cache"
+    own = [_put(cache / "arxiv_2312.02091" / "paper.pdf"), _put(cache / "api_cache" / "openalex" / LLM_FILE)]
+    link = cache / name
+    link.symlink_to(link)
+    assert cache_utils.scan_cache_dir(str(cache))[2]
+    assert _clear_cache_directory(cache) == 2 and not any(path.exists() for path in own) and link.is_symlink()
+
+
+def test_an_unreadable_folder_is_foreign_and_does_not_stop_the_clearing(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    own = _put(cache / "arxiv_2312.02091" / "paper.pdf")
+    locked = _put(cache / "annotated" / "3-corrections.pdf")
+    scandir = os.scandir
+
+    def deny(path):
+        if str(path).endswith("annotated"):
+            raise PermissionError(path)
+        return scandir(path)
+
+    monkeypatch.setattr(cache_utils.os, "scandir", deny)
+    assert cache_utils.scan_cache_dir(str(cache))[2]
+    assert _clear_cache_directory(cache) == 1 and not own.exists() and locked.exists()
+
+
 def test_saving_refuses_the_data_folder(app):
     with pytest.raises(HTTPException) as refused:
         app.save(app.data_dir)
