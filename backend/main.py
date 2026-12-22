@@ -108,7 +108,10 @@ from .reference_editing import (
     restore_extracted_reference_metadata,
 )
 from .models import CheckRequest, CheckHistoryItem
-from .concurrency import init_limiter, get_limiter, set_default_max_concurrent, DEFAULT_MAX_CONCURRENT
+from .concurrency import (
+    BATCH_MAX_CONCURRENT, DEFAULT_MAX_CONCURRENT, get_default_max_concurrent, get_limiter, in_batch, init_limiter,
+    set_default_max_concurrent,
+)
 from .auth import (
     SITE_URL,
     is_multiuser_mode,
@@ -1610,15 +1613,15 @@ async def _run_startup_tasks() -> None:
         if concurrency_setting and concurrency_setting.isdigit():
             max_concurrent = int(concurrency_setting)
         else:
-            max_concurrent = DEFAULT_MAX_CONCURRENT
+            max_concurrent = None
             if concurrency_setting:
-                logger.warning(f"Resetting corrupt concurrency setting to default ({DEFAULT_MAX_CONCURRENT})")
-                await db.set_setting("max_concurrent_checks", str(DEFAULT_MAX_CONCURRENT))
+                logger.warning("Removing corrupt concurrency setting, using the defaults")
+                await db.delete_setting("max_concurrent_checks")
         await init_limiter(max_concurrent)
-        logger.info(f"Initialized global concurrency limiter with max={max_concurrent}")
+        logger.info(f"Initialized concurrency limiter, chosen max={max_concurrent}")
     except Exception as e:
         logger.warning(f"Failed to load concurrency setting, using default: {e}")
-        await init_limiter(DEFAULT_MAX_CONCURRENT)
+        await init_limiter()
 
     # Reconcile orphaned in_progress checks left behind by a previous process
     # (a run_check task that died — or the server restarted — between the last
@@ -3077,6 +3080,8 @@ async def run_check(
     cache_dir = None
     error_event = None
     active_scan = active_checks.get(session_id, {})
+    in_batch.set(bool(active_scan.get("batch_id")))
+    extraction_ms = None  # until the reference list was read; the rest of duration_ms is checking
     try:
         active_scan["started"] = True
         if cancel_event.is_set():
@@ -3126,7 +3131,7 @@ async def run_check(
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal last_save_count, completion_event, error_event
+            nonlocal last_save_count, completion_event, error_event, extraction_ms
             if cancel_event.is_set():
                 if event_type == "reference_database_progress":
                     return
@@ -3153,6 +3158,7 @@ async def run_check(
                         raise asyncio.CancelledError
                     uid = data.get("ref_uid")
                     if event_type == "references_extracted":
+                        extraction_ms = int((time.perf_counter() - start_monotonic) * 1000)
                         scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
                                          for row in data.get("references", []) if row.get("ref_uid"))
                     elif event_type == "checking_reference" and uid in scan_rows:
@@ -3354,6 +3360,8 @@ async def run_check(
             status_code=200,
             payload={
                 "duration_ms": duration_ms,
+                "extraction_ms": extraction_ms,
+                "max_concurrent_checks": get_default_max_concurrent(),
                 "total_refs": result["summary"]["total_refs"],
                 "errors_count": result["summary"]["errors_count"],
                 "warnings_count": result["summary"]["warnings_count"],
@@ -7273,7 +7281,8 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": str(DEFAULT_MAX_CONCURRENT),
                 "type": "number",
                 "label": "Max Concurrent Checks",
-                "description": "Maximum number of references to check simultaneously across all papers",
+                "description": "Maximum number of references of one document to check simultaneously. "
+                               f"Until changed, documents of a batch use {BATCH_MAX_CONCURRENT}.",
                 "min": 1,
                 "max": 20,
                 "section": "Performance"

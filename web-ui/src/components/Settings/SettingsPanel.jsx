@@ -1037,7 +1037,7 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
         {/* Concurrency (single-user only) */}
         {!multiuser && (
           <SettingsRow title="Concurrent checks" controlId="settings-concurrent-checks"
-            hint={`How many references are checked at the same time (${settings.max_concurrent_checks?.min ?? 1} to ${settings.max_concurrent_checks?.max ?? 20}).`}
+            hint={`How many references are checked at the same time (${settings.max_concurrent_checks?.min ?? 1} to ${settings.max_concurrent_checks?.max ?? 20}). Until you change it, documents of a batch use 4.`}
             control={<input type="number" id="settings-concurrent-checks" className="sv-settings__field sv-settings__field--number"
               value={settings.max_concurrent_checks?.value ?? 6}
               min={settings.max_concurrent_checks?.min ?? 1}

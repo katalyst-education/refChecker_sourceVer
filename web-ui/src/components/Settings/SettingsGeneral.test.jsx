@@ -90,7 +90,7 @@ describe('Settings page, General', () => {
     expect(rowTitles()).toEqual(['Authenticated sources', 'Theme', 'Reference extraction', 'Concurrent checks',
       'Local reference databases', 'Cache directory', 'Diagnostics', 'Clear cached files'])
     expect(screen.getByText('Light, dark, or the same as your system.')).toBeInTheDocument()
-    expect(screen.getByText('How many references are checked at the same time (1 to 20).')).toBeInTheDocument()
+    expect(screen.getByText('How many references are checked at the same time (1 to 20). Until you change it, documents of a batch use 4.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Clear cached files' }).closest('.sv-settings__box--danger')).not.toBeNull()
   })
 
