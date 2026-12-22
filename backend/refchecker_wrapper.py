@@ -55,6 +55,7 @@ from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+from refchecker.checkers.webpage_checker import WebPageChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
 from refchecker.llm.base import incomplete_extraction
@@ -1419,6 +1420,39 @@ def _scan_cooldown_for_row(row, time_left=math.inf):
     if len(failed_sources) > 1 and provider_http.scan_retry_after_remaining(('arxiv_citation',)) >= time_left:
         failed_sources.discard('arxiv_citation')
     return provider_http.scan_retry_after_remaining(failed_sources)
+
+
+def _page_asked_to_wait(row, cited_url):
+    """Whether the row is open because its cited page answered HTTP 429 and named a pause."""
+    return (any(issue.get('http_status') == 429 for issue in row.get('errors') or [])
+            and provider_http.scan_retry_after_until((cited_url,)) > 0)
+
+
+def _page_pause_until(cited_url):
+    """End of the pause the scan noted for the cited page or its site, over or not; 0 without one."""
+    return provider_http.scan_retry_after_until((cited_url, provider_http.page_provider(cited_url)))
+
+
+def _recheck_wait(row, cited_url, rounds, now, deadline):
+    """Seconds until the row is checked again; never if that is not before the deadline.
+
+    ``rounds`` holds when its earlier rounds started.
+    """
+    wait = max(_recheck_cooldown_remaining(), _scan_cooldown_for_row(row, deadline - now))
+    page_until = _page_pause_until(cited_url)
+    if not page_until:
+        return wait
+    page_wait = max(0.0, page_until - now)
+    if now + wait >= deadline:
+        # The page can still confirm the row. One round is enough unless it asked for another pause.
+        return wait if rounds and page_until <= rounds[-1] else page_wait
+    issues = row.get('errors') or []
+    # A failure that names no source is a cited page that was not requested.
+    only_page_open = _page_asked_to_wait(row, cited_url) or (
+        any(issue.get('verification_reason') == 'provider_failure' for issue in issues)
+        and not any(issue.get('sources_failed') for issue in issues))
+    last_round = len(rounds) == RECHECK_MAX_ROUNDS - 1 and page_until < deadline
+    return max(wait, page_wait) if only_page_open or last_round else wait
 
 
 def _contain_unexpected_error(check, *args):
@@ -3641,7 +3675,8 @@ class ProgressRefChecker:
                     "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
                     "total": total_refs
                 })
-            elif time.monotonic() + _recheck_cooldown_remaining() >= recheck_until:
+            elif time.monotonic() + (0 if _page_pause_until(WebPageChecker.reference_url(reference))
+                                     else _recheck_cooldown_remaining()) >= recheck_until:
                 return None
 
             # Global cache short-circuit before kicking off network checks.
@@ -3907,11 +3942,14 @@ class ProgressRefChecker:
         """Check once more the references whose sources did not answer; update ``results`` in place.
 
         Only rows that are unverified because a source failed or the check
-        timed out (is_source_unavailable) and that the user has not changed.
+        timed out (is_source_unavailable), or because the cited page asked for
+        a pause, and that the user has not changed. The latter keep their
+        finding about the page unless the new check reaches a result.
         Each takes the path of the scan itself, so the result is the one a scan
         with answering sources gives. A row is retried only after the cooldowns
         that apply to it expire and only within budget. A cooldown for one
-        catalogue must not block an unrelated row. What is still unanswered
+        catalogue must not block an unrelated row. The last round of a row also
+        waits until its cited page may be requested. What is still unanswered
         stays unverified with its reason and is final. A result replaces its row
         through the events of the scan: reference_result, then summary_update.
         """
@@ -3922,17 +3960,18 @@ class ProgressRefChecker:
             return await self._check_single_reference_with_limit(
                 references[idx], idx, total_refs, loop, limiter=limiter, recheck_until=deadline)
 
-        attempts = {}
+        rounds = {idx: [] for idx in results}
+        cited_urls = [WebPageChecker.reference_url(reference) for reference in references]
         while True:
             now = time.monotonic()
-            paced_wait = _recheck_cooldown_remaining()
             open_rows = {}
             ready_in = []
             for idx, row in sorted(results.items()):
-                if (attempts.get(idx, 0) >= RECHECK_MAX_ROUNDS or not is_source_unavailable(row)
+                if (len(rounds[idx]) >= RECHECK_MAX_ROUNDS
+                        or not (is_source_unavailable(row) or _page_asked_to_wait(row, cited_urls[idx]))
                         or any(row.get(field) for field in _USER_CHANGE_FIELDS)):
                     continue
-                wait = max(paced_wait, _scan_cooldown_for_row(row, deadline - now))
+                wait = _recheck_wait(row, cited_urls[idx], rounds[idx], now, deadline)
                 if now + wait >= deadline:
                     continue
                 if wait > 0:
@@ -3947,7 +3986,7 @@ class ProgressRefChecker:
                 continue
 
             for idx in open_rows:
-                attempts[idx] = attempts.get(idx, 0) + 1
+                rounds[idx].append(now)
             limiter = create_limiter()
             # Checks still running when the budget ends send nothing more to
             # the paced providers; the tasks copy this scope.
@@ -3979,6 +4018,10 @@ class ProgressRefChecker:
                         current = results.get(idx)
                         if (result is None or current is not open_rows[idx]
                                 or any(current.get(field) for field in _USER_CHANGE_FIELDS)):
+                            continue
+                        if _page_asked_to_wait(current, cited_urls[idx]) and (
+                                is_source_unavailable(result)
+                                or any(issue.get('error_type') == 'check_failed' for issue in result.get('errors') or [])):
                             continue
                         if references[idx].get("ref_uid"):
                             result["ref_uid"] = references[idx]["ref_uid"]

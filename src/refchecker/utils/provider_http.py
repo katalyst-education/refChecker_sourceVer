@@ -65,7 +65,7 @@ class RateLimited(requests.exceptions.RequestException):
 
     def __init__(self, provider, retry_after_seconds):
         super().__init__(
-            f'{(_LABELS | _ADAPTER_LABELS)[provider]} rate limited requests (HTTP 429); '
+            f'{(_LABELS | _ADAPTER_LABELS).get(provider, "The cited website")} rate limited requests (HTTP 429); '
             f'next request in {math.ceil(retry_after_seconds)}s at the earliest'
         )
         self.provider = provider
@@ -97,7 +97,7 @@ _SCAN_RETRY_AFTER = ContextVar('provider_http_scan_retry_after', default=None)
 
 
 class ScanRetryAfter:
-    """Explicit adapter cooldowns local to one scan and shared by its worker threads."""
+    """Explicit cooldowns of adapters and cited websites, local to one scan and shared by its worker threads."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -115,10 +115,25 @@ class ScanRetryAfter:
         with self._lock:
             self._until[provider] = max(self._until.get(provider, 0), time.monotonic() + seconds)
 
-    def remaining(self, providers):
+    def until(self, providers):
         with self._lock:
-            until = max((self._until.get(provider, 0) for provider in providers), default=0)
-        return max(0.0, until - time.monotonic())
+            return max((self._until.get(provider, 0) for provider in providers), default=0)
+
+    def remaining(self, providers):
+        return max(0.0, self.until(providers) - time.monotonic())
+
+
+def page_provider(url):
+    """The name a scan holds the cooldown of a cited page under; None for an unparsable URL.
+
+    A page of OpenReview shares the cooldown of its API, any other page that of
+    its host. An arXiv page holds no other request to arXiv.
+    """
+    try:
+        host = (urlsplit(url).hostname or '').rstrip('.')
+    except ValueError:
+        return None
+    return 'openreview' if host == 'openreview.net' or host.endswith('.openreview.net') else host or None
 
 
 def note_scan_retry_after(provider, response):
@@ -142,12 +157,23 @@ def scan_retry_after_remaining(providers):
     return scan.remaining(providers) if scan is not None else 0.0
 
 
-def adapter_request_timeout(provider, timeout):
-    """Check before sending, preserving the adapter's own pacing outside scans."""
-    remaining = _scope_time_left()
+def scan_retry_after_until(providers):
+    """When the last cooldown of the providers ends or ended (``time.monotonic()``); 0 if this scan noted none."""
+    scan = _SCAN_RETRY_AFTER.get()
+    return scan.until(providers) if scan is not None else 0
+
+
+def check_scan_cooldown(provider):
+    """Refuse a request while the scan holds a cooldown of the provider."""
     cooldown = scan_retry_after_remaining((provider,))
     if cooldown:
         raise RateLimited(provider, cooldown)
+
+
+def adapter_request_timeout(provider, timeout):
+    """Check before sending, preserving the adapter's own pacing outside scans."""
+    remaining = _scope_time_left()
+    check_scan_cooldown(provider)
     return min(timeout, remaining)
 
 

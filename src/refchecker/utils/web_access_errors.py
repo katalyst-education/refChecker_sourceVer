@@ -6,6 +6,9 @@ from requests import exceptions as request_errors
 from urllib3 import exceptions as transport_errors
 
 
+PAGE_NOT_REQUESTED = 'The cited page was not requested while its website limits requests (HTTP 429).'
+
+
 class PinnedFetchProxyRequired(request_errors.RequestException):
     """A configured proxy is required for a hop the pinned transport cannot send."""
 

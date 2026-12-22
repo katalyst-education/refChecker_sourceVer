@@ -3474,14 +3474,29 @@ class ArxivReferenceChecker:
         
         # Import and use web page checker
         from refchecker.checkers.webpage_checker import WebPageChecker
-        webpage_checker = WebPageChecker()
+        from refchecker.utils import provider_http
+        from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
+        in_scan = provider_http.scan_retry_after_is_tracked()
+        webpage_checker = WebPageChecker(within_scope=in_scan)
         
         if not webpage_checker.is_explicit_web_reference(reference):
             return None  # Not a web page reference
         
         logger.debug(f"Detected web page URL, using web page verification: {web_url}")
         
-        verified_data, errors, page_url = webpage_checker.verify_reference(reference)
+        check_cancelled = getattr(self.non_arxiv_checker, '_raise_if_cancelled', None) if in_scan else None
+        try:
+            with provider_http.request_scope(check_cancelled=check_cancelled):
+                verified_data, errors, page_url = webpage_checker.verify_reference(reference)
+        except (provider_http.DeadlineReached, provider_http.RateLimited) as exc:
+            # Not asked, or no time to answer: no finding about the page. The scan checks the row again.
+            timed_out = isinstance(exc, provider_http.DeadlineReached)
+            return [{
+                'error_type': 'unverified',
+                'error_details': ('Verification timed out before the cited page answered.' if timed_out
+                                  else PAGE_NOT_REQUESTED),
+                'verification_reason': 'timeout' if timed_out else 'provider_failure',
+            }], web_url, None
         
         if verified_data:
             logger.debug(f"Web page verification successful for: {reference.get('title', 'Untitled')}")

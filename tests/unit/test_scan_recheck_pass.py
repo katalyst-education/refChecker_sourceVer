@@ -1254,19 +1254,19 @@ def test_an_openreview_link_inside_another_url_is_looked_up_by_id(adapter_scan, 
 
 
 @pytest.mark.parametrize('url, expected', [
-    (_FIXTURE_OR_URL, True),
-    ('http://OpenReview.net./pdf?id=sourceFixture7', True),
-    ('https://api2.openreview.net/notes?id=sourceFixture7', True),
-    ('https://openreview.net.example.org/forum?id=sourceFixture7', False),
-    ('https://example.org/?source=openreview.net', False),
-    ('https://notopenreview.net/forum?id=sourceFixture7', False),
-    ('http://[not-an-address/forum', False),
-    ('', False),
+    (_FIXTURE_OR_URL, 'openreview'),
+    ('http://OpenReview.net./pdf?id=sourceFixture7', 'openreview'),
+    ('https://api2.openreview.net/notes?id=sourceFixture7', 'openreview'),
+    ('https://openreview.net.example.org/forum?id=sourceFixture7', 'openreview.net.example.org'),
+    ('https://Example.org:8080/?source=openreview.net', 'example.org'),
+    ('https://notopenreview.net./forum?id=sourceFixture7', 'notopenreview.net'),
+    (_FIXTURE_ARXIV_URL, 'arxiv.org'),
+    ('http://[not-an-address/forum', None),
+    ('no address', None),
+    ('', None),
 ])
-def test_only_openreview_hosts_count_as_openreview_pages(url, expected):
-    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-
-    assert EnhancedHybridReferenceChecker._is_openreview_page(url) is expected
+def test_a_page_shares_the_cooldown_of_openreview_or_has_that_of_its_host(url, expected):
+    assert provider_http.page_provider(url) == expected
 
 
 def test_real_adapter_cooldown_does_not_block_an_unrelated_row_or_new_scan(clock, adapter_scan):

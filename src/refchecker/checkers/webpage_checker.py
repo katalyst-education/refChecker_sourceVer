@@ -94,19 +94,17 @@ class WebPageChecker:
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
     
-    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False,
-                 request_provider: Optional[str] = None):
+    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False):
         """
         Initialize web page checker
         
         Args:
             request_delay: Delay between requests to be respectful to servers
-            within_scope: Obey the deadline and cancellation of the enclosing request scope
-            request_provider: Adapter whose scan cooldown such a fetch also obeys and opens
+            within_scope: Obey the deadline and cancellation of the enclosing request scope, and
+                obey and open the scan's cooldown of the page
         """
         self.request_delay = request_delay
         self.within_scope = within_scope
-        self.request_provider = request_provider
         self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -278,7 +276,7 @@ class WebPageChecker:
     
     def _respectful_request(self, url: str, timeout: float = 15) -> Optional[requests.Response]:
         """Make a rate-limited request; preserve transport exceptions for callers."""
-        self._scoped_timeout(timeout)  # refused before either route is tried
+        self._scoped_timeout(url, timeout)  # refused before either route is tried
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -305,7 +303,7 @@ class WebPageChecker:
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
                 try:
-                    read_seconds = self._scoped_timeout(_MAX_PAGE_READ_SECONDS)
+                    read_seconds = self._scoped_timeout(url, _MAX_PAGE_READ_SECONDS)
                     response = get_public_url(
                         url, headers=self.request_headers, timeout=min(timeout, read_seconds),
                         max_read_seconds=read_seconds, pdf_probe_only=True,
@@ -313,9 +311,11 @@ class WebPageChecker:
                 except ValueError as exc:
                     # Keep policy refusals and resolver errors in the same access-result contract.
                     raise requests.exceptions.InvalidURL(str(exc)) from exc
-            if self.request_provider:
-                # HTTP 429 from the page opens the provider's cooldown in the scan, as from its API.
-                provider_http.note_scan_retry_after(self.request_provider, response)
+            if self.within_scope:
+                # HTTP 429 closes the site that answered, which may be another one after a
+                # redirect. The cited URL is noted too, as it leads there.
+                for key in (url, provider_http.page_provider(response.url or url)):
+                    provider_http.note_scan_retry_after(key, response)
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
         except requests.exceptions.RequestException as e:
@@ -324,11 +324,13 @@ class WebPageChecker:
         finally:
             self.last_request_time = time.time()
     
-    def _scoped_timeout(self, timeout: float) -> float:
-        """Seconds the request may take now; raises while the scope or the provider's cooldown refuses it."""
+    def _scoped_timeout(self, url: str, timeout: float) -> float:
+        """Seconds the request may take now; raises while the scope or a cooldown of the scan refuses it."""
         if not self.within_scope:
             return timeout
-        return provider_http.adapter_request_timeout(self.request_provider, timeout)
+        timeout = provider_http.adapter_request_timeout(provider_http.page_provider(url), timeout)
+        provider_http.check_scan_cooldown(url)
+        return timeout
 
     _url_access_failure = staticmethod(url_access_failure)
 

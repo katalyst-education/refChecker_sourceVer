@@ -42,7 +42,6 @@ from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPool
 from refchecker.utils import provider_http
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
-from urllib.parse import urlsplit
 
 from refchecker.utils.book_editions import assess_book_edition, is_book_citation, isbn_key
 from refchecker.utils.candidate_identity import (
@@ -54,6 +53,7 @@ from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, norm
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
+from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
 
 logger = logging.getLogger(__name__)
 
@@ -1665,15 +1665,6 @@ class EnhancedHybridReferenceChecker:
         if 'URL references paper' in subreason:
             return f'Paper not verified but URL references paper: {web_url}'
         return f'Cited URL does not reference this paper: {web_url}'
-
-    @staticmethod
-    def _is_openreview_page(url: str) -> bool:
-        """Whether the URL's host is OpenReview's; a lookalike or unparsable URL is not."""
-        try:
-            host = (urlsplit(url).hostname or '').rstrip('.')
-        except ValueError:
-            return False
-        return host == 'openreview.net' or host.endswith('.openreview.net')
 
     def _build_unverified_error_details(self, attempted_apis: List[str],
                                         failed_apis: List[Dict[str, Any]]) -> str:
@@ -4315,12 +4306,12 @@ class EnhancedHybridReferenceChecker:
         if web_url and web_url.startswith('http'):
             try:
                 from refchecker.checkers.webpage_checker import WebPageChecker
-                # In a scan the page obeys the deadline and cancellation of the check. A cited
-                # OpenReview page is also one more request to that provider, under its cooldown.
+                # In a scan the page obeys the deadline and cancellation of the check and the cooldown
+                # of its site. A cited OpenReview page is also one more request to that provider.
                 in_scan = provider_http.scan_retry_after_is_tracked()
-                openreview_page = in_scan and self._is_openreview_page(WebPageChecker.reference_url(reference))
-                webpage_checker = WebPageChecker(
-                    within_scope=in_scan, request_provider='openreview' if openreview_page else None)
+                openreview_page = in_scan and provider_http.page_provider(
+                    WebPageChecker.reference_url(reference)) == 'openreview'
+                webpage_checker = WebPageChecker(within_scope=in_scan)
                 with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if in_scan else None):
                     wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
                 if wp_data:
@@ -4386,7 +4377,8 @@ class EnhancedHybridReferenceChecker:
                         reason, cause = 'timeout', 'Verification timed out before the cited page answered.'
                     else:
                         reason, cause = 'provider_failure', (
-                            'The cited page was not requested while OpenReview limits requests (HTTP 429).')
+                            'The cited page was not requested while OpenReview limits requests (HTTP 429).'
+                            if openreview_page else PAGE_NOT_REQUESTED)
                     search_finding.update(
                         verification_reason=reason,
                         error_details=f"{cause} {search_finding['error_details']}",
