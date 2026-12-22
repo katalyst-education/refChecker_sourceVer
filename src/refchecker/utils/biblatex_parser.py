@@ -33,11 +33,19 @@ _NON_VENUE_TAIL = re.compile(
     r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
 )
 _TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
-_YEAR_BEFORE_VOLUME = re.compile(r'(?<![\w.\-/])((?:19|20)\d{2});\s*\d')
-# An arXiv identifier as a label, link or DOI, with the identifier characters glued to it.
-_ARXIV_IDENTIFIER_TOKEN = re.compile(
-    r'(?:\barXiv\s*:\s*|\barxiv\.org/|\b10\.48550/arXiv\.)[\w.\-/]+', re.IGNORECASE,
+# 'ICML 2019, pages 1–9', '64, no. 7 (2000): 4–28' or '2021;372:n71', but neither a page range nor a volume.
+_YEAR_BESIDE_LOCATORS = re.compile(r'(?<![\w.\-–/:])(?:19|20)\d{2}(?![\w\-–/]|\s*[(:]\s*\w?\d|\s*[-–])')
+# An arXiv identifier, link or DOI with the characters glued to it, except for a date in brackets or '#'.
+_IDENTIFIER = re.compile(
+    r'(?:\barXiv\s*:\s*|\barxiv\.org/)[\w.\-/]+'
+    r'|(?:https?://|\bwww\.|\b10\.\d{4,9}/)\S+?'
+    r'(?=\((?:19|20)\d{2}\)[.,;]?(?:\s|$)|#(?:19|20)\d{2}#|\s|$)', re.IGNORECASE,
 )
+# Text glued to the full stop behind a DOI: a label ('PMID:', 'https:'), or a
+# capitalised word before further words. 'OASIcs.Tokenomics.2019.1' is one DOI.
+_GLUED_TO_DOI = r'(?-i:[A-Za-z]+:|[A-Z][A-Za-z]+(?=\s+\w|,\s+[A-Z][a-z])|PMC\d)'
+# A suffix continues after a full stop, or after a line break before digits.
+_DOI = re.compile(rf'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:(?!{_GLUED_TO_DOI})[^\s.]+|\s+\d+))*)', re.IGNORECASE)
 
 
 def _venue_before_year(tail: str) -> str:
@@ -432,8 +440,8 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     elif 'year' in publication:
         year = publication['year']
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
-    # The digits of an arXiv identifier, and digits glued to it, are not a date; a year printed apart is.
-    dated_text = _ARXIV_IDENTIFIER_TOKEN.sub(' ', content)
+    # The digits of an identifier or link are not a date; a year printed apart is.
+    dated_text = _IDENTIFIER.sub(' ', content)
     for pattern in ([] if year or has_locators else year_patterns):
         year_match = re.search(pattern, dated_text)
         if year_match:
@@ -445,19 +453,17 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
                     break
             except ValueError:
                 continue
-    dated_volume = _YEAR_BEFORE_VOLUME.search(tail)
-    if not year and dated_volume and plausible_bibliography_year(int(dated_volume[1])):
-        # 'Journal 2021;372:n71' prints the year directly before the volume.
-        year = int(dated_volume[1])
+    if not year and has_locators and 'year' not in ambiguous:
+        locators = {publication.get(field) for field in PUBLICATION_FIELDS}
+        printed_years = [
+            int(number) for number in _YEAR_BESIDE_LOCATORS.findall(_IDENTIFIER.sub(' ', tail))
+            if number not in locators and plausible_bibliography_year(int(number))
+        ]
+        year = printed_years[-1] if printed_years else None
     
     # 3. Extract DOI 
     # Handle DOIs that may be split across lines or have spaces
-    # A suffix continues after a full stop, or after a line break before digits, but
-    # not with a capitalised word, a PubMed label or a link glued to that full stop.
-    doi_match = re.search(
-        r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:(?-i:(?!https?:|[A-Z][a-z]+\b|PM(?:C|ID)))[^\s.]+|\s+\d+))*)',
-        content, re.IGNORECASE,
-    )
+    doi_match = _DOI.search(content)
     if doi_match:
         doi = doi_match.group(1)
         # Clean up DOI - remove spaces, citation punctuation and unmatched brackets

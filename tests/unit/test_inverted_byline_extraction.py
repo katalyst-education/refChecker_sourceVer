@@ -228,6 +228,19 @@ def test_numbered_entries_keep_a_dotted_doi_suffix_and_the_year_before_a_volume(
     ("doi:10.1002/(SICI)1097-0258(19980815)17:15.CO;2-X.", "10.1002/(SICI)1097-0258(19980815)17:15.CO;2-X"),
     ("doi:10.1016/0370-2693(91)90001(a).", "10.1016/0370-2693(91)90001(a)"),
     ("doi:10.1145/3292500.\n3330701.", "10.1145/3292500.3330701"),
+    # A capitalised segment, unless prose goes on behind it.
+    ("doi:10.4230/OASIcs.Tokenomics.2019.1.", "10.4230/OASIcs.Tokenomics.2019.1"),
+    ("doi:10.1594/PANGAEA.Supplement.Data.", "10.1594/PANGAEA.Supplement.Data"),
+    ("(doi:10.1234/Data.Set).", "10.1234/Data.Set"),
+    ("doi:10.1234/Data.Set. PMID: 123.", "10.1234/Data.Set"),
+    ("doi:10.1234/Data.Set, 2021.", "10.1234/Data.Set"),
+    ("doi:10.1000/abc.Springer, Berlin.", "10.1000/abc"),
+    ("doi:10.1000/abc.Proceedings of the Box Conference.", "10.1000/abc"),
+    ("doi:10.1000/abc.arXiv:2001.01234.", "10.1000/abc"),
+    ("doi:10.1000/abc.URL https://example.org/a", "10.1000/abc"),
+    ("doi:10.1016/S0140-6736(20)30183-5.", "10.1016/S0140-6736(20)30183-5"),
+    ("doi:10.1002/(SICI)1097-4636(199823)43:4<402::AID-JBM6>3.0.CO;2-S.",
+     "10.1002/(SICI)1097-4636(199823)43:4<402::AID-JBM6>3.0.CO;2-S"),
 ])
 def test_a_doi_ends_before_the_text_and_punctuation_of_the_citation(printed, doi):
     entry = parse_biblatex_entry_content("8", f"A. Author and B. Writer, “Packing small boxes,” J. Tests, 2021, {printed}")
@@ -359,3 +372,44 @@ def test_a_short_title_fragment_does_not_drop_the_entry(citation):
 
     assert [reference["entry_number"] for reference in alone] == [5]
     assert [reference["entry_number"] for reference in listed] == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("publication", [
+    "In ICWS 2019, pages 4–28.",
+    "In Proceedings of the 2019 Conference on Tides, pages 4–28.",
+    "Journal of Tides 64, no. 7 (2019): 4–28.",
+    "Tides. 2019 Mar 3;64(7):4-28.",
+    "Tides 2019;64:4-28. doi:10.1101/2021.10.04.463034.",
+    "Tides, vol. 2016, pp. 1–9, 2019.",
+    "Tides 64, 1998-2010 (2019).",
+])
+def test_the_year_is_found_beside_volume_and_pages(publication):
+    reference, = _make_cli_checker(None).parse_references(f"[1] Moreau, H. Tidal power in small bays. {publication}")
+
+    assert (reference["title"], reference["year"]) == ("Tidal power in small bays", 2019)
+
+
+@pytest.mark.parametrize("publication", [
+    "Tides, 2016(3):4–28.", "Tides, vol. 2016, pp. 1–9.", "Tides 64, pp. 1998–2010.",
+    "Tides, 64:4–28. doi:10.1101/2021.10.04.463034.",
+])
+def test_a_volume_page_or_identifier_is_not_the_year(publication):
+    assert parse_biblatex_entry_content("1", f"Moreau, H. Tidal power in small bays. {publication}")["year"] is None
+
+
+@pytest.mark.parametrize(("citation", "year"), [
+    ("Meyer, K. Packing small boxes. Journal of Boxes. doi:10.1038/nature14539.", None),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. https://doi.org/10.1038/nature14539.", None),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. doi:10.1101/2021.10.04.463034.", None),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. https://example.org/2019/boxes", None),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. www.example.org/2019/boxes", None),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. arXiv:2001.01234.", None),
+    # A date printed apart from the identifier counts, wherever it stands.
+    ("Meyer, K. Packing small boxes. Journal of Boxes. doi:10.1038/nature14539. 2016.", 2016),
+    ("Meyer, K. Packing small boxes. Journal of Boxes, 2016. https://example.org/2019/boxes", 2016),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. https://example.org/boxes (2016).", 2016),
+    ("Meyer, K. Packing small boxes. Journal of Boxes. https://example.org/boxes(2016).", 2016),
+    ("Klaus Meyer*Rita Silva#Packing small boxes#https://example.org/boxes#2016#", 2016),
+])
+def test_the_digits_of_an_identifier_are_not_the_year(citation, year):
+    assert parse_biblatex_entry_content("1", citation)["year"] == year
