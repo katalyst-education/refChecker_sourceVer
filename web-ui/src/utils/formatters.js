@@ -197,6 +197,11 @@ export function hasEtAlSentinel(authors) {
   return raw.some(s => isEtAlSentinel(s) || attachedEtAl.test(String(s || '').trim()))
 }
 
+const withEtAl = (names, incomplete) => (incomplete && names.length ? [...names, 'et al.'] : names)
+
+// An initial, "Jr.", "Inc." or "et al." already ends the author list with its period.
+const endWithPeriod = authors => (authors.endsWith('.') ? authors : `${authors}.`)
+
 export function formatAuthors(authors, truncate = false) {
   const list = normalizeAuthors(authors)
   const incomplete = hasEtAlSentinel(authors)
@@ -991,7 +996,7 @@ function getCorrectedReferenceData(ref) {
             const authors = normalizeAuthors(corrected.authors)
             if (position < authors.length) {
               authors[position] = positionalAuthorValue
-              corrected.authors = authors
+              corrected.authors = withEtAl(authors, hasEtAlSentinel(corrected.authors))
               break
             }
           }
@@ -1033,6 +1038,7 @@ function getCorrectedReferenceData(ref) {
   // this shared boundary so every style renders the same candidate safely.
   corrected.literalAuthors = (Array.isArray(corrected.authors) ? corrected.authors : [corrected.authors])
     .filter(isCorporateAuthor).map(_authorToString)
+  corrected.authorsIncomplete = hasEtAlSentinel(corrected.authors)
   corrected.authors = normalizeAuthors(corrected.authors)
   const sourceHost = ref.cited_metadata?.host_book ?? ref.host_book
   const host = sourceHost && typeof sourceHost === 'object' ? { ...sourceHost } : {}
@@ -1628,7 +1634,7 @@ export function exportReferenceAsPlainText(ref) {
   
   // Authors (required or placeholder)
   if (corrected.authors?.length > 0) {
-    parts.push(formatAuthors(corrected.authors))
+    parts.push(formatAuthors(withEtAl(corrected.authors, corrected.authorsIncomplete)).replace(/\.$/, ''))
   }
   
   // Year
@@ -1751,59 +1757,60 @@ function _authorsArray(authors) {
   return normalizeAuthors(authors)
 }
 
-function _formatAuthorsAPA(authors, literalAuthors) {
+function _formatAuthorsAPA(authors, literalAuthors, incomplete) {
   const list = _authorsArray(authors).map(a => {
     const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${last}, ${initials}`.trim() : a
   })
   if (list.length === 0) return ''
+  if (incomplete) return withEtAl(list, true).join(', ')
   if (list.length === 1) return list[0]
   if (list.length === 2) return `${list[0]}, & ${list[1]}`
   if (list.length <= 20) return list.slice(0, -1).join(', ') + ', & ' + list.slice(-1)
   return list.slice(0, 19).join(', ') + ', ... ' + list[list.length - 1]
 }
 
-function _formatAuthorsMLA(authors, literalAuthors) {
+function _formatAuthorsMLA(authors, literalAuthors, incomplete) {
   const list = _authorsArray(authors)
   if (list.length === 0) return ''
   const first = (() => {
     const { first, last } = _splitAuthorName(list[0], literalAuthors)
     return last ? `${last}, ${first}`.trim() : list[0]
   })()
+  if (incomplete) return `${first}, et al`
   if (list.length === 1) return first
   if (list.length === 2) return `${first}, and ${list[1]}`
   return `${first}, et al`
 }
 
-function _formatAuthorsIEEE(authors, literalAuthors) {
+function _formatAuthorsIEEE(authors, literalAuthors, incomplete) {
   const list = _authorsArray(authors).map(a => {
     const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${initials} ${last}`.trim() : a
   })
   if (list.length === 0) return ''
-  if (list.length <= 6) return list.join(', ')
+  if (list.length <= 6) return withEtAl(list, incomplete).join(', ')
   return list.slice(0, 6).join(', ') + ', et al.'
 }
 
-function _formatAuthorsVancouver(authors, literalAuthors) {
+function _formatAuthorsVancouver(authors, literalAuthors, incomplete) {
   const list = _authorsArray(authors).map(a => {
     const { last, initials } = _splitAuthorName(a, literalAuthors)
     return last ? `${last} ${initials.replace(/\./g, '').replace(/\s+/g, '')}`.trim() : a
   })
   if (list.length === 0) return ''
-  if (list.length <= 6) return list.join(', ')
+  if (list.length <= 6) return withEtAl(list, incomplete).join(', ')
   return list.slice(0, 6).join(', ') + ', et al.'
 }
 
-function _formatAuthorsChicago(authors, literalAuthors) {
+function _formatAuthorsChicago(authors, literalAuthors, incomplete) {
   const list = _authorsArray(authors)
   if (list.length === 0) return ''
   const first = (() => {
     const { first, last } = _splitAuthorName(list[0], literalAuthors)
     return last ? `${last}, ${first}`.trim() : list[0]
   })()
-  if (list.length === 1) return first
-  if (list.length <= 10) return `${first}, ` + list.slice(1).join(', ')
+  if (list.length <= 10) return withEtAl([first, ...list.slice(1)], incomplete).join(', ')
   return `${first}, et al.`
 }
 
@@ -1879,7 +1886,7 @@ function _applyAuthorCap(formatted, authors, maxAuthors, etAlThreshold) {
 // {url}, {index}. Unknown placeholders are left intact.
 function _renderCustomTemplate(template, corrected, index) {
   const url = _preferredCitationUrl(corrected) || ''
-  const authors = Array.isArray(corrected.authors) ? corrected.authors.join(', ') : (corrected.authors || '')
+  const authors = withEtAl(corrected.authors, corrected.authorsIncomplete).join(', ')
   const map = {
     authors,
     title: corrected.title || '',
@@ -1890,7 +1897,10 @@ function _renderCustomTemplate(template, corrected, index) {
     url,
     index: String((index || 0) + 1),
   }
-  return template.replace(/\{(\w+)\}/g, (m, k) => (k in map ? map[k] : m))
+  return template.replace(/\{(\w+)\}(\.?)/g, (m, k, period) => {
+    if (!(k in map)) return m
+    return k === 'authors' && period ? endWithPeriod(authors) : map[k] + period
+  })
 }
 
 export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
@@ -1936,9 +1946,9 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
       return exportReferenceAsPlainText(ref)
     case 'apa': {
       // Author, F. M. (Year). Title. Venue. URL
-      const authors = cap(_formatAuthorsAPA(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsAPA(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const parts = []
-      if (authors) parts.push(`${authors}${authors.endsWith('.') ? '' : '.'}`)
+      if (authors) parts.push(endWithPeriod(authors))
       if (year) parts.push(`(${year}).`)
       if (title) parts.push(`${title}${title.endsWith('.') ? '' : '.'}`)
       if (bookDetails) parts.push(`(${bookDetails}).`)
@@ -1948,9 +1958,9 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     }
     case 'mla': {
       // Author. "Title." Venue, Year, URL.
-      const authors = cap(_formatAuthorsMLA(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsMLA(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const parts = []
-      if (authors) parts.push(`${authors}.`)
+      if (authors) parts.push(endWithPeriod(authors))
       if (title) parts.push(`"${title}."`)
       const tail = [bookDetails, venue, year].filter(Boolean).join(', ')
       if (tail) parts.push(`${tail}.`)
@@ -1959,9 +1969,9 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     }
     case 'chicago': {
       // Last, First, and Co Author. Year. "Title." Venue. URL.
-      const authors = cap(_formatAuthorsChicago(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsChicago(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const parts = []
-      if (authors) parts.push(`${authors}.`)
+      if (authors) parts.push(endWithPeriod(authors))
       if (year) parts.push(`${year}.`)
       if (title) parts.push(`"${title}."`)
       if (bookDetails) parts.push(bookDetails.replace(/\.?$/, '.'))
@@ -1971,7 +1981,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     }
     case 'ieee': {
       // F. M. Last, "Title," Venue, Year. [Online]. Available: URL
-      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const parts = []
       if (authors) parts.push(`${authors},`)
       if (title) parts.push(`"${title},"`)
@@ -1982,9 +1992,9 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     }
     case 'vancouver': {
       // Last FM, Co N. Title. Venue. Year. URL
-      const authors = cap(_formatAuthorsVancouver(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsVancouver(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const parts = []
-      if (authors) parts.push(`${authors}.`)
+      if (authors) parts.push(endWithPeriod(authors))
       if (title) parts.push(`${title}.`)
       if (bookDetails) parts.push(bookDetails.replace(/\.?$/, '.'))
       if (venue) parts.push(`${venue}.`)
@@ -1995,7 +2005,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
     case 'bibitem': {
       // \bibitem{key} F. M. Last, "Title," Venue, Year.
       const key = (ref.bibtex_key || `ref${index + 1}`).replace(/[^A-Za-z0-9_-]/g, '')
-      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors))
+      const authors = cap(_formatAuthorsIEEE(corrected.authors, corrected.literalAuthors, corrected.authorsIncomplete))
       const tail = [bookDetails, venue, year].filter(Boolean).join(', ')
       const body = [authors && `${authors},`, title && `"${title},"`, tail && `${tail}.`, url].filter(Boolean).join(' ')
       return `\\bibitem{${key}} ${body}`
@@ -2029,7 +2039,7 @@ export function exportReferenceAsMarkdown(ref) {
   
   // Authors
   if (corrected.authors?.length > 0) {
-    lines.push(`**Authors:** ${formatAuthors(corrected.authors)}`)
+    lines.push(`**Authors:** ${formatAuthors(withEtAl(corrected.authors, corrected.authorsIncomplete))}`)
   }
   
   // Venue (italic)

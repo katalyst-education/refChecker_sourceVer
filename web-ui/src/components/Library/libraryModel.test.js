@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { exportReferenceAsPlainText } from '../../utils/formatters'
 import { externalUrl, formatAuthors, isVerified, pageSummary, referenceMeta, searchUrl, storedVerdict } from './libraryModel'
 
 describe('libraryModel', () => {
@@ -7,6 +8,16 @@ describe('libraryModel', () => {
     expect(formatAuthors('Hattie, J.')).toBe('Hattie, J.')
     expect(formatAuthors('[broken')).toBe('[broken')
     expect(formatAuthors(null)).toBe('')
+  })
+
+  it.each([
+    [['Page, M. J.', 'et al']],
+    [['Example, A.', 'Sample, B.', 'et al.']],
+    [['Example, A.', 'Sample, B.', 'Tester, C.', 'et al']],
+  ])('prints the shortened list %j as the check does', authors => {
+    const row = formatAuthors(JSON.stringify(authors))
+    expect(row).toMatch(/ et al\.$/)
+    expect(exportReferenceAsPlainText({ authors, title: 'Synthetic widgets' })).toBe(row + ' Synthetic widgets.')
   })
 
   it('treats only the stored verdict "verified" as verified', () => {

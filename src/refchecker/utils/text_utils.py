@@ -5906,7 +5906,7 @@ def format_corrected_bibitem(original_reference, corrected_data, error_entry):
     citation_parts = []
     
     if correct_authors:
-        citation_parts.append(correct_authors)
+        citation_parts.append(correct_authors.removesuffix('.'))
     
     if correct_year:
         citation_parts.append(f"({correct_year})")
@@ -5950,7 +5950,7 @@ def format_corrected_plaintext(original_reference, corrected_data, error_entry):
     citation_parts = []
     
     if correct_authors:
-        citation_parts.append(correct_authors)
+        citation_parts.append(correct_authors.removesuffix('.'))
     
     correct_year = display_reference_value(correct_year)
     if correct_year:

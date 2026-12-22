@@ -185,6 +185,11 @@ def _authors_str(authors: Any) -> str:
     return ", ".join([o for o in out if o])
 
 
+def _end_with_period(authors: str) -> str:
+    """Close an author list; an initial, "Jr.", "Inc." or "et al." already ends with its period."""
+    return authors if authors.endswith(".") else f"{authors}."
+
+
 def _ref_num(ref: Dict[str, Any]) -> str:
     for k in ("index", "ref_num", "number", "ref_number"):
         v = ref.get(k)
@@ -242,7 +247,6 @@ def _citation_line(authors: Any, year: Any, title: Any, venue: Any,
     the caller supplies either the cited or the corrected values)."""
     authors = _authors_str(authors)
     parts = [
-        authors,
         f"({year})" if year not in (None, "") else "",
         title or "",
         venue or "",
@@ -250,6 +254,8 @@ def _citation_line(authors: Any, year: Any, title: Any, venue: Any,
         url if url and url != title else "",
     ]
     s = ". ".join(p for p in parts if p).strip()
+    if authors:
+        s = f"{_end_with_period(authors)} {s}" if s else authors.strip()
     return s or None
 
 
@@ -640,7 +646,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "apa":
         parts = []
         if auth_str:
-            parts.append(auth_str + ("" if auth_str.endswith(".") else "."))
+            parts.append(_end_with_period(auth_str))
         if year:
             parts.append(f"({year}).")
         if title:
@@ -654,7 +660,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "mla":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if title:
             parts.append(f'"{title}."')
         tail = ", ".join([p for p in (venue, year) if p])
@@ -667,7 +673,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "chicago":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if year:
             parts.append(f"{year}.")
         if title:
@@ -694,7 +700,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "vancouver":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if title:
             parts.append(f"{title}.")
         if venue:
@@ -719,7 +725,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     # plaintext (ACM-ish): Authors. Title. Venue, Year. URL
     parts = []
     if auth_str:
-        parts.append(f"{auth_str}.")
+        parts.append(_end_with_period(auth_str))
     if title:
         parts.append(f"{title}.")
     tail = ", ".join([p for p in (venue, year) if p])

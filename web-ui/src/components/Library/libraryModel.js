@@ -1,4 +1,5 @@
 // Pure helpers for the Reference library.
+import { formatAuthors as formatAuthorList, hasEtAlSentinel, normalizeAuthors } from '../../utils/formatters'
 
 export const PAGE_SIZE = 25
 export const STATUS_FILTERS = [
@@ -21,7 +22,7 @@ export const storedVerdict = (item) => {
   return verdict && verdict !== 'verified' && verdict !== 'unverified' ? verdict : ''
 }
 
-/** Authors arrive as a JSON array string or as plain text; at most three names are shown. */
+/** Authors arrive as a JSON array string or as plain text; at most three names are shown. A shortened list reads as in the check. */
 export function formatAuthors(raw) {
   if (!raw) return ''
   let authors = raw
@@ -29,8 +30,9 @@ export function formatAuthors(raw) {
     try { authors = JSON.parse(raw) } catch { return raw }
   }
   if (!Array.isArray(authors)) return String(authors)
-  const names = authors.map(name => String(name ?? '').trim()).filter(Boolean)
-  return names.slice(0, 3).join(', ') + (names.length > 3 ? ' et al.' : '')
+  const names = normalizeAuthors(authors)
+  if (names.length > 3) return names.slice(0, 3).join(', ') + ' et al.'
+  return hasEtAlSentinel(authors) ? formatAuthorList(authors) : names.join(', ')
 }
 
 /** "Authors · year · venue"; an unverified row without a venue says why it names no record. */
