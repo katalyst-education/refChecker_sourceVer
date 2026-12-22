@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from refchecker.core.inline_citation_checker import citation_numbering_summary
 from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
+from refchecker.llm.base import incomplete_extraction
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
@@ -322,6 +323,7 @@ class BulkLLMExtractionBatcher:
         if not extractor:
             return []
         references = extractor.extract_references(payload.bibliography_text)
+        checker.incomplete_extraction = incomplete_extraction(references)
         if not references:
             return []
         return checker._process_llm_extracted_references(references)
@@ -769,7 +771,8 @@ def _process_bulk_paper_job(
             phase_times['extract_bib'] = time.perf_counter() - _t
         else:
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
-            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
+            if not checker.incomplete_extraction:
+                cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
             phase_times['extract_bib'] = time.perf_counter() - _t
         if checker.fatal_error:
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
@@ -878,6 +881,7 @@ def _reset_worker_state(checker: Any) -> None:
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_download_error = None
+    checker.incomplete_extraction = None
     checker.last_paper_text = ''
     checker.citation_order = None
     checker.retractions = None

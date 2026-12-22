@@ -91,7 +91,7 @@ from refchecker.database.local_database_updater import update_local_database
 
 # Import version
 from refchecker.__version__ import __version__
-from refchecker.llm.base import create_llm_provider, ReferenceExtractor
+from refchecker.llm.base import create_llm_provider, incomplete_extraction, ReferenceExtractor
 
 _COMPACT_AUTHOR_YEAR = re.compile(
     r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
@@ -284,6 +284,11 @@ def load_paper_specs_from_file(list_path):
 
 
 class ArxivReferenceChecker:
+    # {'failed_chunks': n, 'total_chunks': m} if LLM chunks of the last parsed
+    # bibliography were lost and its reference list has gaps, else None.
+    # Callers must not cache such a list as complete.
+    incomplete_extraction = None
+
     def __init__(self, semantic_scholar_api_key=None, db_path=None, output_file=None,
                  llm_config=None, debug_mode=False, enable_parallel=True, max_workers=6,
                  report_file=None, report_format='json', cache_dir=None,
@@ -4377,12 +4382,16 @@ class ArxivReferenceChecker:
                     )
                     if not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
+                        if self.incomplete_extraction:
+                            print("   ⚠️  Reference list is incomplete: {failed_chunks} of {total_chunks} "
+                                  "LLM blocks could not be read".format(**self.incomplete_extraction))
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
                     llm_cache_identity = llm_cache_identity_from_extractor(
                         self.llm_extractor, self.extraction_mode
                     )
-                    cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
+                    if not self.incomplete_extraction:
+                        cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
                     
                     if not self.fatal_error:
                         self.citation_order = self.audit_paper_citations(paper, bibliography)
@@ -5272,6 +5281,7 @@ class ArxivReferenceChecker:
         """
         Parse references from bibliography text
         """
+        self.incomplete_extraction = None
         if not bibliography_text:
             logger.warning("No bibliography text provided to parse_references")
             return []
@@ -5302,6 +5312,7 @@ class ArxivReferenceChecker:
                 references = self.llm_extractor.extract_references(bibliography_text, progress_callback=progress_callback)
                 if references:
                     logger.debug(f"Parsed {len(references)} references")
+                    self.incomplete_extraction = incomplete_extraction(references)
                     processed_references = self._process_llm_extracted_references(references)
                     if expected_numbered_count and len(processed_references) < expected_numbered_count:
                         logger.warning(
@@ -5312,6 +5323,7 @@ class ArxivReferenceChecker:
                         if chunked_references:
                             chunked_processed = self._process_llm_extracted_references(chunked_references)
                             if len(chunked_processed) >= expected_numbered_count:
+                                self.incomplete_extraction = None
                                 self.last_reference_parser_method = 'llm'
                                 return attach_bibliography_sources(chunked_processed, bibliography_text, 'llm')
                             if len(chunked_processed) > len(processed_references):
@@ -7086,6 +7098,7 @@ class ArxivReferenceChecker:
         paper_id = paper.get_short_id()
         logger.debug(f"Extracting bibliography for paper {paper_id}: {paper.title}")
         self.last_bibliography_extraction_method = None
+        self.incomplete_extraction = None
         self.last_paper_text = ''
         pdf_content = None
         grobid_attempted = False
@@ -7180,6 +7193,7 @@ class ArxivReferenceChecker:
                                 if llm_validation['quality_score'] > validation['quality_score']:
                                     logger.debug(f"LLM extraction successful (quality: {llm_validation['quality_score']:.2f})")
                                     references = processed_llm_refs
+                                    self.incomplete_extraction = incomplete_extraction(llm_references)
                                 else:
                                     logger.debug("LLM extraction didn't improve quality, keeping original results")
                             else:
