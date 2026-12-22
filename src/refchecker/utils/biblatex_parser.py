@@ -13,6 +13,7 @@ import logging
 from typing import List, Dict, Any
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.citation_urls import strip_citation_url_punctuation
+from refchecker.utils.inverted_bylines import parse_inverted_byline_citation
 from refchecker.utils.publication_fields import PUBLICATION_FIELDS, parse_publication_tail, publication_tail
 from refchecker.utils.book_editions import EDITION_LABEL
 from refchecker.utils.text_normalization import (
@@ -32,6 +33,7 @@ _NON_VENUE_TAIL = re.compile(
     r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
 )
 _TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
+_YEAR_BEFORE_VOLUME = re.compile(r'(?<![\w.\-/])((?:19|20)\d{2});\s*\d')
 # An arXiv identifier as a label, link or DOI, with the identifier characters glued to it.
 _ARXIV_IDENTIFIER_TOKEN = re.compile(
     r'(?:\barXiv\s*:\s*|\barxiv\.org/|\b10\.48550/arXiv\.)[\w.\-/]+', re.IGNORECASE,
@@ -371,6 +373,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         book_style_authors_text = edition_book[1].strip()
         title = clean_title(edition_book[2].strip())
     quoted_parts = parse_citation_boundaries(content)
+    if not quoted_parts.title and not title:
+        # A full stop after an initial does not end a 'Surname, I.' byline.
+        quoted_parts = parse_inverted_byline_citation(content)
     
     # Pattern matching for different biblatex formats:
     
@@ -421,7 +426,10 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'\b(\d{4})\b',  # Any 4-digit number as fallback
     ]
     
-    if 'year' in publication:
+    if quoted_parts.year:
+        # A date printed between byline and title is the publication date.
+        year = quoted_parts.year
+    elif 'year' in publication:
         year = publication['year']
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
     # The digits of an arXiv identifier, and digits glued to it, are not a date; a year printed apart is.
@@ -437,10 +445,15 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
                     break
             except ValueError:
                 continue
+    dated_volume = _YEAR_BEFORE_VOLUME.search(tail)
+    if not year and dated_volume and plausible_bibliography_year(int(dated_volume[1])):
+        # 'Journal 2021;372:n71' prints the year directly before the volume.
+        year = int(dated_volume[1])
     
     # 3. Extract DOI 
     # Handle DOIs that may be split across lines or have spaces
-    doi_match = re.search(r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.\s*\d+)*)', content, re.IGNORECASE)
+    # A suffix continues after a full stop, or after a line break before digits.
+    doi_match = re.search(r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:[^\s.]+|\s+\d+))*)', content, re.IGNORECASE)
     if doi_match:
         doi = doi_match.group(1)
         # Clean up DOI - remove spaces and trailing periods
@@ -522,8 +535,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     # Remove trailing punctuation and clean up
     authors_text = re.sub(r'[.,;:]$', '', authors_text.strip())
     
-    # Parse authors
-    if authors_text:
+    # The inverted-byline grammar already split the source at true author separators.
+    authors = list(quoted_parts.author_names)
+    if authors_text and not authors:
         try:
             corporate_authors = parse_corporate_author_list(authors_text, parse_authors_with_initials)
             authors = corporate_authors if corporate_authors is not None else parse_authors_with_initials(authors_text)

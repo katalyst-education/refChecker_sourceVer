@@ -64,6 +64,7 @@ from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_sema
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.correction_patch import CORRECTION_FIELDS
+from refchecker.utils.inverted_bylines import parse_inverted_byline_citation
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
@@ -2466,6 +2467,10 @@ class ArxivReferenceChecker:
         unquoted = parse_unquoted_book_boundaries(cleaned_ref)
         if unquoted.authors and unquoted.title:
             return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
+
+        inverted = parse_inverted_byline_citation(cleaned_ref)
+        if inverted.title:
+            return list(inverted.author_names), clean_title_basic(inverted.title.text)
 
         compact_match = _COMPACT_AUTHOR_YEAR.match(cleaned_ref)
         if compact_match:
