@@ -20,6 +20,7 @@ from refchecker.utils.text_normalization import (
     normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes, title_thesis_type,
 )
 from refchecker.utils.unquoted_books import parse_corporate_author_list
+from refchecker.utils.web_citations import without_access_note
 from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
 logger = logging.getLogger(__name__)
@@ -445,8 +446,8 @@ def parse_biblatex_entry_content(
     elif 'year' in publication:
         year = publication['year']
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
-    # The digits of an identifier or link are not a date; a year printed apart is.
-    dated_text = _IDENTIFIER.sub(' ', content)
+    # The digits of an identifier or link are not a date, nor is the day of the visit; a year printed apart is.
+    dated_text = _IDENTIFIER.sub(' ', without_access_note(content))
     for pattern in ([] if year or has_locators else year_patterns):
         year_match = re.search(pattern, dated_text)
         if year_match:

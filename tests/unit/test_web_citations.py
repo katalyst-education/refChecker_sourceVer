@@ -330,3 +330,19 @@ def test_a_bare_url_finds_its_old_library_row(tmp_path, entry):
 
     hit, library = asyncio.run(run())
     assert hit and [(row['title'], row['times_seen']) for row in library] == [(entry, 2)]
+
+
+@pytest.mark.parametrize('note', [
+    'Accessed: 2024-09-10', 'Accessed 10 September 2024', '(accessed Sept. 10, 2024)', 'Last accessed on 10.09.2024',
+    'Abgerufen am 10. September 2024', 'Zugriff am 10.09.2024',
+])
+@pytest.mark.parametrize('second, authors', [
+    (f'[2] Example Project Team. Notes on tests. {PAGE}', ['Example Project Team']),
+    ('[2] Quill, A., & Vemble, B. (2019). A study of examples. Journal of Tests, 4(2), 10-20.', None),
+], ids=['web pages only', 'beside a journal article'])
+def test_the_day_of_the_visit_is_no_year_in_a_numbered_list_either(note, second, authors):
+    text = (f'[1] OpenAI. Hello example. https://openai.com/index/hello-example/. {note}.\n{second}\n'
+            f'[3] OpenAI. Dated example. 2022. https://openai.com/index/dated-example/. {note}.\n')
+    first, other, dated = _parse(text)
+    assert first.get('year') is None and dated['year'] == 2022
+    assert other.get('year') == (None if authors else 2019)
