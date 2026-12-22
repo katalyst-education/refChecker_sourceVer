@@ -99,15 +99,18 @@ class WebPageChecker:
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
     
-    def __init__(self, request_delay: float = 1.0, *, request_provider: Optional[str] = None):
+    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False,
+                 request_provider: Optional[str] = None):
         """
         Initialize web page checker
         
         Args:
             request_delay: Delay between requests to be respectful to servers
-            request_provider: Adapter whose scan cooldown and request scope also apply to this fetch
+            within_scope: Obey the deadline and cancellation of the enclosing request scope
+            request_provider: Adapter whose scan cooldown such a fetch also obeys and opens
         """
         self.request_delay = request_delay
+        self.within_scope = within_scope
         self.request_provider = request_provider
         self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -280,7 +283,7 @@ class WebPageChecker:
     
     def _respectful_request(self, url: str, timeout: float = 15) -> Optional[requests.Response]:
         """Make a rate-limited request; preserve transport exceptions for callers."""
-        self._provider_timeout(timeout)  # refused before either route is tried
+        self._scoped_timeout(timeout)  # refused before either route is tried
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -305,7 +308,7 @@ class WebPageChecker:
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
                 try:
-                    timeout = self._provider_timeout(timeout)
+                    timeout = self._scoped_timeout(timeout)
                     response = get_public_url(url, headers=self.request_headers, timeout=timeout)
                 except ValueError as exc:
                     # Keep policy refusals and resolver errors in the same access-result contract.
@@ -321,9 +324,9 @@ class WebPageChecker:
         finally:
             self.last_request_time = time.time()
     
-    def _provider_timeout(self, timeout: float) -> float:
-        """Seconds the request may take now; raises while the provider's scan refuses requests."""
-        if not self.request_provider:
+    def _scoped_timeout(self, timeout: float) -> float:
+        """Seconds the request may take now; raises while the scope or the provider's cooldown refuses it."""
+        if not self.within_scope:
             return timeout
         return provider_http.adapter_request_timeout(self.request_provider, timeout)
 
@@ -336,6 +339,8 @@ class WebPageChecker:
         except (provider_http.DeadlineReached, provider_http.RateLimited):
             raise  # refused before sending; that says nothing about the cited URL
         except requests.exceptions.RequestException as exc:
+            if self.within_scope:
+                provider_http.wait_within_scope(0)  # raises if the deadline, not the site, ended the request
             return None, request_access_failure(exc)
         if response is None:
             return None, url_access_failure('Could not fetch the web page: no response was received.',

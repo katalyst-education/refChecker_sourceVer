@@ -447,6 +447,7 @@ def test_a_result_that_stays_unavailable_is_never_reused_from_the_cache(clock):
 _RATE_LIMITED_ADAPTERS = ('openreview_id', 'openreview_title', 'dnb', 'tib', 'zdb', 'open_library')
 _FIXTURE_TITLE = 'Synthetic bibliographic record for offline review'
 _FIXTURE_OR_URL = 'https://openreview.net/forum?id=sourceFixture7'
+_OTHER_PAGE = 'https://ieeexplore.ieee.org/document/1234567'  # a scholarly host without an adapter of its own
 
 
 class _UnmockedTransport(BaseException):
@@ -719,8 +720,9 @@ def test_openreview_page_is_not_requested_after_the_deadline_of_the_check(clock,
     assert row['errors'][0]['sources_failed'] == ['openreview']
 
 
+@pytest.mark.parametrize('web_url', [_FIXTURE_OR_URL, _OTHER_PAGE])
 @pytest.mark.parametrize('cancelled_during', ['lookup', 'page_route'])
-def test_openreview_page_is_not_requested_after_cancellation(adapter_scan, monkeypatch, cancelled_during):
+def test_cited_page_is_not_requested_after_cancellation(adapter_scan, monkeypatch, cancelled_during, web_url):
     from refchecker import authenticated_browser
     from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
 
@@ -738,6 +740,7 @@ def test_openreview_page_is_not_requested_after_cancellation(adapter_scan, monke
         return _adapter_answer('openreview_id', 429, 3600)
 
     hybrid, _, ref = adapter_scan('openreview_id', send, cancel_event=cancel, send_web=send_web)
+    ref.update(openreview_url=ref['url'], url=web_url)
     if cancelled_during == 'page_route':
         # The lookup has failed; the cancellation arrives while the page's route is chosen.
         monkeypatch.setattr(authenticated_browser, 'current_authenticated_browser_profile', lambda: cancel.set())
@@ -836,12 +839,123 @@ def test_openreview_page_keeps_its_url_finding_after_an_answered_lookup(adapter_
     assert row['errors'][0]['http_status'] == 404
 
 
+@pytest.mark.parametrize('page', [403, 404, 429, 401, 200, 'unreachable'])
+def test_another_hosts_page_does_not_replace_a_provider_outage(clock, adapter_scan, tmp_path, monkeypatch, page):
+    """The row is checked again and ends like in a scan whose sources all answer."""
+    web_sends = []
+    down = False
+
+    def send(url, **kwargs):
+        return _adapter_answer('openreview_title', 503) if down and not web_sends else (
+            _adapter_answer('openreview_title', 200, hit=True))
+
+    def send_web(url, *, timeout, **kwargs):
+        web_sends.append((url, timeout))
+        if page == 'unreachable':
+            raise requests.exceptions.ConnectionError('refused')
+        return _web_page(url, page, 'A completely different page')
+
+    _, nominal, ref = adapter_scan('openreview_title', send, send_web=send_web)
+    ref['url'] = _OTHER_PAGE
+    expected, expected_counts, _ = _scan_adapter(nominal, dict(ref))
+    assert expected['status'] == 'verified' and web_sends == []
+    empty_cache = Database(str(tmp_path / 'outage.db'))
+    asyncio.run(empty_cache.init_db())
+    monkeypatch.setattr(database, 'db', empty_cache)
+    nominal.events.clear()
+    down = True
+    row, counts, frames = _scan_adapter(nominal, dict(ref))
+
+    assert web_sends == [(_OTHER_PAGE, 15)]
+    assert len(frames) == 2 and is_source_unavailable(frames[0])
+    assert [finding['verification_reason'] for finding in frames[0]['errors']] == ['provider_failure']
+    assert frames[0]['errors'][0]['sources_failed'] == ['openreview']
+    assert _finding(row) == _finding(expected) and counts == expected_counts
+
+
+@pytest.mark.parametrize('venue', [None, 'ICLR'])
+def test_another_hosts_page_still_verifies_a_reference_during_an_outage(adapter_scan, venue):
+    _, checker, ref = adapter_scan('openreview_id', lambda url, **_: _adapter_answer('openreview_id', 503),
+                                   send_web=lambda url, **_: _web_page(url, 200, _FIXTURE_TITLE))
+    ref.update(openreview_url=ref['url'], url=_OTHER_PAGE)
+    if venue:
+        ref['venue'] = venue
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) == 1 and row['status'] == 'verified'
+
+
+def test_another_hosts_page_keeps_its_url_finding_when_every_source_answered(adapter_scan):
+    _, checker, ref = adapter_scan('openreview_title', lambda url, **_: _adapter_answer('openreview_title', 200),
+                                   send_web=lambda url, **_: _web_page(url, 404))
+    ref['url'] = _OTHER_PAGE
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) == 1 and not is_source_unavailable(row)
+    assert row['errors'][0]['verification_reason'] == 'url_access_failed'
+    assert row['errors'][0]['http_status'] == 404
+
+
+@pytest.mark.parametrize('api_status, reason', [(503, 'provider_failure'), (200, 'timeout')])
+@pytest.mark.parametrize('api_duration, page_sends', [(2, 0), (0.25, 1)])
+def test_another_hosts_page_ends_with_the_deadline_of_the_check(
+        clock, adapter_scan, api_duration, page_sends, api_status, reason):
+    """A page not asked, or cut short, because of the deadline is no finding about the cited URL."""
+    api_sends, web_sends = [], []
+
+    def send(url, **kwargs):
+        api_sends.append(url)
+        if len(api_sends) == 1:
+            clock.now += api_duration
+        return _adapter_answer('openreview_title', api_status)
+
+    def send_web(url, *, timeout, **kwargs):
+        web_sends.append((url, clock.now + timeout))
+        clock.now += timeout
+        raise requests.exceptions.ReadTimeout('timed out')
+
+    hybrid, _, ref = adapter_scan('openreview_title', send, send_web=send_web)
+    ref['url'] = _OTHER_PAGE
+    deadline = clock.now + 2
+    with provider_http.ScanRetryAfter().track(), provider_http.request_scope(deadline=deadline):
+        data, findings, _ = hybrid.verify_reference(ref)
+
+    assert web_sends == [(_OTHER_PAGE, pytest.approx(deadline))] * page_sends
+    assert data is None and [finding['verification_reason'] for finding in findings] == [reason]
+
+
+def test_a_row_whose_page_was_not_asked_before_the_deadline_is_checked_again(clock, adapter_scan, monkeypatch):
+    """Every source answered, but the page that confirms the paper did not get its turn."""
+    api_sends, web_sends = [], []
+
+    def send(url, **kwargs):
+        api_sends.append(url)
+        if len(api_sends) == 1:
+            clock.now += 2
+        return _adapter_answer('openreview_title', 200)
+
+    def send_web(url, **kwargs):
+        web_sends.append(clock.now)
+        return _web_page(url, 200, _FIXTURE_TITLE)
+
+    _, checker, ref = adapter_scan('openreview_title', send, send_web=send_web)
+    ref['url'] = _OTHER_PAGE
+    _limit_each_check(monkeypatch, clock, seconds=2)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) == 2 and is_source_unavailable(frames[0])
+    assert frames[0]['errors'][0]['verification_reason'] == 'timeout'
+    assert row['status'] == 'verified' and len(web_sends) == 1
+
+
 @pytest.mark.parametrize('scan, web_url', [
     (False, _FIXTURE_OR_URL),
+    (False, _OTHER_PAGE),
     (True, 'https://example.org/article'),
     (True, 'https://openreview.net.example.org/forum?id=sourceFixture7'),
 ])
-def test_a_page_outside_a_scan_or_on_another_host_keeps_its_url_access_finding(adapter_scan, scan, web_url):
+def test_only_a_scan_lets_a_provider_outage_outrank_the_page(adapter_scan, scan, web_url):
+    """HTTP 429 from another host opens no cooldown of OpenReview, and its page is asked during one."""
     def send(url, **kwargs):
         return _adapter_answer('openreview_id', 429, 3600)
 
@@ -859,7 +973,8 @@ def test_a_page_outside_a_scan_or_on_another_host_keeps_its_url_access_finding(a
     else:
         data, findings, _ = hybrid.verify_reference(ref)
     assert sent == [(web_url, 15)]
-    assert data is None and findings[0]['verification_reason'] == 'url_access_failed'
+    assert data is None and len(findings) == 1
+    assert findings[0]['verification_reason'] == ('provider_failure' if scan else 'url_access_failed')
 
 
 def _cite_only_as_cited_url(reference):

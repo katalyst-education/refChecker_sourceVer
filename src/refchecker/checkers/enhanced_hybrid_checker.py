@@ -4283,15 +4283,14 @@ class EnhancedHybridReferenceChecker:
             try:
                 from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
                 from refchecker.checkers.webpage_checker import WebPageChecker
-                # In a scan the cited OpenReview page is one more request to that provider: it
-                # obeys the provider's cooldown and the deadline and cancellation of the check.
-                openreview_page = (provider_http.scan_retry_after_is_tracked()
-                                   and OpenReviewReferenceChecker.is_openreview_url(
-                                       WebPageChecker.reference_url(reference)))
-                webpage_checker = WebPageChecker(request_provider='openreview' if openreview_page else None)
-                with provider_http.request_scope(
-                    check_cancelled=self._raise_if_cancelled if openreview_page else None,
-                ):
+                # In a scan the page obeys the deadline and cancellation of the check. A cited
+                # OpenReview page is also one more request to that provider, under its cooldown.
+                in_scan = provider_http.scan_retry_after_is_tracked()
+                openreview_page = in_scan and OpenReviewReferenceChecker.is_openreview_url(
+                    WebPageChecker.reference_url(reference))
+                webpage_checker = WebPageChecker(
+                    within_scope=in_scan, request_provider='openreview' if openreview_page else None)
+                with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if in_scan else None):
                     wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
                 if wp_data:
                     from refchecker.utils.url_utils import extract_arxiv_id_from_url
@@ -4306,9 +4305,9 @@ class EnhancedHybridReferenceChecker:
                     return None, [search_finding], wp_url
                 web_finding = wp_errors[0]
                 subreason = web_finding.get('error_details', '')
-                if (openreview_page and 'openreview' in failed_api_names
+                if (in_scan and search_finding['verification_reason'] == 'provider_failure'
                         and 'URL references paper' not in subreason):
-                    # OpenReview did not answer. Its page may confirm the paper, but a page
+                    # A source did not answer. The page may confirm the paper, but a page
                     # that is unreadable or does not match must not replace that failure:
                     # the row stays unavailable and the scan checks it again.
                     return None, [search_finding], wp_url
@@ -4332,8 +4331,15 @@ class EnhancedHybridReferenceChecker:
             except VerificationCancelled:
                 raise
             except (provider_http.DeadlineReached, provider_http.RateLimited) as exc:
-                # Refused before sending: the page was not asked, the search finding stands.
-                logger.debug("Enhanced Hybrid: OpenReview page not requested: %s", exc)
+                # The page was not asked or had no time to answer; that is no finding about it.
+                logger.debug("Enhanced Hybrid: Cited page not available to this check: %s", exc)
+                if (isinstance(exc, provider_http.DeadlineReached)
+                        and search_finding['verification_reason'] == 'no_match'):
+                    # The page could still have confirmed the paper, so the search is not complete.
+                    search_finding.update(
+                        verification_reason='timeout',
+                        error_details=f'Verification timed out before the cited page answered. {failure_reason}',
+                    )
             except Exception as exc:
                 logger.debug(f"Enhanced Hybrid: Web page verification failed: {exc}")
 
