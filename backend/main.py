@@ -11409,9 +11409,16 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
         
-        # Try to serve the exact file if it exists
-        file_path = STATIC_DIR / full_path
-        if file_path.exists() and file_path.is_file():
+        # Serve the exact file if the web UI has it. The path comes from the request
+        # and may be absolute or hold "..": check it by name before touching the disk
+        # (on Windows even looking at a network path contacts that host), then its target.
+        static_root = os.path.abspath(STATIC_DIR)
+        file_path = Path(os.path.abspath(os.path.join(static_root, full_path)))
+        if (
+            file_path.is_relative_to(static_root)
+            and file_path.is_file()
+            and file_path.resolve().is_relative_to(Path(static_root).resolve())
+        ):
             # Determine content type
             suffix = file_path.suffix.lower()
             media_types = {
