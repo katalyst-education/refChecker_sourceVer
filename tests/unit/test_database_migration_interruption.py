@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import tracemalloc
 
 import aiosqlite
 import pytest
@@ -237,3 +238,118 @@ def test_migrated_database_is_not_recomputed(tmp_path):
     _start(path)
 
     assert _dump(path) == before
+
+
+UNDECODABLE = "CAST(x'5b7b2274223a22ff227d5d' AS TEXT)"  # [{"t":"<0xff>"}]
+
+
+def _execute(path, sql):
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute(sql)
+    conn.close()
+
+
+def _raw(path, table):
+    """All rows of a table without decoding their text."""
+    conn = sqlite3.connect(path)
+    conn.text_factory = bytes
+    try:
+        return conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("unusable", [UNDECODABLE, "'[{'", "'{}'"], ids=["not utf-8", "not json", "not a list"])
+def test_unusable_results_are_kept_logged_and_do_not_block_the_start(tmp_path, caplog, unusable):
+    path = tmp_path / "history.db"
+    _old_database(path, [_reference(4)], [_reference(5)])
+    _execute(path, f"UPDATE check_history SET results_json = {unusable} WHERE id = 2")
+    stored = _query(path, "SELECT hex(results_json) FROM check_history WHERE id = 2")
+
+    _start(path)
+
+    assert _query(path, f"SELECT {COUNTS} FROM check_history ORDER BY id") == [
+        (3, 1, 1, 1, 1, 2),
+        (3, 9, 0, 0, 0, 0),  # kept as stored
+        (3, 0, 0, 0, 0, 1),
+    ]
+    assert _query(path, "SELECT hex(results_json) FROM check_history WHERE id = 2") == stored
+    assert (_marker(path), sorted(_library(path))) == (
+        [("3",)], ["doi:10.1/1", "doi:10.1/2", "doi:10.1/3", "doi:10.1/5"])
+    logged = [record.getMessage() for record in caplog.records if "check 2 " in record.getMessage()]
+    assert len(logged) == 2, "once for the counts, once for the library"
+
+    finished = _raw(path, "check_history"), _raw(path, "verified_reference_identity")
+    _start(path)
+    assert (_raw(path, "check_history"), _raw(path, "verified_reference_identity")) == finished
+
+
+@pytest.mark.parametrize("column", ["results_json", "paper_title"])
+def test_undecodable_check_does_not_hold_up_the_seen_refs_backfill(tmp_path, caplog, column):
+    path = tmp_path / "history.db"
+    _database_before_backfill(path, [*CHECKS, [_reference(9)]])
+    _execute(path, f"UPDATE check_history SET {column} = {UNDECODABLE} WHERE id = 3")
+
+    _start(path)
+
+    assert (_marker(path), _library(path)) == ([("3",)], BACKFILLED)
+    assert any("check 3 " in record.getMessage() for record in caplog.records)
+
+
+def test_undecodable_library_row_does_not_block_the_start(tmp_path):
+    path = tmp_path / "history.db"
+    _database_before_backfill(path, CHECKS)
+    _execute(path, "INSERT INTO verified_reference_identity (identity_key, status, result_json, times_seen) "
+                   "VALUES ('doi:10.1/kept', 'verified', CAST(x'76657269666965645f7469746c65ff' AS TEXT), 7)")
+
+    _start(path)
+
+    assert (_marker(path), _library(path)) == ([("3",)], {**BACKFILLED, "doi:10.1/kept": 7})
+
+
+@pytest.mark.parametrize("statement, error", [
+    ("SELECT CAST(status", "disk I/O error"),
+    ("UPDATE check_history SET total_refs", "database or disk is full"),
+])
+def test_database_error_is_not_mistaken_for_an_unusable_row(tmp_path, monkeypatch, statement, error):
+    path, undisturbed = tmp_path / "history.db", tmp_path / "undisturbed.db"
+    for item in (path, undisturbed):
+        _old_database(item, [_reference(4)])
+    _start(undisturbed)
+    before = _raw(path, "check_history")
+    execute = aiosqlite.Connection.execute
+    failed = 0
+
+    def fail_on_the_second(self, sql, *args):
+        nonlocal failed
+        if " ".join(sql.split()).startswith(statement):
+            failed += 1
+            if failed == 2:
+                raise sqlite3.OperationalError(error)
+        return execute(self, sql, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aiosqlite.Connection, "execute", fail_on_the_second)
+        with pytest.raises(sqlite3.OperationalError, match=error):
+            _start(path)
+    assert _raw(path, "check_history") == before, "nothing of the failed migration stays"
+
+    _start(path)
+    assert _content(path) == _content(undisturbed)
+
+
+def test_migration_holds_one_check_in_memory_at_a_time(tmp_path):
+    path = tmp_path / "history.db"
+    size, checks = 200_000, 40
+    _old_database(path, *([_reference(number, abstract="x" * size)] for number in range(checks)))
+
+    tracemalloc.start()
+    try:
+        _start(path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert _marker(path) == [("3",)]
+    assert peak < size * checks / 2

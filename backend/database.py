@@ -889,6 +889,28 @@ class Database:
         if "is_admin" not in user_columns:
             await db.execute("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0")
 
+    async def _read_saved_results(self, db: aiosqlite.Connection, check_id: int, columns: str) -> Optional[list]:
+        """Read ``columns`` and the parsed results of one check for a migration.
+
+        Returns None, after logging the check, if the row cannot be used: raising
+        would undo the migration and block every later start. Text is fetched as
+        a BLOB and decoded here, because SQLite reports invalid UTF-8 with the
+        same exception type as a full disk; database errors do propagate.
+        """
+        try:
+            async with db.execute(
+                f"SELECT {columns}, CAST(results_json AS BLOB) FROM check_history WHERE id = ?", (check_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+            values = [value.decode("utf-8") if isinstance(value, bytes) else value for value in row]
+            values[-1] = json.loads(values[-1])
+            if not isinstance(values[-1], list):
+                raise ValueError("the saved results are not a list")
+            return values
+        except (ValueError, RecursionError, MemoryError) as e:
+            logger.warning("Saved results of check %s left out of the migration: %s: %s", check_id, type(e).__name__, e)
+            return None
+
     async def _recompute_history_counts(self, db: aiosqlite.Connection):
         """Recompute aggregate count columns for existing check_history rows.
 
@@ -897,19 +919,16 @@ class Database:
         their stored ``results_json``.
         """
         async with db.execute(
-            "SELECT id, status, total_refs, results_json FROM check_history WHERE results_json IS NOT NULL AND results_json != ''"
+            "SELECT id FROM check_history WHERE results_json IS NOT NULL AND results_json != ''"
         ) as cursor:
-            rows = await cursor.fetchall()
+            check_ids = [row[0] for row in await cursor.fetchall()]
 
-        for row in rows:
-            check_id, status, stored_total, raw_results = row
-            if not raw_results:
+        for check_id in check_ids:
+            saved = await self._read_saved_results(db, check_id, "CAST(status AS BLOB), total_refs")
+            if saved is None:
                 continue
-            try:
-                parsed = json.loads(raw_results)
-            except Exception:
-                continue
-            if not isinstance(parsed, list) or not parsed:
+            status, stored_total, parsed = saved
+            if not parsed:
                 continue
             try:
                 buckets = _compute_reference_buckets_from_results(
@@ -1019,119 +1038,100 @@ class Database:
         # all of them, so the next start repeats it without counting refs twice.
         await db.execute("SAVEPOINT seen_refs_migration")
 
-        # Inspect rows whose status was a real verification. Sample
-        # cheaply by checking the result_json text — full JSON parsing
-        # per row would balloon for big caches.
-        async with db.execute(
+        # Rows whose status was a real verification but whose result has none of
+        # the new keys are pre-split. Matched in SQL: parsing the JSON per row
+        # would balloon for big caches, and one undecodable row would block the start.
+        cursor = await db.execute(
             """
-            SELECT identity_key, result_json
-            FROM verified_reference_identity
+            DELETE FROM verified_reference_identity
             WHERE status IN ('verified', 'warning')
+              AND result_json != ''
+              AND instr(result_json, 'verified_title') = 0
+              AND instr(result_json, 'verified_authors') = 0
+              AND instr(result_json, 'verified_year') = 0
+              AND instr(result_json, 'verified_doi') = 0
+              AND instr(result_json, 'verified_arxiv_id') = 0
             """
-        ) as cursor:
-            stale_keys = []
-            async for ikey, result_json in cursor:
-                if not result_json:
-                    continue
-                # Fast path: a pre-split row has none of the new keys.
-                if (
-                    'verified_title' not in result_json
-                    and 'verified_authors' not in result_json
-                    and 'verified_year' not in result_json
-                    and 'verified_doi' not in result_json
-                    and 'verified_arxiv_id' not in result_json
-                ):
-                    stale_keys.append(ikey)
-        if stale_keys:
+        )
+        if cursor.rowcount > 0:
             logger.info(
-                "seen-refs migration: deleting %d pre-fix verified rows so the cache repopulates with the new identity-key cascade",
-                len(stale_keys),
+                "seen-refs migration: deleted %d pre-fix verified rows so the cache repopulates with the new identity-key cascade",
+                cursor.rowcount,
             )
-            # Chunk the delete to keep SQL params under the 999 SQLite limit.
-            for i in range(0, len(stale_keys), 500):
-                chunk = stale_keys[i:i + 500]
-                placeholders = ",".join(["?"] * len(chunk))
-                await db.execute(
-                    f"DELETE FROM verified_reference_identity WHERE identity_key IN ({placeholders})",
-                    chunk,
-                )
         # v3 backfill: walk every completed check's results_json and
         # upsert each ref. Idempotent — repeated keys just bump
         # times_seen. Cheap: SQLite indexed reads + one INSERT per ref.
         if current_version < 3:
             try:
                 async with db.execute(
-                    "SELECT id, paper_title, results_json FROM check_history "
-                    "WHERE status IN ('completed', 'cancelled') AND results_json IS NOT NULL"
-                ) as ch_cur:
-                    backfilled = 0
-                    skipped = 0
-                    async for check_id, paper_title, results_json in ch_cur:
-                        if not results_json:
+                    "SELECT id FROM check_history WHERE status IN ('completed', 'cancelled') "
+                    "AND results_json IS NOT NULL AND results_json != '' ORDER BY id"
+                ) as cursor:
+                    check_ids = [row[0] for row in await cursor.fetchall()]
+                backfilled = 0
+                skipped = 0
+                for check_id in check_ids:
+                    saved = await self._read_saved_results(db, check_id, "CAST(paper_title AS BLOB)")
+                    if saved is None:
+                        continue
+                    paper_title, results = saved
+                    for ref in results:
+                        if not isinstance(ref, dict):
                             continue
                         try:
-                            results = json.loads(results_json)
-                        except Exception:
-                            continue
-                        if not isinstance(results, list):
-                            continue
-                        for ref in results:
-                            if not isinstance(ref, dict):
+                            ident = self.reference_identity_key(ref)
+                            if not ident:
+                                skipped += 1
                                 continue
-                            try:
-                                ident = self.reference_identity_key(ref)
-                                if not ident:
-                                    skipped += 1
-                                    continue
-                                authors_field = (
-                                    ref.get("authors") if isinstance(ref.get("authors"), str)
-                                    else json.dumps(ref.get("authors") or [], default=str)
-                                )
-                                year_val = (
-                                    int(ref.get("year")) if str(ref.get("year") or "").isdigit() else None
-                                )
-                                await db.execute(
-                                    """
-                                    INSERT INTO verified_reference_identity
-                                        (identity_key, title, authors, year, doi, arxiv_id, venue,
-                                         verified_url, matched_db, status, result_json,
-                                         times_seen, first_seen, last_seen,
-                                         last_seen_check_id, last_seen_paper_title)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?)
-                                    ON CONFLICT(identity_key) DO UPDATE SET
-                                        times_seen = verified_reference_identity.times_seen + 1,
-                                        last_seen = CURRENT_TIMESTAMP,
-                                        last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
-                                        last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
-                                    """,
+                            authors_field = (
+                                ref.get("authors") if isinstance(ref.get("authors"), str)
+                                else json.dumps(ref.get("authors") or [], default=str)
+                            )
+                            year_val = (
+                                int(ref.get("year")) if str(ref.get("year") or "").isdigit() else None
+                            )
+                            await db.execute(
+                                """
+                                INSERT INTO verified_reference_identity
+                                    (identity_key, title, authors, year, doi, arxiv_id, venue,
+                                     verified_url, matched_db, status, result_json,
+                                     times_seen, first_seen, last_seen,
+                                     last_seen_check_id, last_seen_paper_title)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?)
+                                ON CONFLICT(identity_key) DO UPDATE SET
+                                    times_seen = verified_reference_identity.times_seen + 1,
+                                    last_seen = CURRENT_TIMESTAMP,
+                                    last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
+                                    last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
+                                """,
+                                (
+                                    ident,
+                                    ref.get("title"),
+                                    authors_field,
+                                    year_val,
+                                    (ref.get("doi") or "").strip() or None,
+                                    (ref.get("arxiv_id") or "").strip() or None,
+                                    ref.get("venue"),
+                                    ref.get("verified_url"),
                                     (
-                                        ident,
-                                        ref.get("title"),
-                                        authors_field,
-                                        year_val,
-                                        (ref.get("doi") or "").strip() or None,
-                                        (ref.get("arxiv_id") or "").strip() or None,
-                                        ref.get("venue"),
-                                        ref.get("verified_url"),
-                                        (
-                                            ref.get("matched_database")
-                                            or ref.get("matched_db")
-                                            or ref.get("_matched_database")
-                                        ),
-                                        ref.get("status") or "",
-                                        json.dumps(ref, default=str),
-                                        check_id,
-                                        paper_title,
+                                        ref.get("matched_database")
+                                        or ref.get("matched_db")
+                                        or ref.get("_matched_database")
                                     ),
-                                )
-                                backfilled += 1
-                            except (sqlite3.InterfaceError, sqlite3.ProgrammingError,
-                                    sqlite3.DataError, sqlite3.IntegrityError):
-                                skipped += 1  # this ref can never be stored
-                            except (sqlite3.Error, MemoryError):
-                                raise  # disk full, I/O, lock: the run is incomplete
-                            except Exception:
-                                skipped += 1  # malformed ref
+                                    ref.get("status") or "",
+                                    json.dumps(ref, default=str),
+                                    check_id,
+                                    paper_title,
+                                ),
+                            )
+                            backfilled += 1
+                        except (sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                                sqlite3.DataError, sqlite3.IntegrityError):
+                            skipped += 1  # this ref can never be stored
+                        except (sqlite3.Error, MemoryError):
+                            raise  # disk full, I/O, lock: the run is incomplete
+                        except Exception:
+                            skipped += 1  # malformed ref
                 logger.info(
                     "seen-refs backfill (v3): wrote %d refs, skipped %d (no identity key or unusable)",
                     backfilled, skipped,
