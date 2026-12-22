@@ -561,21 +561,10 @@ class SemanticScholarDownloader:
             return None
             
         except Exception as e:
-            if (
-                isinstance(e, (SemanticScholarAuthError, SemanticScholarRateLimitError))
-                or _is_auth_error(e)
-            ):
-                raise
-            logger.info(f"Error checking incremental updates: {e}")
-            logger.info("Falling back to alternative incremental check method")
-            # Try to get end_release_id if it wasn't set yet
-            try:
-                if 'end_release_id' not in locals():
-                    end_release_id = self.get_latest_release_id()
-                return self._check_incremental_alternative_by_release(start_release_id or self.get_last_release_id(), end_release_id)
-            except Exception as fallback_error:
-                logger.debug(f"Error in fallback method: {fallback_error}")
-                return None
+            # A failed request says nothing about whether diffs exist. Answering
+            # "none" would replace a complete database by a full download.
+            logger.error(f"Error checking incremental updates: {e}")
+            raise
     
     def _check_incremental_alternative_by_release(self, start_release_id, end_release_id):
         """
@@ -824,19 +813,18 @@ class SemanticScholarDownloader:
 
             # Land on the newest release the API reported, which also covers diff
             # shapes that carry no to_release to checkpoint on.
-            if total_updated > 0 or total_deleted > 0:
-                current_time = datetime.now(timezone.utc).isoformat()
-                self.set_last_update_time(current_time)
-                
-                # Update the last release ID to the latest
-                try:
-                    latest_release = self.get_latest_release_id()
-                    self.set_last_release_id(latest_release)
-                    logger.info(f"Updated metadata - last update: {current_time}, release: {latest_release}")
-                except Exception as e:
-                    logger.warning(f"Could not update release ID: {e}")
+            current_time = datetime.now(timezone.utc).isoformat()
+            self.set_last_update_time(current_time)
+
+            # Update the last release ID to the latest
+            try:
+                latest_release = self.get_latest_release_id()
+                self.set_last_release_id(latest_release)
+                logger.info(f"Updated metadata - last update: {current_time}, release: {latest_release}")
+            except Exception as e:
+                logger.warning(f"Could not update release ID: {e}")
             
-            return total_updated > 0 or total_deleted > 0
+            return True
 
         except SemanticScholarDiskSpaceError as e:
             # Report what did land, then re-raise: the caller must not treat
@@ -1257,8 +1245,9 @@ class SemanticScholarDownloader:
             incremental: If True, only process new or modified files (set automatically if DB exists)
 
         Returns:
-            bool: False if an archive could not be imported, True otherwise. The
-                release is complete only once get_last_release_id() names it.
+            bool: False if the check for updates, an update or an archive failed,
+                True otherwise. The release is complete only once
+                get_last_release_id() names it.
         """
         if incremental and not force_reprocess:
             logger.info("Running in incremental mode - checking for updates...")
@@ -1266,7 +1255,7 @@ class SemanticScholarDownloader:
             
             if not update_info['has_updates']:
                 logger.info(update_info['message'])
-                return True
+                return not update_info.get('error')
             
             logger.info(update_info['message'])
             
@@ -1286,22 +1275,13 @@ class SemanticScholarDownloader:
                 
                 if unprocessed_files and not has_full_dataset_update:
                     logger.info(f"Found {len(unprocessed_files)} unprocessed local files, processing those instead of incremental updates")
-                elif has_full_dataset_update:
-                    logger.info("Full dataset update needed - this will download and process the latest dataset")
-                    success = self.download_incremental_updates(update_info['incremental_updates'])
-                    if success:
-                        logger.info("Full dataset update completed successfully")
-                        return True
-                    else:
-                        logger.warning("Failed to process full dataset update, falling back to file processing")
                 else:
-                    logger.info("Processing incremental updates...")
-                    success = self.download_incremental_updates(update_info['incremental_updates'])
-                    if success:
-                        logger.info("Incremental updates processed successfully")
-                        return True
+                    if has_full_dataset_update:
+                        logger.info("Full dataset update needed - this will download and process the latest dataset")
                     else:
-                        logger.warning("Failed to process incremental updates, falling back to file processing")
+                        logger.info("Processing incremental updates...")
+                    # Local archives cannot stand in for an update that failed.
+                    return self.download_incremental_updates(update_info['incremental_updates'])
         
         # Find all .gz files in the output directory
         gz_files = []
@@ -1392,6 +1372,16 @@ class SemanticScholarDownloader:
 
         logger.info("Database exists - checking for new or updated data (incremental update)")
         try:
+            # Everything below depends on this answer, and it is cached. Were it
+            # looked up again after a failure, the steps before and after could
+            # disagree on whether there is anything to download.
+            latest_release = self.get_latest_release_id()
+        except SemanticScholarAuthError:
+            raise
+        except Exception:
+            return False  # already logged
+
+        try:
             # An unfinished first download is completed file by file below; its
             # leftover archives are not a local import. Versions that did not
             # record the start of a download still left the .meta of its archive.
@@ -1407,7 +1397,6 @@ class SemanticScholarDownloader:
                 return False
 
             current_release = self.get_last_release_id()
-            latest_release = self.get_latest_release_id()
             if current_release != latest_release:
                 logger.info(f"Still behind (current: {current_release}, latest: {latest_release})")
                 if (
@@ -1715,12 +1704,9 @@ class SemanticScholarDownloader:
                         f"{self.output_dir}. Processed {downloaded_count} of {len(files)} files."
                     )
                     break
-                local_path = os.path.join(self.output_dir, file_meta["path"])
-                if not os.path.exists(local_path):
-                    # A date without its archive would only earn a "not modified".
-                    self._remove_archive(local_path)
                 try:
                     path, updated = self.download_file(file_meta)
+                    local_path = os.path.join(self.output_dir, path)
                     if updated:
                         downloaded_count += 1
                         logger.info(f"Downloaded [{index}/{len(files)}]: {path}")
@@ -1833,7 +1819,26 @@ class SemanticScholarDownloader:
         if not self.keep_dataset_files:
             self._remove_archive(local_path)
 
+    def _is_own_archive(self, local_path: str) -> bool:
+        """Whether this program downloaded the archive: only then is there a .meta."""
+        return os.path.exists(local_path + ".meta")
+
+    def _download_path(self, archive_path: str) -> str:
+        """Where to store a download: under its own name, or next to a user's file of that name.
+
+        The user's file is not imported in its place, as nothing tells which
+        release it belongs to.
+        """
+        local_path = os.path.join(self.output_dir, archive_path)
+        while os.path.exists(local_path) and not self._is_own_archive(local_path):
+            directory, name = os.path.split(local_path)
+            local_path = os.path.join(directory, f"downloaded-{name}")
+        return local_path
+
     def _remove_archive(self, local_path: str) -> None:
+        """Delete an archive with its .meta; never one that the user put there."""
+        if not self._is_own_archive(local_path):
+            return
         for path in (local_path, local_path + ".meta"):
             try:
                 if os.path.exists(path):
@@ -1926,10 +1931,10 @@ class SemanticScholarDownloader:
             file_meta: File metadata dictionary
             
         Returns:
-            tuple: (file_path, was_updated)
+            tuple: (file_path relative to the output directory, was_updated)
         """
         url = file_meta["url"]
-        local_path = os.path.join(self.output_dir, file_meta["path"])
+        local_path = self._download_path(file_meta["path"])
         os.makedirs(os.path.dirname(local_path), exist_ok=True)
         
         # Get file size for progress tracking
@@ -1937,6 +1942,9 @@ class SemanticScholarDownloader:
         file_name = file_meta["path"]
         
         headers = {}
+        if not os.path.exists(local_path):
+            # A date without its archive would only earn a "not modified".
+            self._remove_archive(local_path)
         # Use conditional request if we have Last-Modified stored
         if os.path.exists(local_path + ".meta"):
             last_mod = open(local_path + ".meta").read().strip()
@@ -1948,7 +1956,7 @@ class SemanticScholarDownloader:
         resp = self.session.get(url, headers=headers, stream=True, timeout=300)
         if resp.status_code == 304:
             logger.info(f"{file_meta['path']} not modified, skipping.")
-            return file_meta["path"], False
+            return os.path.relpath(local_path, self.output_dir), False
         resp.raise_for_status()
         
         # Get actual content length from response headers if available
@@ -1965,15 +1973,15 @@ class SemanticScholarDownloader:
                 for chunk in resp.iter_content(8192):
                     f_out.write(chunk)
                     downloaded += len(chunk)
+            # A file of that name may have been put there in the meantime.
+            local_path = self._download_path(file_meta["path"])
+            self._place_download(partial_path, local_path, resp.headers.get("Last-Modified"))
         except BaseException:
             try:
                 os.remove(partial_path)
             except OSError:
                 pass
             raise
-        # From here on the archive could pass for one the user put there.
-        self._mark_download_started()
-        os.replace(partial_path, local_path)
         
         download_time = time.time() - start_time
         download_speed = downloaded / download_time if download_time > 0 else 0
@@ -1981,11 +1989,21 @@ class SemanticScholarDownloader:
         logger.info(f"Downloaded {file_name}: {self._format_size(downloaded)} in {download_time:.1f}s "
                    f"({self._format_size(download_speed)}/s)")
         
-        # Save new Last-Modified
-        last_mod = resp.headers.get("Last-Modified", datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"))
-        with open(local_path + ".meta", "w") as m:
-            m.write(last_mod)
-        return file_meta["path"], True
+        return os.path.relpath(local_path, self.output_dir), True
+
+    def _place_download(self, partial_path: str, local_path: str, last_modified) -> None:
+        """Move a finished download into place, recognisable as ours from the start.
+
+        The .meta comes first: an archive without one passes for the user's. The
+        version it replaces goes before that: with the new date it would pass for
+        the new one. Killed anywhere in between, the next run downloads again.
+        """
+        self._mark_download_started()
+        if os.path.exists(local_path):
+            os.remove(local_path)
+        with open(local_path + ".meta", "w") as meta:
+            meta.write(last_modified or datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"))
+        os.replace(partial_path, local_path)
     
     def _format_size(self, size_bytes):
         """Format file size in human readable format."""

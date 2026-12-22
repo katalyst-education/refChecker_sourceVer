@@ -741,6 +741,7 @@ def test_bootstrap_deletes_each_archive_after_ingest(tmp_path, monkeypatch):
         def _fake_download(file_meta):
             target = tmp_path / file_meta['path']
             _make_papers_archive(target, file_meta['path'], f"Paper {file_meta['path']}")
+            (tmp_path / f"{file_meta['path']}.meta").write_text('Thu, 01 Jan 2026 00:00:00 GMT')  # marks it as downloaded
             return file_meta['path'], True
 
         monkeypatch.setattr(downloader, 'download_file', _fake_download)
@@ -1297,6 +1298,7 @@ def test_disk_exhaustion_does_not_escalate_to_a_full_download(tmp_path, monkeypa
             raise SemanticScholarDiskSpaceError('Only 4.9 GB free on /data')
 
         monkeypatch.setattr(downloader, 'download_incremental_updates', _boom)
+        monkeypatch.setattr(downloader, 'get_latest_release_id', lambda: '2026-08-05')
 
         called = []
         monkeypatch.setattr(

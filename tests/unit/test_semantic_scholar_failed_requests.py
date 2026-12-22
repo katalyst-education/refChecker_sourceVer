@@ -168,6 +168,130 @@ def _untouched(tmp_path, files):
                for name, content in files.items())
 
 
+# --- Every kind of failure at every request, in every state the database can be in ---
+
+FAULTS = [(what, times) for what in ('connection', 503, 500) for times in (1,)] + [(429, 1), (429, 5)]
+POINTS = ['latest', 'listing', 'diffs', 'archive', 'update_files', 'delete_files']
+
+
+def _own_archives(tmp_path, run):
+    return R1, _put(tmp_path, _shards(FIRST))
+
+
+def _unfinished_download(tmp_path, run):
+    assert run(Server(R1), _killed_at(4))[::2] == ('killed', None)
+    return R1, _put(tmp_path, {'c.gz': b'not an archive, but the only copy of it'})
+
+
+def _complete(tmp_path, run, latest=R2):
+    assert run(Server(R1))[0::2] == (True, R1)
+    _forget_import_records(tmp_path)
+    return latest, {}
+
+
+def _complete_with_own_archives(tmp_path, run):
+    latest, _ = _complete(tmp_path, run)
+    for path in tmp_path.glob('*.gz*'):
+        path.unlink()
+    return latest, _put(tmp_path, _shards(FIRST))
+
+
+def _complete_without_diffs(tmp_path, run):
+    """Too old for diffs: only this one is meant to be replaced by a full download."""
+    latest, _ = _complete(tmp_path, run, MUCH_LATER)
+    for path in tmp_path.glob('*.gz*'):
+        path.unlink()
+    return latest, _put(tmp_path, _shards(FIRST))
+
+
+@pytest.mark.parametrize('fault', FAULTS, ids=lambda fault: f'{fault[0]} x{fault[1]}')
+@pytest.mark.parametrize('point', POINTS)
+@pytest.mark.parametrize('state', [_own_archives, _unfinished_download, _complete, _complete_with_own_archives,
+                                   _complete_without_diffs])
+def test_failed_request_is_made_up_for_by_the_next_run(tmp_path, run, keep, state, point, fault):
+    latest, own_files = state(tmp_path, run)
+    updated_by_diffs = state in (_complete, _complete_with_own_archives)
+
+    server = Server(latest, (point, *fault))
+    success, requested, release, complete = run(server)
+
+    assert _untouched(tmp_path, own_files)
+    assert success is (release == latest), 'a success if and only if the latest release is recorded'
+    assert complete or not release or not success
+    assert not updated_by_diffs or not {'listing', 'archive'} & set(requested), 'no full download'
+    if fault != (429, 1) and server.left < fault[1]:
+        assert success is False
+
+    success, requested, release, complete = run(Server(latest))
+
+    assert (success, release, complete) == (True, latest, True)
+    assert _untouched(tmp_path, own_files)
+    assert not updated_by_diffs or not {'listing', 'archive'} & set(requested), 'no full download'
+    assert run(Server(latest)) == (True, ['latest'], latest, True)
+
+
+@pytest.mark.parametrize('fault', FAULTS, ids=lambda fault: f'{fault[0]} x{fault[1]}')
+@pytest.mark.parametrize('action', [_refresh_forced, _process_local], ids=['refresh forced', 'process local files'])
+def test_failed_release_lookup_leaves_own_archives_for_the_next_run(tmp_path, run, keep, action, fault):
+    own_files = _put(tmp_path, _shards(FIRST))
+
+    _, requested, *_ = run(Server(R1, ('latest', *fault)), action)
+
+    assert set(requested) == {'latest'}
+    assert _untouched(tmp_path, own_files)
+    assert run(Server(R1), action) == (True, ['latest'], R1, True)
+    assert _untouched(tmp_path, own_files)
+
+
+# --- The program only overwrites and deletes what it downloaded itself ---
+
+@pytest.mark.parametrize('content', [_archive({1: 'Outdated'}), b'not an archive'], ids=['other papers', 'unreadable'])
+def test_download_goes_around_a_file_of_the_user(tmp_path, run, keep, content):
+    own_files = _put(tmp_path, {'a.gz': content, 'downloaded-a.gz': content})
+
+    assert run(Server(R1), SemanticScholarDownloader.download_dataset_files)[::3] == (True, True)
+    assert _untouched(tmp_path, own_files)
+
+
+def test_file_that_appears_during_its_download_is_left_alone(tmp_path, run):
+    server = Server(R1)
+    get = server.get
+
+    def get_while_the_user_copies(url, **kwargs):
+        if url.endswith('/b.gz'):
+            _put(tmp_path, {'b.gz': b'just copied'})
+        return get(url, **kwargs)
+
+    server.get = get_while_the_user_copies
+
+    assert run(server)[::3] == (True, True)
+    assert _untouched(tmp_path, {'b.gz': b'just copied'})
+
+
+@pytest.mark.parametrize('killed_in', ['remove', 'replace', 'after replace'])
+def test_kill_while_a_new_version_takes_the_place_of_a_download(tmp_path, run, monkeypatch, killed_in):
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1')
+    run(Server(R1))
+    _forget_import_records(tmp_path)
+    replace, remove = module.os.replace, module.os.remove
+
+    def killed(*args):
+        if killed_in == 'after replace':
+            replace(*args)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        if killed_in == 'remove':
+            patch.setattr(module.os, 'remove', lambda path: killed() if path.endswith('.gz') else remove(path))
+        else:
+            patch.setattr(module.os, 'replace', killed)
+        assert run(Server(MUCH_LATER))[::2] == ('killed', R1)
+
+    assert run(Server(MUCH_LATER))[::2] == (True, MUCH_LATER)
+    assert run(Server(MUCH_LATER))[3], 'the old version did not pass for the new one'
+    assert sorted(path.name for path in tmp_path.glob('*.gz')) == sorted(_shards({}))
+
+
 # --- An old archive never overwrites newer papers ---
 
 @pytest.mark.parametrize('own', [False, True], ids=['kept downloads', 'own archives'])

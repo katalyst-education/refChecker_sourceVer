@@ -144,22 +144,26 @@ def test_resumed_import_stays_a_failure_until_every_file_arrived(run, keep):
     assert run() == (True, ['c.gz'], R1, ALL)
 
 
+@pytest.mark.parametrize('in_place', [False, True])
 @pytest.mark.parametrize('archive_number', [1, 2])
-def test_kill_before_the_archive_date_is_saved_does_not_complete_the_release(run, keep, monkeypatch, archive_number):
+def test_kill_while_an_archive_is_put_in_place_does_not_complete_the_release(
+        run, keep, monkeypatch, archive_number, in_place):
     replace, count = os.replace, 0
 
-    def killed_after_replace(*args):
+    def killed_at_replace(*args):
         nonlocal count
-        replace(*args)
         count += 1
+        if in_place or count < archive_number:
+            replace(*args)
         if count == archive_number:
             raise Killed
 
     with monkeypatch.context() as patch:
-        patch.setattr(module.os, 'replace', killed_after_replace)
+        patch.setattr(module.os, 'replace', killed_at_replace)
         assert run()[::2] == ('killed', None)
 
-    assert run() == (True, ['a.gz', 'b.gz', 'c.gz'][archive_number - 1:], R1, ALL)
+    first, *others = ['a.gz', 'b.gz', 'c.gz'][archive_number - 1:]
+    assert run() == (True, [f'{first} not modified' if in_place else first, *others], R1, ALL)
 
 
 def test_first_archive_left_by_an_older_version_does_not_complete_the_release(tmp_path, run):
