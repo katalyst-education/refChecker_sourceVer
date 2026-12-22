@@ -1,4 +1,4 @@
-"""An unreadable dataset archive is a failure to retry, not an empty success."""
+"""An unreadable or missing dataset archive is a failure to retry, not a success."""
 import gzip
 import json
 
@@ -47,6 +47,8 @@ def _refresh(tmp_path, monkeypatch, bodies):
         requested.append(url)
         if 'If-Modified-Since' in (headers or {}):
             return FakeResponse(304)
+        if bodies[url] is None:
+            raise ConnectionError('connection lost')
         return FakeResponse(200, bodies[url])
 
     monkeypatch.setattr(downloader.session, 'get', get)
@@ -79,6 +81,19 @@ def test_unreadable_download_is_fetched_again_by_the_next_run(tmp_path, monkeypa
 
 def test_only_unreadable_download_is_not_a_success(tmp_path, monkeypatch):
     assert _refresh(tmp_path, monkeypatch, {'papers-2.gz': UNREADABLE['truncated']})[0::2] == (False, None)
+
+
+@pytest.mark.parametrize('keep_archives', [False, True])
+def test_failed_download_is_fetched_by_the_next_run(tmp_path, monkeypatch, keep_archives):
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1' if keep_archives else '')
+    good, lost = 'papers-1.gz', 'papers-2.gz'
+
+    assert _refresh(tmp_path, monkeypatch, {good: _archive(1), lost: None}) == (False, [good, lost], None, ['1'])
+    # Still unreachable: the run stays a failure although nothing is left to import.
+    assert _refresh(tmp_path, monkeypatch, {good: _archive(1), lost: None}) == (False, [lost], None, ['1'])
+
+    assert _refresh(tmp_path, monkeypatch, {good: _archive(1), lost: SECOND}) == (True, [lost], RELEASE, ALL_PAPERS)
+    assert _refresh(tmp_path, monkeypatch, {good: _archive(1), lost: SECOND}) == (True, [], RELEASE, ALL_PAPERS)
 
 
 def test_unreadable_local_archive_does_not_complete_the_release(tmp_path, monkeypatch):

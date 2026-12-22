@@ -1472,8 +1472,9 @@ class SemanticScholarDownloader:
             if current_release != latest_release:
                 logger.info(f"Still behind (current: {current_release}, latest: {latest_release})")
                 gz_files = self._find_local_dataset_files()
-                if not gz_files:
-                    logger.info("No .gz files found - downloading latest dataset")
+                # Archives kept from an unfinished download are not the whole release.
+                if not gz_files or self._has_ingested_archives(latest_release):
+                    logger.info("Downloading the dataset files that are still missing")
                     success = self.download_dataset_files()
                     if not success:
                         logger.error("Failed to download dataset files")
@@ -1747,7 +1748,6 @@ class SemanticScholarDownloader:
             # Download files
             downloaded_count = 0
             ingested_count = 0
-            unreadable_count = 0
             total_records = 0
             for index, file_meta in enumerate(files, 1):
                 marker = self._archive_marker_key(latest_release, file_meta["path"])
@@ -1785,7 +1785,6 @@ class SemanticScholarDownloader:
                     )
                 except Exception as e:
                     logger.error(f"Error processing {local_path}: {e}")
-                    unreadable_count += 1
                     # Even when archives are kept: its .meta file would make the
                     # next run skip the download as "not modified".
                     self._remove_archive(local_path)
@@ -1807,7 +1806,7 @@ class SemanticScholarDownloader:
                     "Dataset ingest incomplete; the database will keep falling back "
                     "to the Semantic Scholar API until the remaining files are ingested."
                 )
-                return downloaded_count > 0 and not unreadable_count
+                return False
             self._record_processing_metadata(total_records)
             return True
             
@@ -1818,6 +1817,14 @@ class SemanticScholarDownloader:
     def _archive_marker_key(self, release_id, archive_path) -> str:
         """Metadata key marking one archive of one release as ingested."""
         return f"ingested_archive_{release_id}_{os.path.basename(archive_path)}"
+
+    def _has_ingested_archives(self, release_id) -> bool:
+        """Whether a download of this release has already ingested some archives."""
+        prefix = self._archive_marker_key(release_id, "")
+        row = self.conn.execute(
+            "SELECT 1 FROM metadata WHERE substr(key, 1, ?) = ? LIMIT 1", (len(prefix), prefix)
+        ).fetchone()
+        return row is not None
 
     def _has_room_for_next_archive(self, file_meta) -> bool:
         """Refuse to download when the disk can't absorb the archive plus growth.
