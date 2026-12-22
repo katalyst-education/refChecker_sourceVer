@@ -38,6 +38,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import as_completed
+from copy import copy
 from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor
 from refchecker.utils import provider_http
 from importlib import import_module
@@ -53,7 +54,9 @@ from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, norm
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
+from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
+from refchecker.utils.web_citations import is_unread_citation
 
 logger = logging.getLogger(__name__)
 
@@ -2536,7 +2539,7 @@ class EnhancedHybridReferenceChecker:
         has_title_error = any(
             e.get('error_type') == 'title' for e in (errors or [])
         )
-        if has_title_error:
+        if has_title_error and reference.get('title', 'unknown'):
             cited_title = reference.get('title', 'unknown')
             actual_title = (verified_data or {}).get('title', 'unknown')
             # Compute similarity to distinguish "completely different paper"
@@ -3595,6 +3598,35 @@ class EnhancedHybridReferenceChecker:
             return 'fewer_than_two_databases'
         return None
 
+    # These find a work by its title or repeat what the registries hold.
+    _NOT_ASKED_BY_IDENTIFIER = (
+        'open_library', 'econbiz', 'dnb', 'tib', 'zdb', 'dblp', 'acl_anthology',
+        'openreview', 'paperclip', 'springer_nature', 'google_books',
+    )
+
+    @staticmethod
+    def _identifier_lookup(reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Reduce a link the parser read no title for to its DOI or arXiv ID, or return None.
+
+        What the parser left in the fields of an unread entry is not cited
+        metadata: the title is the URL or the whole text, the year may be part
+        of the arXiv ID. verify_reference_standard compares the printed text.
+        """
+        unread = is_unread_citation(reference)
+        cited_url = reference.get('cited_url') or reference.get('url')
+        if not unread and (str(reference.get('title') or '').strip() or not cited_url):
+            return None
+        doi = extract_cited_doi(reference)
+        arxiv_id = extract_arxiv_id_from_url(cited_url) or reference.get('arxiv_id')
+        if not doi_request_path(doi) and not arxiv_id:
+            return None
+        return {
+            'title': '', 'authors': [] if unread else reference.get('authors'),
+            'year': None if unread else reference.get('year'),
+            'doi': doi, 'url': cited_url, 'cited_url': cited_url,
+            **({'arxiv_id': arxiv_id, 'eprint': f'arXiv:{arxiv_id}'} if arxiv_id else {}),
+        }
+
     def _verify_reference_once(
         self,
         reference: Dict[str, Any],
@@ -3616,6 +3648,12 @@ class EnhancedHybridReferenceChecker:
         normalize_reference_components(reference)
         from refchecker.utils.citation_structure import assess_citation_structure, validate_citation_structure
         structure = validate_citation_structure(reference)
+        checker = self
+        lookup = None if force_all_databases else EnhancedHybridReferenceChecker._identifier_lookup(reference)
+        if lookup:
+            reference, checker = lookup, copy(self)
+            for name in EnhancedHybridReferenceChecker._NOT_ASKED_BY_IDENTIFIER:
+                setattr(checker, name, None)
         # Per-call attempts stay separate from the stored citation and from
         # concurrent checks using this checker instance.
         reference = dict(reference, _arxiv_verification_attempts=[], **(call_state or {}))
@@ -3646,7 +3684,12 @@ class EnhancedHybridReferenceChecker:
         else:
             # Keep the default call compatible with lightweight wrappers and
             # tests that implement the original one-argument core contract.
-            verified_data, errors, url = self._verify_reference_core(reference)
+            verified_data, errors, url = checker._verify_reference_core(reference)
+        if lookup:
+            # What the entry leaves out contradicts nothing.
+            left_out = {kind for kind, field in (('title', 'title'), ('author', 'authors'), ('year', 'year'), ('venue', 'venue'))
+                        if not reference.get(field)}
+            errors = [finding for finding in errors or [] if self._finding_kind(finding) not in left_out]
 
         self._raise_if_cancelled()
         # Post-process: ArXiv re-verify, independent ArXiv ID check
@@ -3918,17 +3961,19 @@ class EnhancedHybridReferenceChecker:
         force_all_databases: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Core verification logic — parallel API calls + retries + fallbacks."""
-        # Normal scans skip URL-only references, but an explicit "Search all DBs"
-        # request must still enter the checker pipeline.
+        # Normal scans search no database for a URL without a DOI or arXiv ID; the
+        # caller reads its page. An explicit "Search all DBs" request must still
+        # enter the checker pipeline.
+        by_identifier = not force_all_databases and self._identifier_lookup(reference) is not None
         authors = reference.get('authors', [])
         url_reference = "URL Reference" in authors if authors else reference.get('url_reference')
-        if url_reference and not force_all_databases:
+        if url_reference and not force_all_databases and not by_identifier:
             logger.debug("Enhanced Hybrid: Skipping verification for URL reference")
             return None, [], reference.get('cited_url') or reference.get('url')
         
         title = self._coerce_text(reference.get('title', '')).strip()
         cited_url = self._coerce_text(reference.get('cited_url') or reference.get('url'))
-        if not title and cited_url and not force_all_databases:
+        if not title and cited_url and not force_all_databases and not by_identifier:
             logger.debug(f"Enhanced Hybrid: Skipping verification for URL-only reference: {cited_url}")
             return None, [], cited_url
         
@@ -4304,7 +4349,7 @@ class EnhancedHybridReferenceChecker:
         # This handles non-academic references (websites, datasets, tools) whose
         # cited URL is valid and contains the reference title.
         web_url = reference.get('cited_url') or reference.get('url', '')
-        if web_url and web_url.startswith('http'):
+        if web_url and web_url.startswith('http') and not by_identifier:
             try:
                 from refchecker.checkers.webpage_checker import WebPageChecker
                 # In a scan the page obeys the deadline and cancellation of the check and the cooldown

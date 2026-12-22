@@ -82,7 +82,9 @@ from refchecker.utils.text_normalization import (
     compose_spacing_accents, join_line_break_fragments, line_break_fragment_readings, normalize_initial_spacing,
     normalize_wrapped_hyphens, repair_pdf_reference_glue,
 )
-from refchecker.utils.web_citations import mark_url_reference, read_web_citation, without_access_note
+from refchecker.utils.web_citations import (
+    compare_unread_text, is_unread_citation, mark_url_reference, read_web_citation, without_access_note,
+)
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -3460,12 +3462,13 @@ class ArxivReferenceChecker:
                 formatted_errors.append(formatted_error)
             return formatted_errors if formatted_errors else [{"error_type": "unverified", "error_details": "GitHub repository could not be verified"}], paper_url, None
 
-    def verify_webpage_reference(self, reference):
+    def verify_webpage_reference(self, reference, any_site=False):
         """
         Verify if a reference is a web page reference
         
         Args:
             reference: The reference to verify
+            any_site: Also read a page of a site that has its own checker
             
         Returns:
             Tuple of (errors, url, verified_data) if this is a web page reference,
@@ -3481,7 +3484,7 @@ class ArxivReferenceChecker:
         from refchecker.utils import provider_http
         from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
         in_scan = provider_http.scan_retry_after_is_tracked()
-        webpage_checker = WebPageChecker(within_scope=in_scan)
+        webpage_checker = WebPageChecker(within_scope=in_scan, any_site=any_site)
         
         if not webpage_checker.is_explicit_web_reference(reference):
             return None  # Not a web page reference
@@ -3616,6 +3619,9 @@ class ArxivReferenceChecker:
                 source_paper, reference, force_all_databases=force_all_databases,
             )
         from refchecker.utils.contributors import assess_contributors
+        unread = not force_all_databases and is_unread_citation(reference)
+        if unread:
+            reference = dict(reference, authors=[])  # a stand-in is no author to compare
         data, findings = assess_contributors(reference, data, findings)
         if isinstance(data, dict) and data.get('_verification_basis') != 'arxiv_preprint_fallback':
             from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -3634,6 +3640,8 @@ class ArxivReferenceChecker:
             # the shared two-source rule to them again so every path agrees.
             from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
             findings = _Hybrid.__new__(_Hybrid)._require_author_corroboration(reference, data, findings)
+            if unread and not (data.get('web_metadata') or data.get('github_metadata')):
+                findings = [*(findings or []), *compare_unread_text(reference, data)]
         from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
         from refchecker.utils.doi_utils import extract_cited_doi
         # With a cited publication DOI, preprint versions only count for the
@@ -3709,6 +3717,11 @@ class ArxivReferenceChecker:
             return direct_source_result
 
         if not errors:
+            if verified_data is None:
+                # No finding only confirms an entry that was checked. Here nothing
+                # was: read the cited page, or say that there is nothing to check.
+                return self.verify_webpage_reference(reference, any_site=True) or (
+                    [{"error_type": "unverified", "error_details": "Reference could not be verified"}], paper_url, None)
             return None, paper_url, verified_data
 
         return errors, paper_url, verified_data

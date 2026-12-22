@@ -155,16 +155,17 @@ class OpenAlexReferenceChecker:
             f"(rate limit or connection error; last error: {last_error})"
         )
     
-    def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
+    def get_work_by_doi(self, doi: str, *, raise_failure: bool = False) -> Optional[Dict[str, Any]]:
+        """Return the work or None. No search follows a lookup without a title, so that one raises its failure."""
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'openalex', 'get_by_doi', doi)
         if hit is not None:
             return hit
-        result = self._get_work_by_doi_uncached(doi)
+        result = self._get_work_by_doi_uncached(doi, **({'raise_failure': True} if raise_failure else {}))
         cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'get_by_doi', doi, result)
         return result
 
-    def _get_work_by_doi_uncached(self, doi: str) -> Optional[Dict[str, Any]]:
+    def _get_work_by_doi_uncached(self, doi: str, *, raise_failure: bool = False) -> Optional[Dict[str, Any]]:
         # Clean DOI - remove any prefixes
         clean_doi = doi
         if doi.startswith('doi:'):
@@ -182,6 +183,7 @@ class OpenAlexReferenceChecker:
         params = {
             "select": OPENALEX_WORK_FIELDS,
         }
+        failure = None
         
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
@@ -201,10 +203,12 @@ class OpenAlexReferenceChecker:
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")
                 return work_data
                 
-            except (provider_http.RateLimited, provider_http.DeadlineReached):
+            except (provider_http.RateLimited, provider_http.DeadlineReached) as e:
                 # As before, a lookup the provider keeps refusing finds nothing.
+                failure = e
                 break
             except requests.exceptions.RequestException as e:
+                failure = e
                 note_exception('openalex', 'doi_lookup', e)
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.debug(f"OpenAlex request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
@@ -212,6 +216,8 @@ class OpenAlexReferenceChecker:
         
         # If we get here, all retries failed
         logger.error(f"Failed to get work by DOI from OpenAlex after {self.max_retries} attempts")
+        if raise_failure and failure is not None:
+            raise failure
         return None
     
     def compare_authors(self, cited_authors: List[str], openalex_authors: List[Dict[str, Any]]) -> Tuple[bool, str]:
@@ -368,7 +374,8 @@ class OpenAlexReferenceChecker:
         
         if doi:
             # Try to get the work by DOI
-            work_data = self.get_work_by_doi(doi)
+            only_identifier = not (title or raw_text)
+            work_data = self.get_work_by_doi(doi, **({'raise_failure': True} if only_identifier else {}))
             
             if work_data:
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")

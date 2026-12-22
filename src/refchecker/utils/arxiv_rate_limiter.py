@@ -139,6 +139,11 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
         return None
 
 
+def arxiv_page_is_missing(url: str) -> bool:
+    """Whether arXiv answered that the page does not exist (HTTP 404)."""
+    return (_arxiv_cache.get(url) or (None,))[0] == 404
+
+
 def get_arxiv_cache_stats() -> Dict[str, int]:
     """Return cache hit/miss statistics."""
     return _arxiv_cache.stats()

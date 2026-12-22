@@ -1,8 +1,14 @@
-"""Read author, title and year of a cited web page that are printed clearly before its URL."""
+"""Read author, title and year of a cited web page that are printed clearly before its URL.
+
+Also compare the text of an entry the parser could not read with the record its link names.
+"""
 
 import re
+import unicodedata
 from typing import List, NamedTuple, Optional
 
+from refchecker.utils.contributors import author_names
+from refchecker.utils.error_utils import create_year_warning, format_three_line_mismatch, format_title_mismatch
 from refchecker.utils.publication_fields import names_container
 from refchecker.utils.unquoted_books import _BYLINE_SEPARATOR, _ORGANIZATION, _personal_name, _plausible_title
 
@@ -28,6 +34,15 @@ def without_url_stand_in(saved):
         return saved
     return mark_url_reference({
         key: value if key == 'extraction_provenance' else without_url_stand_in(value) for key, value in saved.items()})
+
+
+def is_unread_citation(reference):
+    """Whether the parser read only a link: its stand-in, or a URL with neither title nor author."""
+    authors = reference.get('authors') or []
+    if URL_REFERENCE in authors or not authors and reference.get('url_reference'):
+        return True
+    return bool(reference.get('url') or reference.get('cited_url')) and (
+        not str(reference.get('title') or '').strip() and authors in ([], ['Unknown Author']))
 
 
 class WebCitation(NamedTuple):
@@ -189,3 +204,78 @@ def read_web_citation(raw_text) -> Optional[WebCitation]:
     # Numbered lists drop an entry that fails this check, e.g. "Ministry of Health and Child Care".
     from refchecker.utils.text_utils import validate_parsed_references
     return citation if validate_parsed_references([citation._asdict()], require_all=True)['is_valid'] else None
+
+
+_PRINTED_IDENTIFIER = re.compile(r'https?://\S+|\b(?:doi|arxiv)\s*[:.]\s*\S+|\b10\.\d{4,9}/\S+', re.I)
+# Words around a link and between bibliographic fields; they name no work and no author.
+_FILLER = frozenset(
+    'online available at from url link doi arxiv preprint see also cf verfügbar abrufbar unter siehe'
+    ' et al and und in the of vol no nr pp ed eds'.replace('ü', 'u').split())
+
+
+def _words(text):
+    text = re.sub(r'</?[a-z]+>', '', str(text or ''))  # Crossref keeps <i> and <sub> in titles
+    text = unicodedata.normalize('NFKD', text).casefold()
+    text = ''.join(char for char in text if not unicodedata.combining(char))
+    return re.findall(r'[^\W_]+', text)
+
+
+def _find_title(title, words):
+    """Return the positions of the title in the words; a hyphenated line break does not hide it."""
+    wanted = ''.join(_words(title))
+    ends = [0]
+    for word in words:
+        ends.append(ends[-1] + len(word))
+    text = ''.join(words)
+    start = text.find(wanted) if wanted else -1
+    while start >= 0:
+        if start in ends and start + len(wanted) in ends:
+            return ends.index(start), ends.index(start + len(wanted))
+        start = text.find(wanted, start + 1)
+    return None
+
+
+def unread_text(reference):
+    """Return what is printed next to the link of an unread entry."""
+    text, title = reference.get('raw_text') or '', reference.get('title') or ''
+    if text.lstrip().startswith('@') or ''.join(_words(title)) not in ''.join(_words(text)):
+        text = title  # BibTeX source, or a title the user added
+    return ' '.join(_PRINTED_IDENTIFIER.sub(' ', _LABEL.sub('', without_access_note(text), count=1)).split())
+
+
+def compare_unread_text(reference, record):
+    """Findings where the text of an unread entry does not fit the record found for its identifier.
+
+    The text has no reliable fields. It fits if it contains the title of the
+    record, or nothing the record does not name as well ("Miller 2020").
+    """
+    printed = unread_text(reference)
+    words = _words(printed)
+    found_title = record.get('title') or ''
+    main_title = found_title.split(':')[0]
+    place = _find_title(found_title, words) or (
+        _find_title(main_title, words) if len(_words(main_title)) >= 3 else None)
+    names = author_names(record)
+    author_words = {word for name in names for word in _words(name) if len(word) > 1}
+
+    link = f"{reference.get('url')} {reference.get('cited_url')} {reference.get('doi')}"  # may be wrapped in the text
+    known = {*_FILLER, *author_words, *_words(found_title), *_words(link), *(
+        word for field in ('venue', 'journal', 'container-title', 'publisher') for word in _words(record.get(field)))}
+
+    def unexplained(part):
+        return any(len(word) > 1 and not word.isdigit() and word not in known for word in part)
+
+    if not place and unexplained(words):
+        return [{'warning_type': 'title', 'warning_details': format_title_mismatch(printed, found_title),
+                 'correction_supported': False}]
+    findings = []
+    before = words[:place[0]] if place else []
+    if author_words and unexplained(before) and author_words.isdisjoint(words):
+        findings.append({'warning_type': 'author', 'warning_details': format_three_line_mismatch(
+            'Author mismatch', printed, ', '.join(names)), 'correction_supported': False})
+    outside = before + words[place[1]:] if place else words
+    years = [int(word) for word in outside if re.fullmatch(_YEAR, word)]
+    found_year = re.fullmatch(_YEAR, str(record.get('year') or ''))
+    if years and found_year and all(abs(year - int(found_year[0])) > 1 for year in years):
+        findings.append({**create_year_warning(years[-1], int(found_year[0])), 'correction_supported': False})
+    return findings

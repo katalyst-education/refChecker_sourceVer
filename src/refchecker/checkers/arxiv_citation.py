@@ -40,7 +40,7 @@ from pybtex.database import parse_string
 from pybtex.exceptions import PybtexError
 
 from refchecker.utils import provider_http
-from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
+from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get, arxiv_page_is_missing
 from refchecker.utils.arxiv_versions import submission_years
 from refchecker.utils.text_utils import (
     normalize_text,
@@ -784,8 +784,11 @@ class ArXivCitationChecker:
         # Fetch authoritative BibTeX (latest version)
         bibtex_content = self.fetch_bibtex(arxiv_id)
         
+        only_identifier = not (cited_title or cited_authors or cited_year)
         if not bibtex_content:
             logger.debug(f"ArXivCitationChecker: Could not fetch BibTeX for {arxiv_id}")
+            if only_identifier and arxiv_page_is_missing(f"{self.base_url}/{arxiv_id}"):
+                return None, [], None
             return None, [{"error_type": "api_failure", "error_details": f"Could not fetch ArXiv BibTeX for {arxiv_id}"}], None
         
         latest_data = self.parse_bibtex(bibtex_content)
@@ -831,7 +834,7 @@ class ArXivCitationChecker:
             use_flexible_validation=True,
             context={'arxiv_match': True,
                      'cited_doi': reference.get('doi') or reference.get('DOI')}
-        )
+        ) if not only_identifier else None
         if year_warning:
             try:
                 cited_year_int = int(cited_year)

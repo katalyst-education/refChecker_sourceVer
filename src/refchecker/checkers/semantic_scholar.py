@@ -1195,8 +1195,10 @@ class NonArxivReferenceChecker:
                             logger.debug(f"Author-based search best score {best_score:.2f} below threshold")
         
         # If we still couldn't find the paper, try ArXiv search/API fallbacks
-        # (direct ArXiv ID lookup was already tried above before title match)
-        if not paper_data and arxiv_id:
+        # (direct ArXiv ID lookup was already tried above before title match).
+        # Without any cited text they would only ask for the same ID again.
+        has_cited_text = bool(title or raw_text)
+        if not paper_data and arxiv_id and has_cited_text:
             if arxiv_id:
                 logger.debug(f"Trying ArXiv search fallback for: {arxiv_id}")
                 search_results = self.search_paper(f"arXiv:{arxiv_id}")
@@ -1275,7 +1277,7 @@ class NonArxivReferenceChecker:
                         logger.debug(f"Paper not found in ArXiv API: {arxiv_id}")
         
         # Check for ArXiv ID mismatch before doing raw text search
-        if not paper_data and url and 'arxiv.org/abs/' in url:
+        if not paper_data and url and 'arxiv.org/abs/' in url and has_cited_text:
             # Extract ArXiv ID to check if it would cause a mismatch
             arxiv_match = re.search(r'arxiv\.org/abs/([^\s/?#]+)', url)
             if arxiv_match:

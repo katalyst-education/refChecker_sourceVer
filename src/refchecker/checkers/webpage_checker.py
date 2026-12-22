@@ -94,7 +94,7 @@ class WebPageChecker:
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
     
-    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False):
+    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False, any_site: bool = False):
         """
         Initialize web page checker
         
@@ -105,6 +105,7 @@ class WebPageChecker:
         """
         self.request_delay = request_delay
         self.within_scope = within_scope
+        self.any_site = any_site
         self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -194,14 +195,14 @@ class WebPageChecker:
             return False
 
         url_lower = url.lower()
-        if 'github.com' in parsed.hostname.lower():
+        if 'github.com' in parsed.hostname.lower() and not self.any_site:
             return False
         if 'api.semanticscholar.org/corpusid:' in url_lower:
             return False
         non_web_extensions = ('.doc', '.docx', '.zip', '.tar.gz', '.exe', '.dmg')
         if any(url_lower.endswith(extension) for extension in non_web_extensions):
             return False
-        return not self.is_scholarly_source_url(url)
+        return self.any_site or not self.is_scholarly_source_url(url)
 
     def is_scholarly_source_url(self, url: str) -> bool:
         """Return whether ``url`` belongs to a scholarly metadata provider.
