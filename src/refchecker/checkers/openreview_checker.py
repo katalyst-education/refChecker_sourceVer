@@ -34,6 +34,7 @@ from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import urlparse, parse_qs
 from bs4 import BeautifulSoup
 from refchecker.checkers.provider_retry import ProviderRetryPolicy, ProviderUnavailable, retry_after_seconds
+from refchecker.utils import provider_http
 from refchecker.utils.text_utils import (
     normalize_text, clean_title_basic, is_name_match, 
     calculate_title_similarity, compare_authors, 
@@ -96,7 +97,7 @@ class OpenReviewReferenceChecker:
     # A longer Retry-After is not waited for; the lookup ends as rate limited.
     MAX_RETRY_DELAY = ProviderRetryPolicy.MAX_RETRY_DELAY
 
-    def __init__(self, request_delay: float = 1.0, *, wait=None):
+    def __init__(self, request_delay: float = 1.0, *, wait=None, check_cancelled=None):
         """
         Initialize the OpenReview client
         
@@ -104,8 +105,10 @@ class OpenReviewReferenceChecker:
             request_delay: Delay between requests to be respectful to OpenReview servers
             wait: Called with the seconds to wait before a request or a retry.
                 A caller passes a cancellable wait; the default sleeps.
+            check_cancelled: Raise if the lookup has been cancelled, even when no wait is needed.
         """
         self._wait = wait
+        self._check_cancelled = check_cancelled
         self.base_url = "https://openreview.net"
         self.api_url = "https://api.openreview.net"
         self.api_v2_url = "https://api2.openreview.net"
@@ -271,7 +274,7 @@ class OpenReviewReferenceChecker:
     
     def _pause(self, seconds: float) -> None:
         # time.sleep is looked up here so that the default stays replaceable.
-        (self._wait or time.sleep)(seconds)
+        provider_http.wait_within_scope(seconds, wait=self._wait or time.sleep)
 
     @staticmethod
     def _retry_after(response: requests.Response) -> float:
@@ -296,33 +299,40 @@ class OpenReviewReferenceChecker:
             time_since_last = current_time - self.last_request_time
 
             if time_since_last < self.request_delay:
+                provider_http.adapter_request_timeout('openreview', timeout)
+                if self._check_cancelled is not None:
+                    self._check_cancelled()
                 self._pause(self.request_delay - time_since_last)
 
+            logger.debug(f"Making request to: {url}")
+            if self._check_cancelled is not None:
+                self._check_cancelled()
+            request_timeout = provider_http.adapter_request_timeout('openreview', timeout)
             try:
-                logger.debug(f"Making request to: {url}")
-                response = getattr(self.session, method)(url, timeout=timeout, **kwargs)
-                self.last_request_time = time.time()
-                logger.debug(f"Request successful: {response.status_code}")
-
-                if self.requires_browser_verification(response) or response.status_code not in (429, 403):
-                    return response
-
-                if attempt == max_attempts - 1:
-                    return response
-
-                retry_after = self._retry_after(response)
-                if retry_after > self.MAX_RETRY_DELAY:
-                    # Not waited for: the caller gets the 429 at once.
-                    logger.debug(f"OpenReview asked to retry after {retry_after:.0f}s; giving up on {url}")
-                    return response
-                backoff = max(retry_after, max(1.0, self.request_delay) * (2 ** attempt))
-                logger.debug(f"OpenReview rate limited request to {url}; retrying in {backoff:.1f}s")
-                self._pause(backoff)
+                response = getattr(self.session, method)(url, timeout=request_timeout, **kwargs)
             except requests.exceptions.RequestException as e:
                 logger.debug(f"Request failed for {url}: {type(e).__name__}: {e}")
                 if attempt == max_attempts - 1:
                     return None
                 self._pause(max(1.0, self.request_delay) * (attempt + 1))
+                continue
+
+            self.last_request_time = time.time()
+            logger.debug(f"Request successful: {response.status_code}")
+            provider_http.note_scan_retry_after('openreview', response)
+            if self.requires_browser_verification(response) or response.status_code not in (429, 403):
+                return response
+            if attempt == max_attempts - 1:
+                return response
+
+            retry_after = self._retry_after(response)
+            if retry_after > self.MAX_RETRY_DELAY:
+                # Not waited for: the caller gets the 429 at once.
+                logger.debug(f"OpenReview asked to retry after {retry_after:.0f}s; giving up on {url}")
+                return response
+            backoff = max(retry_after, max(1.0, self.request_delay) * (2 ** attempt))
+            logger.debug(f"OpenReview rate limited request to {url}; retrying in {backoff:.1f}s")
+            self._pause(backoff)
 
         return None
 

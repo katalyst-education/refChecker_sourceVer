@@ -295,7 +295,8 @@ class EnhancedHybridReferenceChecker:
         
         # Initialize OpenReview checker
         self.openreview = self._initialize_checker(
-            'openreview_checker', 'OpenReviewReferenceChecker', 'OpenReview checker'
+            'openreview_checker', 'OpenReviewReferenceChecker', 'OpenReview checker',
+            wait=self._wait_or_cancel, check_cancelled=self._raise_if_cancelled,
         )
         
         # Initialize DBLP checker (curated CS bibliography, strong for conferences)
@@ -1947,7 +1948,7 @@ class EnhancedHybridReferenceChecker:
         except requests.exceptions.Timeout as e:
             duration = time.time() - start_time
             self._update_api_stats(api_name, False, duration)
-            failure_type = 'timeout'
+            failure_type = 'deadline' if isinstance(e, provider_http.DeadlineReached) else 'timeout'
             logger.info(
                 "[DATABASE_TRACE] stage=result database=%s status=timeout duration_ms=%d detail=%r",
                 api_name, round(duration * 1000), str(e),
@@ -4150,6 +4151,8 @@ class EnhancedHybridReferenceChecker:
                 # Add jitter to prevent thundering herd (±25% randomization)
                 jitter = delay * 0.25 * (2 * random.random() - 1)
                 final_delay = max(0.5, delay + jitter)
+                if provider_http.adapter_retry_blocked(api_name, final_delay):
+                    continue
                 
                 logger.debug(f"Enhanced Hybrid: Waiting {final_delay:.1f}s before retrying {api_name} after {failure_type} failure")
                 self._emit_database_event(
@@ -4356,10 +4359,12 @@ class EnhancedHybridReferenceChecker:
                 logger.debug(f"Enhanced Hybrid: OpenReview search found no results in {duration:.2f}s")
                 return None, [], None, False, 'not_found', ''
                 
+        except VerificationCancelled:
+            raise
         except requests.exceptions.Timeout as e:
             duration = time.time() - start_time
             self._update_api_stats('openreview', False, duration)
-            failure_type = 'timeout'
+            failure_type = 'deadline' if isinstance(e, provider_http.DeadlineReached) else 'timeout'
             logger.debug(f"Enhanced Hybrid: OpenReview search timed out in {duration:.2f}s: {e}")
             return None, [], None, False, failure_type, self._format_failure_detail(
                 'openreview',

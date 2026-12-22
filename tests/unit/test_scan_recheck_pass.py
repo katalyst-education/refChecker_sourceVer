@@ -8,6 +8,7 @@ import asyncio
 import copy
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -441,3 +442,246 @@ def test_a_result_that_stays_unavailable_is_never_reused_from_the_cache(clock):
 
     cached = asyncio.run(database.db.lookup_verified_reference(dict(FOUND)))
     assert not (cached and ProgressRefChecker._can_reuse_cached_result(cached['result']))
+
+
+_RATE_LIMITED_ADAPTERS = ('openreview_id', 'openreview_title', 'dnb', 'tib', 'zdb', 'open_library')
+_FIXTURE_TITLE = 'Synthetic bibliographic record for offline review'
+_FIXTURE_OR_URL = 'https://openreview.net/forum?id=sourceFixture7'
+
+
+class _UnmockedTransport(BaseException):
+    pass
+
+
+def _deny_transport(*args, **kwargs):
+    raise _UnmockedTransport('unmocked HTTP transport')
+
+
+@pytest.fixture
+def adapter_scan(clock, monkeypatch):
+    from refchecker.checkers import dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker
+    from refchecker.checkers.webpage_checker import WebPageChecker
+
+    Hybrid = enhanced_hybrid_checker.EnhancedHybridReferenceChecker
+    initialize = Hybrid._initialize_checker
+    for module in (dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker):
+        monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(requests.sessions.Session, 'request', _deny_transport)
+    monkeypatch.setattr(requests, 'get', _deny_transport)
+    monkeypatch.setattr(WebPageChecker, 'verify_raw_url_for_unverified_reference',
+                        lambda *_: (None, [], None))
+
+    def make(name, send, *, cancel_event=None):
+        target = ('OpenReviewReferenceChecker' if name.startswith('openreview_') else
+                  'OpenLibraryReferenceChecker' if name == 'open_library' else
+                  f'{name.title()}SruReferenceChecker')
+
+        def initialize_only_target(self, module_name, class_name, *args, **kwargs):
+            if class_name == target:
+                return initialize(self, module_name, class_name, *args, **kwargs)
+
+        monkeypatch.setattr(Hybrid, '_initialize_checker', initialize_only_target)
+        hybrid = Hybrid(enable_openalex=False, enable_arxiv_citation=False, cancel_event=cancel_event)
+        monkeypatch.setattr(hybrid, '_cross_verify_secondary', lambda *_: None)
+        ref = {'title': _FIXTURE_TITLE, 'authors': ['Ana Example'], 'ref_uid': name}
+        if name.startswith('openreview_'):
+            adapter = hybrid.openreview
+            adapter.request_delay = 0
+            adapter.session.get = adapter.session.post = send
+            if name == 'openreview_title':
+                ref['venue'] = 'ICLR'
+            else:
+                ref['url'] = _FIXTURE_OR_URL
+        else:
+            adapter = getattr(hybrid, name)
+            monkeypatch.setattr(adapter, '_wait_for_slot', lambda: None)
+            monkeypatch.setattr(requests, 'get', send)
+            ref['type'] = 'journal' if name == 'zdb' else 'book'
+        adapter.cache_dir = None
+        checker = _checker(SimpleNamespace(verify=hybrid.verify_reference))
+        if name.startswith('openreview_'):
+            del checker._verify_reference
+            checker.checker = hybrid
+        return hybrid, checker, ref
+
+    return make
+
+
+def _adapter_answer(name, status, retry_after=None, *, hit=False):
+    response = requests.Response()
+    response.status_code = status
+    if retry_after is not None:
+        response.headers['Retry-After'] = str(retry_after)
+    if name.startswith('openreview_'):
+        note = {'id': 'sourceFixture7', 'content': {'title': {'value': _FIXTURE_TITLE},
+                                                   'authors': {'value': ['Ana Example']}}}
+        response.json = lambda: {'notes': [note] if hit else []}
+    elif name == 'open_library':
+        record = {'key': '/works/OL100007W', 'title': _FIXTURE_TITLE,
+                  'author_name': ['Ana Example'], 'first_publish_year': 2024}
+        response.json = lambda: {'docs': [record] if hit else []}
+    else:
+        response._content = (b'<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">'
+                             b'<numberOfRecords>0</numberOfRecords><records/></searchRetrieveResponse>')
+    return response
+
+
+def _scan_adapter(checker, reference):
+    rows, *counts = asyncio.run(checker._check_references_parallel([reference], 1))
+    frames = [row for event, row in checker.events if event == 'reference_result']
+    return rows[0], counts, frames
+
+
+@pytest.mark.parametrize('name', _RATE_LIMITED_ADAPTERS)
+def test_real_adapter_long_retry_after_skips_followup_without_sleeping(clock, adapter_scan, name):
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(url)
+        return _adapter_answer(name, 429, 3600)
+
+    _hybrid, checker, ref = adapter_scan(name, send)
+    started_at = clock.now
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(sends) == 1, sends
+    assert clock.now == started_at and clock.pauses == []
+    assert len(frames) == 1 and is_source_unavailable(row)
+    assert row['errors'][0]['sources_negative'] == 0
+
+
+@pytest.mark.parametrize('name', _RATE_LIMITED_ADAPTERS)
+def test_real_adapter_short_retry_after_recovers_like_full_scan(clock, adapter_scan, monkeypatch, tmp_path, name):
+    sends = []
+    down = False
+    hit = name.startswith('openreview_') or name == 'open_library'
+
+    def send(url, **kwargs):
+        sends.append(clock.now)
+        return _adapter_answer(name, 429, 4) if down else _adapter_answer(name, 200, hit=hit)
+
+    _, nominal, ref = adapter_scan(name, send)
+    expected, expected_counts, _ = _scan_adapter(nominal, ref)
+    empty_cache = Database(str(tmp_path / 'recovery.db'))
+    asyncio.run(empty_cache.init_db())
+    monkeypatch.setattr(database, 'db', empty_cache)
+    _, checker, ref = adapter_scan(name, send)
+    sends.clear()
+    down = True
+    monkeypatch.setattr(wrapper, 'REFERENCE_TIMEOUT_SECONDS', 2)
+
+    async def scoped_inline(check, *args):
+        with provider_http.request_scope(deadline=clock.now + wrapper.REFERENCE_TIMEOUT_SECONDS):
+            return check(*args)
+
+    monkeypatch.setattr(wrapper, '_run_reference_check', scoped_inline)
+    record = checker.progress_callback
+
+    async def recover(event, data):
+        nonlocal down
+        await record(event, data)
+        if event == 'reference_result' and is_source_unavailable(data):
+            down = False
+
+    checker.progress_callback = recover
+    row, counts, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) == 2 and is_source_unavailable(frames[0])
+    assert frames[0]['errors'][0]['sources_negative'] == 0
+    assert len(sends) > 1 and sends[1] - sends[0] == pytest.approx(4)
+    assert sum(clock.pauses) == pytest.approx(4)
+    assert _finding(row) == _finding(expected) and counts == expected_counts
+
+
+@pytest.mark.parametrize('name', ('openreview_id', 'openreview_title'))
+def test_real_hybrid_openreview_rechecks_cancel_after_wait_and_before_send(adapter_scan, name):
+    from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+
+    sends = []
+
+    class CancelJustAfterWait:
+        cancelled = False
+
+        def is_set(self):
+            return self.cancelled
+
+        def wait(self, _seconds):
+            self.cancelled = True
+            return False  # cancel arrives just after the wait reports a timeout
+
+    def send(url, **kwargs):
+        sends.append(url)
+        return _adapter_answer(name, 429, 1)
+
+    hybrid, _, reference = adapter_scan(name, send, cancel_event=CancelJustAfterWait())
+
+    with pytest.raises(VerificationCancelled):
+        hybrid.verify_reference(reference)
+    assert len(sends) == 1
+
+
+@pytest.mark.parametrize('name', ('openreview_id', 'openreview_title'))
+def test_real_hybrid_openreview_deadline_is_not_a_nonmatch(clock, adapter_scan, name):
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(kwargs['timeout'])
+        return _adapter_answer(name, 429, 7)
+
+    hybrid, _, reference = adapter_scan(name, send)
+    start = clock.now
+    with provider_http.request_scope(deadline=start + 2):
+        data, findings, _ = hybrid.verify_reference(reference)
+
+    assert sends == [2]
+    assert clock.now == start
+    assert data is None and findings[0]['verification_reason'] == 'provider_failure'
+    assert findings[0]['sources_failed'] == ['openreview'] and findings[0]['sources_negative'] == 0
+
+
+
+def test_real_adapter_cooldown_does_not_block_an_unrelated_row_or_new_scan(clock, adapter_scan):
+    openreview_sends = []
+    down = True
+
+    def send(url, **kwargs):
+        openreview_sends.append(clock.now)
+        return (_adapter_answer('openreview_title', 429, 3600) if down else
+                _adapter_answer('openreview_title', 200, hit=True))
+
+    hybrid, checker, openreview_ref = adapter_scan('openreview_title', send)
+    other = _Source(clock, {FOUND['title']: ['timeout']})
+    checker._verify_reference = lambda ref: (
+        hybrid.verify_reference(ref) if ref['ref_uid'] == 'openreview_title' else other.verify(ref))
+
+    rows, *_ = asyncio.run(checker._check_references_parallel(
+        [openreview_ref, {**FOUND, 'ref_uid': 'other'}], 2))
+    assert is_source_unavailable(rows[0]) and rows[1]['status'] == 'verified'
+    assert openreview_sends == [clock.now] and clock.pauses == []
+    assert other.lookups == [FOUND['title']] * 2
+
+    down = False
+    row, _, frames = _scan_adapter(checker, openreview_ref)
+    assert row['status'] == 'verified'
+    assert len(openreview_sends) == 3 and not is_source_unavailable(frames[-1])
+
+
+@pytest.mark.parametrize('name', _RATE_LIMITED_ADAPTERS)
+def test_real_adapter_short_retry_after_can_recover_in_same_lookup(clock, adapter_scan, name):
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(clock.now)
+        return (_adapter_answer(name, 429, 1) if len(sends) == 1 else
+                _adapter_answer(name, 200))
+
+    _, checker, ref = adapter_scan(name, send)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert sends[1] - sends[0] == pytest.approx(1)
+    assert len(frames) == 1 and not is_source_unavailable(row)
+    assert clock.pauses == []
+    if name == 'openreview_id':
+        assert row['errors'][0]['error_details'] == 'Paper not found on OpenReview'
+    else:
+        assert row['errors'][0]['verification_reason'] == 'no_match'

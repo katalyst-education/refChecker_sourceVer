@@ -1408,13 +1408,18 @@ def _recheck_cooldown_remaining():
     return max(provider_http.cooldown_remaining().values(), default=0.0)
 
 
+def _scan_cooldown_for_row(row):
+    failed_sources = (provider for issue in row.get('errors') or []
+                      for provider in issue.get('sources_failed') or [])
+    return provider_http.scan_retry_after_remaining(failed_sources)
+
+
 async def _run_reference_check(check, *args):
     """Run the check of one reference in a worker thread, for REFERENCE_TIMEOUT_SECONDS at most.
 
     The thread of a check that timed out runs on. The deadline travels with
     the context (to_thread copies it, as it copies the scan recorder), so such
-    a check no longer waits for or sends to OpenAlex, Semantic Scholar or
-    Crossref.
+    a check no longer waits for or sends to providers that honor the scope.
     """
     with provider_http.request_scope(deadline=time.monotonic() + REFERENCE_TIMEOUT_SECONDS):
         return await asyncio.wait_for(asyncio.to_thread(check, *args), timeout=REFERENCE_TIMEOUT_SECONDS)
@@ -3866,11 +3871,11 @@ class ProgressRefChecker:
         Only rows that are unverified because a source failed or the check
         timed out (is_source_unavailable) and that the user has not changed.
         Each takes the path of the scan itself, so the result is the one a scan
-        with answering sources gives. Every round first waits for the cooldown
-        after HTTP 429 to end; a cooldown that outlasts the budget ends the
-        pass at once. What is still unanswered afterwards stays unverified with
-        its reason and is final. A result replaces its row through the events
-        of the scan: reference_result, then summary_update.
+        with answering sources gives. A row is retried only after the cooldowns
+        that apply to it expire and only within budget. A cooldown for one
+        catalogue must not block an unrelated row. What is still unanswered
+        stays unverified with its reason and is final. A result replaces its row
+        through the events of the scan: reference_result, then summary_update.
         """
         deadline = time.monotonic() + RECHECK_BUDGET_SECONDS
         loop = asyncio.get_event_loop()
@@ -3879,22 +3884,32 @@ class ProgressRefChecker:
             return await self._check_single_reference_with_limit(
                 references[idx], idx, total_refs, loop, limiter=limiter, recheck_until=deadline)
 
-        for _round in range(RECHECK_MAX_ROUNDS):
-            open_rows = {
-                idx: row for idx, row in sorted(results.items())
-                if is_source_unavailable(row) and not any(row.get(field) for field in _USER_CHANGE_FIELDS)
-            }
-            if not open_rows:
+        attempts = {}
+        while True:
+            now = time.monotonic()
+            paced_wait = _recheck_cooldown_remaining()
+            open_rows = {}
+            ready_in = []
+            for idx, row in sorted(results.items()):
+                if (attempts.get(idx, 0) >= RECHECK_MAX_ROUNDS or not is_source_unavailable(row)
+                        or any(row.get(field) for field in _USER_CHANGE_FIELDS)):
+                    continue
+                wait = max(paced_wait, _scan_cooldown_for_row(row))
+                if now + wait >= deadline:
+                    continue
+                if wait > 0:
+                    ready_in.append(wait)
+                else:
+                    open_rows[idx] = row
+            if not open_rows and not ready_in:
                 return
-            while True:
-                await self._check_cancelled()
-                wait = _recheck_cooldown_remaining()
-                if time.monotonic() + wait >= deadline:
-                    return
-                if wait <= 0:
-                    break
-                await _recheck_sleep(min(wait, _RECHECK_CANCEL_POLL_SECONDS))
+            await self._check_cancelled()
+            if not open_rows:
+                await _recheck_sleep(min(min(ready_in), _RECHECK_CANCEL_POLL_SECONDS))
+                continue
 
+            for idx in open_rows:
+                attempts[idx] = attempts.get(idx, 0) + 1
             limiter = create_limiter()
             # Checks still running when the budget ends send nothing more to
             # the paced providers; the tasks copy this scope.
@@ -4009,12 +4024,14 @@ class ProgressRefChecker:
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
         tasks = []
-        for idx, ref in enumerate(references):
-            task = asyncio.create_task(
-                self._check_single_reference_with_limit(ref, idx, total_refs, loop, limiter=session_limiter),
-                name=f"ref-check-{idx}"
-            )
-            tasks.append((idx, task))
+        scan_retry_after = provider_http.ScanRetryAfter()
+        with scan_retry_after.track():
+            for idx, ref in enumerate(references):
+                task = asyncio.create_task(
+                    self._check_single_reference_with_limit(ref, idx, total_refs, loop, limiter=session_limiter),
+                    name=f"ref-check-{idx}"
+                )
+                tasks.append((idx, task))
         
         task_creation_time = time.time()
         debug_log(f"[TIMING] Tasks created in {task_creation_time - start_time:.3f}s")
@@ -4144,8 +4161,9 @@ class ProgressRefChecker:
                 # This prevents stalls when many cache hits complete rapidly
                 await asyncio.sleep(0)
         
-        await self._recheck_unavailable_references(
-            references, results, total_refs, {"regex_count": regex_count, "llm_count": llm_count})
+        with scan_retry_after.track():
+            await self._recheck_unavailable_references(
+                references, results, total_refs, {"regex_count": regex_count, "llm_count": llm_count})
 
         total_time = time.time() - start_time
         debug_log(f"[TIMING] Total parallel check completed in {total_time:.3f}s for {total_refs} refs")

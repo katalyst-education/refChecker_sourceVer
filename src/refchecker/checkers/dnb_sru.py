@@ -18,6 +18,7 @@ from xml.etree import ElementTree
 
 import requests
 
+from refchecker.utils import provider_http
 from refchecker.utils.book_editions import book_edition_status
 
 from refchecker.config.settings import get_config
@@ -136,7 +137,7 @@ class DnbSruReferenceChecker:
             wait = max(0.0, checker_type._next_request_at - now)
             checker_type._next_request_at = max(now, checker_type._next_request_at) + self.request_delay
         if wait:
-            time.sleep(wait)
+            provider_http.wait_within_scope(wait)
 
     @staticmethod
     def _cql_quote(value: Any) -> str:
@@ -366,6 +367,7 @@ class DnbSruReferenceChecker:
         }
         for attempt in range(self.max_retries):
             try:
+                provider_http.adapter_request_timeout(self.catalog, 30)
                 self._wait_for_slot()
                 logger.info(
                     "[SRU_DATABASE_TRACE] stage=request database=%s endpoint=%r query=%r "
@@ -376,8 +378,9 @@ class DnbSruReferenceChecker:
                     self.base_url,
                     headers=self.headers,
                     params=params,
-                    timeout=30,
+                    timeout=provider_http.adapter_request_timeout(self.catalog, 30),
                 )
+                scan_delay = provider_http.note_scan_retry_after(self.catalog, response)
                 # The last 429 falls through to raise_for_status: a lasting
                 # rate limit is a failure, not an empty result.
                 if response.status_code == 429 and attempt < self.max_retries - 1:
@@ -386,7 +389,11 @@ class DnbSruReferenceChecker:
                         wait = float(retry_after) if retry_after else 2 ** attempt
                     except ValueError:
                         wait = 2 ** attempt
-                    time.sleep(min(30.0, max(1.0, wait)))
+                    if scan_delay is not None:
+                        if scan_delay > 30.0:
+                            raise provider_http.RateLimited(self.catalog, scan_delay)
+                        wait = scan_delay
+                    provider_http.wait_within_scope(min(30.0, max(1.0, wait)))
                     continue
                 response.raise_for_status()
                 results = self._parse_response(response.content)
@@ -403,6 +410,8 @@ class DnbSruReferenceChecker:
                     getattr(self, "cache_dir", None), self.catalog, "sru_search", cache_key, results
                 )
                 return results
+            except (provider_http.DeadlineReached, provider_http.RateLimited):
+                raise
             except requests.exceptions.RequestException as exc:
                 logger.info(
                     "[SRU_DATABASE_TRACE] stage=request_failure database=%s query=%r "
@@ -411,7 +420,7 @@ class DnbSruReferenceChecker:
                 )
                 if attempt == self.max_retries - 1:
                     raise
-                time.sleep(min(8, 2 ** attempt))
+                provider_http.wait_within_scope(min(8, 2 ** attempt))
         return []
 
     def _record_url(self, record: Dict[str, Any]) -> Optional[str]:

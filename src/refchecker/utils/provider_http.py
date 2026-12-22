@@ -50,6 +50,8 @@ MIN_INTERVAL_SECONDS = {'openalex': 0.1, 'crossref': 0.05, 'semantic_scholar': 0
 _LABELS = {'openalex': 'OpenAlex', 'semantic_scholar': 'Semantic Scholar', 'crossref': 'Crossref'}
 _HOSTS = {'api.openalex.org': 'openalex', 'api.semanticscholar.org': 'semantic_scholar',
           'api.crossref.org': 'crossref'}
+_ADAPTER_LABELS = {'openreview': 'OpenReview', 'dnb': 'DNB', 'tib': 'TIB', 'zdb': 'ZDB',
+                   'open_library': 'Open Library'}
 
 
 class RateLimited(requests.exceptions.RequestException):
@@ -61,7 +63,7 @@ class RateLimited(requests.exceptions.RequestException):
 
     def __init__(self, provider, retry_after_seconds):
         super().__init__(
-            f'{_LABELS[provider]} rate limited requests (HTTP 429); '
+            f'{(_LABELS | _ADAPTER_LABELS)[provider]} rate limited requests (HTTP 429); '
             f'next request in {math.ceil(retry_after_seconds)}s at the earliest'
         )
         self.provider = provider
@@ -89,6 +91,85 @@ class _ProviderState:
 
 _STATES = {provider: _ProviderState() for provider in _LABELS}
 _SCOPE = ContextVar('provider_http_scope', default=(math.inf, ()))
+_SCAN_RETRY_AFTER = ContextVar('provider_http_scan_retry_after', default=None)
+
+
+class ScanRetryAfter:
+    """Explicit adapter cooldowns local to one scan and shared by its worker threads."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._until = {}
+
+    @contextmanager
+    def track(self):
+        token = _SCAN_RETRY_AFTER.set(self)
+        try:
+            yield
+        finally:
+            _SCAN_RETRY_AFTER.reset(token)
+
+    def note(self, provider, seconds):
+        with self._lock:
+            self._until[provider] = max(self._until.get(provider, 0), time.monotonic() + seconds)
+
+    def remaining(self, providers):
+        with self._lock:
+            until = max((self._until.get(provider, 0) for provider in providers), default=0)
+        return max(0.0, until - time.monotonic())
+
+
+def note_scan_retry_after(provider, response):
+    """Record an explicit HTTP 429 Retry-After and return its delay in a scan only."""
+    scan = _SCAN_RETRY_AFTER.get()
+    if scan is None or response.status_code != 429:
+        return None
+    delay = _retry_after_seconds(response)
+    if delay is not None:
+        scan.note(provider, delay)
+    return delay
+
+
+def scan_retry_after_remaining(providers):
+    scan = _SCAN_RETRY_AFTER.get()
+    return scan.remaining(providers) if scan is not None else 0.0
+
+
+def adapter_request_timeout(provider, timeout):
+    """Check before sending, preserving the adapter's own pacing outside scans."""
+    remaining = _scope_time_left()
+    cooldown = scan_retry_after_remaining((provider,))
+    if cooldown:
+        raise RateLimited(provider, cooldown)
+    return min(timeout, remaining)
+
+
+def _scope_time_left(delay=0.0):
+    deadline, checks = _SCOPE.get()
+    for check in checks:
+        check()
+    remaining = deadline - time.monotonic()
+    if delay >= remaining:
+        raise DeadlineReached('Provider request not sent: the deadline of this check was reached')
+    return remaining
+
+
+def wait_within_scope(seconds, *, wait=None):
+    """Do not start a wait that would use up the check's remaining time."""
+    _scope_time_left(seconds)
+    if wait is None:
+        _sleep(seconds, _SCOPE.get()[1])
+    else:
+        wait(seconds)
+    _scope_time_left()
+
+
+def adapter_retry_blocked(provider, delay):
+    """Leave these adapters to the scan's retry when they cannot retry now."""
+    if provider not in _ADAPTER_LABELS:
+        return False
+    return (scan_retry_after_remaining((provider,)) > 0
+            or delay >= _SCOPE.get()[0] - time.monotonic())
 
 
 def reset():
