@@ -50,8 +50,9 @@ class Killed(BaseException):
 class Server:
     """The datasets API holding every release up to ``latest``; ``fault`` = (where, what, how often)."""
 
-    def __init__(self, latest, fault=None):
+    def __init__(self, latest, fault=None, no_diffs=None):
         self.latest = latest
+        self.no_diffs = no_diffs  # how the API says so: an empty list or a 404
         self.where, self.what, self.left = fault or (None, None, 0)
         self.requested, self.not_modified = [], 0
 
@@ -83,8 +84,10 @@ class Server:
             return 'listing', 200, json.dumps(
                 {'files': [f'{FILES}papers/{path[1]}/{name}' for name in _shards({})]}).encode()
         start, end = path[1], path[3]
-        if end == MUCH_LATER:
+        if end == MUCH_LATER or self.no_diffs == 404:
             return 'diffs', 404, b''
+        if self.no_diffs == 'empty':
+            return 'diffs', 200, b'{"diffs": []}'
         return 'diffs', 200, json.dumps({'diffs': [
             {'from_release': old, 'to_release': new,
              **{kind: [f'{FILES}{kind}/{old}_{new}/diff.gz'] for kind in files}}
@@ -242,6 +245,38 @@ def test_failed_release_lookup_leaves_own_archives_for_the_next_run(tmp_path, ru
     assert _untouched(tmp_path, own_files)
     assert run(Server(R1), action) == (True, ['latest'], R1, True)
     assert _untouched(tmp_path, own_files)
+
+
+# --- Behind the current release, and the API offers no diffs although the gap is small ---
+
+@pytest.mark.parametrize('no_diffs', ['empty', 404])
+@pytest.mark.parametrize('beside', ['kept downloads', 'own archives', 'unrelated archive'])
+def test_run_that_leaves_the_database_behind_is_a_failure(tmp_path, run, monkeypatch, caplog, beside, no_diffs):
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1' if beside == 'kept downloads' else '')
+    if beside == 'own archives':
+        _put(tmp_path, _shards(FIRST))
+    assert run(Server(R1))[0] is True
+    if beside == 'unrelated archive':
+        _put(tmp_path, {'other.gz': gzip.compress(b'not a paper\n')})
+    archives = {path.name: path.read_bytes() for path in tmp_path.glob('*.gz')}
+
+    for _ in range(3):
+        caplog.clear()
+        result = run(Server(R2, no_diffs=no_diffs))
+        assert result == (False, ['latest', 'diffs'], R1, True), 'nor is a complete database downloaded again'
+        errors = ' '.join(r.getMessage() for r in caplog.records if r.levelname == 'ERROR')
+        assert R1 in errors and R2 in errors and '--download-dataset' in errors
+
+    assert run(Server(R2)) == (True, ['latest', 'diffs', 'update_files', 'delete_files'], R2, True)
+    assert _untouched(tmp_path, archives)
+
+
+@pytest.mark.parametrize('no_diffs', ['empty', 404])
+def test_database_without_archives_is_still_downloaded_when_there_are_no_diffs(tmp_path, run, no_diffs):
+    run(Server(R1))
+
+    assert run(Server(R2, no_diffs=no_diffs))[:3] == (
+        True, ['latest', 'diffs', 'listing', 'archive', 'archive', 'archive'], R2)
 
 
 # --- The program only overwrites and deletes what it downloaded itself ---

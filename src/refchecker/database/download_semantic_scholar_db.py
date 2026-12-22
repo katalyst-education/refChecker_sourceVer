@@ -1404,15 +1404,23 @@ class SemanticScholarDownloader:
             if current_release != latest_release:
                 logger.info(f"Still behind (current: {current_release}, latest: {latest_release})")
                 if (
-                    not current_release
-                    or not self._find_local_dataset_files()
-                    or self._download_started(latest_release)
+                    current_release
+                    and self._find_local_dataset_files()
+                    and not self._download_started(latest_release)
                 ):
-                    logger.info("Downloading the dataset files that are still missing")
-                    success = self.download_dataset_files()
-                    if not success:
-                        logger.error("Failed to download dataset files")
-                        return False
+                    # Archives next to a complete database have always kept it
+                    # from being downloaded again, but it is still out of date.
+                    logger.error(
+                        f"The database is still at release {current_release}, the current one is "
+                        f"{latest_release}. The next run looks for updates again; --download-dataset "
+                        "downloads the current release as a whole."
+                    )
+                    return False
+                logger.info("Downloading the dataset files that are still missing")
+                success = self.download_dataset_files()
+                if not success:
+                    logger.error("Failed to download dataset files")
+                    return False
         except SemanticScholarRateLimitError as e:
             # Continuing would re-download the whole dataset, because a throttle
             # is indistinguishable here from "no incremental updates available".
