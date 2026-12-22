@@ -125,6 +125,22 @@ def test_endpoint_applies_and_restores_every_publication_field(endpoint, restore
     main._create_document_reextractor.assert_not_awaited()
 
 
+def test_reverifying_a_row_does_not_count_its_check_again(endpoint):
+    main, database, check_id, user, _inputs, verifier = endpoint
+
+    async def scenario():
+        row = await _save_row(database, check_id, {'status': 'unverified'})
+        await database.upsert_verified_reference(row, check_id=check_id)
+        for _ in range(2):
+            await main.verify_single_reference(check_id, f"uid:{row['ref_uid']}", None, user)
+        return await database.list_verified_references()
+
+    library = asyncio.run(scenario())
+    assert verifier.called
+    assert [item['times_seen'] for item in library] == [1]
+    assert library[0]['status'] != 'unverified'
+
+
 @pytest.mark.parametrize('cache_hit', [False, True])
 def test_corrected_survives_history_reload_and_same_citation_reverify(endpoint, monkeypatch, cache_hit):
     main, database, check_id, user, inputs, verifier = endpoint

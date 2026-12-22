@@ -1722,11 +1722,17 @@ class ProgressRefChecker:
                 # row remembers WHERE this ref was last seen. The Seen
                 # References tab uses these to link each row back to
                 # the originating check.
+                # A command line run has no stored check; it counts here instead.
+                if not hasattr(self, "_library_keys_this_run"):
+                    self._library_keys_this_run = set()
+                run_key = _db.reference_identity_key(data)
                 upsert_key = await _db.upsert_verified_reference(
                     data,
                     check_id=getattr(self, "check_id", None),
                     paper_title=getattr(self, "_current_paper_title", None) or getattr(self, "paper_title", None),
+                    already_counted=run_key in self._library_keys_this_run,
                 )
+                self._library_keys_this_run.add(run_key)
                 if upsert_key is not None:
                     if not hasattr(self, "_global_cache_writes"):
                         self._global_cache_writes = 0

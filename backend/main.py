@@ -9124,7 +9124,7 @@ async def _run_reference_search_job(
             raise RuntimeError("Failed to persist verified reference")
         screen_changed_doi(db, check_id, target, updated)
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 
@@ -9923,7 +9923,7 @@ async def _verify_single_reference_impl(
         )
     ):
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 
@@ -9999,7 +9999,7 @@ async def _verify_single_reference_impl(
     # replayed into an unrelated check.
     if not (body and (body.manual_edit or body.restore_extracted)):
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 

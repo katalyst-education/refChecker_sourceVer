@@ -36,6 +36,7 @@ BUSY_TIMEOUT_MS = 5000
 TABLE = "verified_reference_identity"
 ALIASES = "verified_reference_identity_alias"
 JOURNAL = "verified_reference_identity_dedupe_journal"
+SIGHTINGS = "verified_reference_sighting"
 _JOURNAL_DDL = f"""
     CREATE TABLE IF NOT EXISTS {JOURNAL} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,14 +256,32 @@ def _insert(conn: sqlite3.Connection, row: Dict[str, Any]) -> None:
     )
 
 
+def _merge_sightings(conn: sqlite3.Connection, target: str, keys: List[str]) -> int:
+    """Give the target the checks of every row; return how often a check counted more than once."""
+    if not _table_exists(conn, SIGHTINGS):
+        return 0
+    marks = ", ".join("?" * len(keys))
+    # Negative numbers mark counts from before the table existed, not a check.
+    shared = conn.execute(
+        f"SELECT COUNT(*) - COUNT(DISTINCT check_id) FROM {SIGHTINGS} WHERE identity_key IN ({marks}) AND check_id > 0",
+        keys,
+    ).fetchone()[0]
+    # The replaced keys keep theirs for the rollback.
+    conn.execute(
+        f"INSERT OR IGNORE INTO {SIGHTINGS} (identity_key, check_id)"
+        f" SELECT ?, check_id FROM {SIGHTINGS} WHERE identity_key IN ({marks})", (target, *keys),
+    )
+    return shared
+
+
 def _merge_group(conn: sqlite3.Connection, migration_id: str, kind: str, target: str, keys: List[str]) -> None:
     rows = [_select(conn, key) for key in keys]
     # Like a repeated check, the latest sighting wins; ties go to the smallest key.
     merged = dict(max(rows, key=lambda row: row["last_seen"] or ""))
     merged.update(
         identity_key=target,
-        # Sightings add up. A check can count more than once, so this is not a number of checks.
-        times_seen=sum(row["times_seen"] or 0 for row in rows),
+        # Counts add up, except for checks known to have counted on several rows.
+        times_seen=sum(row["times_seen"] or 0 for row in rows) - _merge_sightings(conn, target, keys),
         first_seen=min((row["first_seen"] for row in rows if row["first_seen"]), default=None),
     )
     conn.executemany(f"DELETE FROM {TABLE} WHERE identity_key = ?", [(key,) for key in keys])

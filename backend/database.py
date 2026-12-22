@@ -44,6 +44,17 @@ LIBRARY_ALIAS_DDL = """
         migration_id TEXT NOT NULL
     )
 """
+# Which check contained which library row. A check saves a reference many times
+# (first result, recheck rounds, completion) but counts once in times_seen.
+# A negative check_id marks a row counted before this table existed: every
+# check up to that number is part of its times_seen already.
+LIBRARY_SIGHTING_DDL = """
+    CREATE TABLE IF NOT EXISTS verified_reference_sighting (
+        identity_key TEXT NOT NULL,
+        check_id INTEGER NOT NULL,
+        PRIMARY KEY (identity_key, check_id)
+    ) WITHOUT ROWID
+"""
 
 
 class _ReportDesignation(NamedTuple):
@@ -741,6 +752,7 @@ class Database:
             await self._ensure_columns(db)
             await self._migrate_plaintext_secrets(db)
             await self._migrate_stale_verified_identity(db)
+            await self._create_library_sightings(db)
             
             # Create index for batch queries
             await db.execute("""
@@ -997,6 +1009,20 @@ class Database:
                     (encrypted, key),
                 )
 
+    @staticmethod
+    async def _create_library_sightings(db: aiosqlite.Connection):
+        """Add the sightings table once, leaving the stored counters as they are."""
+        async with db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_reference_sighting'"
+        ) as cursor:
+            if await cursor.fetchone():
+                return
+        await db.execute(LIBRARY_SIGHTING_DDL)
+        await db.execute(
+            "INSERT INTO verified_reference_sighting (identity_key, check_id) "
+            "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity"
+        )
+
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):
         """Drop pre-fix rows from the Seen-Refs cache.
 
@@ -1062,8 +1088,8 @@ class Database:
                 cursor.rowcount,
             )
         # v3 backfill: walk every completed check's results_json and
-        # upsert each ref. Idempotent — repeated keys just bump
-        # times_seen. Cheap: SQLite indexed reads + one INSERT per ref.
+        # upsert each ref. A key bumps times_seen once per check.
+        # Cheap: SQLite indexed reads + one INSERT per ref.
         if current_version < 3:
             try:
                 async with db.execute(
@@ -1078,6 +1104,7 @@ class Database:
                     if saved is None:
                         continue
                     paper_title, results = saved
+                    counted = set()
                     for ref in results:
                         if not isinstance(ref, dict):
                             continue
@@ -1085,6 +1112,8 @@ class Database:
                             ident = self.reference_identity_key(ref)
                             if not ident:
                                 skipped += 1
+                                continue
+                            if ident in counted:
                                 continue
                             authors_field = (
                                 ref.get("authors") if isinstance(ref.get("authors"), str)
@@ -1127,6 +1156,7 @@ class Database:
                                     paper_title,
                                 ),
                             )
+                            counted.add(ident)
                             backfilled += 1
                         except (sqlite3.InterfaceError, sqlite3.ProgrammingError,
                                 sqlite3.DataError, sqlite3.IntegrityError):
@@ -3279,6 +3309,7 @@ class Database:
             identity_row = await identity_cursor.fetchone()
             await db.execute("DELETE FROM verified_reference_identity")
             await db.execute("DELETE FROM verified_reference_identity_alias")
+            await db.execute("DELETE FROM verified_reference_sighting")
             await db.commit()
 
         return {
@@ -3519,12 +3550,15 @@ class Database:
         ref: Dict[str, Any],
         check_id: Optional[int] = None,
         paper_title: Optional[str] = None,
+        *,
+        already_counted: bool = False,
     ) -> Optional[str]:
         """Persist a single verified reference into the global identity index.
 
-        Idempotent — repeated calls for the same identity bump `times_seen`
-        and refresh `last_seen` without touching first_seen. Skips refs
-        without a safe identity key.
+        Every call stores the latest result and refreshes `last_seen`
+        without touching first_seen. `times_seen` grows once per
+        ``check_id``; without one, on every call unless
+        ``already_counted``. Skips refs without a safe identity key.
 
         ``check_id`` and ``paper_title`` (when provided) are stored as
         ``last_seen_check_id`` / ``last_seen_paper_title`` so the Seen
@@ -3574,6 +3608,8 @@ class Database:
             if report_identity[0]:
                 # Preserve identity evidence, not citation metadata, across a bare re-citation.
                 result[_LIBRARY_REPORT_IDENTITY] = report_identity
+            if check_id is not None:
+                already_counted = not await self._record_sighting(db, ident, check_id)
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -3592,7 +3628,7 @@ class Database:
                     status = excluded.status,
                     result_json = excluded.result_json,
                     logic_version = excluded.logic_version,
-                    times_seen = verified_reference_identity.times_seen + 1,
+                    times_seen = verified_reference_identity.times_seen + ?,
                     last_seen = CURRENT_TIMESTAMP,
                     last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
                     last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
@@ -3616,10 +3652,27 @@ class Database:
                     check_id,
                     paper_title,
                     current_verification_logic_version(),
+                    0 if already_counted else 1,
                 ),
             )
             await db.commit()
         return ident
+
+    @staticmethod
+    async def _record_sighting(db, ident: str, check_id: int) -> bool:
+        """Note that a check contains a row; False if the row counted that check before."""
+        # Sightings of a removed row must not reduce the count of its successor.
+        await db.execute(
+            "DELETE FROM verified_reference_sighting WHERE identity_key = ? AND NOT EXISTS "
+            "(SELECT 1 FROM verified_reference_identity WHERE identity_key = ?)",
+            (ident, ident),
+        )
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) SELECT ?, ? "
+            "WHERE NOT EXISTS (SELECT 1 FROM verified_reference_sighting WHERE identity_key = ? AND check_id <= ?)",
+            (ident, check_id, ident, -check_id),
+        )
+        return cursor.rowcount > 0
 
     @staticmethod
     def _cited_fields(ref: Dict[str, Any]) -> Dict[str, Any]:
@@ -4200,6 +4253,7 @@ class Database:
             await db.execute("DELETE FROM verified_reference_identity")
             # An emptied library has no merged rows left for an old key to point at.
             await db.execute("DELETE FROM verified_reference_identity_alias")
+            await db.execute("DELETE FROM verified_reference_sighting")
             await db.commit()
         return before
 
@@ -4220,10 +4274,11 @@ class Database:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute("BEGIN IMMEDIATE")
+            stored_key = await self._resolve_identity_alias(db, identity_key)
             cursor = await db.execute(
-                "DELETE FROM verified_reference_identity WHERE identity_key = ?",
-                (await self._resolve_identity_alias(db, identity_key),),
+                "DELETE FROM verified_reference_identity WHERE identity_key = ?", (stored_key,),
             )
+            await db.execute("DELETE FROM verified_reference_sighting WHERE identity_key = ?", (stored_key,))
             await db.commit()
             return cursor.rowcount > 0
 
@@ -4232,10 +4287,9 @@ class Database:
 
         Walks every completed/cancelled `check_history` row that has a
         `results_json` payload and upserts every reference into the global
-        identity index via :meth:`upsert_verified_reference`. The upsert is
-        idempotent (ON CONFLICT bumps `times_seen`), so this is safe to
-        invoke repeatedly — duplicates merge, only genuinely new identity
-        keys grow the count.
+        identity index via :meth:`upsert_verified_reference`. A row counts
+        each check once, so this is safe to invoke repeatedly — duplicates
+        merge, and `times_seen` only grows for checks not counted yet.
 
         Used as a recovery workaround when the per-emit hook + post-check
         backstop silently dropped references in earlier versions (the
