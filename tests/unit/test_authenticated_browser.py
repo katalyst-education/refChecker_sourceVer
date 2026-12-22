@@ -1,3 +1,5 @@
+import pytest
+
 from refchecker.authenticated_browser import (
     AuthenticatedBrowserManager,
     AuthenticatedBrowserUnavailable,
@@ -9,6 +11,12 @@ from refchecker.checkers.webpage_checker import WebPageChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 from backend.reference_result import project_verification_result
+
+
+@pytest.fixture(autouse=True)
+def public_example_hosts(monkeypatch):
+    """Resolve the synthetic hosts of this file without a lookup."""
+    monkeypatch.setattr("refchecker.utils.url_utils._resolve_remote_fetch_addresses", lambda url: ["192.0.2.1"])
 
 
 def test_authenticated_profile_scope_does_not_leak(monkeypatch):

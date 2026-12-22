@@ -297,6 +297,8 @@ class WebPageChecker:
                 if profile_key:
                     response = get_authenticated_browser_manager().fetch(profile_key, url)
                     logger.debug("Fetched page through authenticated browser profile")
+            except requests.exceptions.RequestException:
+                raise  # The browser refused the address or page; the ordinary request must not retry it.
             except Exception as exc:
                 # The ordinary request still provides a useful access-required
                 # result when the optional browser runtime/session is absent.
