@@ -1,6 +1,7 @@
 """A source never decides which folder outside its own cache entry is read or written."""
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -32,9 +33,9 @@ def test_two_unusual_identifiers_do_not_share_an_entry():
 
 
 @pytest.mark.parametrize('spec', [
-    'https://site.example/openreview.net/pdf?id=H8tismBT3Q', 'https://site.example/?u=openreview.net/forum&id=H8tismBT3Q',
+    'https://site.example/openreview.net/pdf?id=H8tismBT3Q', 'https://site.example/?u=openreview.net/pdf&id=H8tismBT3Q',
     'https://openreview.net.site.example/forum?id=H8tismBT3Q', 'https://openreview.net@site.example/forum?id=H8tismBT3Q',
-    'https://notopenreview.net/forum?id=H8tismBT3Q', 'https://openreview-net.example/forum?id=H8tismBT3Q',
+    'https://notopenreview.net/pdf?id=H8tismBT3Q', 'https://openreview-net.example/forum?id=H8tismBT3Q',
     'https://openreviewxnet/forum?id=H8tismBT3Q',
     # Another file of openreview.net, whatever paper the query names.
     OPENREVIEW + 'pdf/0123abcd.pdf?id=H8tismBT3Q', OPENREVIEW + 'pdfx?id=H8tismBT3Q',
@@ -64,12 +65,32 @@ REFERRER = '&referrer=%5Bthe%20profile%20of%20A%20B%5D(%2Fprofile%3Fid%3D~A_B1)'
 @pytest.mark.parametrize('query', [
     'id=H8tismBT3Q', 'id=H8tismBT3Q' + REFERRER, 'noteId=abc&id=H8tismBT3Q', 'id=H8tismBT3Q&invitationId=ICLR.cc/2024/-/X',
     'id=H8tismBT3Q&id=other', 'id=H8tismBT3Q&u=https://arxiv.org/abs/2312.02091', 'id=H8tismBT3Q#arxiv.org/abs/2312.02091',
+    'id=H8tismBT3Q&referrer=[the profile of A B](/profile?id=~A_B1)',
 ])
-@pytest.mark.parametrize('page', ['https://openreview.net/forum', 'https://OpenReview.net/forum/'])
+@pytest.mark.parametrize('page', [
+    'https://openreview.net/forum', 'https://OpenReview.net/forum/', 'https://dev.openreview.net/forum', 'https://openreview.net/forum/x',
+    'https://web.archive.org/web/2024/https://openreview.net/forum',
+])
 def test_a_forum_address_uses_the_entry_its_download_is_stored_under(page, query):
     """Every download turns a forum address into the PDF of the paper first; the views look it up as given."""
     assert resolve_input_spec(f'{page}?{query}') == (None, OPENREVIEW + 'pdf?id=H8tismBT3Q')
     assert cache_key_for_spec(f'{page}?{query}') == cache_key_for_spec(OPENREVIEW + 'pdf?id=H8tismBT3Q') == 'openreview_H8tismBT3Q'
+
+
+@pytest.mark.parametrize('paper_id', ['a.b', 'H8tismBT3Q%20', '../../outside', '%2e%2e%2foutside', 'a' * 300])
+def test_an_unusual_forum_id_is_found_again_too(paper_id):
+    forum = OPENREVIEW + 'forum?id=' + paper_id
+    key = cache_key_for_spec(forum)
+    assert key == cache_key_for_spec(resolve_input_spec(forum)[1])
+    assert key == 'openreview_H8tismBT3Q' if paper_id.endswith('%20') else key.startswith('url_')
+
+
+def test_an_endless_address_does_not_hold_up_the_server():
+    started = time.perf_counter()
+    for spec in ('https://arxiv.org/abs/2312.02091v' + '1' * 100_000, 'https://' + 'a.' * 50_000 + 'arxiv.org/abs/2312.02091',
+                 OPENREVIEW + 'pdf?id=' + 'a' * 100_000, OPENREVIEW + 'pdf?id=a&referrer=' + 'arxi' * 25_000 + 'arxiv'):
+        assert cache_key_for_spec(spec).startswith('url_')
+    assert time.perf_counter() - started < 1
 
 
 def test_a_pdf_address_with_the_usual_referrer_keeps_the_entry():
@@ -90,6 +111,7 @@ def test_a_pdf_address_with_the_usual_referrer_keeps_the_entry():
     # Taken for a link to a PDF, so the page itself would be stored as one.
     'https://doi.org/10.48550/arXiv.2312.02091#a.pdf', 'https://doi.org/10.48550/arXiv.2312.02091.pdf',
     'https://arxiv.org/abs/2312.02091#a.pdf', 'https://arxiv.org/html/2312.02091#pdf', 'https://arxiv.org/abs/2312.02091.pdf',
+    'https://arxiv.org/abs/2312.02091#bitstreams', 'https://arxiv.org/abs/2312.02091?context=bitstreams', 'https://pdf.arxiv.org/abs/2312.02091',
     'https://arxiv.org/abs/2312.02091?context=pdf', 'https://arxiv.org/abs/2312.02091?context=cs.CL&x=1',
     'https://arxiv.org:8443/abs/2312.02091', 'https://doi.org/10.48550/arXiv.hep-th/9901001', 'https://arxiv.org/abs/2312.020910',
 ])

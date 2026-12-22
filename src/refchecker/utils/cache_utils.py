@@ -56,15 +56,15 @@ BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v16'
 
 # The cache is shared, so the entry of a paper may only be filled with that paper.
 # These are its usual addresses in full: one that names a second paper, leads
-# elsewhere or merely resembles them gets an entry of its own. Nor may "pdf" stand
-# where the address of a page would be taken for a link to a PDF.
-_OPENREVIEW_FORUM = re.compile(r'(?:https?://)?(?:www\.)?openreview\.net/forum/?\?\S*', re.IGNORECASE | re.ASCII)
+# elsewhere or merely resembles them gets an entry of its own. So does one that the
+# command line would take for a link to a PDF although it leads to a page.
 _OPENREVIEW_PDF = re.compile(
-    r'(?:https?://)?(?:www\.)?openreview\.net/pdf/?\?id=[\w-]+(?:&referrer=(?!\S*arxiv)[\w%.~()+-]*)?(?:#[\w-]*)?',
+    r'(?:https?://)?(?:www\.)?openreview\.net/pdf/?\?id=([\w-]{1,100})(?:&referrer=(?!\S*arxiv)[\w%.~()+-]*)?(?:#[\w-]*)?',
     re.IGNORECASE | re.ASCII)
 _ARXIV_PAPER = re.compile(
-    r'https?://(?:(?:[\w-]+\.)*arxiv\.org/(?:abs|html|(pdf))/|(?:dx\.|www\.)?doi\.org/10\.48550/arxiv\.(?=\d))'
-    r'(\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?(?(1)(?:\.pdf)?)/?(?!\S*pdf)(?:\?(?:context=[\w.-]+|download=1))?(?:#[\w.-]*)?',
+    r'https?://(?:(?:www\.|export\.)?arxiv\.org/(?:abs|html|(pdf))/|(?:dx\.|www\.)?doi\.org/10\.48550/arxiv\.(?=\d))'
+    r'(\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d{1,3})?(?(1)(?:\.pdf)?)/?'
+    r'(?!\S*(?:pdf|bitstreams))(?:\?(?:context=[\w.-]+|download=1))?(?:#[\w.-]*)?',
     re.IGNORECASE | re.ASCII)
 
 
@@ -76,11 +76,16 @@ def cache_key_for_spec(input_spec: str) -> str:
     """
     spec = input_spec.strip()
 
-    # Every download turns a forum address into the PDF of its first id.
-    if _OPENREVIEW_FORUM.fullmatch(spec) or _OPENREVIEW_PDF.fullmatch(spec):
-        paper_id = parse_qs(urlparse(spec).query).get('id', [''])[0]
-        if re.fullmatch(r'[A-Za-z0-9_-]{1,100}', paper_id):
-            return f"openreview_{paper_id}"
+    # Every download first turns a forum address into the PDF of its paper, by this same
+    # rule. The entry is that of the address which is loaded, so the views find it again.
+    if 'openreview.net/forum' in spec.lower():
+        forum_id = parse_qs(urlparse(spec).query).get('id', [None])[0]
+        if forum_id:
+            spec = f"https://openreview.net/pdf?id={forum_id}".strip()
+
+    openreview_paper = _OPENREVIEW_PDF.fullmatch(spec)
+    if openreview_paper:
+        return f"openreview_{openreview_paper.group(1)}"
 
     if spec.startswith('http'):
         arxiv_paper = _ARXIV_PAPER.fullmatch(spec)
