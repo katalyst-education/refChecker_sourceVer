@@ -44,7 +44,6 @@ import time
 import re
 from io import BytesIO
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +53,16 @@ logger = logging.getLogger(__name__)
 BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v16'
 
 
-# Only the site itself serves an entry named after its papers. The cache is shared,
-# so any other address naming the same paper must not fill or read that entry.
-_OPENREVIEW_PAGE = re.compile(r'(?:https?://)?(?:[\w-]+\.)*openreview\.net/(?:forum|pdf)/?\?', re.IGNORECASE)
-_ARXIV_PAGE = re.compile(r'https?://(?:(?:[\w-]+\.)*arxiv\.org|(?:dx\.|www\.)?doi\.org/10\.48550)/[^?#]*', re.IGNORECASE)
+# The cache is shared, so the entry of a paper may only be filled with that paper.
+# These are the usual addresses in full: one that names a second paper, leads
+# elsewhere or merely resembles them gets an entry of its own.
+_OPENREVIEW_PAPER = re.compile(
+    r'(?:https?://)?(?:www\.)?openreview\.net/(?:forum|pdf)/?\?id=([\w-]{1,100})(?:&noteId=[\w-]+)?(?:#[\w-]*)?',
+    re.IGNORECASE | re.ASCII)
+_ARXIV_PAPER = re.compile(
+    r'https?://(?:(?:[\w-]+\.)*arxiv\.org/(?:abs|pdf|html)/|(?:dx\.|www\.)?doi\.org/10\.48550/arxiv\.(?=\d))'
+    r'(\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?(?:\.pdf)?/?(?:#[\w.-]*)?',
+    re.IGNORECASE | re.ASCII)
 
 
 def cache_key_for_spec(input_spec: str) -> str:
@@ -68,22 +73,14 @@ def cache_key_for_spec(input_spec: str) -> str:
     """
     spec = input_spec.strip()
 
-    # OpenReview forum URL → openreview_{id}. The id becomes a folder name, so
-    # anything but a plain one is hashed with the rest of the URL.
-    if _OPENREVIEW_PAGE.match(spec):
-        parsed = urlparse(spec)
-        params = parse_qs(parsed.query)
-        forum_id = params.get('id', [None])[0]
-        if forum_id and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', forum_id):
-            return f"openreview_{forum_id}"
+    openreview_paper = _OPENREVIEW_PAPER.fullmatch(spec)
+    if openreview_paper:
+        return f"openreview_{openreview_paper.group(1)}"
 
-    # arXiv URL → arxiv_{id}
     if spec.startswith('http'):
-        from refchecker.utils.url_utils import extract_arxiv_id_from_url
-        arxiv_page = _ARXIV_PAGE.match(spec)
-        arxiv_id = extract_arxiv_id_from_url(arxiv_page.group()) if arxiv_page else None
-        if arxiv_id:
-            return f"arxiv_{arxiv_id}"
+        arxiv_paper = _ARXIV_PAPER.fullmatch(spec)
+        if arxiv_paper:
+            return f"arxiv_{arxiv_paper.group(1)}"
         # Generic URL — use sha256 prefix
         url_hash = hashlib.sha256(spec.encode()).hexdigest()[:16]
         return f"url_{url_hash}"
