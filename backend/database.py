@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 from datetime import datetime
 from typing import List, Optional, Dict, Any, NamedTuple
@@ -1006,6 +1007,10 @@ class Database:
         if current_version >= TARGET_VERSION:
             return
 
+        # Cleanup, backfill and marker belong together: a failed backfill undoes
+        # all of them, so the next start repeats it without counting refs twice.
+        await db.execute("SAVEPOINT seen_refs_migration")
+
         # Inspect rows whose status was a real verification. Sample
         # cheaply by checking the result_json text — full JSON parsing
         # per row would balloon for big caches.
@@ -1065,11 +1070,11 @@ class Database:
                         for ref in results:
                             if not isinstance(ref, dict):
                                 continue
-                            ident = self.reference_identity_key(ref)
-                            if not ident:
-                                skipped += 1
-                                continue
                             try:
+                                ident = self.reference_identity_key(ref)
+                                if not ident:
+                                    skipped += 1
+                                    continue
                                 authors_field = (
                                     ref.get("authors") if isinstance(ref.get("authors"), str)
                                     else json.dumps(ref.get("authors") or [], default=str)
@@ -1112,19 +1117,30 @@ class Database:
                                     ),
                                 )
                                 backfilled += 1
+                            except (sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                                    sqlite3.DataError, sqlite3.IntegrityError):
+                                skipped += 1  # this ref can never be stored
+                            except (sqlite3.Error, MemoryError):
+                                raise  # disk full, I/O, lock: the run is incomplete
                             except Exception:
-                                skipped += 1
+                                skipped += 1  # malformed ref
                 logger.info(
-                    "seen-refs backfill (v3): wrote %d refs, skipped %d (no identity key)",
+                    "seen-refs backfill (v3): wrote %d refs, skipped %d (no identity key or unusable)",
                     backfilled, skipped,
                 )
             except Exception as e:
-                logger.warning("seen-refs v3 backfill failed: %s", e)
+                if not db.in_transaction:
+                    raise  # SQLite already rolled back everything, not just the savepoint
+                await db.execute("ROLLBACK TO seen_refs_migration")
+                await db.execute("RELEASE seen_refs_migration")
+                logger.warning("seen-refs v3 backfill failed, retrying on the next start: %s", e)
+                return
 
         await db.execute(
             "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('seen_refs_v', ?)",
             (str(TARGET_VERSION),),
         )
+        await db.execute("RELEASE seen_refs_migration")
 
     async def save_check(self,
                          paper_title: str,
