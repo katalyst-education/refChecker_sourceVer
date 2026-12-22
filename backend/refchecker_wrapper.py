@@ -68,6 +68,7 @@ from refchecker.utils.cache_utils import (
     cached_bibliography,
     get_cached_artifact_path,
     llm_cache_identity_from_extractor,
+    openreview_pdf_address,
 )
 from refchecker.utils.grobid import extract_pdf_references_with_grobid_fallback
 import arxiv
@@ -2840,7 +2841,7 @@ class ProgressRefChecker:
         Never raises.
         """
         try:
-            src = str(url or "").strip()
+            src = openreview_pdf_address(str(url or "").strip())
             if not src.lower().startswith(("http://", "https://")):
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "paper_body.pdf", create_dir=True)

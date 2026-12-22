@@ -68,20 +68,26 @@ _ARXIV_PAPER = re.compile(
     re.IGNORECASE | re.ASCII)
 
 
+def openreview_pdf_address(address: str) -> str:
+    """Turn an OpenReview forum address into the PDF of its paper; leave any other as it is.
+
+    The same rule as in every download of a check. Whatever is stored in the cache must
+    be loaded from the address this returns, as the entry is named after it.
+    """
+    if 'openreview.net/forum' in address.lower():
+        forum_id = parse_qs(urlparse(address).query).get('id', [None])[0]
+        if forum_id:
+            return f"https://openreview.net/pdf?id={forum_id}".strip()
+    return address
+
+
 def cache_key_for_spec(input_spec: str) -> str:
     """Derive a stable, filesystem-safe cache key from a paper spec.
 
     Handles arXiv IDs/URLs, OpenReview forum URLs, other HTTP URLs,
     and local file paths.
     """
-    spec = input_spec.strip()
-
-    # Every download first turns a forum address into the PDF of its paper, by this same
-    # rule. The entry is that of the address which is loaded, so the views find it again.
-    if 'openreview.net/forum' in spec.lower():
-        forum_id = parse_qs(urlparse(spec).query).get('id', [None])[0]
-        if forum_id:
-            spec = f"https://openreview.net/pdf?id={forum_id}".strip()
+    spec = openreview_pdf_address(input_spec.strip())
 
     openreview_paper = _OPENREVIEW_PDF.fullmatch(spec)
     if openreview_paper:
