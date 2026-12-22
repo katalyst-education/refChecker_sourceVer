@@ -1397,11 +1397,15 @@ RECHECK_MAX_ROUNDS = 2
 RECHECK_BUDGET_SECONDS = 600.0
 _RECHECK_CANCEL_POLL_SECONDS = 0.5
 # A row carrying one of these was edited, judged or moved to a list by the user.
-_USER_CHANGE_FIELDS = ('user_verdict', 'review_list', 'correction_applied')
+_USER_CHANGE_FIELDS = ('user_verdict', 'review_list', 'review_revision', 'correction_applied', 'manual_edit')
 
 
 async def _recheck_sleep(seconds):
     await asyncio.sleep(seconds)
+
+
+def _recheck_cooldown_remaining():
+    return max(provider_http.cooldown_remaining().values(), default=0.0)
 
 
 async def _run_reference_check(check, *args):
@@ -3594,7 +3598,7 @@ class ProgressRefChecker:
                     "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
                     "total": total_refs
                 })
-            elif time.monotonic() >= recheck_until:
+            elif time.monotonic() + _recheck_cooldown_remaining() >= recheck_until:
                 return None
 
             # Global cache short-circuit before kicking off network checks.
@@ -3872,22 +3876,21 @@ class ProgressRefChecker:
         loop = asyncio.get_event_loop()
 
         async def recheck(idx):
-            return idx, await self._check_single_reference_with_limit(
+            return await self._check_single_reference_with_limit(
                 references[idx], idx, total_refs, loop, limiter=limiter, recheck_until=deadline)
 
         for _round in range(RECHECK_MAX_ROUNDS):
-            open_indexes = [
-                idx for idx, row in sorted(results.items())
+            open_rows = {
+                idx: row for idx, row in sorted(results.items())
                 if is_source_unavailable(row) and not any(row.get(field) for field in _USER_CHANGE_FIELDS)
-            ]
-            if not open_indexes:
-                return
-            wake = time.monotonic() + max(provider_http.cooldown_remaining().values())
-            if wake >= deadline:
+            }
+            if not open_rows:
                 return
             while True:
                 await self._check_cancelled()
-                wait = wake - time.monotonic()
+                wait = _recheck_cooldown_remaining()
+                if time.monotonic() + wait >= deadline:
+                    return
                 if wait <= 0:
                     break
                 await _recheck_sleep(min(wait, _RECHECK_CANCEL_POLL_SECONDS))
@@ -3896,35 +3899,52 @@ class ProgressRefChecker:
             # Checks still running when the budget ends send nothing more to
             # the paced providers; the tasks copy this scope.
             with provider_http.request_scope(deadline=deadline):
-                tasks = [asyncio.create_task(recheck(idx), name=f"ref-recheck-{idx}") for idx in open_indexes]
+                tasks = {asyncio.create_task(recheck(idx), name=f"ref-recheck-{idx}"): idx for idx in open_rows}
             try:
-                for finished in asyncio.as_completed(tasks):
-                    try:
-                        idx, result = await finished
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as e:
-                        logger.error(f"Unexpected error while rechecking a reference: {e}")
-                        continue
+                pending = set(tasks)
+                while pending:
                     await self._check_cancelled()
-                    if result is None:
-                        continue  # not started within the budget: the provisional result stays
-                    if references[idx].get("ref_uid"):
-                        result["ref_uid"] = references[idx]["ref_uid"]
-                    if not result.get('year'):
-                        result['year'] = None
-                    results[idx] = result
-                    await self.emit_progress("reference_result", result)
-                    await self.emit_progress("summary_update", {
-                        "total_refs": total_refs,
-                        "processed_refs": len(results),
-                        **summary_fields,
-                        **self._sum_ref_stats(results.values(), is_complete=False),
-                        "progress_percent": round((len(results) / total_refs) * 100, 1),
-                    })
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    done, pending = await asyncio.wait(
+                        pending, timeout=min(remaining, _RECHECK_CANCEL_POLL_SECONDS),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for finished in sorted(done, key=tasks.__getitem__):
+                        await self._check_cancelled()
+                        if time.monotonic() >= deadline:
+                            return
+                        idx = tasks[finished]
+                        try:
+                            result = finished.result()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as e:
+                            logger.error(f"Unexpected error while rechecking a reference: {e}")
+                            continue
+                        current = results.get(idx)
+                        if (result is None or current is not open_rows[idx]
+                                or any(current.get(field) for field in _USER_CHANGE_FIELDS)):
+                            continue
+                        if references[idx].get("ref_uid"):
+                            result["ref_uid"] = references[idx]["ref_uid"]
+                        if not result.get('year'):
+                            result['year'] = None
+                        results[idx] = result
+                        await self.emit_progress("reference_result", result)
+                        await self.emit_progress("summary_update", {
+                            "total_refs": total_refs,
+                            "processed_refs": len(results),
+                            **summary_fields,
+                            **self._sum_ref_stats(results.values(), is_complete=False),
+                            "progress_percent": round((len(results) / total_refs) * 100, 1),
+                        })
             finally:
                 for task in tasks:
-                    task.cancel()
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     @classmethod
     def _sum_ref_stats(cls, rows, is_complete: bool = True) -> Dict[str, int]:

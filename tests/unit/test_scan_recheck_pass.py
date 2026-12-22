@@ -1,12 +1,13 @@
 """A scan checks the references whose sources did not answer once more before it completes.
 
-Offline: one fake source behind the shared HTTP 429 handling, a fake clock, a
+Offline: fake sources behind the shared HTTP 429 handling, a fake clock, a
 temporary database. Nothing sleeps and no provider is contacted.
 """
 
 import asyncio
 import copy
 import threading
+import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -36,7 +37,8 @@ SOURCE_FAILED = [{'error_type': 'unverified', 'error_details': 'checker failures
 
 def _paper(reference, number, **changes):
     return {'title': reference['title'], 'authors': [{'name': name} for name in reference['authors']],
-            'year': reference['year'], 'externalIds': {'DOI': f'10.1000/{number}'}, **changes}
+            'year': reference['year'], '_matched_database': 'OpenAlex',
+            'externalIds': {'DOI': f'10.1000/{number}'}, **changes}
 
 
 CATALOGUE = {
@@ -86,7 +88,7 @@ class _Response:
 
 
 class _Source:
-    """The one source of the fake checker, reached through the shared HTTP 429 handling.
+    """Fake provider routing reached through the shared HTTP 429 handling.
 
     ``failures`` lists, per title, what the first lookups run into: 'timeout'
     or the Retry-After seconds of an HTTP 429. ``down`` answers every lookup
@@ -94,9 +96,10 @@ class _Source:
     on the fake clock, whatever its outcome.
     """
 
-    def __init__(self, clock, failures=None, *, down=None, seconds_per_lookup=0.0):
+    def __init__(self, clock, failures=None, *, down=None, seconds_per_lookup=0.0, routes=None):
         self.clock, self.down, self.seconds_per_lookup = clock, down, seconds_per_lookup
         self.failures = {title: list(plan) for title, plan in (failures or {}).items()}
+        self.routes = routes or {}
         self.lookups = []
 
     def verify(self, reference):
@@ -112,12 +115,18 @@ class _Source:
         failure = plan.pop(0) if plan else self.down
         if failure == 'timeout':
             raise _TimedOut
+        provider, label = self.routes.get(title, ('openalex', 'OpenAlex'))
         answer = _Response(200) if failure is None else _Response(429, failure)
         try:
-            provider_http.request('openalex', lambda _timeout: answer, timeout=30, attempts=1, max_wait=0.0)
+            provider_http.request(provider, lambda _timeout: answer, timeout=30, attempts=1, max_wait=0.0)
         except requests.exceptions.RequestException:  # HTTP 429, or the deadline of the check
-            return None, copy.deepcopy(SOURCE_FAILED), None
-        return copy.deepcopy(CATALOGUE[title])
+            return None, [{**SOURCE_FAILED[0], 'sources_failed': [provider],
+                           'error_details': f'checker failures: {label}: rate limited'}], None
+        paper, findings, url = copy.deepcopy(CATALOGUE[title])
+        if paper and provider != 'openalex':
+            paper['_matched_database'] = label
+            url = f'https://{provider}.example.test/{url.rsplit("/", 1)[-1]}'
+        return paper, findings, url
 
 
 async def _run_inline(check, *args):
@@ -179,11 +188,12 @@ def _scan(source, references, cancel_event=None):
 def _finding(row):
     return (
         row['status'],
-        sorted(issue.get('error_type') for issue in row.get('errors') or []),
-        sorted(issue.get('error_type') for issue in row.get('warnings') or []),
+        row.get('errors') or [],
+        row.get('warnings') or [],
+        row.get('suggestions') or [],
         row.get('matched_database'),
         row.get('verified_url'),
-        sorted(link.get('url') for link in row.get('authoritative_urls') or []),
+        row.get('authoritative_urls') or [],
     )
 
 
@@ -203,26 +213,38 @@ FAILURES = {
                                          FOUND['title']: ['timeout']},
     'two failures in a row': lambda order: {WARNED['title']: ['timeout', 2], FOUND['title']: [4]},
 }
+MIXED_ROUTES = {
+    WRONG_YEAR['title']: ('crossref', 'CrossRef'),
+    WARNED['title']: ('semantic_scholar', 'Semantic Scholar'),
+    MISSING['title']: ('crossref', 'CrossRef'),
+}
 
 
 @pytest.mark.parametrize('order', ORDERS.values(), ids=ORDERS.keys())
 @pytest.mark.parametrize('failures', FAILURES.values(), ids=FAILURES.keys())
-def test_a_scan_with_failing_sources_ends_like_one_where_every_source_answers(clock, tmp_path, monkeypatch, order, failures):
-    expected, expected_counters, _events = _scan(_Source(clock), order)
+@pytest.mark.parametrize('routes', [{}, MIXED_ROUTES], ids=['one source', 'three sources'])
+def test_a_scan_with_failing_sources_ends_like_one_where_every_source_answers(clock, tmp_path, monkeypatch, order, failures, routes):
+    expected, expected_counters, _events = _scan(_Source(clock, routes=routes), order)
     assert {uid: row['status'] for uid, row in expected.items()} == {
         'Attention#1': 'verified', 'Attention#2': 'verified', 'Deep resi#1': 'error',
         'Adam a me#1': 'warning', 'A paper n#1': 'unverified',
     }
+    assert expected['Attention#1']['matched_database'] == 'OpenAlex'
+    assert expected['Attention#1']['verified_url'] == 'https://openalex.org/W1'
+    if routes:
+        assert expected['Deep resi#1']['matched_database'] == 'CrossRef'
+        assert expected['Adam a me#1']['matched_database'] == 'Semantic Scholar'
 
     provider_http.reset()
     empty_cache = Database(str(tmp_path / 'second.db'))
     asyncio.run(empty_cache.init_db())
     monkeypatch.setattr(database, 'db', empty_cache)
-    source = _Source(clock, failures(order))
+    source = _Source(clock, failures(order), routes=routes)
     rows, counters, events = _scan(source, order)
 
     provisional = [data for event, data in events if event == 'reference_result' and is_source_unavailable(data)]
     assert provisional, 'the injected failures must have left provisional results'
+    assert list(rows) == list(expected) == [row['ref_uid'] for row in _numbered(order)]
     assert {uid: _finding(row) for uid, row in rows.items()} == {uid: _finding(row) for uid, row in expected.items()}
     assert counters == expected_counters
     assert not any(is_source_unavailable(row) for row in rows.values())
@@ -289,7 +311,7 @@ def test_no_check_starts_after_the_budget_ended_within_a_round(clock):
     rows, _counters, _events = _scan(source, [FOUND, MISSING])
 
     assert source.lookups == [FOUND['title'], MISSING['title'], FOUND['title']]
-    assert rows['Attention#1']['status'] == 'verified'
+    assert is_source_unavailable(rows['Attention#1'])  # the answer arrived after the budget
     assert is_source_unavailable(rows['A paper n#1'])
 
 
@@ -299,6 +321,20 @@ def test_a_long_retry_after_ends_the_pass_without_waiting(clock):
     rows, _counters, _events = _scan(source, [FOUND])
 
     assert clock.pauses == []
+    assert source.lookups == [FOUND['title']]
+    assert is_source_unavailable(rows['Attention#1'])
+
+
+def test_a_longer_cooldown_during_the_wait_ends_the_pass_at_the_next_poll(clock):
+    def extend_cooldown():
+        with pytest.raises(requests.exceptions.RequestException):
+            provider_http.request('crossref', lambda _: _Response(429, 3600), timeout=30, attempts=1)
+
+    clock.on_pause = extend_cooldown
+    source = _Source(clock, down=30)
+    rows, _counters, _events = _scan(source, [FOUND])
+
+    assert clock.pauses == [wrapper._RECHECK_CANCEL_POLL_SECONDS]
     assert source.lookups == [FOUND['title']]
     assert is_source_unavailable(rows['Attention#1'])
 
@@ -315,8 +351,42 @@ def test_cancelling_while_the_pass_waits_ends_the_scan(clock):
     assert source.lookups == [FOUND['title']]
 
 
+@pytest.mark.parametrize('cancel', [False, True])
+def test_in_flight_recheck_ends_at_the_budget_or_on_cancellation(clock, monkeypatch, cancel):
+    monkeypatch.setattr(wrapper, 'time', time)
+    monkeypatch.setattr(wrapper, 'RECHECK_BUDGET_SECONDS', 0.05)
+    monkeypatch.setattr(wrapper, '_RECHECK_CANCEL_POLL_SECONDS', 0.01)
+    checker = _checker(_Source(clock))
+    row = {'ref_uid': 'u1', 'status': 'unverified', 'errors': copy.deepcopy(SOURCE_FAILED)}
+    results = {0: row}
+    finished = False
+
+    async def stalled_check(*args, **kwargs):
+        nonlocal finished
+        if cancel:
+            checker.cancel_event.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished = True
+
+    monkeypatch.setattr(checker, '_check_single_reference_with_limit', stalled_check)
+
+    async def run():
+        recheck = checker._recheck_unavailable_references([{**FOUND, 'ref_uid': 'u1'}], results, 1, {})
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(recheck, timeout=1)
+        else:
+            await asyncio.wait_for(recheck, timeout=1)
+        assert finished and results[0] is row and checker.events == []
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('field,value', [
     ('user_verdict', {'verdict': 'correct'}), ('review_list', 'list-1'), ('correction_applied', True),
+    ('manual_edit', {'original': {'title': 'Extracted title'}}), ('review_revision', 'user-change'),
 ])
 def test_a_row_the_user_changed_is_not_checked_again(clock, field, value):
     source = _Source(clock)
@@ -327,6 +397,22 @@ def test_a_row_the_user_changed_is_not_checked_again(clock, field, value):
     asyncio.run(checker._recheck_unavailable_references([{**FOUND, 'ref_uid': 'u1'}], results, 1, {}))
 
     assert source.lookups == [] and results[0] is row and checker.events == []
+
+
+def test_a_recheck_does_not_replace_a_row_changed_while_it_waits(clock, monkeypatch):
+    checker = _checker(_Source(clock))
+    row = {'ref_uid': 'u1', 'status': 'unverified', 'errors': copy.deepcopy(SOURCE_FAILED)}
+    changed = {**row, 'title': 'Edited title', 'review_list': 'list-1'}
+    results = {0: row}
+
+    async def verify(*args, **kwargs):
+        results[0] = changed
+        return {'ref_uid': 'u1', 'status': 'verified'}
+
+    monkeypatch.setattr(checker, '_check_single_reference_with_limit', verify)
+    asyncio.run(checker._recheck_unavailable_references([{**FOUND, 'ref_uid': 'u1'}], results, 1, {}))
+
+    assert results == {0: changed} and checker.events == []
 
 
 def test_a_rechecked_result_replaces_the_cached_provisional_one(clock):
