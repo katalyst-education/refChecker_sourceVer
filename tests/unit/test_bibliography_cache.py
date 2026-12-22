@@ -2,6 +2,8 @@ import json
 
 from refchecker.utils.cache_utils import (
     BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION,
+    cache_llm_response,
+    cached_llm_response,
     bibliography_cache_filename,
     cache_bibliography,
     cache_key_for_spec,
@@ -77,6 +79,19 @@ def test_bibliography_cache_ignores_intermediate_document_kind_extraction_versio
     assert identity == stale_identity.replace('refparse-v14', BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION)
     assert identity != stale_identity
     assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+
+
+def test_lists_cached_with_gaps_are_read_again(tmp_path):
+    # Until refparse-v15 a list was cached although LLM blocks of it were lost.
+    input_spec = 'workshop.pdf'
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v15:mode=cascade'
+    cache_bibliography(str(tmp_path), input_spec, [{'title': 'The only block that was read'}], stale_identity)
+    cache_llm_response(str(tmp_path), 'gpt-4.1', 'prompt of one block', response={'text': 'answer'})
+
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+    # Reading again only asks the LLM for the blocks it has not answered yet.
+    assert cached_llm_response(str(tmp_path), 'gpt-4.1', 'prompt of one block') == {'text': 'answer'}
 
 
 def test_bibliography_cache_reextracts_after_unicode_and_ditto_author_fix(tmp_path):

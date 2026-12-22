@@ -50,7 +50,8 @@ logger = logging.getLogger(__name__)
 
 # Re-extract cached rows for the venue, locator/date and wrapped-hyphen fixes. v15 also drops
 # rows cached under v14 while the thesis/report typing and the print variants still changed.
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v15'
+# v16 drops lists cached although LLM blocks of them were lost.
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v16'
 
 
 def cache_key_for_spec(input_spec: str) -> str:
