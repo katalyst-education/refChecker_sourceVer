@@ -25,6 +25,9 @@ npm install
 npm run dev
 ```
 
+The development server listens on this computer only and passes API requests on to the
+backend. `VITE_HOST=0.0.0.0` opens both to the network.
+
 ## Inputs
 
 The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plain text, and supported URLs. Batch mode accepts multiple papers and directories through the relevant runner.

@@ -72,7 +72,7 @@ async function isServerRunning(port, path = '/') {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2000);
     
-    // Probe localhost for readiness even when the dev server listens on all interfaces.
+    // Probe localhost for readiness even when VITE_HOST opens the dev server to the network.
     const response = await fetch(`http://localhost:${port}${path}`, {
       signal: controller.signal
     });
@@ -315,7 +315,7 @@ function startBackend() {
   // Run backend as module from project root to handle relative imports
   // Use detached: true on Windows to prevent the child process from being killed when parent terminal changes
   // Single-user mode by default — multi-user requires explicit --multiuser flag
-  const backend = spawn(python, ['-m', 'uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8000'], {
+  const backend = spawn(python, ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', '8000'], {
     cwd: rootDir,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: withBackendPythonPath(process.env),
@@ -550,7 +550,7 @@ async function main() {
   log('═'.repeat(50), colors.green);
   console.log('');
   log(`  Backend:  http://localhost:${backendPort}`, colors.cyan);
-  log(`  Frontend: http://localhost:${frontendPort} (also listens on the machine's network interfaces)`, colors.cyan);
+  log(`  Frontend: http://localhost:${frontendPort} ${process.env.VITE_HOST ? `(listens on ${process.env.VITE_HOST})` : '(this computer only)'}`, colors.cyan);
   console.log('');
   
   // Open browser

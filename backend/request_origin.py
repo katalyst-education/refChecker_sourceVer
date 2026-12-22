@@ -70,7 +70,7 @@ class RequestOriginMiddleware:
             if origin:
                 self.allowed_origins.add(origin)
             elif address != "/":  # the default of SITE_URL
-                logger.warning("SITE_URL: %r is not an address like https://refs.example.org and is ignored", address)
+                logger.warning("SITE_URL: %r is not an address like https://refs.example.org, so its host is not allowed", address)
         self.allowed_names = {name for _, name, _ in self.allowed_origins}
         for entry in filter(None, map(str.strip, allowed_hosts.split(","))):
             host = _split_host(entry)
