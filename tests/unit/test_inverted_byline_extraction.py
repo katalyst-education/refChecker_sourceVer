@@ -286,6 +286,9 @@ def test_punctuation_inside_a_title_does_not_end_it(citation, authors, title):
     "Journal of Tests. Advance online publication. https://doi.org/10.1000/abc.2022",
     "bioRxiv (2022). doi:10.1101/2022.01.01.123456.",
     "https://example.org/report (2022).",
+    "Proceedings of the Joint Conference on small boxes, I, 593-606. San Diego: Test Press.",
+    "Proceedings of the 22nd Symposium on Boxes. New York: Test Press.",
+    "Box Letters, 593–606. San Diego: Test Press.",
 ])
 @pytest.mark.parametrize("title", ["Packing small boxes", "What is AI? A survey", "The U.S. economy in crisis"])
 def test_the_title_ends_where_the_publication_details_begin(title, publication):

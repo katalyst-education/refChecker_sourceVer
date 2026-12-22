@@ -53,7 +53,7 @@ _PERSON_INITIALS = re.compile(rf'(?:\A|\b(?:of|by|von)\s+)(?:{_LETTER}\.\s+){{2,
 _LOWER_CASE_WORD = re.compile(rf'\s+(?!(?:{"|".join(sorted(_PARTICLES))}|npj|doi|www)\b)[a-zß-öø-ÿ]+(?![\w:])')
 # These open the publication details themselves; the title ends before them.
 _CONTAINER = re.compile(
-    rf'\s+(?:In:|In\s+[^\W\d_a-z]|[a-z]*R?[Xx]iv\b|(?i:{EDITION_LABEL})|Eds?\.|(?:Edited|Translated)\s+by\b)'
+    rf'\s+(?:In:|In\s+[^\W\d_a-z]|[a-z]*R?[Xx]iv\b|(?i:{EDITION_LABEL})|Eds?\.|(?:Edited|Translated)\s+by\b|Proceedings\s+of\b)'
 )
 # The first printed date, volume, page, identifier, link or bracket after the
 # title. The name of the venue or publisher stands before it. A number after a
@@ -65,6 +65,7 @@ _LOCATOR = re.compile(
     rf'|(?<![\w.\-/]){_NOT_IN_A_PHRASE}{_YEAR}[a-z]?(?=\s*(?:[).,;:]|$)|\s+[A-Z][a-z]{{2}}\b)'
     r'|(?<!\w)(?:[Vv]ol(?:ume)?|[Nn]o|pp?|Bd|Nr|S)\.?\s*\d'
     rf'|(?<=\s){_NOT_IN_A_PHRASE}\d+\s*(?:\(\d|[,:;]\s*\w?\d)'
+    r'|,\s*(?:[IVX]+,?\s+)?\d+\s*[-–]\s*\d'
 )
 # One link of an abbreviated name, as in 'IEEE Trans. Pattern Anal. Mach. Intell.' or 'J. Phys. A: Math. Theor.'
 _LINK = re.compile(r"\s+(?:npj\s+)?(?:(?:[^\W\d_a-z][\w.'’-]*,?|[A-Z]:|&)\s+)*[^\W\d_a-z](?:[\w.'’-]*[^\Waeouy_\d])?")
