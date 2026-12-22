@@ -27,6 +27,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 import time
 from typing import Dict, List, Tuple, Optional, Any, Union
 
@@ -160,6 +161,7 @@ class LocalNonArxivReferenceChecker:
         # statements across threads can return incomplete rows on CPython.
         self.conn = sqlite3.connect(db_path, check_same_thread=False, cached_statements=0)
         self.conn.row_factory = sqlite3.Row  # Return rows as dictionaries
+        self._query_lock = threading.Lock()
         # Validate that the required 'papers' table exists
         cursor = self.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='papers'"
@@ -194,6 +196,15 @@ class LocalNonArxivReferenceChecker:
         self._arxiv_citation_checker: Optional[ArXivCitationChecker] = None
         self._log_prefix = f"Local DB [{self.database_label}]"
         self._coverage_is_complete: Optional[bool] = None
+
+    def _rows(self, query: str, params=()) -> List[sqlite3.Row]:
+        """Run one lookup to its end before another thread uses the connection.
+
+        SQLite keeps the last error per connection: a lookup of another thread
+        in between can clear it, and a damaged file then reads as no match.
+        """
+        with self._query_lock:
+            return self.conn.execute(query, params).fetchall()
 
     def _repair_schema_if_needed(self) -> None:
         """Repair missing columns/indexes, but only when something is missing.
@@ -254,24 +265,21 @@ class LocalNonArxivReferenceChecker:
         """Cheap size check for databases predating the snapshot marker."""
         try:
             # max(rowid) is O(1); COUNT(*) would scan hundreds of millions of rows.
-            row = self.conn.execute("SELECT max(rowid) FROM papers").fetchone()
+            rows = self._rows("SELECT max(rowid) FROM papers")
         except sqlite3.Error:
             return False
-        approx_rows = row[0] if row else None
+        approx_rows = rows[0][0] if rows else None
         return bool(approx_rows and approx_rows >= FULL_SNAPSHOT_MIN_ROWS)
 
     def _read_completed_snapshot(self) -> Optional[str]:
         """Return the release id the builder recorded after a finished ingest."""
         try:
-            cursor = self.conn.execute(
-                "SELECT value FROM metadata WHERE key = 'last_release_id'"
-            )
-            row = cursor.fetchone()
+            rows = self._rows("SELECT value FROM metadata WHERE key = 'last_release_id'")
         except sqlite3.Error:
             return None
-        if not row:
+        if not rows:
             return None
-        value = row[0]
+        value = rows[0][0]
         return str(value) if value else None
 
     def _get_arxiv_citation_checker(self) -> ArXivCitationChecker:
@@ -426,8 +434,6 @@ class LocalNonArxivReferenceChecker:
         if not doi or len(doi.split('/', 1)[-1]) < 2:
             return None
 
-        cursor = self.conn.cursor()
-        
         # Query the database for the paper with the given DOI using the column-based schema
         query = '''
         SELECT * FROM papers
@@ -436,18 +442,16 @@ class LocalNonArxivReferenceChecker:
         params = (doi,)
         
         start_time = time.time()
-        cursor.execute(query, params)
-        row = cursor.fetchone()
+        rows = self._rows(query, params)
         execution_time = time.time() - start_time
         
-        result_count = 1 if row else 0
-        log_query_debug(query, list(params), execution_time, result_count, "DOI lookup", self.database_label)
+        log_query_debug(query, list(params), execution_time, len(rows), "DOI lookup", self.database_label)
         
-        if not row:
+        if not rows:
             return None
         
         # Convert row to dictionary and process using utility function
-        paper_data = process_semantic_scholar_result(dict(row))
+        paper_data = process_semantic_scholar_result(dict(rows[0]))
         
         return paper_data
     
@@ -461,8 +465,6 @@ class LocalNonArxivReferenceChecker:
         Returns:
             Paper data dictionary or None if not found
         """
-        cursor = self.conn.cursor()
-        
         # Query the database for the paper with the given arXiv ID using the column-based schema
         query = '''
         SELECT * FROM papers
@@ -471,18 +473,16 @@ class LocalNonArxivReferenceChecker:
         params = (arxiv_id,)
         
         start_time = time.time()
-        cursor.execute(query, params)
-        row = cursor.fetchone()
+        rows = self._rows(query, params)
         execution_time = time.time() - start_time
         
-        result_count = 1 if row else 0
-        log_query_debug(query, list(params), execution_time, result_count, "arXiv ID lookup", self.database_label)
+        log_query_debug(query, list(params), execution_time, len(rows), "arXiv ID lookup", self.database_label)
         
-        if not row:
+        if not rows:
             return None
         
         # Convert row to dictionary and process using utility function
-        paper_data = process_semantic_scholar_result(dict(row))
+        paper_data = process_semantic_scholar_result(dict(rows[0]))
         
         return paper_data
     
@@ -497,8 +497,6 @@ class LocalNonArxivReferenceChecker:
         Returns:
             List of paper data dictionaries
         """
-        cursor = self.conn.cursor()
-        
         # Clean up the title for searching
         title_cleaned = title.replace('%', '').strip()
         title_lower = title_cleaned.lower()
@@ -508,16 +506,17 @@ class LocalNonArxivReferenceChecker:
         
         # Strategy 1: Try normalized title match first (fastest and most accurate)
         try:
-            cursor.execute("PRAGMA table_info(papers)")
-            columns = [row[1] for row in cursor.fetchall()]
+            columns = [row[1] for row in self._rows("PRAGMA table_info(papers)")]
+            if not columns:
+                # The PRAGMA answers a missing table with no rows, not an error.
+                raise sqlite3.OperationalError('no such table: papers')
             
             if 'normalized_paper_title' in columns and title_normalized:
                 query = "SELECT * FROM papers WHERE normalized_paper_title = ?"
                 params = [title_normalized]
                     
                 start_time = time.time()
-                cursor.execute(query, params)
-                results.extend([dict(row) for row in cursor.fetchall()])
+                results.extend(dict(row) for row in self._rows(query, params))
                 execution_time = time.time() - start_time
                 
                 log_query_debug(query, params, execution_time, len(results), "normalized title match", self.database_label)
@@ -533,8 +532,7 @@ class LocalNonArxivReferenceChecker:
                 db_style_normalized = re.sub(r'[^a-z0-9]', '', title_lower)
                 if db_style_normalized and db_style_normalized != title_normalized:
                     start_time = time.time()
-                    cursor.execute(query, [db_style_normalized])
-                    results.extend([dict(row) for row in cursor.fetchall()])
+                    results.extend(dict(row) for row in self._rows(query, [db_style_normalized]))
                     execution_time = time.time() - start_time
                     
                     log_query_debug(query, [db_style_normalized], execution_time, len(results), "DB-style normalized title match", self.database_label)
@@ -554,8 +552,7 @@ class LocalNonArxivReferenceChecker:
                         continue
                     tried_normalized_titles.add(legacy_normalized)
                     start_time = time.time()
-                    cursor.execute(query, [legacy_normalized])
-                    results.extend([dict(row) for row in cursor.fetchall()])
+                    results.extend(dict(row) for row in self._rows(query, [legacy_normalized]))
                     execution_time = time.time() - start_time
 
                     log_query_debug(query, [legacy_normalized], execution_time, len(results), "legacy markup normalized title match", self.database_label)
@@ -563,6 +560,9 @@ class LocalNonArxivReferenceChecker:
                     if results:
                         logger.debug(f"Found {len(results)} results using legacy markup normalized title match")
                         return process_semantic_scholar_results(results)
+        except sqlite3.Error:
+            # The database did not answer: an outage of this source, not a miss.
+            raise
         except Exception as e:
             logger.warning(f"Error in normalized title search: {e}")
         
