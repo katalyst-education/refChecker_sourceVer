@@ -42,6 +42,7 @@ from refchecker.checkers.dblp import DBLPReferenceChecker
 from refchecker.utils.reference_metadata import (
     CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed, cited_metadata_snapshot,
 )
+from refchecker.utils.cache_utils import scan_cache_dir
 from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
 from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
@@ -529,42 +530,26 @@ async def _get_configured_cache_dir() -> Optional[str]:
 
 
 def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) -> int:
-    """Remove cache contents while preserving any protected files within it."""
-    if not cache_dir.exists() or not cache_dir.is_dir():
+    """Remove our own cache files; protected and all other files stay."""
+    if not cache_dir.is_dir():
         return 0
 
-    cache_root = cache_dir.resolve()
-    protected = [path.resolve() for path in (protected_paths or [])]
-
-    def is_protected(path: Path) -> bool:
-        resolved = path.resolve()
-        return any(resolved == item for item in protected)
-
-    def contains_protected(path: Path) -> bool:
-        resolved = path.resolve()
-        return any(item.is_relative_to(resolved) for item in protected)
-
+    protected = {path.resolve() for path in (protected_paths or [])}
+    files, folders, _ = scan_cache_dir(str(cache_dir))
     removed = 0
-    for child in cache_root.iterdir():
-        if is_protected(child):
+    for path in files:
+        if Path(path) in protected:
             continue
-        if child.is_symlink() or not child.is_dir():
-            child.unlink(missing_ok=True)
-            removed += 1
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
             continue
-        if not contains_protected(child):
-            removed += sum(1 for path in child.rglob("*") if path.is_file() or path.is_symlink())
-            shutil.rmtree(child)
-            continue
-
-        for path in sorted(child.rglob("*"), key=lambda item: len(item.parts), reverse=True):
-            if is_protected(path):
-                continue
-            if path.is_symlink() or path.is_file():
-                path.unlink(missing_ok=True)
-                removed += 1
-            elif path.is_dir() and not contains_protected(path):
-                path.rmdir()
+        removed += 1
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass  # still holds other files
     return removed
 
 
@@ -7606,11 +7591,33 @@ async def update_setting(
                 await db.set_setting(setting_key, "")
                 logger.info("Cleared cache_dir setting")
                 return {"key": setting_key, "value": "", "message": "Cache disabled"}
+            # A folder already in use may be saved again, even if it holds other files.
+            in_use = {
+                os.path.normcase(os.path.realpath(os.path.expanduser(folder)))
+                for folder in (
+                    os.environ.get("REFCHECKER_CACHE_DIR"),
+                    await db.get_setting(setting_key),
+                    str(get_data_dir() / "cache"),
+                )
+                if folder
+            }
             # Create the directory if it doesn't exist
             try:
-                os.makedirs(path, exist_ok=True)
+                path = str(Path(path).expanduser())
+                has_other_files = (
+                    os.path.isdir(path)
+                    and os.path.normcase(os.path.realpath(path)) not in in_use
+                    and (await asyncio.to_thread(scan_cache_dir, path))[2]
+                )
+                if not has_other_files:
+                    os.makedirs(path, exist_ok=True)
             except Exception as e:
                 raise HTTPException(status_code=400, detail=f"Cannot create cache directory: {e}")
+            if has_other_files:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This folder contains other files. Choose an empty folder or an existing SourceVerifier cache.",
+                )
             if not os.access(path, os.W_OK):
                 raise HTTPException(status_code=400, detail=f"Cache directory is not writable: {path}")
             await db.set_setting(setting_key, path)
