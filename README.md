@@ -76,8 +76,8 @@ refchecker-webui
 
 Then open `http://localhost:8000`.
 
-Without accounts, the server answers only under `localhost`, an IP address, or the
-host of `SITE_URL`, and refuses changes requested by other websites. To open it under
+As long as no sign-in is set up, the server answers only under `localhost`, an IP address,
+or the host of `SITE_URL`, and refuses API requests of other websites. To open it under
 another name, list that name in `REFCHECKER_ALLOWED_HOSTS` (comma-separated, no
 wildcards), for example `REFCHECKER_ALLOWED_HOSTS=nas.local,refs.example.org`.
 Behind a reverse proxy, set `SITE_URL` to the address in the browser, or have the

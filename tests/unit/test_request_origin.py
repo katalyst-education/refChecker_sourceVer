@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from backend import main
+from backend import auth, main
 
 SITE_REFUSED = 'Request from another website refused.'
 HOST_REFUSED = 'This host name is not allowed. Add it to REFCHECKER_ALLOWED_HOSTS.'
@@ -14,6 +14,7 @@ LOCAL = '127.0.0.1:8000'
 @pytest.fixture(autouse=True)
 def single_user(monkeypatch):
     monkeypatch.delenv('REFCHECKER_MULTIUSER', raising=False)
+    monkeypatch.setattr(auth, 'MULTIUSER_MODE', False)
 
 
 def _send(headers, *, method='POST', path='/api/cancel/none', kind='http', app=None):
@@ -89,6 +90,24 @@ def test_every_method_that_may_change_something_is_checked(method):
     assert _send([('host', LOCAL), ('origin', 'http://evil.example')], method=method)[0] == 403
 
 
+@pytest.mark.parametrize('method', ['GET', 'HEAD'])
+@pytest.mark.parametrize('headers, allowed', [
+    ({}, True), ({'sec-fetch-site': 'none'}, True), ({'sec-fetch-site': 'same-origin'}, True),
+    ({'origin': 'http://127.0.0.1:8000'}, True), ({'origin': 'http://localhost:5173', 'sec-fetch-site': 'same-site'}, True),
+    ({'sec-fetch-site': 'cross-site'}, False), ({'sec-fetch-site': 'same-site'}, False), ({'origin': 'http://evil.example'}, False),
+])
+def test_reading_the_api_may_start_something_so_another_website_may_not(method, headers, allowed):
+    """A preview is rendered and an open retraction check starts when it is read."""
+    status, _, body = _send([('host', LOCAL), *headers.items()], method=method, path='/api/health')
+    assert (status != 403) == allowed
+    assert allowed or method == 'HEAD' or SITE_REFUSED in body
+
+
+@pytest.mark.parametrize('path', ['/', '/check/12', '/help'])
+def test_another_website_may_link_to_a_page(path):
+    assert _send([('host', LOCAL), ('sec-fetch-site', 'cross-site')], method='GET', path=path)[0] == 200
+
+
 def test_two_origins_are_refused():
     own = ('origin', 'http://127.0.0.1:8000')
     assert _send([('host', LOCAL), own, ('origin', 'http://evil.example')])[0] == 403
@@ -158,12 +177,25 @@ def test_an_allowed_answer_keeps_its_cors_headers():
     assert headers['access-control-allow-origin'] == 'http://localhost:5173'
 
 
+def test_accounts_without_a_way_to_sign_in_are_no_protection(monkeypatch):
+    """Every caller is the administrator until a provider is set up."""
+    monkeypatch.setenv('REFCHECKER_MULTIUSER', 'true')
+    monkeypatch.setattr(auth, 'MULTIUSER_MODE', True)
+    assert auth.get_available_providers() == []
+    assert _post(origin='http://evil.example')[0] == 403
+    assert _post('evil.example')[0] == 403
+    assert _post(origin='http://127.0.0.1:8000')[0] == REACHED
+
+
 def test_with_accounts_nothing_changes(monkeypatch):
     monkeypatch.setenv('REFCHECKER_MULTIUSER', 'true')
+    monkeypatch.setattr(auth, 'MULTIUSER_MODE', True)
+    monkeypatch.setattr(auth, 'GITHUB_CLIENT_ID', 'synthetic')
+    monkeypatch.setattr(auth, 'GITHUB_CLIENT_SECRET', 'synthetic')
     get = _send([('host', 'evil.example')], method='GET', path='/api/health')
     assert get[0] == 200
-    assert _post('evil.example', origin='http://other.example')[0] == REACHED
-    assert _connect('evil.example', origin='http://other.example')[0] == 'websocket.accept'
+    assert _post('evil.example', origin='http://other.example')[0] == 401  # answered by the sign-in
+    assert _connect('evil.example', origin='http://other.example')[1:] != ({}, SITE_REFUSED)
 
 
 # ---- names and addresses from the settings ----

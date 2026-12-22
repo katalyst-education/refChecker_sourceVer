@@ -1,8 +1,8 @@
-"""Which callers the server answers while it runs without accounts.
+"""Which callers the server answers while nobody has to sign in.
 
 Every caller is then the local administrator. A website open in the user's browser
-reaches the server too, so requests that change something and WebSockets are taken only
-from the own web UI, and only under a name that no other site can point at this computer.
+reaches the server too, so the API and WebSockets answer only the own web UI, and only
+under a name that no other site can point at this computer.
 """
 import ipaddress
 import logging
@@ -13,14 +13,13 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.websockets import WebSocket
 
-from .auth import is_multiuser_mode
+from .auth import get_available_providers
 
 logger = logging.getLogger(__name__)
 
 HOST_REFUSED = "This host name is not allowed. Add it to REFCHECKER_ALLOWED_HOSTS."
 SITE_REFUSED = "Request from another website refused."
 
-_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _HOST = re.compile(r"(?:\[([0-9a-f:.]+)\]|([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\.?)(?::([0-9]{1,5}))?")
 
@@ -77,7 +76,7 @@ class RequestOriginMiddleware:
 
     async def __call__(self, scope, receive, send):
         refusal = None
-        if scope["type"] in ("http", "websocket") and not is_multiuser_mode():
+        if scope["type"] in ("http", "websocket") and not get_available_providers():
             refusal = self._refusal(scope)
         if refusal is None:
             await self.app(scope, receive, send)
@@ -94,7 +93,9 @@ class RequestOriginMiddleware:
         host = _split_host(hosts[0]) if len(hosts) == 1 else None
         if host is None or not (host[0] in self.allowed_names or _is_local_name_or_address(host[0])):
             return HOST_REFUSED
-        if scope["type"] == "http" and scope["method"] in _SAFE_METHODS:
+        # Any site may link to a page. Reading the API can start work, such as rendering a preview.
+        method = scope.get("method")
+        if method == "OPTIONS" or method in ("GET", "HEAD") and not scope["path"].startswith("/api/"):
             return None
 
         sent_origins = headers.getlist("origin")
