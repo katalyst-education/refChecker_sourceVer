@@ -515,7 +515,7 @@ class BulkProgressReporter:
                 )
 
                 if result.incomplete_extraction:
-                    _safe_print(f'   {incomplete_extraction_summary(result.incomplete_extraction)}')
+                    _safe_print(f'   ⚠️  {incomplete_extraction_summary(result.incomplete_extraction)}')
                 if result.citation_order is not None:
                     _safe_print(f'   {citation_numbering_summary(result.citation_order)}')
                 if result.retractions is not None:

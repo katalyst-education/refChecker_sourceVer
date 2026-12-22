@@ -35,7 +35,7 @@ def incomplete_extraction(references) -> Optional[Dict[str, int]]:
 
 def incomplete_extraction_summary(lost: Dict[str, int]) -> str:
     """Return the line that reports the counts of incomplete_extraction to the user."""
-    return ('⚠️  Reference list is incomplete: {failed_chunks} of {total_chunks} '
+    return ('Reference list is incomplete: {failed_chunks} of {total_chunks} '
             'LLM blocks could not be read'.format(**lost))
 
 

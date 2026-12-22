@@ -1521,7 +1521,8 @@ class Database:
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
                                     citation_order: Optional[Dict[str, Any]] = None,
-                                    *, complete_folder_upload: bool = False) -> bool:
+                                    *, incomplete_extraction: Optional[Dict[str, int]] = None,
+                                    complete_folder_upload: bool = False) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         results = ensure_reference_uids(results)
         async with aiosqlite.connect(self.db_path) as db:
@@ -1564,6 +1565,9 @@ class Database:
             if citation_order is not None:
                 updates.append("citation_order_json = ?")
                 params.append(json.dumps(citation_order))
+            if incomplete_extraction is not None:
+                updates.append("incomplete_extraction_json = ?")
+                params.append(json.dumps(incomplete_extraction))
             if completed_at is not None:
                 updates.append("completed_at = ?")
                 params.append(completed_at)

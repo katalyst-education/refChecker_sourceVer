@@ -1,6 +1,7 @@
 """A check whose LLM lost a block of the bibliography says so, and the next check reads the list again."""
 
 import asyncio
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,7 @@ import pytest
 from backend import cli, main
 from backend import refchecker_wrapper as wrapper
 from backend.database import Database
+from refchecker.llm.base import incomplete_extraction_summary
 from tests.unit.test_failed_llm_chunks import COUNT, FakeProvider, _entry, _failing
 
 ENTRIES = [_entry(number) for number in range(1, COUNT + 1)]
@@ -115,3 +117,18 @@ def test_the_command_line_tells_the_lost_block(monkeypatch, tmp_path, database, 
 
     assert output['incomplete_extraction'] == LOST
     assert '1 of 3' in capsys.readouterr().out
+
+
+def test_a_locked_database_costs_neither_the_check_nor_the_note(monkeypatch, database):
+    save = AsyncMock(side_effect=sqlite3.OperationalError('database is locked'))
+    monkeypatch.setattr(database, 'update_check_incomplete_extraction', save)
+
+    check, _ = _check(monkeypatch, database, FakeProvider(ENTRIES, _failing(ENTRIES[49].title)), TEXT, 'text')
+
+    save.assert_awaited_once()
+    assert check['status'] == 'completed' and check['total_refs'] > 0
+    assert check['incomplete_extraction'] == LOST
+
+
+def test_the_command_line_note_prints_on_a_windows_console():
+    assert incomplete_extraction_summary(LOST).encode('cp1252')

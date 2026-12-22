@@ -4394,7 +4394,7 @@ class ArxivReferenceChecker:
                     if not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
                         if self.incomplete_extraction:
-                            print(f"   {incomplete_extraction_summary(self.incomplete_extraction)}")
+                            print(f"   ⚠️  {incomplete_extraction_summary(self.incomplete_extraction)}")
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
                     llm_cache_identity = llm_cache_identity_from_extractor(
