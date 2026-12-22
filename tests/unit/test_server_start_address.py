@@ -42,3 +42,8 @@ def test_every_other_way_to_start_keeps_to_this_computer(name, listens):
 
 def test_the_container_still_listens_for_its_port_mapping():
     assert 'CMD ["--host", "0.0.0.0"]' in (ROOT / 'Dockerfile').read_text(encoding='utf-8')
+
+
+def test_the_make_targets_publish_the_container_on_this_computer():
+    published = [line.split('-p ')[1].split()[0] for line in (ROOT / 'Makefile').read_text(encoding='utf-8').splitlines() if ' -p ' in line and ':8000' in line]
+    assert published and all(port.startswith('127.0.0.1:') for port in published)

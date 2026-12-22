@@ -550,7 +550,7 @@ async function main() {
   log('═'.repeat(50), colors.green);
   console.log('');
   log(`  Backend:  http://localhost:${backendPort}`, colors.cyan);
-  log(`  Frontend: http://localhost:${frontendPort} ${process.env.VITE_HOST ? `(listens on ${process.env.VITE_HOST})` : '(this computer only)'}`, colors.cyan);
+  log(`  Frontend: http://localhost:${frontendPort} ${!frontend ? '' : process.env.VITE_HOST ? `(listens on ${process.env.VITE_HOST})` : '(this computer only)'}`, colors.cyan);
   console.log('');
   
   // Open browser

@@ -26,7 +26,8 @@ npm run dev
 ```
 
 The development server listens on this computer only and passes API requests on to the
-backend. `VITE_HOST=0.0.0.0` opens both to the network.
+backend. `VITE_HOST=0.0.0.0` opens both to the network, where other devices
+can use them without signing in unless accounts are set up.
 
 ## Inputs
 
