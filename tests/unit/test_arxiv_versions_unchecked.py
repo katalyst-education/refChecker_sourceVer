@@ -16,6 +16,8 @@ from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
 from refchecker.core import bulk_pipeline
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils import arxiv_rate_limiter as limiter
+from refchecker.utils.error_utils import create_author_error
+from refchecker.utils.text_utils import compare_authors
 from refchecker.utils.verification_cache import cached_verification_matches
 
 ARXIV_ID = '2301.00001'
@@ -69,11 +71,13 @@ def paper_pages(arxiv_id, *versions):
 
 @pytest.fixture
 def arxiv(monkeypatch):
-    """arXiv with two versions; ``arxiv[url] = status or exception`` replaces a page."""
-    pages = paper_pages(ARXIV_ID, (FIRST_TITLE, FIRST_AUTHORS, 2021), (TITLE, AUTHORS, 2023))
+    """arXiv with two versions; ``arxiv[url] = status or exception`` replaces a page, a list answers in turn."""
+    pages = paper_pages(ARXIV_ID, (FIRST_TITLE, FIRST_AUTHORS, 2022), (TITLE, AUTHORS, 2023))
 
     def get(url, **kwargs):
         page = pages[url]
+        if isinstance(page, list):
+            page = page.pop(0) if len(page) > 1 else page[0]
         if isinstance(page, Exception):
             raise page
         return FakeResponse(200, page) if isinstance(page, str) else FakeResponse(page)
@@ -120,7 +124,7 @@ def without_note(findings):
 
 
 WRONG = {
-    'year': dict(year=2019),
+    'year': dict(year=2024),
     'author': dict(authors=['Ada Lovelace', 'Grace Hopper', 'Karl Popper']),
     'title': dict(title='A Study of Strange Things in Depth and Detail'),
 }
@@ -153,14 +157,14 @@ def test_missing_page_is_an_answer(arxiv, checker, field):
 
 def test_text_of_the_note(arxiv, checker):
     arxiv[overview()] = 503
-    _, (year,) = verify(checker, cite(year=2019))
-    assert details(year) == f'Year mismatch ({NOTE}):\n       cited:  2019\n       actual: 2023'
+    _, (year,) = verify(checker, cite(year=2024))
+    assert details(year) == f'Year mismatch ({NOTE}):\n       cited:  2024\n       actual: 2023'
     _, (author,) = verify(checker, cite(**WRONG['author']))
     assert details(author).endswith(f'Unmatched cited names: Karl Popper. Note: {NOTE}.')
 
 
 def test_correct_citation_of_the_first_version(arxiv, checker):
-    reference = cite(title=FIRST_TITLE, authors=FIRST_AUTHORS, year=2021)
+    reference = cite(title=FIRST_TITLE, authors=FIRST_AUTHORS, year=2022)
     _, findings = verify(checker, reference)
     assert severities(findings) == [('warning_type', 'title (v1 vs v2 update)'),
                                     ('warning_type', 'author (v1 vs v2 update)')]
@@ -191,7 +195,7 @@ def test_first_version_with_an_entirely_different_title(arxiv, checker):
 
 def test_submission_history_settles_the_year_without_the_version_pages(arxiv, checker):
     arxiv[overview() + 'v1'] = 503
-    _, findings = verify(checker, cite(year=2019))
+    _, findings = verify(checker, cite(year=2024))
     assert [kind for _, kind in severities(findings)] == ['year']
     assert NOTE not in str(findings)
 
@@ -230,22 +234,23 @@ class Database:
         data = {'title': TITLE, 'authors': [{'name': name} for name in AUTHORS], 'year': 2023,
                 'externalIds': {'ArXiv': ARXIV_ID}}
         finding = {'warning_type': 'year',
-                   'warning_details': 'Year mismatch:\n       cited:  2019\n       actual: 2023'}
-        return data, [finding], 'https://example.org/work'
+                   'warning_details': f'Year mismatch:\n       cited:  {reference["year"]}\n       actual: 2023'}
+        agree, error = compare_authors(reference['authors'], data['authors'])
+        return data, [finding] if agree else [finding, create_author_error(error, data['authors'])], 'https://example.org/work'
 
 
-@pytest.mark.parametrize('source, url', [('crossref', None), ('local_dblp', overview())])
+@pytest.mark.parametrize('source, url, field', [('crossref', None, 'author'), ('local_dblp', overview(), 'year')])
 @pytest.mark.parametrize('answer, noted', [*((answer, True) for answer in UNANSWERED), (404, False)], ids=str)
-def test_other_database_answers_while_arxiv_is_down(arxiv, checker, source, url, answer, noted):
+def test_other_database_answers_while_arxiv_is_down(arxiv, checker, source, url, field, answer, noted):
     local = [(source, source, Database())] if source.startswith('local') else []
     checker.non_arxiv_checker.crossref = None if local else Database()
     for page in arxiv:
         arxiv[page] = answer
     with patch.object(checker.non_arxiv_checker, '_iter_local_db_checkers', return_value=local):
-        data, findings = verify(checker, cite(year=2019, url=url))
+        data, findings = verify(checker, cite(url=url, **{'year': 2024, **WRONG[field]}))
     assert data['_matched_checker'] == source
-    assert [kind for _, kind in severities(findings)] == ['year']
-    assert (NOTE in details(findings[0])) is noted
+    assert {kind for _, kind in severities(findings)} == {'year', field}
+    assert [NOTE in details(finding) for finding in findings] == [noted] * len(findings)
 
 
 @pytest.mark.parametrize('down, noted', [('v1', True), ('v2', True), (None, False)])
@@ -286,7 +291,7 @@ def test_publication_record_is_not_explained_by_a_preprint_version(arxiv, checke
     checker.non_arxiv_checker.crossref = Publication()
     checker.non_arxiv_checker.semantic_scholar = AsksForVersions()
     arxiv[overview()] = 503
-    data, findings = verify(checker, cite(year=2019, doi=doi))
+    data, findings = verify(checker, cite(year=2024, doi=doi))
     assert data['_matched_checker'] == 'crossref'
     assert 'year' in [kind for _, kind in severities(findings)]
     assert NOTE not in str(findings)
@@ -335,10 +340,13 @@ def test_web_result_is_asked_again_only_after_an_outage(arxiv, checker, field, a
 @pytest.mark.parametrize('path', ['_check_reference', '_check_single_reference_with_limit'])
 @pytest.mark.parametrize('answer, reused', [(None, True), (503, False)])
 def test_web_scan_checks_a_reference_again_after_an_outage(arxiv, checker, path, answer, reused):
-    reference = cite(year=2019)
+    reference = cite(year=2024)
     if answer:
         arxiv[overview()] = answer
-    stored = projected(checker, reference)
+    assert web_scan_reuses(checker, path, reference, projected(checker, reference)) is reused
+
+
+def web_scan_reuses(checker, path, reference, stored):
     fresh = {'status': 'verified', 'errors': [], 'warnings': [], 'index': 1}
     wrapper = ProgressRefChecker.__new__(ProgressRefChecker)
     wrapper.checker = checker.non_arxiv_checker
@@ -355,13 +363,18 @@ def test_web_scan_checks_a_reference_again_after_an_outage(arxiv, checker, path,
 
     with patch('backend.database.db', lookup), patch('backend.refchecker_wrapper._run_reference_check', inline):
         result = asyncio.run(getattr(wrapper, path)(*arguments))
-    assert bool(result.get('from_cache')) is reused
+    return bool(result.get('from_cache'))
 
 
 @pytest.mark.parametrize('answer, checks', [(None, 1), (503, 2)])
 def test_bulk_run_checks_a_reference_again_after_an_outage(arxiv, checker, answer, checks):
     if answer:
         arxiv[overview()] = answer
+    assert bulk_checks(checker, cite(year=2024)) == checks
+
+
+def bulk_checks(checker, reference):
+    """How often two bulk runs check the same reference."""
     asked = []
 
     def verify_reference(paper, reference):
@@ -373,5 +386,105 @@ def test_bulk_run_checks_a_reference_again_after_an_outage(arxiv, checker, answe
     with patch.object(bulk_pipeline, '_record_reference_result_silent'), \
             patch.object(bulk_pipeline, 'check_retractions', create=True, return_value=[]):
         for _ in range(2):
-            bulk_pipeline._verify_bibliography_silent(runner, None, [cite(year=2019)], False, cache)
-    assert len(asked) == checks
+            bulk_pipeline._verify_bibliography_silent(runner, None, [dict(reference)], False, cache)
+    return len(asked)
+
+
+# ── The year: only a version arXiv did not deliver can clear it ──
+
+def use_source(checker, source):
+    hybrid = checker.non_arxiv_checker
+    hybrid.dblp = hybrid.openreview = None
+    if source == 'semantic_scholar':
+        hybrid.semantic_scholar = NonArxivReferenceChecker()
+        paper = {'title': TITLE, 'authors': [{'name': name} for name in AUTHORS], 'year': 2023,
+                 'externalIds': {'ArXiv': ARXIV_ID}}
+        hybrid.semantic_scholar.get_paper_by_arxiv_id = lambda *args, **kwargs: dict(paper)
+        hybrid.semantic_scholar._enrich_matched_paper = lambda record: record
+    elif source == 'local_dblp':
+        hybrid._iter_local_db_checkers = lambda *args, **kwargs: [(source, source, Database())]
+    elif source != 'arxiv_citation':
+        setattr(hybrid, source, Database())
+
+
+def flaky(status=429):
+    return lambda pages: {overview(): [status, pages[overview()]]}
+
+
+def down(*urls, status=503):
+    return lambda pages: {url: status for url in urls or pages}
+
+
+@pytest.mark.parametrize('source, outage, fields, noted', [
+    # The first request fails, the next one is answered.
+    ('arxiv_citation', flaky(), dict(year=2022), True),
+    ('arxiv_citation', flaky(503), dict(year=2022), True),
+    ('arxiv_citation', flaky(), dict(year=2024), False),
+    # Only the BibTeX page fails; the history lists 2022 and 2023.
+    ('semantic_scholar', down(bibtex(), status=429), dict(year=2022), True),
+    ('semantic_scholar', down(bibtex(), status=429), dict(year=2024), False),
+    # No version is older than the identifier. One of January may be from December.
+    ('arxiv_citation', down(overview()), dict(year=2019), False),
+    ('arxiv_citation', down(overview()), dict(year=2021), False),
+    ('arxiv_citation', down(overview()), dict(year=2022), True),
+    ('arxiv_citation', down(overview()), dict(year=2024), True),
+    ('local_dblp', down(), dict(year=2021), False),
+    # Without a cited arXiv paper its history does not decide the year.
+    ('crossref', down(), dict(year=2022, url=None), False),
+    ('openalex', down(), dict(year=2024, url=None), False),
+    ('crossref', down(), dict(year=2024, url=None, eprint=ARXIV_ID, journal='arXiv'), False),
+    ('local_dblp', down(overview()), dict(year=2024, url=None), False),
+    ('crossref', down(), dict(year=2022, url=None, **WRONG['author']), True),
+    # arXiv answered everything and the finding still stands.
+    ('crossref', down(status=200), dict(year=2022, url=None), False),
+    ('semantic_scholar', down(bibtex(), status=404), dict(year=2022), False),
+])
+def test_year_is_noted_and_asked_again_only_if_a_version_could_clear_it(
+        arxiv, checker, source, outage, fields, noted):
+    use_source(checker, source)
+    answered, reference = dict(arxiv), cite(**fields)
+
+    def start():
+        limiter._arxiv_cache.__init__()
+        arxiv.update({url: page for url, page in outage(answered).items() if page != 200})
+
+    start()
+    data, findings = verify(checker, reference)
+    assert data['_matched_checker'] == source
+    (year,) = [finding for finding in findings if finding.get('warning_type') == 'year']
+    assert (NOTE in details(year)) is noted
+
+    start()
+    stored = projected(checker, reference)
+    assert cached_verification_matches(reference, stored) is not noted
+    assert web_scan_reuses(checker, '_check_single_reference_with_limit', reference, stored) is not noted
+    start()
+    assert bulk_checks(checker, reference) == (2 if noted else 1)
+
+
+def test_history_does_not_decide_the_year_of_a_cited_publication(arxiv, checker, monkeypatch):
+    doi = '10.1016/j.example.2023.01.001'
+    monkeypatch.setattr('refchecker.utils.publication_years.reconcile_publication_year',
+                        lambda reference, data, findings: (data, findings))
+    hybrid = checker.non_arxiv_checker
+    hybrid.datacite = None
+    use_source(checker, 'semantic_scholar')
+    paper = hybrid.semantic_scholar.get_paper_by_arxiv_id()
+    paper['externalIds']['DOI'] = doi
+    hybrid.semantic_scholar.get_paper_by_doi = lambda *args, **kwargs: dict(paper)
+    arxiv[bibtex()] = arxiv[overview() + 'v1'] = 503
+    data, findings = verify(checker, cite(year=2022, doi=doi))
+    assert data['_matched_checker'] == 'semantic_scholar'
+    assert 'year' in [kind for _, kind in severities(findings)]
+    assert NOTE not in str(findings)
+
+
+@pytest.mark.parametrize('arxiv_id, year, noted', [
+    ('hep-th/9901001', 1997, False), ('hep-th/9901001', 1998, True), ('hep-th/9901001', 2000, True),
+    ('hep-th/0303001', 2002, False), ('hep-th/0303001', 2004, True), ('2312.00001', 2022, False)])
+def test_first_possible_year_of_an_identifier(arxiv, checker, arxiv_id, year, noted):
+    arxiv.update(paper_pages(arxiv_id, (TITLE, AUTHORS, 2023)))
+    arxiv[overview(arxiv_id)] = 503
+    _, findings = verify(checker, cite(year=year, url=overview(arxiv_id)))
+    assert [kind for _, kind in severities(findings)] == ['year']
+    assert (NOTE in details(findings[0])) is noted

@@ -28,7 +28,7 @@ import threading
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Iterator, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -75,17 +75,17 @@ class _ArxivCache:
 
 
 _arxiv_cache = _ArxivCache()
-_tracked_pages: ContextVar[Optional[Dict[str, Optional[str]]]] = ContextVar('arxiv_tracked_pages', default=None)
+_tracked_pages: ContextVar[Optional[Dict[str, List[Optional[str]]]]] = ContextVar('arxiv_tracked_pages', default=None)
 
 
 @contextmanager
-def track_arxiv_pages() -> Iterator[Dict[str, Optional[str]]]:
-    """Collect the pages asked for inside the block: url -> text, None if unanswered.
+def track_arxiv_pages() -> Iterator[Dict[str, List[Optional[str]]]]:
+    """Collect the requests made inside the block: url -> texts in order, None if unanswered.
 
     A page that does not exist (HTTP 404) is an answer with an empty text. Work
     handed to a ``ContextThreadPoolExecutor`` is included; other checks are not.
     """
-    pages: Dict[str, Optional[str]] = {}
+    pages: Dict[str, List[Optional[str]]] = {}
     token = _tracked_pages.set(pages)
     try:
         yield pages
@@ -95,12 +95,8 @@ def track_arxiv_pages() -> Iterator[Dict[str, Optional[str]]]:
 
 def _track(url: str, text: Optional[str]) -> None:
     pages = _tracked_pages.get()
-    if pages is None:
-        return
-    if text is None:
-        pages.setdefault(url, None)  # keeps the answer another request received
-    else:
-        pages[url] = text
+    if pages is not None:
+        pages.setdefault(url, []).append(text)
 
 
 def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:

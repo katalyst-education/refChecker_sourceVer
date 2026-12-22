@@ -3618,14 +3618,21 @@ class ArxivReferenceChecker:
         from refchecker.utils.doi_utils import extract_cited_doi
         # With a cited publication DOI, preprint versions only count for the
         # databases that compare them themselves.
-        if arxiv_pages and (not _Hybrid._is_publication_doi(extract_cited_doi(reference)) or str(
-                (data or {}).get('_matched_checker')).startswith(('arxiv_citation', 'semantic_scholar', 'local_'))):
+        cites_publication = _Hybrid._is_publication_doi(extract_cited_doi(reference))
+        source = str((data or {}).get('_matched_checker'))
+        if arxiv_pages and (not cites_publication or source.startswith(('arxiv_citation', 'semantic_scholar', 'local_'))):
             # Author and year findings are rebuilt up to here, so only now can
             # their text name the versions arXiv did not deliver.
+            from refchecker.checkers.arxiv_citation import ArXivCitationChecker
             from refchecker.utils.arxiv_versions import note_unchecked_versions
             arxiv_ids = {arxiv_id for record in (reference, data)
                          for arxiv_id in _Hybrid._candidate_identifier_values(record).get('arxiv', ())}
-            findings = note_unchecked_versions(reference, arxiv_ids, findings, arxiv_pages)
+            # Where arXiv is not cited, its record replaces the one of another
+            # database only for the sake of a title or author finding.
+            kinds = {finding.get('error_type') or finding.get('warning_type') for finding in findings or []}
+            year_depends_on_arxiv = source == 'arxiv_citation' or not cites_publication and bool(
+                ArXivCitationChecker().is_arxiv_reference(reference) or kinds & {'title', 'author'})
+            findings = note_unchecked_versions(reference, arxiv_ids, findings, arxiv_pages, year_depends_on_arxiv)
         # Provider post-processing can recover fields as well. Assess the final
         # citation so each wrapper retains the same current source findings.
         data, findings = assess_citation_structure(reference, data, findings)

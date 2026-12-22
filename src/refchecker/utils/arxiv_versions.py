@@ -21,30 +21,42 @@ def submission_years(overview):
     return {int(year) for year in years}
 
 
-def note_unchecked_versions(reference, arxiv_ids, findings, pages):
+def _first_possible_year(arxiv_id):
+    """Return the year of an identifier (YYMM); one of January may be submitted in December."""
+    yymm = re.search(r'(?:^|/)(\d\d)(\d\d)', arxiv_id)
+    return (1900 if yymm[1] > '90' else 2000) + int(yymm[1]) - (yymm[2] == '01') if yymm else 0
+
+
+def note_unchecked_versions(reference, arxiv_ids, findings, pages, year_depends_on_arxiv):
     """Say in the text of a finding that an unanswered version page could have cleared it.
 
     ``pages`` are those of ``track_arxiv_pages``. Type, severity and all other
-    fields stay. Findings already explained by a version (``title (v1 vs v2
+    fields stay. ``year_depends_on_arxiv`` says whether the history of arXiv
+    decides about the year. Findings already explained by a version (``title (v1 vs v2
     update)``) and findings no version can explain keep their text.
     """
     cleared_by_version = set()
     for arxiv_id in arxiv_ids:
         asked = {}
-        for url, text in dict(pages).items():
+        for url, texts in dict(pages).items():
             page = re.search(rf'/(abs|bibtex)/{re.escape(arxiv_id)}(v\d+)?$', url, re.I)
             if page:
-                asked[page[2] or page[1]] = text
-        missing = {page for page, text in asked.items() if text is None}
-        overview = asked.get('abs')
+                asked.setdefault(page[2] or page[1], []).extend(texts)
+        answers = {page: next((text for text in texts if text is not None), None) for page, texts in asked.items()}
+        missing = {page for page, text in answers.items() if text is None}
+        overview = answers.get('abs')
+        cited_year = re.search(r'\d{4}', str(reference.get('year') or ''))
+        # A failed request counts even if the page was answered later: the year
+        # finding rests on the first attempt.
+        if year_depends_on_arxiv and cited_year and any(None in texts for texts in asked.values()) and (
+                int(cited_year[0]) >= _first_possible_year(arxiv_id) if overview is None
+                else int(cited_year[0]) in submission_years(overview)):
+            cleared_by_version |= {'year', 'publication_year'}
         # The versions are looked up after the BibTeX record. If that is all
         # that is missing, another checker has compared the versions.
         if not missing or (missing == {'bibtex'} and overview is not None):
             continue
         cleared_by_version |= {'title', 'author', 'authors', 'url'}
-        years, cited_year = submission_years(overview), re.search(r'\d{4}', str(reference.get('year') or ''))
-        if cited_year and (not years or int(cited_year[0]) in years):
-            cleared_by_version |= {'year', 'publication_year'}
 
     result = []
     for finding in findings or []:
