@@ -49,6 +49,22 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
   return 'verified'
 }
 
+const SOURCE_UNAVAILABLE_REASONS = ['provider_failure', 'timeout']
+
+/**
+ * Whether a row is unverified because a source did not answer (it failed, or
+ * the check timed out). Derived, never stored: while the check runs the row is
+ * provisional and is checked again; afterwards it reads "Source unavailable"
+ * instead of "not found". Mirrors is_source_unavailable in
+ * backend/reference_status.py; both read tests/fixtures/source_unavailable_cases.json.
+ */
+export const isSourceUnavailableReference = reference => (
+  getEffectiveReferenceStatus(reference || {}, true) === 'unverified'
+  && Array.isArray(reference.errors)
+  && reference.errors.some(issue => String(issue?.error_type || '').toLowerCase() === 'unverified'
+    && SOURCE_UNAVAILABLE_REASONS.includes(issue?.verification_reason))
+)
+
 export const computeReferenceStats = (references = [], isCheckComplete = false) => {
   if (!Array.isArray(references) || references.length === 0) return null
 

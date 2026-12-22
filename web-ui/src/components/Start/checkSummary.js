@@ -1,4 +1,4 @@
-import { buildReferenceSummary, getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
+import { buildReferenceSummary, getEffectiveReferenceStatus, getReviewList, isSourceUnavailableReference } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 
 // Strip order from the design: problems first, then good, then open.
@@ -84,6 +84,9 @@ export function summarizeCheck(item, sources = {}) {
     errors: summary.references.errors,
     warnings: summary.references.warnings,
     unverified: summary.references.unverified,
+    // Unverified because a source did not answer, not because nothing was found.
+    sourceUnavailable: automated.filter(reference => stripStatus(reference, isComplete) === 'unverified'
+      && isSourceUnavailableReference(reference)).length,
     corrected: counts.corrected,
   }
 }
@@ -91,7 +94,7 @@ export function summarizeCheck(item, sources = {}) {
 /** Sums row summaries for a batch; documents count once each. */
 export function summarizeBatch(summaries) {
   const counts = emptyCounts()
-  const total = { totalRefs: 0, processedRefs: 0, verified: 0, errors: 0, warnings: 0, unverified: 0, corrected: 0 }
+  const total = { totalRefs: 0, processedRefs: 0, verified: 0, errors: 0, warnings: 0, unverified: 0, sourceUnavailable: 0, corrected: 0 }
   for (const summary of summaries) {
     for (const key of STRIP_STATUSES) counts[key] += summary.counts[key]
     for (const key of Object.keys(total)) total[key] += summary[key]
@@ -105,7 +108,7 @@ export function summarizeBatch(summaries) {
     documents: summaries.length,
     documentsDone: summaries.length - running,
     documentsWithQuestions: summaries.filter(summary => summary.errors + summary.warnings > 0).length,
-    documentsMissing: summaries.filter(summary => summary.unverified > 0).length,
+    documentsMissing: summaries.filter(summary => summary.unverified - summary.sourceUnavailable > 0).length,
     documentsFailed: summaries.filter(summary => summary.status === 'error').length,
   }
 }
@@ -152,10 +155,13 @@ export function describeCheck(summary, { batch = false } = {}) {
   const { status, totalRefs, processedRefs, verified, unverified, corrected } = summary
   const questions = summary.errors + summary.warnings
   const correctedText = corrected ? corrected + ' corrected by you' : ''
+  const unavailable = summary.sourceUnavailable || 0
+  const missing = Math.max(0, unverified - unavailable)
   if (status === 'in_progress' || status === 'checking' || status === 'pending') {
     const headline = batch ? 'Checking, ' + summary.documentsDone + ' of ' + summary.documents
       : totalRefs > 0 ? 'Checking, ' + processedRefs + ' of ' + totalRefs : 'Finding references…'
-    return { tone: 'progress', headline, detail: questions ? plural(questions, 'suggestion', 'suggestions') + ' so far' : '' }
+    return { tone: 'progress', headline, detail: join([questions ? plural(questions, 'suggestion', 'suggestions') + ' so far' : '',
+        unavailable ? plural(unavailable, 'reference', 'references') + ' to check again' : '']) }
   }
   if (status === 'error') {
     return { tone: 'missing', headline: 'Check failed.', detail: batch ? plural(summary.documentsFailed, 'document', 'documents') + ' failed' : 'The document could not be checked.' }
@@ -168,9 +174,15 @@ export function describeCheck(summary, { batch = false } = {}) {
     return { tone: 'questions', headline: plural(questions, 'question', 'questions') + ' for you.',
       detail: join([scope(summary.documentsWithQuestions), !batch && verified ? verified + ' verified' : '', unverified ? unverified + ' unverified' : '', correctedText]) }
   }
+  if (missing > 0) {
+    return { tone: 'missing', headline: plural(missing, 'reference likely doesn’t exist.', 'references likely don’t exist.'),
+      detail: join([scope(summary.documentsMissing), verified ? verified + ' verified' : '',
+        unavailable ? plural(unavailable, 'source unavailable', 'sources unavailable') : '', correctedText]) }
+  }
   if (unverified > 0) {
-    return { tone: 'missing', headline: plural(unverified, 'reference likely doesn’t exist.', 'references likely don’t exist.'),
-      detail: join([scope(summary.documentsMissing), verified ? verified + ' verified' : '', correctedText]) }
+    // Every unverified reference is one whose source did not answer.
+    return { tone: 'neutral', headline: plural(unverified, 'reference could not be checked.', 'references could not be checked.'),
+      detail: join(['Source unavailable', verified ? verified + ' verified' : '', correctedText]) }
   }
   if (!totalRefs) return { tone: 'neutral', headline: 'No references found.', detail: '' }
   return { tone: 'good', headline: 'All good.', detail: join([batch ? plural(summary.documents, 'document', 'documents') : '', verified || !corrected ? verified + ' verified' : '', correctedText]) }

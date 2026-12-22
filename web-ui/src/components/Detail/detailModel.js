@@ -8,7 +8,7 @@ import {
 import { citedReferenceShell, hasActionableCorrection } from '../../utils/correctionUtils'
 import { referenceLabel } from '../../utils/correctionFields'
 import { referenceRowIdentity } from '../../utils/referenceIdentity'
-import { getEffectiveReferenceStatus, getReviewList } from '../../utils/referenceStatus'
+import { getEffectiveReferenceStatus, getReviewList, isSourceUnavailableReference } from '../../utils/referenceStatus'
 import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { wordDiff } from '../../utils/wordDiff'
 
@@ -51,10 +51,13 @@ export function buildDetailRows(references, { format = 'ieee', decisions = {}, i
     if (!raw) return null
     const ref = styleFiltered(raw, format)
     const id = referenceRowIdentity(raw, position)
+    const status = rowStatus(ref, { isComplete, decision: decisions[id] })
     return {
       id, position, ref, raw,
       label: referenceLabel(raw, position),
-      status: rowStatus(ref, { isComplete, decision: decisions[id] }),
+      status,
+      // A source did not answer: the running check checks the reference again.
+      provisional: !isComplete && status === 'unverified' && isSourceUnavailableReference(ref),
       listId: getReviewList(raw),
       uses: citationUses(raw),
     }
@@ -232,6 +235,11 @@ export function bannerFor(row) {
     const suggestion = (ref.suggestions || [])[0]
     if (suggestion) return { strong: 'Matches the published record.', text: ' ' + (suggestion.suggestion_details || suggestion.message || suggestion.error_details || 'A formatting suggestion is available.') }
     return { strong: 'Matches the published record.', text: ' Title, authors, year and venue agree.' }
+  }
+  if (status === 'unverified' && isSourceUnavailableReference(ref)) {
+    return { strong: 'Source unavailable.', text: row.provisional
+      ? ' A source did not answer. This reference is checked again before the check ends.'
+      : ' A source did not answer, so this reference could not be checked.' }
   }
   if (status === 'unverified') return { strong: 'Could not verify.', text: ' The paper was not found in any of the searched databases.' }
   if (status === 'not-checked') return { strong: 'Not checked yet.', text: ' This reference is still waiting for its check.' }

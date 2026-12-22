@@ -20,8 +20,13 @@ function MetaLine({ total, counts, removed, cancelled }) {
   )
 }
 
-/** Spinner + "Checking reference 22 of 36 · …" + progress bar (§16). */
-function ProgressLine({ processed, total, counts, phase }) {
+/**
+ * Spinner + "Checking reference 22 of 36 · …" + progress bar (§16).
+ * `provisional` references had a source that did not answer; the check goes
+ * through them again once every reference has a result.
+ */
+function ProgressLine({ processed, total, counts, phase, provisional = 0 }) {
+  const again = provisional > 0 ? provisional + (provisional === 1 ? ' reference' : ' references') : ''
   const current = Math.min(processed + 1, total)
   const sofar = [counts.verified + ' verified', counts.warning && counts.warning + (counts.warning === 1 ? ' warning' : ' warnings'),
     counts.error && counts.error + (counts.error === 1 ? ' error' : ' errors')].filter(Boolean).join(', ')
@@ -30,7 +35,9 @@ function ProgressLine({ processed, total, counts, phase }) {
     <div className="sv-title__progress">
       <p className="sv-title__progress-line" role="status">
         <span className="sv-dspinner" aria-hidden="true" />
-        <span>{total > 0 ? <>Checking reference <strong>{current + ' of ' + total}</strong>{' · ' + sofar + ' so far'}</> : phase || 'Starting the check…'}</span>
+        <span>{total <= 0 ? phase || 'Starting the check…'
+          : again && processed >= total ? <>Checking <strong>{again}</strong>{' again, a source did not answer · ' + sofar + ' so far'}</>
+            : <>Checking reference <strong>{current + ' of ' + total}</strong>{' · ' + sofar + ' so far' + (again ? ' · ' + again + ' will be checked again' : '')}</>}</span>
       </p>
       <div className="sv-title__bar" role="progressbar" aria-label="Check progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
         <span style={{ inlineSize: percent + '%' }} />
@@ -53,7 +60,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, can
         </button>
         <h1 className="sv-title__name">{fileName}</h1>
         {inProgress ? (
-          <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} />
+          <ProgressLine processed={progress.processed} total={progress.total} counts={counts} phase={progress.phase} provisional={progress.provisional} />
         ) : cancelledBeforeExtraction ? (
           <p className="sv-title__meta"><strong>Cancelled before extraction</strong></p>
         ) : cancelledWithoutResults ? (
