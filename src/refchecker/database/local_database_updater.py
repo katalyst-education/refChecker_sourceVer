@@ -1089,7 +1089,8 @@ def update_openalex_database(
     try:
         _ensure_common_schema(conn)
         inserted = 0
-        newest_date = since or ''
+        newest_date = since
+        failed_partition = None
 
         for partition_date, prefix in partitions:
             files = list_openalex_partition_files(session, prefix)
@@ -1111,9 +1112,15 @@ def update_openalex_database(
                                 min_year=min_year,
                             )
                 except Exception as exc:
-                    logger.warning('Skipping OpenAlex file %s: %s', key, exc)
+                    logger.error('OpenAlex file %s failed: %s', key, exc)
+                    failed_partition = partition_date
+                    break
                 finally:
                     response.close()
+            if failed_partition:
+                # The sync date is the only record of what is imported, so stop
+                # here: the next run resumes with this partition.
+                break
             newest_date = partition_date
             _write_openalex_progress_metadata(conn, newest_date, min_year)
 
@@ -1131,6 +1138,13 @@ def update_openalex_database(
         )
     finally:
         conn.close()
+
+    if failed_partition:
+        return DatabaseUpdateOutcome(
+            updated=False,
+            skipped=False,
+            message=f'OpenAlex update incomplete: partition {failed_partition} failed; the next run resumes there',
+        )
 
     if inserted == 0:
         return DatabaseUpdateOutcome(
