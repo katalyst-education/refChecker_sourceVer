@@ -13,7 +13,7 @@ import logging
 from typing import List, Dict, Any
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.citation_urls import strip_citation_url_punctuation
-from refchecker.utils.inverted_bylines import parse_inverted_byline_citation
+from refchecker.utils.inverted_bylines import prefer_inverted_byline
 from refchecker.utils.publication_fields import PUBLICATION_FIELDS, parse_publication_tail, publication_tail
 from refchecker.utils.book_editions import EDITION_LABEL
 from refchecker.utils.text_normalization import (
@@ -222,12 +222,13 @@ def _validate_parsing_quality(references: List[Dict[str, Any]]) -> bool:
     return True
 
 
-def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
+def parse_biblatex_references(text: str, *, read_inverted_bylines: bool = True) -> List[Dict[str, Any]]:
     """
     Parse biblatex formatted references into structured format
     
     Args:
         text: String containing biblatex .bbl entries
+        read_inverted_bylines: Whether 'Surname, I.' bylines are read by their name grammar
         
     Returns:
         List of structured reference dictionaries, or empty list if 
@@ -303,7 +304,8 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
             logger.debug(f"Entry [74] content being parsed: {repr(content[:200])}...")
         
         # Parse the biblatex entry content
-        parsed_ref = parse_biblatex_entry_content(str(entry_num), content)
+        parsed_ref = parse_biblatex_entry_content(
+            str(entry_num), content, read_inverted_bylines=read_inverted_bylines)
         
         # Debug logging for results
         if entry_num == 74 and parsed_ref:
@@ -331,13 +333,16 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
     return references
 
 
-def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]:
+def parse_biblatex_entry_content(
+    entry_num: str, content: str, *, read_inverted_bylines: bool = True,
+) -> Dict[str, Any]:
     """
     Parse the content of a single biblatex entry
     
     Args:
         entry_num: The reference number (e.g., "1", "43")
         content: The full content after the [number]
+        read_inverted_bylines: Whether a 'Surname, I.' byline is read by its name grammar
         
     Returns:
         Dictionary with parsed entry data
@@ -381,9 +386,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         book_style_authors_text = edition_book[1].strip()
         title = clean_title(edition_book[2].strip())
     quoted_parts = parse_citation_boundaries(content)
-    if not quoted_parts.title and not title:
+    if read_inverted_bylines:
         # A full stop after an initial does not end a 'Surname, I.' byline.
-        quoted_parts = parse_inverted_byline_citation(content)
+        quoted_parts = prefer_inverted_byline(content, quoted_parts)
     
     # Pattern matching for different biblatex formats:
     

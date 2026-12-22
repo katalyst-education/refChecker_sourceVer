@@ -64,7 +64,9 @@ from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_sema
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.correction_patch import CORRECTION_FIELDS
-from refchecker.utils.inverted_bylines import has_unclear_initials, parse_inverted_byline_citation
+from refchecker.utils.inverted_bylines import (
+    has_unclear_initials, parse_inverted_byline_citation, prefer_inverted_byline,
+)
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
@@ -2464,13 +2466,10 @@ class ArxivReferenceChecker:
         cleaned_ref = re.sub(r'^\s*\[\d+\]\s*', '', cleaned_ref)
 
         from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
-        unquoted = parse_unquoted_book_boundaries(cleaned_ref)
+        unquoted = prefer_inverted_byline(cleaned_ref, parse_unquoted_book_boundaries(cleaned_ref))
         if unquoted.authors and unquoted.title:
-            return self.extract_authors_list(unquoted.authors.text), clean_title_basic(unquoted.title.text)
-
-        inverted = parse_inverted_byline_citation(cleaned_ref)
-        if inverted.title:
-            return list(inverted.author_names), clean_title_basic(inverted.title.text)
+            return (list(unquoted.author_names) or self.extract_authors_list(unquoted.authors.text),
+                    clean_title_basic(unquoted.title.text))
 
         compact_match = _COMPACT_AUTHOR_YEAR.match(cleaned_ref)
         if compact_match:
@@ -5529,6 +5528,8 @@ class ArxivReferenceChecker:
             logger.debug("Detected biblatex format, using biblatex-specific parsing")
             biblatex_refs = self._parse_biblatex_references(bibliography_text)
             if biblatex_refs:
+                if not has_biblatex_marker(bibliography_text):
+                    biblatex_refs = self._read_other_styles_generically(biblatex_refs, bibliography_text)
                 return attach_bibliography_sources(biblatex_refs, bibliography_text, 'regex')
             if has_biblatex_marker(bibliography_text):
                 logger.error("Biblatex parser returned no valid references (failed quality validation). "
@@ -5541,6 +5542,36 @@ class ArxivReferenceChecker:
             # Bracket numbering alone is also common in plain text and DOCX.
             logger.debug("Biblatex heuristic rejected numbered text; trying generic regex parsing")
         
+        return attach_bibliography_sources(
+            self._parse_generic_references(bibliography_text), bibliography_text, 'regex')
+
+    def _read_other_styles_generically(self, references, bibliography_text):
+        """Keep the generic reading of entries whose neighbours have 'Surname, I.' bylines.
+
+        The name grammar lets such a bibliography pass the quality gate of the
+        biblatex parser. That says nothing about its entries in other styles:
+        unless they pass without the grammar, the generic parser reads those
+        whose title neither the grammar nor quotation marks delimit.
+        """
+        from refchecker.utils.biblatex_parser import parse_biblatex_references
+        from refchecker.utils.citation_boundaries import parse_citation_boundaries
+
+        if parse_biblatex_references(bibliography_text, read_inverted_bylines=False):
+            return references
+
+        def printed(reference):
+            return ' '.join(reference['raw_text'].split())
+
+        delimited = {
+            printed(reference): reference for reference in references
+            if prefer_inverted_byline(
+                reference['raw_text'], parse_citation_boundaries(reference['raw_text'])).title
+        }
+        return [delimited.get(printed(reference), reference)
+                for reference in self._parse_generic_references(bibliography_text)]
+
+    def _parse_generic_references(self, bibliography_text):
+        """Split a plain-text bibliography into entries and read each by the generic patterns."""
         # --- IMPROVED SPLITTING: handle concatenated references like [3]... [4]... ---
         # First, normalize the bibliography text to handle multi-line references
         # This fixes the issue where years appear as separate lines
@@ -5589,7 +5620,7 @@ class ArxivReferenceChecker:
             # Additional defense: filter out numbered items that are clearly not references
             validated_references = []
             for ref in references:
-                if self._is_likely_reference(ref):
+                if self._is_likely_reference(ref) or parse_inverted_byline_citation(ref).title:
                     validated_references.append(ref)
                 else:
                     logger.debug(f"Filtered out non-reference item: {ref[:100]}...")
@@ -5948,7 +5979,7 @@ class ArxivReferenceChecker:
                     }
                     logger.debug(f"Extracted other reference {i+1}: {structured_ref['title']}")
                     structured_refs.append(structured_ref)
-        return attach_bibliography_sources(structured_refs, bibliography_text, 'regex')
+        return structured_refs
     
     def _parse_bibtex_references(self, bibliography_text):
         """

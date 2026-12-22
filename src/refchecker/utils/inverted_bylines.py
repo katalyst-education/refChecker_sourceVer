@@ -239,3 +239,18 @@ def parse_inverted_byline_citation(raw_text):
         author_names=tuple(names),
         year=int(year) if year else None,
     )
+
+
+def prefer_inverted_byline(raw_text, parts):
+    """Return the reading of the name grammar where 'parts' has no title or an overlong byline.
+
+    An organisation word in the title or publisher makes the book grammar read
+    'Meyer, K. The 2008 crisis. Cambridge University Press' as a corporate author.
+    Quotation marks bound a title more reliably than either grammar.
+    """
+    if parts.title and (not parts.authors or re.search('["“]', raw_text[parts.authors.end:parts.title.start])):
+        return parts
+    inverted = parse_inverted_byline_citation(raw_text)
+    if inverted.title and (not parts.title or parts.authors.end > inverted.authors.end):
+        return inverted
+    return parts

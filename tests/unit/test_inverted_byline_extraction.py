@@ -374,6 +374,101 @@ def test_a_short_title_fragment_does_not_drop_the_entry(citation):
     assert [reference["entry_number"] for reference in listed] == [1, 2, 3, 4, 5]
 
 
+NEIGHBOURS = [
+    "LeCun, Y., Bengio, Y., and Hinton, G. Deep learning. Nature, 521(7553):436–444, 2015.",
+    "Breiman, L. Random forests. Machine learning, 45(1):5–32, 2001.",
+    "Hochreiter, S. and Schmidhuber, J. Long short-term memory. Neural computation, 9(8):1735–1780, 1997.",
+    "Rumelhart, D. E., Hinton, G. E., and Williams, R. J. Learning representations by back-propagating errors. "
+    "Nature, 323:533–536, 1986.",
+]
+
+
+def _parse_behind_neighbours(citation, parse="parse_references"):
+    entries = [f"[{number}] {entry}" for number, entry in enumerate([*NEIGHBOURS, citation], 1)]
+    references = getattr(_make_cli_checker(None), parse)("\n".join(entries))
+    assert [reference["entry_number"] for reference in references] == [1, 2, 3, 4, 5]
+    for reference, source in zip(references, entries):
+        _assert_source(reference, source)
+    return references
+
+
+@pytest.mark.parametrize("parse", ["parse_references", "_parse_references_regex"])
+@pytest.mark.parametrize(("citation", "title"), [
+    ("OpenAI. GPT-4 technical report. arXiv preprint arXiv:2303.08774, 2023.", "GPT-4 technical report"),
+    ("Ashish Vaswani and Noam Shazeer. Attention is all you need. "
+     "In Advances in Neural Information Processing Systems, 2017.", "Attention is all you need"),
+    ("Smith, J., Jr. Packing small boxes. Nature, 529:484, 2016.", "Packing small boxes"),
+    # The generic parser bounds these titles badly, but it keeps the entries.
+    ("Russell, S. and Norvig, P. Artificial Intelligence: A Modern Approach, 3rd ed. Prentice Hall, 2010.", None),
+    ("Page MJ, McKenzie JE. The PRISMA statement. BMJ. 2021;372:n71.", None),
+    ("Sutton, Richard S. and Barto, Andrew G. Reinforcement learning: An introduction. MIT press, 2018.", None),
+])
+def test_inverted_neighbours_leave_other_styles_to_the_generic_parser(citation, title, parse):
+    *neighbours, reference = _parse_behind_neighbours(citation, parse)
+
+    assert [neighbour["title"] for neighbour in neighbours] == [
+        "Deep learning", "Random forests", "Long short-term memory",
+        "Learning representations by back-propagating errors",
+    ]
+    assert neighbours[0]["volume"] == "521"
+    if title:
+        assert reference["title"] == title
+
+
+def test_a_short_springer_entry_is_kept_alone_and_beside_other_styles():
+    source = "Haddad, A.: Tidal power. Ecological Applications 16(11), 639–645 (2000)"
+
+    alone, = _make_cli_checker(None).parse_references(f"[1] {source}")
+    listed = _make_cli_checker(None).parse_references(
+        f"[1] {source}\n[2] OpenAI. GPT-4 technical report. arXiv preprint arXiv:2303.08774, 2023.")
+
+    assert [(reference["authors"], reference["title"], reference["year"]) for reference in (alone, *listed)] == [
+        (["Haddad, A."], "Tidal power", 2000), (["Haddad, A."], "Tidal power", 2000),
+        (["OpenAI"], "GPT-4 technical report", 2023),
+    ]
+
+
+def test_a_list_the_numbered_parser_could_read_before_keeps_that_reading():
+    entries = [
+        f"[{number}] K. Meyer and R. T. Silva, “Mapping rivers, part {number},” J. Boxes, vol. 4, pp. 1–9, 2016."
+        for number in range(1, 6)
+    ]
+    entries.append(f"[6] {NEIGHBOURS[0]}")
+
+    references = _make_cli_checker(None).parse_references("\n".join(entries))
+
+    assert [reference["title"] for reference in references] == [
+        *(f"Mapping rivers, part {number}" for number in range(1, 6)), "Deep learning",
+    ]
+    assert {reference["volume"] for reference in references} == {"4", "521"}
+
+
+@pytest.mark.parametrize(("citation", "title"), [
+    ("Novak, P. Llama 2: Open foundation and fine-tuned chat models. "
+     "In International conference on machine learning, pp. 1050–1059. PMLR, 2016.",
+     "Llama 2: Open foundation and fine-tuned chat models"),
+    ("Novak, P. The 2008 crisis. Cambridge University Press, Cambridge, 2016.", "The 2008 crisis"),
+])
+def test_an_organisation_word_behind_the_byline_does_not_extend_it(citation, title):
+    entry = parse_biblatex_entry_content("1", citation)
+    alone, = _make_cli_checker(None).parse_references(f"[1] {citation}")
+    listed = _parse_behind_neighbours(citation)[-1]
+
+    assert entry["title"] == title
+    for reference in (entry, alone, listed):
+        assert (reference["authors"], reference["year"]) == (["Novak, P."], 2016)
+
+
+@pytest.mark.parametrize("citation", [
+    "A. K. Björk and S. O'Brien, “Do bees count? (Probably),” Ecological Applications, vol. 89, no. 9, pp. 662–671, 2004.",
+    "Iyer, Ana. “Ice cores. New dates from Greenland.” Cities 49, no. 10 (2004): 883–896.",
+])
+def test_a_quoted_title_keeps_its_bounds_behind_inverted_neighbours(citation):
+    reference = _parse_behind_neighbours(citation)[-1]
+
+    assert (reference["title"].rstrip("."), reference["year"]) == (citation.split("“")[1].split("”")[0].rstrip(",."), 2004)
+
+
 @pytest.mark.parametrize("publication", [
     "In ICWS 2019, pages 4–28.",
     "In Proceedings of the 2019 Conference on Tides, pages 4–28.",
