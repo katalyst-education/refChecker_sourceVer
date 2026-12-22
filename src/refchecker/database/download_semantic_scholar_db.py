@@ -1248,66 +1248,6 @@ class SemanticScholarDownloader:
                 logger.info("Saving progress and continuing with next batch...")
                 # Continue with the next batch instead of failing completely
     
-    def _is_file_processed(self, file_path):
-        """
-        Check if a file's contents are already in the database by checking sample records.
-        Uses both first and last valid records in the file - if both exist in DB, file is processed.
-        This is much faster than reading the entire file.
-        
-        Args:
-            file_path: Full path to the .gz file
-            
-        Returns:
-            bool: True if file appears to be already processed
-        """
-        # If file doesn't exist, it's not processed
-        if not os.path.exists(file_path):
-            return False
-        
-        try:
-            # Get sample records from the file (first and last)
-            sample_paper_ids = []
-            
-            with gzip.open(file_path, "rt", encoding="utf-8") as f:
-                # Check first few lines for a valid record
-                for i in range(5):
-                    line = f.readline()
-                    if not line:
-                        break
-                    try:
-                        paper_data = json.loads(line.strip())
-                        if paper_data:
-                            paper_id = paper_data.get("paperId")
-                            corpus_id = paper_data.get("corpusid") or paper_data.get("corpusId")
-                            
-                            if paper_id:
-                                sample_paper_ids.append(paper_id)
-                                break
-                            elif corpus_id:
-                                sample_paper_ids.append(str(corpus_id))
-                                break
-                    except json.JSONDecodeError:
-                        continue
-                
-                # For the last few lines, we need to be more careful with gzip files
-                # Since we can't easily seek to the end, we'll just check if we found a first record
-                # and assume the file is processed if we found at least one valid record
-                if sample_paper_ids:
-                    # Check if the sample record exists in the database
-                    cursor = self.conn.cursor()
-                    cursor.execute("SELECT COUNT(*) FROM papers WHERE paperId = ?", (sample_paper_ids[0],))
-                    count = cursor.fetchone()[0]
-                    if count > 0:
-                        logger.debug(f"File {os.path.basename(file_path)} appears to be processed (sample record found in DB)")
-                        return True
-            
-            logger.debug(f"File {os.path.basename(file_path)} not processed (no sample records found in DB)")
-            return False
-                
-        except Exception as e:
-            logger.warning(f"Error checking if {os.path.basename(file_path)} is processed: {e}")
-            return False  # If we can't check, assume not processed
-
     def process_local_files(self, force_reprocess=False, incremental=False):
         """
         Process existing .gz files in the output directory into the database
@@ -1386,7 +1326,7 @@ class SemanticScholarDownloader:
             name = os.path.basename(gz_file)
             try:
                 if incremental and not force_reprocess and not self._needs_import(gz_file):
-                    logger.info(f"Skipping [{i}/{len(gz_files)}] {name} - already processed")
+                    logger.info(f"Skipping [{i}/{len(gz_files)}] {name} - nothing to import (--force-reprocess does it anyway)")
                     skipped_files += 1
                     skipped_records += int(self.get_metadata(f'file_records_{name}') or 0)
                     continue
@@ -1499,14 +1439,15 @@ class SemanticScholarDownloader:
         return True
     
     def _needs_import(self, file_path) -> bool:
-        """Whether a local archive has yet to be imported, in part or at all."""
+        """Whether a local archive has yet to be imported, in part or at all.
+
+        With a release recorded the database is complete and may be newer than
+        any archive lying next to it, which would undo the updates since. Only
+        --force-reprocess imports such an archive, or completes having done so.
+        """
         if self.get_metadata(f'file_incomplete_{os.path.basename(file_path)}'):
             return True
-        if not self._should_process_file(file_path):
-            return False
-        # Older versions kept no usable record of finished archives. One stored
-        # paper proves an archive imported only if the database is complete.
-        return not (self.get_last_release_id() and self._is_file_processed(file_path))
+        return not self.get_last_release_id() and self._should_process_file(file_path)
 
     def _should_process_file(self, file_path):
         """
@@ -1904,6 +1845,9 @@ class SemanticScholarDownloader:
         """Record a release as complete after importing all of its archives."""
         current_time = datetime.now(timezone.utc).isoformat()
         self.set_last_update_time(current_time)
+        # An import of older archives that was interrupted before is obsolete.
+        with self.conn:
+            self.conn.execute("DELETE FROM metadata WHERE key GLOB 'file_incomplete_*'")
         try:
             self.current_snapshot_id = release_id
             self.set_last_release_id(release_id)
