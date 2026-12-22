@@ -24,7 +24,7 @@ from typing import Dict, Iterator, Mapping, Optional
 from requests.exceptions import InvalidURL
 
 from refchecker.utils.url_utils import MAX_WEBPAGE_BYTES, validate_remote_fetch_url
-from refchecker.utils.web_access_errors import ResponseTooLarge
+from refchecker.utils.web_access_errors import ReachedNonPublicAddress, ResponseTooLarge
 
 logger = logging.getLogger(__name__)
 
@@ -77,12 +77,12 @@ class AuthenticatedBrowserUnavailable(RuntimeError):
     """Raised when the optional local browser runtime cannot be started."""
 
 
-def _require_public_url(url: str) -> None:
+def _require_public_url(url: str, refusal=InvalidURL) -> None:
     """Refuse an address as the ordinary page fetch does; InvalidURL is also a ValueError."""
     try:
         validate_remote_fetch_url(url)
     except ValueError as exc:
-        raise InvalidURL(str(exc)) from exc
+        raise refusal(str(exc)) from exc
 
 
 class AuthenticatedBrowserManager:
@@ -259,7 +259,7 @@ class AuthenticatedBrowserManager:
                     self._wait_for_dynamic_content(session.driver)
                     html = session.driver.page_source or ""
                     current_url = str(session.driver.current_url or url)
-                _require_public_url(current_url)
+                _require_public_url(current_url, ReachedNonPublicAddress)
                 content = html.encode("utf-8")
                 if len(content) > MAX_WEBPAGE_BYTES:
                     raise ResponseTooLarge()

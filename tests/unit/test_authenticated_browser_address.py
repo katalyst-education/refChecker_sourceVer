@@ -81,7 +81,16 @@ def test_page_that_ends_at_an_internal_address_is_discarded(browse):
     (data, findings, _), _, fetched = browse(URL, driver)
     assert driver.opened == [URL]
     assert (data, fetched) == (None, [])
-    assert findings[0]['access_failure_type'] == 'invalid_url'
+    assert findings[0]['access_failure_type'] == 'redirect_error'
+    assert 'internal sign-in page' in findings[0]['error_details']
+
+
+@pytest.mark.parametrize('final_url', ['about:blank', 'chrome-error://chromewebdata/', 'data:text/html,x'])
+def test_a_page_the_browser_could_not_open_does_not_blame_the_cited_address(browse, final_url):
+    (data, findings, _), _, fetched = browse(URL, FakeDriver(final_url=final_url))
+    assert (data, fetched) == (None, [])
+    assert findings[0]['verification_reason'] == 'url_access_failed'
+    assert 'the cited URL is invalid' not in findings[0]['error_details']
 
 
 def test_oversized_browser_page_is_unreadable(browse, monkeypatch):

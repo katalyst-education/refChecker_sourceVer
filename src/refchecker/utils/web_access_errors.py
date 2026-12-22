@@ -25,6 +25,13 @@ class ResponseTooLarge(request_errors.RequestException):
         super().__init__(self.description)
 
 
+class ReachedNonPublicAddress(request_errors.InvalidURL):
+    """A valid address led the browser to one that is not public or no web page."""
+
+    description = ('Could not read the web page: it led to an address that cannot be checked, '
+                   'such as an internal sign-in page.')
+
+
 def url_access_failure(details, status_code=None, failure_type=None):
     finding = {
         'error_type': 'unverified',
@@ -87,6 +94,9 @@ def request_access_failure(error):
     elif contains(request_errors.TooManyRedirects):
         kind = 'redirect_error'
         message = 'Could not fetch the web page: the website redirected too many times.'
+    elif contains(ReachedNonPublicAddress):
+        kind = 'redirect_error'
+        message = ReachedNonPublicAddress.description
     elif contains(request_errors.InvalidURL, request_errors.InvalidSchema, request_errors.MissingSchema):
         kind = 'invalid_url'
         message = 'Could not fetch the web page: the cited URL is invalid or uses an unsupported address format.'

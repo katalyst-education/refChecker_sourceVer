@@ -94,6 +94,39 @@ def test_limit_counts_the_decompressed_size(serve, encoding, compress):
         tracemalloc.stop()
 
 
+@pytest.mark.parametrize('blank', [2000, 20 * 1024, 12 * MIB])
+def test_a_page_labelled_as_pdf_behind_white_space_keeps_the_page_limit(serve, blank):
+    body = CountingBody(b' ' * blank + HTML, 14 * MIB)
+    serve((200, {'content-type': 'application/pdf'}, body))
+    with pytest.raises(requests.exceptions.RequestException, match='too large'):
+        url_utils.get_public_url(URL)
+    assert body.sent <= 10 * MIB + 64 * 1024
+
+
+@pytest.mark.parametrize('budget, read_seconds', [(0, 60), (45, 60), (600.0, 600)])
+def test_a_download_reads_no_longer_than_its_budget_or_a_minute(serve, monkeypatch, budget, read_seconds):
+    limits = []
+    read_limited = url_utils._read_limited
+    monkeypatch.setattr(url_utils, '_read_limited', lambda response, **kwargs: (
+        limits.append(kwargs['max_read_seconds']), read_limited(response, **kwargs)))
+    serve((200, {'content-type': 'application/pdf'}, CountingBody(b'%PDF-1.7 synthetic')))
+    url_utils.download_pdf_bytes(URL, max_retry_seconds=budget)
+    assert limits == [pytest.approx(read_seconds, abs=1)]
+
+
+def test_a_request_to_stop_is_not_reported_as_a_timeout(serve):
+    class Stopped(CountingBody):
+        def readinto(self, buffer):
+            time.sleep(0.2)
+            raise KeyboardInterrupt
+
+    body = Stopped(HTML)
+    serve((200, {'content-type': 'text/html'}, body))
+    with pytest.raises(KeyboardInterrupt):
+        url_utils.get_public_url(URL, max_read_seconds=0.05)
+    assert body.closed
+
+
 def test_declared_length_stops_the_fetch_early(serve):
     body = CountingBody(HTML, 14 * MIB)
     serve((200, {'content-type': 'text/html', 'content-length': str(14 * MIB)}, body))

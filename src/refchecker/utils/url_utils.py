@@ -46,6 +46,7 @@ _MAX_REDIRECTS = 5
 MAX_WEBPAGE_BYTES = 10 * 1024 * 1024
 MAX_PDF_BYTES = 100 * 1024 * 1024
 MAX_READ_SECONDS = 600.0  # as long as download_pdf_bytes keeps retrying by default
+_MIN_PDF_READ_SECONDS = 60.0  # one attempt gets this long even if the retry budget is shorter
 _READ_CHUNK_BYTES = 16 * 1024
 _PDF_PROBE_BYTES = 1024
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network('64:ff9b::/96')
@@ -136,14 +137,15 @@ def _read_limited(response, *, max_bytes, max_read_seconds, pdf_probe_only) -> N
     # outside also stops a single read that a trickling server keeps alive.
     timer = threading.Timer(max_read_seconds, expire)
     timer.daemon = True
-    timer.start()
-    body = bytearray()
+    body, start = bytearray(), b''  # start: the first bytes behind leading white space
     try:
+        timer.start()
         for chunk in () if _is_redirect_response(response.status_code) else response.iter_content(_READ_CHUNK_BYTES):
             body += chunk
-            probe = bytes(body[:_PDF_PROBE_BYTES])
-            is_pdf = is_pdf_payload(response.headers.get('content-type'), probe)
-            if pdf_probe_only and is_pdf and len(probe) == _PDF_PROBE_BYTES and probe.strip():
+            if len(start) < _PDF_PROBE_BYTES:
+                start = (start + chunk).lstrip()[:_PDF_PROBE_BYTES]
+            is_pdf = bool(start) and is_pdf_payload(response.headers.get('content-type'), start)
+            if pdf_probe_only and is_pdf and len(start) == _PDF_PROBE_BYTES:
                 break
             limit = max(max_bytes, MAX_PDF_BYTES) if is_pdf else max_bytes
             if max(len(body), response.raw.length_remaining or 0) > limit:
@@ -151,11 +153,14 @@ def _read_limited(response, *, max_bytes, max_read_seconds, pdf_probe_only) -> N
                     raise ResponseTooLarge()
                 del body[limit:]
                 break
+    except Exception:
+        if not expired.is_set():
+            raise
     finally:
         timer.cancel()
         response.close()
-        if expired.is_set():
-            raise requests.exceptions.ReadTimeout('The response was not complete before the read deadline')
+    if expired.is_set():
+        raise requests.exceptions.ReadTimeout('The response was not complete before the read deadline')
     response._content = bytes(body)
     response._content_consumed = True
 
@@ -317,7 +322,8 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                 break  # try next candidate URL
             try:
                 response = get_public_url(candidate_url, headers=headers, timeout=(connect_timeout, timeout),
-                                          max_bytes=MAX_PDF_BYTES)
+                                          max_bytes=MAX_PDF_BYTES,
+                                          max_read_seconds=min(MAX_READ_SECONDS, max(remaining, _MIN_PDF_READ_SECONDS)))
 
                 # Retry on 403/429 with exponential backoff
                 if response.status_code in (403, 429):
