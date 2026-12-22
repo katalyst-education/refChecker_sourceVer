@@ -734,6 +734,9 @@ class Database:
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # One transaction up to the commit below: a start that dies in between
+            # must not leave a new column behind without its recomputed values.
+            await db.execute("BEGIN IMMEDIATE")
             await self._ensure_columns(db)
             await self._migrate_plaintext_secrets(db)
             await self._migrate_stale_verified_identity(db)
@@ -908,11 +911,16 @@ class Database:
                 continue
             if not isinstance(parsed, list) or not parsed:
                 continue
-            buckets = _compute_reference_buckets_from_results(
-                parsed,
-                is_complete=status in {"completed", "cancelled", "error"},
-                stored_total_refs=stored_total,
-            )
+            try:
+                buckets = _compute_reference_buckets_from_results(
+                    parsed,
+                    is_complete=status in {"completed", "cancelled", "error"},
+                    stored_total_refs=stored_total,
+                )
+            except Exception as e:
+                # Raising would undo the migration and block every later start.
+                logger.warning("History counts of check %s kept as stored: %s", check_id, e)
+                continue
             await db.execute(
                 """
                 UPDATE check_history
