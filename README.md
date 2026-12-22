@@ -105,6 +105,11 @@ Verification continues through the usual sources when a health check reports a
 problem. Each saved Web UI run and structured JSON report retains its database
 availability observations alongside the reference results.
 
+Older versions could record a local Semantic Scholar database as complete although
+a connection error had left out part of the download. Such a database is not
+detected, and its missing papers are reported as nonexistent. If a download was
+interrupted that way, delete the database file and refresh to build it again.
+
 ## Configuration
 
 LLM configuration is optional. Without an extraction model, SourceVerifier uses deterministic extraction and available parsing fallbacks. Supported provider integrations are configured through environment variables or the Web UI.
