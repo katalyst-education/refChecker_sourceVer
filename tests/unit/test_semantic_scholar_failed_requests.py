@@ -5,6 +5,7 @@ Only the HTTP session is faked, so every lookup, retry and decision in between i
 import gzip
 import io
 import json
+import shlex
 import sqlite3
 import sys
 
@@ -493,6 +494,31 @@ def test_offline_import_of_own_archives_is_a_success_without_a_release(tmp_path,
     assert 'release' in ' '.join(r.getMessage() for r in caplog.records if r.levelname == 'WARNING')
     assert run(Server(R1))[2] is None
     assert _untouched(tmp_path, own_files)
+
+
+@pytest.mark.parametrize('option, latest', [('--force-reprocess', R1), ('--download-dataset', R3)])
+def test_commands_suggested_after_an_offline_import_complete_this_database(
+        tmp_path, run, monkeypatch, caplog, option, latest):
+    data = tmp_path / 'my data'  # the command has to survive a space in the path
+    data.mkdir()
+    _put(data, _shards(FIRST))
+    downloads = {'output_dir': str(data), 'db_path': str(data / 's2.db')}
+    assert _command(data, monkeypatch, _offline(), *FORCED) == 0
+    command, = (line for record in caplog.records for line in record.getMessage().splitlines()
+                if line.startswith('  ') and option in line)
+    python, *arguments = shlex.split(command)
+    assert (python, arguments[:2]) == (sys.executable, ['-m', module.__name__])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', arguments[1:])
+    server = Server(latest)
+    monkeypatch.setattr(requests.Session, 'get', lambda self, url, **kwargs: server.get(url, **kwargs))
+    assert not module.main()
+
+    assert [path.name for path in tmp_path.iterdir()] == ['my data'], 'no second database elsewhere'
+    downloader = SemanticScholarDownloader(**downloads)
+    assert downloader.get_last_release_id() == latest
+    downloader.close()
 
 
 @pytest.mark.parametrize('archives_left', [True, False])

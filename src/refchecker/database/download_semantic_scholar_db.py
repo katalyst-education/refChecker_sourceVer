@@ -40,7 +40,9 @@ import concurrent.futures
 import gzip
 import hashlib
 import re
+import shlex
 import shutil
+import subprocess
 import urllib.parse
 import dateutil.parser
 from datetime import datetime, timezone, timedelta
@@ -64,13 +66,6 @@ EMPTY = "empty"
 DOWNLOAD_UNFINISHED = "download unfinished"
 LOCAL_ARCHIVES_ONLY = "local archives only"
 COMPLETE = "complete"
-
-RELEASE_UNKNOWN_HINT = (
-    "The papers were imported from local archives without knowing their release, so none "
-    "is recorded and the database cannot be updated. If these are all archives of the current "
-    "release, run --process-local-files --force-reprocess while the API can be reached; "
-    "otherwise --download-dataset downloads the current release."
-)
 
 # The datasets API often reports size 0, so assume a typical papers shard.
 DEFAULT_ARCHIVE_SIZE_BYTES = 2 * 1024 ** 3
@@ -1427,7 +1422,7 @@ class SemanticScholarDownloader:
                 return False
 
             if self._import_state() == LOCAL_ARCHIVES_ONLY:
-                logger.error(RELEASE_UNKNOWN_HINT)
+                logger.error(self._release_unknown_hint())
                 return False
 
             current_release = self.get_last_release_id()
@@ -1816,6 +1811,23 @@ class SemanticScholarDownloader:
             "SELECT 1 FROM metadata WHERE substr(key, 1, ?) = ? LIMIT 1", (len(prefix), prefix)
         ).fetchone()
         return row is not None
+
+    def _release_unknown_hint(self) -> str:
+        """What to do about papers imported offline, as commands for exactly this database."""
+        def command(*options):
+            arguments = [sys.executable, "-m", "refchecker.database.download_semantic_scholar_db",
+                         "--output-dir", self.output_dir, "--db-path", self.db_path, *options]
+            return subprocess.list2cmdline(arguments) if os.name == "nt" else shlex.join(arguments)
+
+        return (
+            "The papers were imported from local archives without knowing their release, so none "
+            "is recorded and the database cannot be updated.\n"
+            "To download the current release (many GB):\n"
+            f"  {command('--download-dataset')}\n"
+            "Only if the local archives are all archives of the current release, import them again "
+            "while the API can be reached:\n"
+            f"  {command('--process-local-files', '--force-reprocess')}"
+        )
 
     def _import_state(self) -> str:
         """What the database holds; every decision on completeness is based on this."""
@@ -2280,7 +2292,7 @@ def main():
                 return 1
             state = downloader._import_state()
             if state == LOCAL_ARCHIVES_ONLY:
-                logger.warning(RELEASE_UNKNOWN_HINT)
+                logger.warning(downloader._release_unknown_hint())
             elif state != COMPLETE:
                 logger.error("The database is not complete yet: no release is recorded")
                 return 1
