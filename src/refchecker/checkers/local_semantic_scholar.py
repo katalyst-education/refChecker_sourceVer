@@ -438,6 +438,7 @@ class LocalNonArxivReferenceChecker:
         query = '''
         SELECT * FROM papers
         WHERE externalIds_DOI = ?
+        LIMIT 1
         '''
         params = (doi,)
         
@@ -469,6 +470,7 @@ class LocalNonArxivReferenceChecker:
         query = '''
         SELECT * FROM papers
         WHERE externalIds_ArXiv = ?
+        LIMIT 1
         '''
         params = (arxiv_id,)
         

@@ -245,6 +245,17 @@ def test_checks_at_the_same_time_all_see_the_outage(hybrid, reference):
     assert reasons.count('provider_failure') == len(references)
 
 
+@pytest.mark.parametrize('column, look_up', [
+    ('externalIds_DOI', 'get_paper_by_doi'), ('externalIds_ArXiv', 'get_paper_by_arxiv_id')])
+def test_an_unreadable_duplicate_does_not_hide_the_first_record(hybrid, column, look_up):
+    local = _local(hybrid('s2'), 's2')
+    local.conn.execute(f"UPDATE papers SET {column} = '10.1234/twice'")
+    local.conn.execute(
+        f"INSERT INTO papers (paperId, title, {column}) VALUES ('second', CAST(X'FF' AS TEXT), '10.1234/twice')")
+
+    assert getattr(local, look_up)('10.1234/twice')['title'] == HELD['title']
+
+
 # --- the recheck pass of a scan ---------------------------------------------------------------
 
 
