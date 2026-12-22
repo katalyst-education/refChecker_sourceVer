@@ -102,6 +102,6 @@ def test_pdf_link_lookup_leaves_crossref_alone_during_its_cooldown(monkeypatch):
     with pytest.raises(provider_http.RateLimited):
         provider_http.request('crossref', lambda _timeout: _Response(429, '60'), timeout=30, attempts=1)
 
-    urls = asyncio.run(ProgressRefChecker.__new__(ProgressRefChecker)._resolve_doi_to_pdf_urls('10.1/x'))
+    urls = asyncio.run(ProgressRefChecker.__new__(ProgressRefChecker)._resolve_doi_to_pdf_urls('10.1000/182'))
 
     assert urls == [] and sent == ['api.unpaywall.org']

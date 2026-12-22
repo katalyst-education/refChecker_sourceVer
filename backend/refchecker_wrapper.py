@@ -44,6 +44,7 @@ from backend.reference_result import (
     safe_correction_candidate,
 )
 from refchecker.utils.book_editions import is_book_citation
+from refchecker.utils.doi_utils import doi_request_path
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.utils.publication_fields import STRUCTURED_CITATION_BASIS, journal_citation_locator
@@ -2100,14 +2101,15 @@ class ProgressRefChecker:
                             if semi_idx > 0:
                                 extracted_doi = extracted_doi[:semi_idx]
                     crossref_refs = None
-                    if extracted_doi:
+                    doi_path = doi_request_path(extracted_doi)
+                    if doi_path:
                         try:
                             await self.emit_progress("extracting", {
                                 "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
                             })
                             cr_resp = await asyncio.to_thread(
                                 provider_http.get,
-                                f"https://api.crossref.org/works/{extracted_doi}",
+                                f"https://api.crossref.org/works/{doi_path}",
                                 **{
                                     "headers": {"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                                     "timeout": 15,
@@ -2822,12 +2824,15 @@ class ProgressRefChecker:
         Returns an ordered, de-duplicated list of URLs to try. Never raises.
         """
         urls: List[str] = []
+        doi_path = doi_request_path(doi)
+        if not doi_path:
+            return urls
         try:
             import requests as _req
             try:
                 cr = await asyncio.to_thread(
                     provider_http.get,
-                    f"https://api.crossref.org/works/{doi}",
+                    f"https://api.crossref.org/works/{doi_path}",
                     headers={"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                     timeout=15,
                 )
@@ -2845,7 +2850,7 @@ class ProgressRefChecker:
             try:
                 uw = await asyncio.to_thread(
                     _req.get,
-                    f"https://api.unpaywall.org/v2/{doi}?email=moniriario@gmail.com",
+                    f"https://api.unpaywall.org/v2/{doi_path}?email=moniriario@gmail.com",
                     timeout=20,
                 )
                 if uw.status_code == 200:
