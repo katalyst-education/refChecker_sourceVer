@@ -74,7 +74,9 @@ Start the Web UI:
 refchecker-webui
 ```
 
-Then open `http://localhost:8000`.
+Then open `http://localhost:8000`. The server listens on this computer only; start it
+with `--host 0.0.0.0` to reach it from other devices, which can then use it without
+signing in unless accounts are set up.
 
 As long as no sign-in is set up, the server answers only under `localhost`, an IP address,
 or the host of `SITE_URL`, and refuses API requests of other websites. To open it under

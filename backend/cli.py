@@ -47,8 +47,8 @@ def build_serve_parser(subparsers=None):
         parser = subparsers.add_parser("serve", help="Start the Web UI / API server", **kwargs)
     parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Host to bind to (default: 0.0.0.0)",
+        default="127.0.0.1",
+        help="Address to listen on (default: 127.0.0.1, this computer only; 0.0.0.0 opens it to the network)",
     )
     parser.add_argument(
         "--port",
