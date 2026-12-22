@@ -19,6 +19,7 @@ from backend import refchecker_wrapper as wrapper
 from backend.database import Database
 from backend.refchecker_wrapper import ProgressRefChecker
 from backend.reference_status import is_source_unavailable
+from refchecker.checkers import local_semantic_scholar
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.utils import provider_http
 from refchecker.utils.database_config import DATABASE_LOOKUP_ORDER
@@ -243,6 +244,55 @@ def test_checks_at_the_same_time_all_see_the_outage(hybrid, reference):
         reasons = list(pool.map(lambda cited: checker.verify_reference(cited)[1][0]['verification_reason'], references))
 
     assert reasons.count('provider_failure') == len(references)
+
+
+def _open_hybrid(tmp_path, content, name='s2', **online):
+    """A checker for a local file with this content, None for a database that is locked when it is opened."""
+    path = tmp_path / f'{name}.db'
+    release = lambda: None
+    if content is None:
+        _create_database(path)
+        writer = sqlite3.connect(path, check_same_thread=False)
+        writer.execute('BEGIN EXCLUSIVE')
+        release = writer.close
+    else:
+        path.write_bytes(content)
+    checker = EnhancedHybridReferenceChecker(db_paths={name: str(path)})
+    release()
+    for source in ONLINE:
+        setattr(checker, source, online.get(source))
+    checker.retry_base_delay = 0
+    return checker
+
+
+@pytest.fixture
+def no_wait_to_open(monkeypatch):
+    connect = sqlite3.connect
+    monkeypatch.setattr(local_semantic_scholar.sqlite3, 'connect', lambda *args, **kwargs: connect(
+        *args, **{'timeout': 0.02, **kwargs}))
+
+
+@pytest.mark.parametrize('content', [b'not a database at all ' * 200, None], ids=['damaged', 'locked'])
+@pytest.mark.parametrize('name', DATABASE_LOOKUP_ORDER)
+def test_a_database_that_cannot_be_opened_is_an_unavailable_source(tmp_path, no_wait_to_open, content, name):
+    semantic_scholar = _Online(HELD)
+    checker = _open_hybrid(tmp_path, content, name, openalex=_Online(), semantic_scholar=semantic_scholar)
+
+    _data, findings, _url = checker.verify_reference(dict(MISSING))
+    found, _findings, _url = checker.verify_reference(dict(HELD))
+
+    assert findings[0]['verification_reason'] == 'provider_failure'
+    assert findings[0]['sources_failed'] == [f'local_{name}']
+    assert found['title'] == HELD['title']
+    assert semantic_scholar.lookups == [MISSING['title'], HELD['title']]
+
+
+def test_a_file_without_records_table_is_not_set_up_yet(tmp_path):
+    """The server fills a new database in the background."""
+    checker = _open_hybrid(tmp_path, b'', openalex=_Online())
+
+    assert checker.local_db_checkers == []
+    assert checker.verify_reference(dict(MISSING))[1][0]['verification_reason'] == 'no_match'
 
 
 @pytest.mark.parametrize('column, look_up', [

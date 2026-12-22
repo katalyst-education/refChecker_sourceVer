@@ -138,7 +138,7 @@ def test_unreadable_local_database_leaves_online_verification_available(tmp_path
         db_paths={"s2": str(corrupt)},
         enable_google_books=False, enable_paperclip=False, enable_springer_nature=False,
     )
-    assert checker.local_db_checkers == []
+    assert [key for key, _label, _checker in checker.local_db_checkers] == ["local_s2"]  # asked, but never answers
     assert checker.crossref is not None
     assert checker.db_paths == {"s2": str(corrupt)}
     result = provider_health._local_health("s2", checker.db_paths["s2"], time.monotonic() + 1)

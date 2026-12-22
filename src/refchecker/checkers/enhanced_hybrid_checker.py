@@ -34,6 +34,7 @@ import os
 import random
 import re
 import requests
+import sqlite3
 import threading
 import time
 from concurrent.futures import as_completed
@@ -91,14 +92,34 @@ def _venue_text(venue: Any) -> str:
     return str(venue).strip()
 
 
+class _UnreadableLocalDatabase:
+    """Stands in for a local database that could not be opened: a source that never answers."""
+
+    def __init__(self, error: Exception):
+        self._error = str(error)
+
+    def verify_reference(self, _reference):
+        raise sqlite3.OperationalError(self._error)
+
+    def has_complete_coverage(self):
+        return False
+
+    def close(self):
+        """Nothing was opened."""
+
+
 class EnhancedHybridReferenceChecker:
     """
     Enhanced hybrid reference checker with multiple API sources for improved reliability
     """
 
     def _initialize_checker(self, module_name: str, class_name: str, log_name: str,
-                            *args: Any, error_level: str = 'warning', **kwargs: Any) -> Any:
-        """Initialize an optional checker and keep logging behavior consistent."""
+                            *args: Any, error_level: str = 'warning',
+                            unreadable: Optional[Callable[[Exception], Any]] = None, **kwargs: Any) -> Any:
+        """Initialize an optional checker and keep logging behavior consistent.
+
+        ``unreadable`` makes the stand-in for a database that exists but cannot be read.
+        """
         try:
             module = import_module(f'.{module_name}', package=__package__)
             checker_class = getattr(module, class_name)
@@ -111,7 +132,7 @@ class EnhancedHybridReferenceChecker:
                 logger.error(log_message)
             else:
                 logger.warning(log_message)
-            return None
+            return unreadable(exc) if unreadable and isinstance(exc, sqlite3.Error) else None
     
     def __init__(self, semantic_scholar_api_key: Optional[str] = None,
                  db_path: Optional[str] = None,
@@ -200,10 +221,12 @@ class EnhancedHybridReferenceChecker:
                 database_label=checker_label,
                 database_key=checker_key,
                 error_level='error',
+                unreadable=_UnreadableLocalDatabase,
             )
             if checker is None:
-                # Retain the configured path for availability diagnostics and
-                # keep verification running through the online sources.
+                # Not there or not filled yet. Retain the configured path for
+                # availability diagnostics and keep verification running
+                # through the online sources.
                 continue
             self.local_db_checkers.append((checker_key, checker_label, checker))
             if db_name == 's2':
