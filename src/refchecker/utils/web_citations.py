@@ -5,12 +5,14 @@ Also compare the text of an entry the parser could not read with the record its 
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import List, NamedTuple, Optional
 
 from refchecker.utils.contributors import author_names
 from refchecker.utils.error_utils import create_year_warning, format_three_line_mismatch, format_title_mismatch
 from refchecker.utils.publication_fields import names_container
-from refchecker.utils.unquoted_books import _BYLINE_SEPARATOR, _ORGANIZATION, _personal_name, _plausible_title
+from refchecker.utils.unquoted_books import _BYLINE_SEPARATOR, _ORGANIZATION, _PARTICLES, _personal_name, _plausible_title
+from refchecker.utils.url_utils import extract_arxiv_id_from_url
 
 
 # The parsers name an entry of which they could read only the URL this way.
@@ -43,6 +45,14 @@ def is_unread_citation(reference):
         return True
     return bool(reference.get('url') or reference.get('cited_url')) and (
         not str(reference.get('title') or '').strip() and authors in ([], ['Unknown Author']))
+
+
+def linked_arxiv_id(reference):
+    """Return the arXiv ID an unread entry links to, or ''; databases know math.GT/0309136 as math/0309136."""
+    from refchecker.utils.reference_metadata import _arxiv_identifier_key, _arxiv_link_identifier
+    link = reference.get('cited_url') or reference.get('url')
+    return extract_arxiv_id_from_url(link) or _arxiv_identifier_key(
+        _arxiv_link_identifier(link) or reference.get('arxiv_id') or '')
 
 
 class WebCitation(NamedTuple):
@@ -207,75 +217,122 @@ def read_web_citation(raw_text) -> Optional[WebCitation]:
 
 
 _PRINTED_IDENTIFIER = re.compile(r'https?://\S+|\b(?:doi|arxiv)\s*[:.]\s*\S+|\b10\.\d{4,9}/\S+', re.I)
-# Words around a link and between bibliographic fields; they name no work and no author.
-_FILLER = frozenset(
-    'online available at from url link doi arxiv preprint see also cf verfügbar abrufbar unter siehe'
-    ' et al and und in the of vol no nr pp ed eds'.replace('ü', 'u').split())
+_QUOTED = re.compile(r'[“„"«](.+?)[,.]?[”“"»]')
+_PIECE_END = re.compile(r'[.,;:?!()\[\]/]|\s[-–—]\s')
+_LEADS_TO_LINK = re.compile(r'(?::|\b(?:at|from|in|under|via|unter|von))\s*$', re.I)
+_SURNAME = rf"(?:(?:{'|'.join(sorted(_PARTICLES))})\s+)*(?:[^\W\d_a-z]['’])?[^\W\d_a-z][^\W\d_]+(?:['’\-][^\W\d_]+)*"
+_LISTED_NAME = re.compile(
+    # "A. Quill", but not a journal: "J. Food 12", "J. Virol. 5"
+    rf"(?:[^\W\d_a-z]\.[\s\-]?)+(?P<first>{_SURNAME})(?=\s*[,;:(&]|\s+(?:and|und|et|u\.)\s)"
+    # "Quill, A.", "Quill A, Ostrow B.", "García López, M."
+    rf"|(?P<last>{_SURNAME}(?:\s{_SURNAME}(?=,))?),?\s+(?:[^\W\d_a-z]\.?[\s\-]?){{1,3}}"
+    r"(?:(?<=\.)|(?=\s*[.,;:(&/]|\s+(?:and|und|et|u\.)\s))"
+    # "Quill, Ada."
+    rf"|(?P<full>{_SURNAME}),\s+[^\W\d_a-z][^\W\d_]+(?=\s*[.:;]|,?\s+(?:and|und)\s)")
+_NAME_SEPARATOR = re.compile(r'\s*(?:[,;&/]\s*)*(?:(?:and|und)\s+)?')
+_EDITED = re.compile(r'\b(?:hrsg|hg|eds?|editors?)\b', re.I)
+_PRINTED_YEAR = re.compile(rf'(?<![\d–\-]){_YEAR}(?!\d|[–\-]\d)')  # "2020a", but no page range "1985-1999"
+_PRINTED_DAY = re.compile(
+    rf'(?:\d{{1,2}}\.?\s+)?\b{_MONTH}\.?\s+(?:\d{{1,2}},?\s+)?{_YEAR}|\d{{1,2}}[./]\s?\d{{1,2}}[./]\s?{_YEAR}'
+    rf'|{_YEAR}\s+{_MONTH}\.?\s+\d{{1,2}}\b', re.I)
 
 
 def _words(text):
     text = re.sub(r'</?[a-z]+>', '', str(text or ''))  # Crossref keeps <i> and <sub> in titles
-    text = unicodedata.normalize('NFKD', text).casefold()
+    text = unicodedata.normalize('NFKD', text).casefold().replace('ø', 'o').replace('ł', 'l')
     text = ''.join(char for char in text if not unicodedata.combining(char))
-    return re.findall(r'[^\W_]+', text)
+    return re.findall(r'[^\W_]+', re.sub(r'(?<=[aou])e', '', text))  # "Mueller" is "Müller"
 
 
-def _find_title(title, words):
-    """Return the positions of the title in the words; a hyphenated line break does not hide it."""
-    wanted = ''.join(_words(title))
-    ends = [0]
-    for word in words:
-        ends.append(ends[-1] + len(word))
-    text = ''.join(words)
-    start = text.find(wanted) if wanted else -1
-    while start >= 0:
-        if start in ends and start + len(wanted) in ends:
-            return ends.index(start), ends.index(start + len(wanted))
-        start = text.find(wanted, start + 1)
-    return None
+def _printed_text(reference):
+    text, title = reference.get('raw_text') or '', reference.get('title') or ''
+    if text.lstrip().startswith('@') or ''.join(_words(title)) not in ''.join(_words(text)):
+        text = title  # BibTeX source, or a title the user added
+    return _LABEL.sub('', without_access_note(text), count=1)
 
 
 def unread_text(reference):
     """Return what is printed next to the link of an unread entry."""
-    text, title = reference.get('raw_text') or '', reference.get('title') or ''
-    if text.lstrip().startswith('@') or ''.join(_words(title)) not in ''.join(_words(text)):
-        text = title  # BibTeX source, or a title the user added
-    return ' '.join(_PRINTED_IDENTIFIER.sub(' ', _LABEL.sub('', without_access_note(text), count=1)).split())
+    return ' '.join(_PRINTED_IDENTIFIER.sub(' ', _printed_text(reference)).split())
+
+
+def _content(text):
+    """Return the longer words, cut so that "pebble" and "pebbles" are the same."""
+    return {word[:5] for word in _words(text) if len(word) > 3 and not word.isdigit()}
+
+
+def _printed_titles(text):
+    """Return what reads like a title: a quotation, or several words that name no journal."""
+    if quoted := [part for part in _QUOTED.findall(text) if len(_content(part)) > 1]:
+        return quoted
+    pieces = _PIECE_END.split(text)
+    if _LEADS_TO_LINK.search(text):
+        del pieces[-2 if text.rstrip().endswith(':') else -1:]  # "Supplementary data available at"
+    return [piece for piece in pieces
+            if len(_content(piece)) > 2 and not re.search(r'\d\s*$', piece) and not names_container(piece.strip())]
+
+
+def _printed_names(text):
+    """Return the surnames of the list of names the text starts with."""
+    names, position = [], 0
+    while name := _LISTED_NAME.match(text, position):
+        names.append(name['first'] or name['last'] or name['full'])
+        position = _NAME_SEPARATOR.match(text, name.end()).end()
+    return names
 
 
 def compare_unread_text(reference, record):
-    """Findings where the text of an unread entry does not fit the record found for its identifier.
+    """Findings where the text of an unread entry clearly names another work than the record of its identifier.
 
-    The text has no reliable fields. It fits if it contains the title of the
-    record, or nothing the record does not name as well ("Miller 2020").
+    The text has no reliable fields, and many styles print no title. So a
+    missing title is no finding, and another title is one only if neither the
+    authors nor the year point to the record ("Müller 2011", a translated title).
     """
     printed = unread_text(reference)
+    before_link = ' '.join(_PRINTED_IDENTIFIER.split(_printed_text(reference), maxsplit=1)[0].split())
     words = _words(printed)
     found_title = record.get('title') or ''
-    main_title = found_title.split(':')[0]
-    place = _find_title(found_title, words) or (
-        _find_title(main_title, words) if len(_words(main_title)) >= 3 else None)
+    titles = [found_title]
+    for field in ('original-title', 'short-title'):
+        value = record.get(field) or []
+        titles += [value] if isinstance(value, str) else value
+    # A short title can be a part of another one: "Introduction", "Introduction to pasta".
+    # Joined, because a line break can split a word.
+    title_fits = any(len(_words(title)) > 2 and ''.join(_words(title)) in ''.join(words) for title in titles)
+
     names = author_names(record)
     author_words = {word for name in names for word in _words(name) if len(word) > 1}
+    venue = [word for field in ('venue', 'journal', 'container-title') for word in _words(record.get(field))]
+    # Another script cannot be compared: "Иванов", "Ivanov".
+    comparable = ''.join([*words, *author_words, *_words(found_title)]).isascii()
+    listed = [''.join(name) for surname in _printed_names(before_link) if comparable and (name := _words(surname))
+              and name[0] not in _words(found_title) and not any(word.startswith(name[0]) for word in venue)]
+    # Transliterations differ: "Tschebyschow", "Chebyshev". Short names are similar by chance.
+    authors_fit = not author_words.isdisjoint(words) or any(
+        (name[0] == word[0] or len(name) > 6) and SequenceMatcher(None, name, word).ratio() > 0.65
+        for name in listed for word in author_words)
+    other_authors = bool(listed and author_words) and not (
+        authors_fit or _EDITED.search(printed) or any(_ORGANIZATION.search(name) for name in names))
 
-    link = f"{reference.get('url')} {reference.get('cited_url')} {reference.get('doi')}"  # may be wrapped in the text
-    known = {*_FILLER, *author_words, *_words(found_title), *_words(link), *(
-        word for field in ('venue', 'journal', 'container-title', 'publisher') for word in _words(record.get(field)))}
+    found_year = re.fullmatch(_YEAR, str(record.get('year') or ''))
 
-    def unexplained(part):
-        return any(len(word) > 1 and not word.isdigit() and word not in known for word in part)
+    def differing_years(text):
+        years = [int(year) for year in _PRINTED_YEAR.findall(text) if year not in found_title] if found_year else []
+        return years if all(abs(year - int(found_year[0])) > 1 for year in years) else []
 
-    if not place and unexplained(words):
-        return [{'warning_type': 'title', 'warning_details': format_title_mismatch(printed, found_title),
-                 'correction_supported': False}]
+    year_fits = found_year and _PRINTED_YEAR.search(printed) and not differing_years(printed)
+    if comparable and not title_fits and not authors_fit and (listed or not year_fits):
+        known = _content(' '.join(titles))
+        other_titles = _printed_titles(before_link)
+        if known and other_titles and all(2 * len(_content(title) & known) < len(_content(title)) for title in other_titles):
+            return [{'warning_type': 'title', 'warning_details': format_title_mismatch(printed, found_title),
+                     'correction_supported': False}]
     findings = []
-    before = words[:place[0]] if place else []
-    if author_words and unexplained(before) and author_words.isdisjoint(words):
+    if other_authors:
         findings.append({'warning_type': 'author', 'warning_details': format_three_line_mismatch(
             'Author mismatch', printed, ', '.join(names)), 'correction_supported': False})
-    outside = before + words[place[1]:] if place else words
-    years = [int(word) for word in outside if re.fullmatch(_YEAR, word)]
-    found_year = re.fullmatch(_YEAR, str(record.get('year') or ''))
-    if years and found_year and all(abs(year - int(found_year[0])) > 1 for year in years):
-        findings.append({**create_year_warning(years[-1], int(found_year[0])), 'correction_supported': False})
+    other_years = differing_years(printed) and differing_years(_PRINTED_DAY.sub(' ', before_link))
+    preprint = 'arxiv' in f"{reference.get('url')} {reference.get('cited_url')} {reference.get('doi')}".casefold()
+    if other_years and not (preprint and max(other_years) > int(found_year[0])):  # the journal follows the preprint
+        findings.append({**create_year_warning(other_years[-1], int(found_year[0])), 'correction_supported': False})
     return findings

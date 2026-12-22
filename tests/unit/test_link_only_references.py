@@ -22,6 +22,7 @@ from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceC
 from refchecker.core import bulk_pipeline
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils import arxiv_rate_limiter, provider_http
+from refchecker.utils.doi_utils import normalize_doi
 from refchecker.utils.reference_metadata import normalize_reference_fields
 from refchecker.utils.verification_cache import build_verification_cache_key, cached_verification_matches
 
@@ -168,8 +169,10 @@ def test_a_failing_source_leaves_the_link_unavailable(web, url, source, failure)
     assert ('crossref' if url == DOI else 'arxiv_citation') in row['errors'][0]['sources_failed']
 
 
-def test_one_failing_registry_is_enough_to_leave_the_link_unavailable(web):
-    web.answers['api.openalex.org'] = requests.exceptions.ConnectionError('offline')
+@pytest.mark.parametrize('failure', [requests.exceptions.ConnectionError('offline'), (429, '', {'Retry-After': '30'})],
+                         ids=['offline', '429'])
+def test_one_failing_registry_is_enough_to_leave_the_link_unavailable(web, failure):
+    web.answers['api.openalex.org'] = failure
     [row] = _scan([_parse(DOI)])
     assert is_source_unavailable(row) and row['errors'][0]['sources_failed'] == ['openalex']
 
@@ -209,6 +212,25 @@ def test_the_scan_checks_an_unavailable_link_again(web, monkeypatch):
     'Quill 2020.',
     'Quill et al., 2021.',
     '[Online]. Available:',
+    # Many styles print no title, and notes surround the link.
+    'A. Quill and B. Ostrow, Phys. Rev. Lett. 116, 061102 (2020).',
+    'Quill, A.; Ostrow, B. J. Synth. Tests 2020, 12, 1–9.',
+    'Quill A, Ostrow B. J Synth Tests, in press.',
+    'J. Synth. Tests 12, 3 (2020).',
+    'Quill, A. u. a. (Hrsg.) 2020a, zuletzt geprüft am 3. Mai 2024.',
+    'Quill and others 2020',
+    'Vgl. Quill, Journal of Synthetic Tests, Bd. 4, Heft 2, S. 12, 2020.',
+    f'Quill A. {TITLE}. J Synth Tests 12, 1985-1999.',
+    'Quill A. Mondkiesel und ihre stillen Umlaufbahnen. 2020.',
+    'Mondkiesel und ihre stillen Umlaufbahnen. 2020.',
+    'Full text PDF:',
+    'Quill A. Abgerufen 2024 von',
+    'Angewandte Chemie International 51, 900.',
+    'Journal of the American Chemical Society, in print.',
+    'Supplementary data available at',
+    # A misspelled or shortened title is no other work.
+    'Quill A. Lunar pebble and their quite orbits.',
+    'Lunar pebbles and quiet orbits in space.',
 ])
 @LINKS
 def test_unread_text_that_fits_the_record_is_confirmed(web, url, source, text):
@@ -243,9 +265,61 @@ def test_the_journal_of_the_record_explains_the_text_as_well(web):
     assert row['status'] == 'verified'
 
 
+@pytest.mark.parametrize('text, work', [
+    ('Mueller J, Weiss K. Ueber die Groesse der Mondkiesel. 2011.', {'title': ['Über die Größe der Mondkiesel']}),
+    ('Müller J, Weiß K (2011). Z. Mondk. 4, 12.', {'title': ['On the size of lunar pebbles']}),
+    ('Müller J. Über die Größe der Mondkiesel.', {'title': ['On the size of lunar pebbles']}),
+    ('Über die Größe der Mondkiesel.', {'title': ['On the size of lunar pebbles'],
+                                        'original-title': ['Über die Größe der Mondkiesel']}),
+    ('Ueber die Groesse der Mondkiesel.', {'title': ['Über die Größe der Mondkiesel']}),
+    ('Vgl. Müller, Von Kieseln und ihren stillen Bahnen, S. 12.', {'title': ['On the size of lunar pebbles']}),
+    ('Physica B, 2011, 265, 1.', {'title': ['Pebbles'], 'container-title': ['Physica B: Condensed Matter']}),
+    ('Sand, Gravel and Pebbles in Rivers. 2011.', {'title': ['Sand, Gravel and Pebbles in Rivers']}),
+    ('Stranger B. A peb- ble too far. Lecture Notes on Stone Formation. 2011.', {'title': ['A pebble too far'], 'author': []}),
+    # Other spellings of a name, a group as author, and editors
+    ('Muller J. On the size of lunar pebbles. 2011.', {'title': ['On the size of lunar pebbles']}),
+    ('Mjuller J. On the size of lunar pebbles. 2011.', {'title': ['On the size of lunar pebbles']}),
+    ('G. Aad et al., Phys. Lett. B 716, 1 (2011).', {'title': ['Pebbles'], 'author': [{'name': 'ATLAS Collaboration'}]}),
+    ('Stone E, editor. On the size of lunar pebbles. 2011.', {'title': ['On the size of lunar pebbles']}),
+    ('Иванов И. И. О размере лунной гальки. 2011.', {'title': ['On the size of lunar pebbles']}),
+    ('Submitted 3 May 2008, published 2011.', {'title': ['Pebbles']}),
+    ('Müller J. [cited 2024 May 3]', {'title': ['Pebbles']}),
+    ('Publisher PDF', {'title': ['Pebbles']}),
+    ('Müller J. Forecast 2050: pebbles after 2030.', {'title': ['Forecast 2050: pebbles after 2030']}),
+    ('Müller J. Search for B decays.', {'title': ['Search for <mml:math xmlns:mml="x"><mml:mi>B</mml:mi></mml:math> decays']}),
+])
+def test_a_text_that_may_name_the_record_is_confirmed(web, text, work):
+    web.answers['api.crossref.org/works/10.5555/pebbles'] = (200, {'message': {
+        **WORK, 'author': [{'given': 'Jörg', 'family': 'Müller'}, {'given': 'Käthe', 'family': 'Weiß'}],
+        'issued': {'date-parts': [[2011]]}, 'published': {'date-parts': [[2011]]}, **work}})
+    [row] = _scan([_unread(text, DOI)])
+    assert (row['status'], row['warnings'], row['errors']) == ('verified', [], [])
+
+
+def test_a_note_after_the_link_is_no_title(web):
+    _found(web)
+    [row] = _scan([_link(DOI, raw_text=f'[1] {DOI} Open access article distributed under a common license')])
+    assert (row['status'], row['warnings']) == ('verified', [])
+
+
+def test_a_journal_that_follows_the_preprint_is_no_other_year(web):
+    _found(web)
+    text = 'A. Quill and B. Ostrow, J. Synth. Tests 128, 1985 (2023).'  # page 1985
+    preprint, article = _scan([_unread(text, ARXIV), _unread(text, DOI)])
+    assert preprint['status'] == 'verified'
+    assert [warning['error_type'] for warning in article['warnings']] == ['year']
+
+
 @pytest.mark.parametrize('text, finding', [
-    ('Quill A. A different study of cooking pasta. 2020.', 'title'),
-    ('Cooking pasta.', 'title'),
+    ('Stranger B. Cooking pasta at home. 2020.', 'title'),
+    ('B. Stranger, “Cooking pasta,” J. Food 12, 3 (2011).', 'title'),
+    ('Cooking pasta at home.', 'title'),
+    ('B. Stranger and C. Other, Phys. Rev. Lett. 99, 5 (2020).', 'author'),
+    ('Stranger, B.; Other, C. J. Am. Chem. Soc. 2020, 140, 1234.', 'author'),
+    ('B. Müßig and C. Weiß, Phys. Rev. Lett. 99, 5 (2020).', 'author'),
+    ('M. Mada and K. Kato, Phys. Rev. Lett. 99, 5 (2020).', 'author'),
+    ("M. O'Stranger and P. van der Else, Phys. Rev. Lett. 99, 5 (2020).", 'author'),
+    ('Phys. Rev. Lett. 99, 5 (1999).', 'year'),
     (f'Stranger B. {TITLE}. 2020.', 'author'),
     (f'Quill A. {TITLE}. 2011.', 'year'),
 ])
@@ -256,6 +330,75 @@ def test_unread_text_that_contradicts_the_record_is_not_confirmed(web, url, sour
     assert row['status'] == 'warning' and row['verified_title'] == TITLE
     assert [warning['error_type'] for warning in row['warnings']] == [finding]
     assert not row['corrected_reference']
+
+
+def test_a_short_title_is_not_found_inside_another_one(web):
+    web.answers['api.crossref.org/works/10.5555/pebbles'] = (200, {'message': {**WORK, 'title': ['Introduction']}})
+    rows = _scan([_unread('Stranger B. Introduction to quantum pasta. 2020.', DOI), _unread('Quill A. Introduction. 2020.', DOI)])
+    assert [row['status'] for row in rows] == ['warning', 'verified']
+    assert rows[0]['warnings'][0]['error_type'] == 'title'
+    # The record of an editorial often has no author.
+    web.answers['api.crossref.org/works/10.5555/pebbles'] = (200, {'message': {**WORK, 'title': ['Editorial'], 'author': []}})
+    rows = _scan([_unread('Stranger B. Editorial decisions in cooking. 2020.', DOI), _unread('Stranger B. Editorial. 2020.', DOI)])
+    assert [row['status'] for row in rows] == ['warning', 'verified']
+
+
+@LINKS
+def test_searching_all_databases_keeps_the_contradiction(web, url, source):
+    from backend.reference_result import merge_fresh_verification
+    _found(web)
+    entry = _unread('Stranger B. Cooking pasta at home. 2011.', url)
+    [row] = _scan([entry])
+    findings, found_url, data = ArxivReferenceChecker().verify_reference_standard(
+        None, citation_verification_input(row), force_all_databases=True)
+    searched = merge_fresh_verification(row, project_verification_result(
+        citation_verification_input(row), data, findings, found_url, index=1, enrich_enabled=False))
+    assert row['status'] == 'warning' and searched['status'] != 'verified'
+    asyncio.run(database.db.upsert_verified_reference(searched))
+    [again] = _scan([entry])
+    assert again['status'] != 'verified'
+
+
+@pytest.mark.parametrize('raw_text', ['[1] https://doi.org/10.5555', '[1] https://www.nature.com/x please verify'])
+def test_a_finding_about_the_print_does_not_replace_the_check(web, raw_text):
+    url = raw_text.split()[1]
+    [row] = _scan([_link(url, raw_text=raw_text)])
+    assert row['status'] == 'unverified'
+    assert [error['error_type'] for error in row['errors']] == ['unverified'] and row['warnings']
+
+
+def test_an_unchecked_entry_keeps_its_other_findings(web, monkeypatch):
+    checker = ArxivReferenceChecker()
+    finding = {'warning_type': 'venue', 'warning_details': 'synthetic'}
+    monkeypatch.setattr(checker.non_arxiv_checker, 'verify_reference', lambda *_args, **_kwargs: (None, [finding], None))
+    findings, _url, data = checker.verify_reference_standard(None, _link(DOI))
+    assert data is None and finding in findings
+    assert [item['error_type'] for item in findings if 'error_type' in item] == ['unverified']
+
+
+@pytest.mark.parametrize('path', ['abs/math.GT/0309136', 'pdf/math.GT/0309136v2'])
+def test_an_old_arxiv_id_with_a_subject_class_is_looked_up(web, path):
+    url = f'https://arxiv.org/{path}'
+    [missing] = _scan([_link(url)])
+    assert missing['status'] == 'unverified' and web.count('arxiv.org/bibtex/math/0309136') == 1
+    # Every database named in the finding was asked.
+    assert 'Semantic Scholar' in missing['errors'][0]['error_details']
+    assert web.count('api.semanticscholar.org/graph/v1/paper/ARXIV:math/0309136') == 1
+    web.answers['arxiv.org/bibtex/math/0309136'] = (200, BIBTEX.replace('2001.01234', 'math/0309136'))
+    arxiv_rate_limiter._arxiv_cache = arxiv_rate_limiter._ArxivCache()
+    [found] = _scan([_link(url)])
+    assert (found['status'], found['verified_title']) == ('verified', TITLE)
+
+
+@pytest.mark.parametrize('entry', [f'<{DOI}>', f'<{DOI}>.'])
+def test_angle_brackets_around_a_link_do_not_belong_to_it(web, entry):
+    _found(web)
+    [row] = _scan([_parse(entry)])
+    assert (row['status'], row['errors'], row['warnings']) == ('verified', [], [])
+
+
+def test_a_doi_keeps_its_own_angle_brackets():
+    assert normalize_doi('10.1002/(SICI)1097(1998)17:15<1661::AID>') == '10.1002/(sici)1097(1998)17:15<1661::aid>'
 
 
 def test_a_title_the_user_added_to_a_link_is_compared(web):
@@ -269,6 +412,8 @@ def test_an_entry_without_a_title_keeps_its_author_for_the_comparison(web):
     entry = {'title': '', 'url': DOI, 'year': 2020, 'raw_text': '@misc{x, url={%s}}' % DOI}
     good, bad, unknown = _scan([{**entry, 'authors': [name]} for name in ('Ada Quill', 'Bob Stranger', 'Unknown Author')])
     assert (good['status'], bad['status'], unknown['status']) == ('verified', 'error', 'verified')
+    [other_year] = _scan([{**entry, 'authors': ['Ada Quill'], 'year': 1999}])
+    assert [finding['error_type'] for finding in other_year['warnings']] == ['year']
 
 
 @pytest.mark.parametrize('url', ['https://www.nature.com/articles/none', 'https://openreview.net/forum?id=none',
@@ -321,6 +466,13 @@ def test_an_unchecked_result_in_the_cache_is_not_reused(web, changes):
     assert not cached_verification_matches(reference, old)
     [row] = _scan([reference])
     assert row['status'] == 'unverified' and not row.get('from_cache')
+
+
+def test_the_cache_rule_covers_every_entry_without_a_title():
+    entry = normalize_reference_fields({'title': '', 'authors': ['Ada Quill'], 'url': DOI, 'raw_text': DOI})
+    assert not cached_verification_matches(entry, _cached(entry))
+    for evidence in ({'matched_database': 'CrossRef'}, {'verified_title': TITLE}, {'verified_via_website': True}):
+        assert cached_verification_matches(entry, _cached(entry, **evidence))
 
 
 def test_entries_with_the_same_link_but_different_text_do_not_share_a_result(web):

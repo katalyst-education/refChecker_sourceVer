@@ -83,7 +83,7 @@ from refchecker.utils.text_normalization import (
     normalize_wrapped_hyphens, repair_pdf_reference_glue,
 )
 from refchecker.utils.web_citations import (
-    compare_unread_text, is_unread_citation, mark_url_reference, read_web_citation, without_access_note,
+    compare_unread_text, is_unread_citation, linked_arxiv_id, mark_url_reference, read_web_citation, without_access_note,
 )
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
@@ -3619,9 +3619,10 @@ class ArxivReferenceChecker:
                 source_paper, reference, force_all_databases=force_all_databases,
             )
         from refchecker.utils.contributors import assess_contributors
-        unread = not force_all_databases and is_unread_citation(reference)
+        unread = is_unread_citation(reference)
         if unread:
-            reference = dict(reference, authors=[])  # a stand-in is no author to compare
+            # A stand-in is no author to compare.
+            reference = dict(reference, authors=[], arxiv_id=linked_arxiv_id(reference))
         data, findings = assess_contributors(reference, data, findings)
         if isinstance(data, dict) and data.get('_verification_basis') != 'arxiv_preprint_fallback':
             from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -3716,15 +3717,14 @@ class ArxivReferenceChecker:
         if force_all_databases and verified_data is None and direct_source_result:
             return direct_source_result
 
-        if not errors:
-            if verified_data is None:
-                # No finding only confirms an entry that was checked. Here nothing
-                # was: read the cited page, or say that there is nothing to check.
-                return self.verify_webpage_reference(reference, any_site=True) or (
-                    [{"error_type": "unverified", "error_details": "Reference could not be verified"}], paper_url, None)
-            return None, paper_url, verified_data
+        if verified_data is None and not any(finding.get('error_type') == 'unverified' for finding in errors or []):
+            # Without this finding the entry counts as checked. Here nothing was:
+            # read the cited page, or say that there is nothing to check.
+            page_errors, paper_url, verified_data = self.verify_webpage_reference(reference, any_site=True) or (
+                [{"error_type": "unverified", "error_details": "Reference could not be verified"}], paper_url, None)
+            errors = [*(page_errors or []), *(errors or [])]
 
-        return errors, paper_url, verified_data
+        return errors or None, paper_url, verified_data
     
     def check_independent_arxiv_id_mismatch(self, reference, verified_data):
         """

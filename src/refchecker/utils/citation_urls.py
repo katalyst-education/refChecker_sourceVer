@@ -27,8 +27,8 @@ class CitationLink:
 def strip_citation_url_punctuation(value, *, punctuation='.,;!?'):
     """Trim citation punctuation and unmatched closing delimiters."""
     value = value.rstrip(punctuation)
-    while value.endswith((')', ']', '}')):
-        opening = {')': '(', ']': '[', '}': '{'}[value[-1]]
+    while value.endswith((')', ']', '}', '>')):
+        opening = {')': '(', ']': '[', '}': '{', '>': '<'}[value[-1]]
         if value.count(opening) >= value.count(value[-1]):
             break
         value = value[:-1].rstrip(punctuation)

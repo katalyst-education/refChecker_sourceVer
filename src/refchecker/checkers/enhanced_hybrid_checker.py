@@ -56,7 +56,7 @@ from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
-from refchecker.utils.web_citations import is_unread_citation
+from refchecker.utils.web_citations import is_unread_citation, linked_arxiv_id
 
 logger = logging.getLogger(__name__)
 
@@ -3617,9 +3617,11 @@ class EnhancedHybridReferenceChecker:
         if not unread and (str(reference.get('title') or '').strip() or not cited_url):
             return None
         doi = extract_cited_doi(reference)
-        arxiv_id = extract_arxiv_id_from_url(cited_url) or reference.get('arxiv_id')
+        arxiv_id = linked_arxiv_id(reference)
         if not doi_request_path(doi) and not arxiv_id:
             return None
+        if arxiv_id and 'arxiv.org/' in cited_url and not extract_arxiv_id_from_url(cited_url):
+            cited_url = f'https://arxiv.org/abs/{arxiv_id}'  # no database reads math.GT/0309136
         return {
             'title': '', 'authors': [] if unread else reference.get('authors'),
             'year': None if unread else reference.get('year'),
