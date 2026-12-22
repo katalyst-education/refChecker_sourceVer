@@ -65,6 +65,13 @@ DOWNLOAD_UNFINISHED = "download unfinished"
 LOCAL_ARCHIVES_ONLY = "local archives only"
 COMPLETE = "complete"
 
+RELEASE_UNKNOWN_HINT = (
+    "The papers were imported from local archives without knowing their release, so none "
+    "is recorded and the database cannot be updated. If these are all archives of the current "
+    "release, run --process-local-files --force-reprocess while the API can be reached; "
+    "otherwise --download-dataset downloads the current release."
+)
+
 # The datasets API often reports size 0, so assume a typical papers shard.
 DEFAULT_ARCHIVE_SIZE_BYTES = 2 * 1024 ** 3
 # Rows inserted from an archive occupy several times its compressed size.
@@ -1255,9 +1262,12 @@ class SemanticScholarDownloader:
                 True otherwise. The release is complete only once
                 get_last_release_id() names it.
         """
-        if incremental and not force_reprocess:
+        only_new = incremental and not force_reprocess
+        current_release = getattr(self, '_cached_latest_release_id', None) or ""  # empty if not looked up yet
+        if only_new:
             logger.info("Running in incremental mode - checking for updates...")
             update_info = self.check_for_updates()
+            current_release = update_info.get('latest_release') or ""
             
             if not update_info['has_updates']:
                 logger.info(update_info['message'])
@@ -1305,21 +1315,20 @@ class SemanticScholarDownloader:
         # Process files
         total_records = 0
         skipped_files = 0
-        skipped_records = 0
         failed_files = 0
         
         for i, gz_file in enumerate(gz_files, 1):
             name = os.path.basename(gz_file)
             try:
-                if incremental and not force_reprocess and not self._needs_import(gz_file):
+                if only_new and not self._needs_import(gz_file):
                     logger.info(f"Skipping [{i}/{len(gz_files)}] {name} - nothing to import (--force-reprocess does it anyway)")
                     skipped_files += 1
-                    skipped_records += int(self.get_metadata(f'file_records_{name}') or 0)
                     continue
                 
                 logger.info(f"Processing [{i}/{len(gz_files)}] {name}")
                 # Set until the import is complete, however it ends.
                 self.set_metadata(f'file_incomplete_{name}', '1')
+                self.set_metadata(f'file_release_{name}', current_release)
                 records_processed = self._process_gz_file(gz_file)
                 self.set_metadata(f'file_incomplete_{name}', '')
                 total_records += records_processed
@@ -1340,20 +1349,37 @@ class SemanticScholarDownloader:
                     "The dataset download is unfinished; local archives alone do not "
                     "complete it. Refresh the database to fetch the remaining files."
                 )
-            elif total_records or skipped_records:
+            elif state == LOCAL_ARCHIVES_ONLY:
                 # Only local archives and no download: they are the whole release.
-                try:
-                    self._record_processing_metadata(self.get_latest_release_id(), total_records)
-                except Exception as e:
-                    logger.warning(
-                        "All local archives are imported, but their release could not be "
-                        f"looked up ({e}). The next run that reaches the API records it."
-                    )
+                release_id = None
+                if only_new:
+                    release_id = self._release_of_local_archives()
+                elif total_records:
+                    try:
+                        release_id = self.get_latest_release_id()
+                    except Exception as e:
+                        logger.warning(f"The release of the local archives could not be looked up: {e}")
+                if release_id:
+                    self._record_processing_metadata(release_id, total_records)
         
         logger.info(f"Total records processed: {total_records:,}")
         if skipped_files > 0:
             logger.info(f"Files skipped (already processed): {skipped_files}")
         return not failed_files
+
+    def _release_of_local_archives(self):
+        """The release to record for the archives imported so far, None if one was imported offline.
+
+        An import can be interrupted and continued under a newer release. Then
+        the older one is recorded, so that the diffs in between are fetched.
+        """
+        releases = [
+            self.get_metadata(key.replace('file_records_', 'file_release_', 1))
+            for key, in self.conn.execute(
+                "SELECT key FROM metadata WHERE key GLOB 'file_records_*' AND value > '0'"
+            ).fetchall()
+        ]
+        return min(releases) if releases and all(releases) else None
 
     def _find_local_dataset_files(self):
         """Return all local Semantic Scholar dataset archives under the output directory."""
@@ -1398,6 +1424,10 @@ class SemanticScholarDownloader:
                 incremental=True,
             ):
                 logger.error("Local dataset archives could not be imported; see above, then rerun")
+                return False
+
+            if self._import_state() == LOCAL_ARCHIVES_ONLY:
+                logger.error(RELEASE_UNKNOWN_HINT)
                 return False
 
             current_release = self.get_last_release_id()
@@ -2248,7 +2278,10 @@ def main():
                 incremental=db_exists  # Only incremental if DB exists
             ):
                 return 1
-            if downloader._import_state() not in (COMPLETE, LOCAL_ARCHIVES_ONLY):
+            state = downloader._import_state()
+            if state == LOCAL_ARCHIVES_ONLY:
+                logger.warning(RELEASE_UNKNOWN_HINT)
+            elif state != COMPLETE:
                 logger.error("The database is not complete yet: no release is recorded")
                 return 1
             

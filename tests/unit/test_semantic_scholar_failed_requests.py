@@ -491,8 +491,79 @@ def test_offline_import_of_own_archives_is_a_success_without_a_release(tmp_path,
 
     assert _command(tmp_path, monkeypatch, _offline(), *FORCED) == 0
     assert 'release' in ' '.join(r.getMessage() for r in caplog.records if r.levelname == 'WARNING')
-    assert run(Server(R1)) == (True, ['latest'], R1, True)
+    assert run(Server(R1))[2] is None
     assert _untouched(tmp_path, own_files)
+
+
+@pytest.mark.parametrize('archives_left', [True, False])
+@pytest.mark.parametrize('latest', [R1, R2, R3])
+def test_release_of_an_offline_import_is_not_guessed_later(
+        tmp_path, run, keep, monkeypatch, caplog, latest, archives_left):
+    own_files = _put(tmp_path, _shards(FIRST))
+    assert _command(tmp_path, monkeypatch, _offline(), *FORCED) == 0
+    if not archives_left:
+        for name in own_files:
+            (tmp_path / name).unlink()
+        own_files = {}
+
+    for _ in range(2):
+        caplog.clear()
+        assert run(Server(latest)) == (False, ['latest'], None, False), 'a failure, and nothing is downloaded'
+        errors = ' '.join(r.getMessage() for r in caplog.records if r.levelname == 'ERROR')
+        assert '--process-local-files --force-reprocess' in errors and '--download-dataset' in errors
+        assert _command(tmp_path, monkeypatch, Server(latest), *FORCED[:1]) == 0
+    assert run(Server(latest))[2] is None
+    assert _untouched(tmp_path, own_files)
+
+
+def test_offline_import_is_completed_as_the_message_says(tmp_path, run, keep, monkeypatch):
+    own_files = _put(tmp_path, _shards(FIRST))
+    _command(tmp_path, monkeypatch, _offline(), *FORCED)
+
+    assert _command(tmp_path, monkeypatch, Server(R1), *FORCED) == 0
+    assert run(Server(R3))[::2] == (True, R3)
+    assert run(Server(R3))[3]
+
+    _delete_database(tmp_path)
+    _command(tmp_path, monkeypatch, _offline(), *FORCED)
+
+    assert _command(tmp_path, monkeypatch, Server(R1, ('archive', 'connection', 1)), '--download-dataset') == 1
+    assert run(Server(R1))[::3] == (True, True), 'a download once begun is completed'
+    assert _untouched(tmp_path, own_files)
+
+
+def test_archive_added_online_does_not_date_an_offline_import(tmp_path, run, keep, monkeypatch):
+    _put(tmp_path, {**_shards(FIRST), 'b.gz': b'unreadable'})
+    assert _command(tmp_path, monkeypatch, _offline(), *FORCED) == 1
+    _put(tmp_path, {'b.gz': _shards(FIRST)['b.gz']})
+
+    assert run(Server(R3)) == (False, ['latest'], None, False)
+
+
+@pytest.mark.parametrize('action', [SemanticScholarDownloader.refresh_database, _refresh_forced],
+                         ids=['refresh', 'refresh forced'])
+@pytest.mark.parametrize('killed_at', [1, 2, 3])
+def test_online_import_continued_after_a_new_release_misses_no_diff(tmp_path, run, keep, killed_at, action):
+    """Up to 7c1305c7 the release of the last run was recorded, and the diffs before it were lost."""
+    own_files = _put(tmp_path, _shards(FIRST))
+    assert run(Server(R1), _killed_at(killed_at, action))[0] == 'killed'
+    imported_before = bool(_imported(tmp_path))
+
+    success, _, release, _ = run(Server(R3))
+
+    if imported_before:
+        assert (success, release) == (False, R1)
+        assert run(Server(R3))[::3] == (True, True)
+    else:  # all of it was imported while R3 was current
+        assert (success, release) == (True, R3)
+    assert _untouched(tmp_path, own_files)
+
+
+def _imported(tmp_path):
+    conn = sqlite3.connect(tmp_path / 's2.db')
+    names = [key for key, in conn.execute("SELECT key FROM metadata WHERE key LIKE 'file!_records!_%' ESCAPE '!'")]
+    conn.close()
+    return names
 
 
 @pytest.mark.parametrize('files, options', [
