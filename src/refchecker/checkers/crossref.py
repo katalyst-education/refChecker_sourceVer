@@ -32,7 +32,9 @@ import re
 import threading
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
-from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi, validate_doi_resolves
+from refchecker.utils.doi_utils import (
+    compare_dois, doi_request_path, extract_doi_from_url, normalize_doi, validate_doi_resolves,
+)
 from refchecker.utils.text_utils import (
     clean_title_basic, clean_title_for_search, compare_authors, compare_titles_with_latex_cleaning,
     find_best_match, is_name_match, normalize_author_name, normalize_text, titles_match_with_typo_tolerance,
@@ -498,7 +500,10 @@ class CrossRefReferenceChecker:
         if doi.startswith('http://doi.org/'):
             clean_doi = doi[15:]
         
-        endpoint = f"{self.base_url}/works/{clean_doi}"
+        path = doi_request_path(clean_doi)
+        if not path:
+            return None
+        endpoint = f"{self.base_url}/works/{path}"
         
         # Note: The individual DOI endpoint does not support the 'select' parameter
         # It returns all fields by default, which is what we want

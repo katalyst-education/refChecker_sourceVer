@@ -30,7 +30,7 @@ import logging
 import re
 import html
 from typing import Dict, List, Tuple, Optional, Any, Union
-from refchecker.utils.doi_utils import extract_doi_from_url, is_valid_doi_format
+from refchecker.utils.doi_utils import doi_request_path, extract_doi_from_url, is_valid_doi_format
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.url_utils import construct_semantic_scholar_url
 from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_best_match, is_name_match, are_venues_substantially_different, calculate_title_similarity, compare_authors, clean_title_for_search, strip_latex_commands, compare_titles_with_latex_cleaning
@@ -313,7 +313,10 @@ class NonArxivReferenceChecker:
         return result
 
     def _get_paper_by_doi_uncached(self, doi: str) -> Optional[Dict[str, Any]]:
-        endpoint = f"{self.base_url}/paper/DOI:{doi}"
+        path = doi_request_path(doi)
+        if not path:
+            return None
+        endpoint = f"{self.base_url}/paper/DOI:{path}"
 
         params = {
             "fields": S2_PAPER_FIELDS

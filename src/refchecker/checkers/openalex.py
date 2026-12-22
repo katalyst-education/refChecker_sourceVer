@@ -32,7 +32,7 @@ import logging
 import re
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
-from refchecker.utils.doi_utils import extract_doi_from_url
+from refchecker.utils.doi_utils import doi_request_path, extract_doi_from_url
 from refchecker.utils.text_utils import normalize_author_name, normalize_text, clean_title_basic, find_best_match, is_name_match, compare_authors, clean_title_for_search
 from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch
 from refchecker.config.settings import get_config
@@ -174,7 +174,10 @@ class OpenAlexReferenceChecker:
         if doi.startswith('http://doi.org/'):
             clean_doi = doi[15:]
         
-        endpoint = f"{self.base_url}/works/doi:{clean_doi}"
+        path = doi_request_path(clean_doi)
+        if not path:
+            return None
+        endpoint = f"{self.base_url}/works/doi:{path}"
         
         params = {
             "select": OPENALEX_WORK_FIELDS,

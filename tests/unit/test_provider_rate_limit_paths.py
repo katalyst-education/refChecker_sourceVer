@@ -102,15 +102,15 @@ SEARCH = {
     'openalex': (lambda checker: checker._search_works_uncached('A cited title', 2020),
                  {'results': [{'id': 'W1'}]}, [{'id': 'W1'}]),
     'crossref': (lambda checker: checker._search_works_uncached('A cited title', 2020),
-                 {'message': {'items': [{'DOI': '10.1/x'}]}}, [{'DOI': '10.1/x'}]),
+                 {'message': {'items': [{'DOI': '10.1000/xyz'}]}}, [{'DOI': '10.1000/xyz'}]),
     'semantic_scholar': (lambda checker: checker._search_paper_uncached('A cited title'),
                          {'data': [{'paperId': 'p1'}]}, [{'paperId': 'p1'}]),
 }
 DOI_LOOKUP = {
-    'openalex': (lambda checker: checker._get_work_by_doi_uncached('10.1/x'), {'id': 'W1'}, {'id': 'W1'}),
-    'crossref': (lambda checker: checker._get_work_by_doi_uncached('10.1/x'),
-                 {'message': {'DOI': '10.1/x'}}, {'DOI': '10.1/x'}),
-    'semantic_scholar': (lambda checker: checker._get_paper_by_doi_uncached('10.1/x'),
+    'openalex': (lambda checker: checker._get_work_by_doi_uncached('10.1000/xyz'), {'id': 'W1'}, {'id': 'W1'}),
+    'crossref': (lambda checker: checker._get_work_by_doi_uncached('10.1000/xyz'),
+                 {'message': {'DOI': '10.1000/xyz'}}, {'DOI': '10.1000/xyz'}),
+    'semantic_scholar': (lambda checker: checker._get_paper_by_doi_uncached('10.1000/xyz'),
                          {'paperId': 'p1'}, {'paperId': 'p1'}),
 }
 
@@ -237,10 +237,10 @@ def test_crossref_doi_lookup_reads_a_retry_after_date(connect):
     """int() of an HTTP date raised ValueError out of the lookup."""
     new_checker, transport = connect(
         'crossref', _Response(429, retry_after='Fri, 15 Jan 2027 08:00:03 GMT'),
-        _Response(200, {'message': {'DOI': '10.1/x'}}),
+        _Response(200, {'message': {'DOI': '10.1000/xyz'}}),
     )
 
-    assert new_checker()._get_work_by_doi_uncached('10.1/x') == {'DOI': '10.1/x'}
+    assert new_checker()._get_work_by_doi_uncached('10.1000/xyz') == {'DOI': '10.1000/xyz'}
     assert transport.sent_at == [1000.0, 1003.0]
 
 
@@ -248,7 +248,7 @@ def test_crossref_doi_lookup_does_not_sleep_through_a_long_retry_after(connect, 
     """The lookup slept for as long as the header said: an hour for 3600."""
     new_checker, transport = connect('crossref', _Response(429, retry_after='3600'))
 
-    assert new_checker()._get_work_by_doi_uncached('10.1/x') is None
+    assert new_checker()._get_work_by_doi_uncached('10.1000/xyz') is None
     assert transport.sent_at == [1000.0] and clock.now == 1000.0
 
 
