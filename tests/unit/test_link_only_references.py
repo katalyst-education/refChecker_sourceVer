@@ -14,7 +14,7 @@ import requests
 from backend import database
 from backend import refchecker_wrapper as wrapper
 from backend.database import Database
-from backend.reference_result import citation_verification_input
+from backend.reference_result import citation_verification_input, project_verification_result
 from backend.reference_status import is_source_unavailable
 from backend.refchecker_wrapper import ProgressRefChecker
 from refchecker.checkers import enhanced_hybrid_checker, webpage_checker
@@ -23,6 +23,7 @@ from refchecker.core import bulk_pipeline
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils import arxiv_rate_limiter, provider_http
 from refchecker.utils.reference_metadata import normalize_reference_fields
+from refchecker.utils.verification_cache import build_verification_cache_key, cached_verification_matches
 
 DOI = 'https://doi.org/10.5555/pebbles'
 ARXIV = 'https://arxiv.org/abs/2001.01234'
@@ -304,6 +305,33 @@ def test_the_command_line_and_bulk_report_the_missing_work(web, capsys):
     assert checker.total_unverified_refs == 1 and 'Could not verify' in capsys.readouterr().out
     bulk_pipeline._verify_bibliography_silent(checker, paper, [dict(references[0])], False)
     assert checker.total_unverified_refs == 2
+
+
+def _cached(reference, **changes):
+    row = project_verification_result(dict(reference), None, [], reference['url'], index=1, enrich_enabled=False)
+    return {**row, 'status': 'verified', 'errors': [], **changes}
+
+
+@pytest.mark.parametrize('changes', [{}, {'status': 'warning', 'warnings': [{'warning_type': 'cache_inconsistency'}]}])
+def test_an_unchecked_result_in_the_cache_is_not_reused(web, changes):
+    reference = normalize_reference_fields(_parse(DOI))
+    old = _cached(reference, **changes)
+    asyncio.run(database.db.upsert_verified_reference(old))
+    assert old['verification_cache_key'] == build_verification_cache_key(reference)
+    assert not cached_verification_matches(reference, old)
+    [row] = _scan([reference])
+    assert row['status'] == 'unverified' and not row.get('from_cache')
+
+
+def test_entries_with_the_same_link_but_different_text_do_not_share_a_result(web):
+    _found(web)
+    link, contradicting = _link(DOI), _link(DOI, raw_text=f'[9] Cooking pasta at home {DOI}')
+    first = _scan([link, contradicting])
+    again = _scan([link, contradicting])
+    assert [row['status'] for row in first] == [row['status'] for row in again] == ['verified', 'warning']
+    # The text of an entry with a title was compared field by field; its fingerprint is the one it always had.
+    read = {'title': TITLE, 'authors': ['Ada Quill'], 'url': DOI, 'raw_text': 'one print'}
+    assert build_verification_cache_key(read) == build_verification_cache_key({**read, 'raw_text': 'another print'})
 
 
 def test_a_checked_link_is_reused_from_the_cache(web):

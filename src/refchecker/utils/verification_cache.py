@@ -13,6 +13,7 @@ from refchecker.utils.publication_fields import publication_value_key
 from refchecker.utils.reference_metadata import (
     cited_metadata_snapshot, normalize_reference_components, normalize_reference_fields,
 )
+from refchecker.utils.web_citations import is_unread_citation, unread_text
 
 
 _FIELD_ALIASES = {
@@ -200,6 +201,8 @@ def build_verification_cache_key(reference, *, logic_version=None):
             for finding in validate_citation_structure(cited)
         ],
     }
+    if is_unread_citation(cited) and (cited.get('doi') or cited.get('arxiv_id')) and (text := unread_text(cited)):
+        payload['unread_text'] = text  # compared with the record instead of the fields
     return hashlib.sha256(_json_value(payload).encode('utf-8')).hexdigest()
 
 
@@ -213,9 +216,16 @@ def cached_verification_matches(reference, cached_result):
     Logic-version eligibility remains the cache transport's responsibility.
     Newly projected results carry their original verification fingerprint;
     older projected records can supply their explicit cited snapshot. A result
-    for which arXiv did not deliver every version is never replayed.
+    for which arXiv did not deliver every version is never replayed. Nor is the
+    result of a mere link that has no finding and names no record or page:
+    earlier versions confirmed such links without checking them.
     """
     if not isinstance(cached_result, Mapping):
+        return False
+    only_link = is_unread_citation(reference) or not str(reference.get('title') or '').strip()
+    if only_link and not cached_result.get('errors') and not any(cached_result.get(field) for field in (
+        'matched_database', 'matched_db', 'verified_title', 'verified_via_website',
+    )):
         return False
     if has_unchecked_versions([*(cached_result.get('errors') or []), *(cached_result.get('warnings') or [])]):
         return False
