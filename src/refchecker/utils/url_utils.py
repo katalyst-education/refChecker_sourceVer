@@ -11,6 +11,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 from typing import List, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -20,7 +21,7 @@ import urllib3
 
 from .citation_urls import strip_citation_url_punctuation
 from .doi_utils import normalize_doi
-from .web_access_errors import PinnedFetchProxyRequired
+from .web_access_errors import PinnedFetchProxyRequired, ResponseTooLarge
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,12 @@ _BLOCKED_HOST_SUFFIXES = (
     '.localhost',
 )
 _MAX_REDIRECTS = 5
+# Limits for one response body, counted after decompression.
+MAX_WEBPAGE_BYTES = 10 * 1024 * 1024
+MAX_PDF_BYTES = 100 * 1024 * 1024
+MAX_READ_SECONDS = 600.0  # as long as download_pdf_bytes keeps retrying by default
+_READ_CHUNK_BYTES = 16 * 1024
+_PDF_PROBE_BYTES = 1024
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network('64:ff9b::/96')
 
 
@@ -102,14 +109,69 @@ def validate_remote_fetch_url(url: str) -> str:
     return url
 
 
+def is_pdf_payload(content_type: Optional[str], payload: bytes) -> bool:
+    """Whether a body is a PDF, judged by its first bytes and then by its content type."""
+    start = payload.lstrip()
+    if start.startswith((b'%PDF-', b'<')):
+        return start.startswith(b'%')
+    return (content_type or '').split(';', 1)[0].strip().lower() == 'application/pdf'
+
+
+def _read_limited(response, *, max_bytes, max_read_seconds, pdf_probe_only) -> None:
+    """Load the body into ``response`` piece by piece, then close its connection.
+
+    An oversized error body is cut, because only its status matters; any other
+    raises ResponseTooLarge. A redirect body is never read.
+    """
+    expired = threading.Event()
+
+    def expire():
+        expired.set()
+        try:
+            response.raw.shutdown()
+        except (OSError, RuntimeError, ValueError):
+            pass  # the connection is already released
+
+    # The read timeout restarts with every byte. Only ending the connection from
+    # outside also stops a single read that a trickling server keeps alive.
+    timer = threading.Timer(max_read_seconds, expire)
+    timer.daemon = True
+    timer.start()
+    body = bytearray()
+    try:
+        for chunk in () if _is_redirect_response(response.status_code) else response.iter_content(_READ_CHUNK_BYTES):
+            body += chunk
+            probe = bytes(body[:_PDF_PROBE_BYTES])
+            is_pdf = is_pdf_payload(response.headers.get('content-type'), probe)
+            if pdf_probe_only and is_pdf and len(probe) == _PDF_PROBE_BYTES and probe.strip():
+                break
+            limit = max(max_bytes, MAX_PDF_BYTES) if is_pdf else max_bytes
+            if max(len(body), response.raw.length_remaining or 0) > limit:
+                if response.status_code < 400:
+                    raise ResponseTooLarge()
+                del body[limit:]
+                break
+    finally:
+        timer.cancel()
+        response.close()
+        if expired.is_set():
+            raise requests.exceptions.ReadTimeout('The response was not complete before the read deadline')
+    response._content = bytes(body)
+    response._content_consumed = True
+
+
 class _PinnedAddressAdapter(requests.adapters.HTTPAdapter):
     """Connect to the validated IP, but authenticate the original authority."""
 
     address: Optional[str] = None
+    read_limits: dict
 
     def send(self, request, **kwargs):
         request.headers['Host'] = urlparse(request.url).netloc
-        return super().send(request, **kwargs)
+        response = super().send(request, **kwargs)
+        # Read here: Session would load every body in full, a redirect's even with stream=True.
+        _read_limited(response, **self.read_limits)
+        return response
 
     def build_connection_pool_key_attributes(self, request, verify, cert=None):
         if self.address is None:
@@ -163,8 +225,14 @@ def _get_from_pinned_addresses(session, adapter, url, addresses, *, headers, tim
     raise unreachable
 
 
-def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> requests.Response:
+def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30, max_bytes: int = MAX_WEBPAGE_BYTES,
+                   max_read_seconds: float = MAX_READ_SECONDS, pdf_probe_only: bool = False) -> requests.Response:
     """GET *url* and follow redirects by hand, validating every hop.
+
+    A body longer than *max_bytes* (for a PDF MAX_PDF_BYTES, if that is more)
+    raises ResponseTooLarge, one that takes longer than *max_read_seconds*
+    ReadTimeout. With *pdf_probe_only* a PDF is cut after its first bytes, for
+    callers that only need to recognize it.
 
     Resolve and pin a public address separately for each hop. This prevents
     a second hostname lookup from changing the destination of the fetch.
@@ -180,6 +248,8 @@ def get_public_url(url: str, *, headers: Optional[dict] = None, timeout=30) -> r
         if ca_bundle:
             session.verify = ca_bundle
         adapter = _PinnedAddressAdapter()
+        adapter.read_limits = dict(
+            max_bytes=max_bytes, max_read_seconds=max_read_seconds, pdf_probe_only=pdf_probe_only)
         session.mount('http://', adapter)
         session.mount('https://', adapter)
         for _ in range(_MAX_REDIRECTS + 1):
@@ -246,7 +316,8 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                 )
                 break  # try next candidate URL
             try:
-                response = get_public_url(candidate_url, headers=headers, timeout=(connect_timeout, timeout))
+                response = get_public_url(candidate_url, headers=headers, timeout=(connect_timeout, timeout),
+                                          max_bytes=MAX_PDF_BYTES)
 
                 # Retry on 403/429 with exponential backoff
                 if response.status_code in (403, 429):

@@ -1,6 +1,7 @@
 # Core dependencies - required for basic functionality
 numpy>=2.4.4
 requests>=2.33.1
+urllib3>=2.6.0  # bounded decompression of response chunks
 # Native document viewer: text→PDF conversion for non-PDF sources (.txt/.tex/
 # .bib/pasted text) so every source renders in the same pdf.js viewer. Embeds
 # the bundled Bitstream Vera font — pure-Python, PyInstaller/bundle-safe.

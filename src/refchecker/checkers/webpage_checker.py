@@ -10,13 +10,14 @@ from bs4 import BeautifulSoup
 import time
 from refchecker.utils import provider_http
 from refchecker.utils.text_utils import strip_latex_commands
-from refchecker.utils.url_utils import get_public_url
+from refchecker.utils.url_utils import get_public_url, is_pdf_payload
 from refchecker.utils.web_access_errors import (
     http_access_failure, request_access_failure, url_access_failure,
 )
 
 logger = logging.getLogger(__name__)
 
+_MAX_PAGE_READ_SECONDS = 60.0
 
 _AUTH_TITLE_MARKERS = (
     'sign in', 'signin', 'log in', 'login', 'authentication required',
@@ -85,14 +86,8 @@ def is_access_restriction_page(soup: BeautifulSoup) -> bool:
 
 
 def _is_pdf_response(response):
-    content_type = response.headers.get('content-type', '').split(';', 1)[0].strip().lower()
     payload = response.content
-    if isinstance(payload, bytes):
-        if payload.lstrip().startswith(b'%PDF-'):
-            return True
-        if payload.lstrip().startswith(b'<'):
-            return False
-    return content_type == 'application/pdf'
+    return is_pdf_payload(response.headers.get('content-type'), payload if isinstance(payload, bytes) else b'')
 
 class WebPageChecker:
     """
@@ -308,8 +303,11 @@ class WebPageChecker:
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
                 try:
-                    timeout = self._scoped_timeout(timeout)
-                    response = get_public_url(url, headers=self.request_headers, timeout=timeout)
+                    read_seconds = self._scoped_timeout(_MAX_PAGE_READ_SECONDS)
+                    response = get_public_url(
+                        url, headers=self.request_headers, timeout=min(timeout, read_seconds),
+                        max_read_seconds=read_seconds, pdf_probe_only=True,
+                    )
                 except ValueError as exc:
                     # Keep policy refusals and resolver errors in the same access-result contract.
                     raise requests.exceptions.InvalidURL(str(exc)) from exc

@@ -16,6 +16,15 @@ class PinnedFetchProxyRequired(request_errors.RequestException):
         super().__init__(self.description)
 
 
+class ResponseTooLarge(request_errors.RequestException):
+    """The response exceeds the size limit and was not read to its end."""
+
+    description = 'Could not read the URL: the website returned a response that is too large to check.'
+
+    def __init__(self):
+        super().__init__(self.description)
+
+
 def url_access_failure(details, status_code=None, failure_type=None):
     finding = {
         'error_type': 'unverified',
@@ -87,6 +96,9 @@ def request_access_failure(error):
     elif contains(request_errors.ChunkedEncodingError, request_errors.ContentDecodingError):
         kind = 'response_error'
         message = 'Could not read the web page: the website returned an incomplete or unreadable response.'
+    elif contains(ResponseTooLarge):
+        kind = 'response_error'
+        message = ResponseTooLarge.description
     elif isinstance(error, request_errors.HTTPError) and error.response is not None:
         return http_access_failure(error.response.status_code)
     else:
