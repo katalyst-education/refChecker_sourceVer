@@ -67,6 +67,37 @@ def _venue_before_year(tail: str) -> str:
     return venue
 
 
+# 'Nature 521(7553), 436–444 (2015)' up to the end of the entry or its link.
+_JOURNAL_VOLUME_PAGES_YEAR = re.compile(
+    r"[\s.]*(?P<journal>[A-Za-z][A-Za-z &'’-]+[A-Za-z])"
+    r' (?!(?:1[5-9]|20)\d{2}\b)\d{1,4}(?:\(\d{1,5}\))?, [A-Za-z]{0,4}\d+(?:[-–—][A-Za-z]{0,4}\d+)?'
+    r' \((?:1[5-9]|20)\d{2}\)\.?(?:$| (?=doi\b|https?://))', re.IGNORECASE,
+)
+# A longer name counts as written out in full only with one of these words.
+_FULL_JOURNAL_NAME = re.compile(
+    r'[A-Za-z]+|.*\b(?:Annals|Bulletin|Communications|Journal|Lancet|Letters|Magazine|Nature|PLoS|'
+    r'Quarterly|Reports|Research|Reviews?|Science|Transactions)\b.*', re.IGNORECASE,
+)
+_NOT_A_JOURNAL = re.compile(
+    r'\b(?:in|proceedings|conference|symposium|workshop|press|report|part|chapter|section|series|supplement)\b',
+    re.IGNORECASE,
+)
+
+
+def _journal_before_volume(tail: str) -> str:
+    """Return the written-out journal of a tail that reads "Journal volume(issue), pages (year)".
+
+    An abbreviation, an acronym or a book series can differ from the deposited
+    name of a correctly cited work, so these stay unread like any other ending.
+    """
+    match = _JOURNAL_VOLUME_PAGES_YEAR.match(' '.join((tail or '').split()))
+    journal = match['journal'] if match else ''
+    if (not _FULL_JOURNAL_NAME.fullmatch(journal) or journal.isupper()
+            or _NOT_A_JOURNAL.search(journal) or _NON_VENUE_TAIL.search(journal)):
+        return ''
+    return journal
+
+
 def _handle_hyphenated_line_breaks(content: str) -> str:
     """
     Intelligently handle hyphenated words split across lines.
@@ -628,6 +659,11 @@ def parse_biblatex_entry_content(
     
     if not publication.get('venue') and quoted_parts.title and not journal:
         trailing_venue = _venue_before_year(tail)
+        # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
+        bounded = re.search('["\u201c]', content[:quoted_parts.title.start]) or (
+            quoted_parts.author_names and not re.search(r',\s*\w+$', quoted_parts.title.text))
+        if not trailing_venue and not has_locators and bounded:
+            trailing_venue = _journal_before_volume(tail)
         if trailing_venue:
             publication['venue'] = trailing_venue
     if publication.get('venue'):
