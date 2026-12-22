@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from refchecker.utils.arxiv_versions import has_unchecked_versions
 from refchecker.utils.contributors import contributor_name
 from refchecker.utils.doi_utils import normalize_doi
 from refchecker.utils.publication_fields import publication_value_key
@@ -211,9 +212,12 @@ def cached_verification_matches(reference, cached_result):
 
     Logic-version eligibility remains the cache transport's responsibility.
     Newly projected results carry their original verification fingerprint;
-    older projected records can supply their explicit cited snapshot.
+    older projected records can supply their explicit cited snapshot. A result
+    for which arXiv did not deliver every version is never replayed.
     """
     if not isinstance(cached_result, Mapping):
+        return False
+    if has_unchecked_versions([*(cached_result.get('errors') or []), *(cached_result.get('warnings') or [])]):
         return False
     current = build_verification_cache_key(reference)
     saved = cached_result.get('verification_cache_key')

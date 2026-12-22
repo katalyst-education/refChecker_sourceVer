@@ -36,11 +36,11 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Tuple, Optional, Any
 
-from bs4 import BeautifulSoup
 from pybtex.database import parse_string
 from pybtex.exceptions import PybtexError
 
 from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
+from refchecker.utils.arxiv_versions import submission_years
 from refchecker.utils.text_utils import (
     normalize_text,
     compare_authors,
@@ -537,21 +537,7 @@ class ArXivCitationChecker:
 
     def _get_version_years(self, arxiv_id: str) -> set[int]:
         """Return the years of dated entries in the arXiv submission history."""
-        text = arxiv_cached_get(f"{self.abs_url}/{arxiv_id}", timeout=self.timeout)
-        if not text:
-            return set()
-
-        history = BeautifulSoup(text, 'html.parser').select_one('.submission-history')
-        if history is None:
-            return set()
-
-        # Match the timestamp, not unrelated four-digit numbers such as file sizes.
-        years = re.findall(
-            r'\[v\d+\]\s+[A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+'
-            r'((?:19|20)\d{2})\s+\d{2}:\d{2}:\d{2}',
-            history.get_text(' ', strip=True),
-        )
-        return {int(year) for year in years}
+        return submission_years(arxiv_cached_get(f"{self.abs_url}/{arxiv_id}", timeout=self.timeout))
 
     def _calculate_match_score(
             self, cited_title: str, cited_authors: List[str],

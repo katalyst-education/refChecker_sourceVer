@@ -26,7 +26,9 @@ Usage:
 import time
 import threading
 import logging
-from typing import Dict, Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Dict, Iterator, Optional, Tuple
 
 import requests
 
@@ -73,6 +75,32 @@ class _ArxivCache:
 
 
 _arxiv_cache = _ArxivCache()
+_tracked_pages: ContextVar[Optional[Dict[str, Optional[str]]]] = ContextVar('arxiv_tracked_pages', default=None)
+
+
+@contextmanager
+def track_arxiv_pages() -> Iterator[Dict[str, Optional[str]]]:
+    """Collect the pages asked for inside the block: url -> text, None if unanswered.
+
+    A page that does not exist (HTTP 404) is an answer with an empty text. Work
+    handed to a ``ContextThreadPoolExecutor`` is included; other checks are not.
+    """
+    pages: Dict[str, Optional[str]] = {}
+    token = _tracked_pages.set(pages)
+    try:
+        yield pages
+    finally:
+        _tracked_pages.reset(token)
+
+
+def _track(url: str, text: Optional[str]) -> None:
+    pages = _tracked_pages.get()
+    if pages is None:
+        return
+    if text is None:
+        pages.setdefault(url, None)  # keeps the answer another request received
+    else:
+        pages[url] = text
 
 
 def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
@@ -89,6 +117,7 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
     cached = _arxiv_cache.get(url)
     if cached is not None:
         status, text = cached
+        _track(url, '' if status == 404 else text)
         if status == 404:
             return None
         return text
@@ -100,11 +129,14 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
         if resp.status_code in (200, 404):
             _arxiv_cache.put(url, resp.status_code, resp.text)
         if resp.status_code == 404:
+            _track(url, '')
             return None
         resp.raise_for_status()
+        _track(url, resp.text)
         return resp.text
     except requests.exceptions.RequestException as exc:
         logger.debug(f"arxiv_cached_get failed for {url}: {exc}")
+        _track(url, None)
         return None
 
 

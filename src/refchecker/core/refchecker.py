@@ -3590,9 +3590,11 @@ class ArxivReferenceChecker:
         from refchecker.utils.reference_metadata import normalize_reference_components
         normalize_reference_components(reference)
         from refchecker.utils.citation_structure import assess_citation_structure
-        findings, url, data = self._verify_reference_standard(
-            source_paper, reference, force_all_databases=force_all_databases,
-        )
+        from refchecker.utils.arxiv_rate_limiter import track_arxiv_pages
+        with track_arxiv_pages() as arxiv_pages:
+            findings, url, data = self._verify_reference_standard(
+                source_paper, reference, force_all_databases=force_all_databases,
+            )
         from refchecker.utils.contributors import assess_contributors
         data, findings = assess_contributors(reference, data, findings)
         if isinstance(data, dict) and data.get('_verification_basis') != 'arxiv_preprint_fallback':
@@ -3612,6 +3614,18 @@ class ArxivReferenceChecker:
             # the shared two-source rule to them again so every path agrees.
             from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
             findings = _Hybrid.__new__(_Hybrid)._require_author_corroboration(reference, data, findings)
+        from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker as _Hybrid
+        from refchecker.utils.doi_utils import extract_cited_doi
+        # With a cited publication DOI, preprint versions only count for the
+        # databases that compare them themselves.
+        if arxiv_pages and (not _Hybrid._is_publication_doi(extract_cited_doi(reference)) or str(
+                (data or {}).get('_matched_checker')).startswith(('arxiv_citation', 'semantic_scholar', 'local_'))):
+            # Author and year findings are rebuilt up to here, so only now can
+            # their text name the versions arXiv did not deliver.
+            from refchecker.utils.arxiv_versions import note_unchecked_versions
+            arxiv_ids = {arxiv_id for record in (reference, data)
+                         for arxiv_id in _Hybrid._candidate_identifier_values(record).get('arxiv', ())}
+            findings = note_unchecked_versions(reference, arxiv_ids, findings, arxiv_pages)
         # Provider post-processing can recover fields as well. Assess the final
         # citation so each wrapper retains the same current source findings.
         data, findings = assess_citation_structure(reference, data, findings)
