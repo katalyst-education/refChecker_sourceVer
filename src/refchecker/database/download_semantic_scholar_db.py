@@ -2103,6 +2103,13 @@ class SemanticScholarDownloader:
                         # hide a full disk and keep writing rows until the
                         # malformed-line abort threshold was reached.
                         raise
+                    except (sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                            sqlite3.DataError, sqlite3.IntegrityError) as e:
+                        # This record can never be stored.
+                        malformed.record(line_num, e, records_processed)
+                        continue
+                    except (sqlite3.Error, MemoryError):
+                        raise  # disk full, I/O, lock: the record is not at fault
                     except Exception as e:
                         malformed.record(line_num, e, records_processed)
                         continue

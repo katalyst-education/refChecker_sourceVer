@@ -292,6 +292,25 @@ def test_kill_while_a_new_version_takes_the_place_of_a_download(tmp_path, run, m
     assert sorted(path.name for path in tmp_path.glob('*.gz')) == sorted(_shards({}))
 
 
+@pytest.mark.parametrize('operation', [sqlite3.SQLITE_INSERT, sqlite3.SQLITE_DELETE], ids=['update', 'delete'])
+def test_diff_the_database_refuses_is_applied_by_the_next_run(tmp_path, run, keep, operation):
+    latest, _ = _complete(tmp_path, run)
+
+    def refresh_refused(downloader):
+        downloader.conn.set_authorizer(lambda action, table, *_: (
+            sqlite3.SQLITE_DENY if (action, table) == (operation, 'papers') else sqlite3.SQLITE_OK))
+        try:
+            return downloader.refresh_database()
+        finally:
+            downloader.conn.set_authorizer(None)
+
+    success, requested, release, _ = run(Server(latest), refresh_refused)
+
+    assert (success, release) == (False, R1), 'a refused record is not a malformed line'
+    assert not {'listing', 'archive'} & set(requested), 'no full download'
+    assert run(Server(latest)) == (True, ['latest', 'diffs', 'update_files', 'delete_files'], latest, True)
+
+
 # --- An old archive never overwrites newer papers ---
 
 @pytest.mark.parametrize('own', [False, True], ids=['kept downloads', 'own archives'])
