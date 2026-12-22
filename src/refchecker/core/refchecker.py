@@ -5551,7 +5551,8 @@ class ArxivReferenceChecker:
         The name grammar lets such a bibliography pass the quality gate of the
         biblatex parser. That says nothing about its entries in other styles:
         unless they pass without the grammar, the generic parser reads those
-        whose title neither the grammar nor quotation marks delimit.
+        whose title neither the grammar nor quotation marks delimit, and any
+        that the later check of numbered rows would drop.
         """
         from refchecker.utils.biblatex_parser import parse_biblatex_references
         from refchecker.utils.citation_boundaries import parse_citation_boundaries
@@ -5568,7 +5569,8 @@ class ArxivReferenceChecker:
 
         delimited = {
             printed(reference): reference for reference in references
-            if parse_inverted_byline_citation(reference['raw_text']).title or is_quoted(reference['raw_text'])
+            if self._sound_numbered_row(reference)
+            and (parse_inverted_byline_citation(reference['raw_text']).title or is_quoted(reference['raw_text']))
         }
         return [delimited.get(printed(reference), reference)
                 for reference in self._parse_generic_references(bibliography_text)]

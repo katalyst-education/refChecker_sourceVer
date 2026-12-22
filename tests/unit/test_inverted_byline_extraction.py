@@ -469,6 +469,20 @@ def test_a_quoted_title_keeps_its_bounds_behind_inverted_neighbours(citation):
     assert (reference["title"].rstrip("."), reference["year"]) == (citation.split("“")[1].split("”")[0].rstrip(",."), 2004)
 
 
+@pytest.mark.parametrize(("book_year", "article"), [
+    ("1971.", "Searle, J. R. 1980. “Minds, brains, and programs.” Behavioral and Brain Sciences 3(3): 417–424. "
+              "https://doi.org/10.1017/S0140525X00005756."),
+    ("(1971)", "Searle, J.R. (1980) “Minds, brains, and programs”, Behavioral and Brain Sciences, 3(3), pp. 417–424. "
+               "doi: 10.1017/S0140525X00005756."),
+])
+def test_a_year_before_a_quoted_title_does_not_drop_the_entry(book_year, article):
+    book = f"Rawls, J. {book_year} A theory of justice. Cambridge, MA: Harvard University Press."
+
+    references = _make_cli_checker(None).parse_references(f"[1] {book}\n[2] {article}")
+
+    assert [(reference["entry_number"], reference["year"]) for reference in references] == [(1, 1971), (2, 1980)]
+
+
 def test_an_unquoted_book_reading_does_not_replace_the_generic_one():
     citation = ("Pieter Fitzgerald and Diego R. de Souza. The university press and its readers. "
                 "In International Conference on Water Systems, pages 608–630, 1988.")
