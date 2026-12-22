@@ -29,6 +29,13 @@ describe('libraryModel', () => {
     expect(referenceMeta({ status: 'error', authors: 'Hofer, S.', year: 2020, matched_db: 'Crossref' })).toBe('Hofer, S. · 2020')
   })
 
+  it('names an outage instead of a missing record when a source did not answer', () => {
+    const row = { status: 'unverified', authors: 'Hofer, S.', year: 2020, source_unavailable: true }
+    expect(referenceMeta(row)).toBe('Hofer, S. · 2020 · Source unavailable')
+    expect(referenceMeta({ ...row, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ')
+    expect(referenceMeta({ ...row, source_unavailable: false })).toBe('Hofer, S. · 2020 · no record found')
+  })
+
   it('links to DOI, arXiv or the verified URL, and never guesses a search link', () => {
     expect(externalUrl({ doi: 'https://doi.org/10.1/abc' })).toBe('https://doi.org/10.1/abc')
     expect(externalUrl({ arxiv_id: '1706.03762' })).toBe('https://arxiv.org/abs/1706.03762')

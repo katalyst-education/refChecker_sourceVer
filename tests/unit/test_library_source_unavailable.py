@@ -1,0 +1,53 @@
+"""The library tells a source that did not answer from a record that was not found (B43)."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from backend.database import Database
+
+CASES = json.loads((Path(__file__).parents[1] / "fixtures" / "source_unavailable_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def library(tmp_path):
+    database = Database(str(tmp_path / "library.db"))
+    asyncio.run(database.init_db())
+    return database
+
+
+def _only_row(database):
+    [row] = asyncio.run(database.list_verified_references())
+    return row
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_a_row_says_whether_a_source_did_not_answer(library, case):
+    reference = {"title": "Synthetic widgets in practice", "authors": ["Ada Example"], "year": 2021, **case["reference"]}
+    asyncio.run(library.upsert_verified_reference(reference))
+    row = _only_row(library)
+    assert row["source_unavailable"] is case["unavailable"]
+    assert "result_json" not in row
+
+
+def test_the_latest_result_decides(library):
+    reference = {"title": "Synthetic widgets in practice", "authors": ["Ada Example"], "year": 2021, "status": "unverified"}
+    for reason, unavailable in (("timeout", True), ("no_match", False)):
+        errors = [{"error_type": "unverified", "verification_reason": reason}]
+        asyncio.run(library.upsert_verified_reference({**reference, "errors": errors}))
+        assert _only_row(library)["source_unavailable"] is unavailable
+
+
+def test_an_unreadable_stored_result_names_no_outage(library):
+    async def damage():
+        import aiosqlite
+
+        await library.upsert_verified_reference({"title": "Synthetic widgets in practice", "status": "unverified"})
+        async with aiosqlite.connect(library.db_path) as db:
+            await db.execute("UPDATE verified_reference_identity SET result_json = '{broken'")
+            await db.commit()
+
+    asyncio.run(damage())
+    assert _only_row(library)["source_unavailable"] is False

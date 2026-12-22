@@ -17,7 +17,9 @@ from urllib.parse import quote
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
-from backend.reference_status import effective_reference_status as _get_effective_reference_status
+from backend.reference_status import (
+    effective_reference_status as _get_effective_reference_status, is_source_unavailable,
+)
 from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -4204,7 +4206,7 @@ class Database:
             f"""
             SELECT library.identity_key, library.title, library.authors, library.year, library.doi,
                    library.arxiv_id, library.venue, library.verified_url, library.matched_db,
-                   library.status, library.times_seen, library.first_seen, library.last_seen,
+                   library.status, library.times_seen, library.first_seen, library.last_seen, library.result_json,
                    check_history.id AS last_seen_check_id, check_history.paper_title AS last_seen_paper_title
             FROM (
                 SELECT * FROM verified_reference_identity{where}
@@ -4217,6 +4219,8 @@ class Database:
         )
         rows = [dict(r) for r in await cursor.fetchall()]
         for row in rows:
+            row["source_unavailable"] = is_source_unavailable(cls._decode_cached_result(row))
+            del row["result_json"]
             if row["authors"] == json.dumps([URL_REFERENCE]):
                 row["authors"] = "[]"
         return rows

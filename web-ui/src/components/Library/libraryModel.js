@@ -33,9 +33,10 @@ export function formatAuthors(raw) {
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ' et al.' : '')
 }
 
-/** "Authors · year · venue"; an unverified row without a venue says that no record was found. */
+/** "Authors · year · venue"; an unverified row without a venue says why it names no record. */
 export function referenceMeta(item) {
-  const venue = item.venue || (!isVerified(item) && !item.matched_db ? 'no record found' : '')
+  const missing = item.source_unavailable ? 'Source unavailable' : 'no record found'
+  const venue = item.venue || (!isVerified(item) && !item.matched_db ? missing : '')
   return [formatAuthors(item.authors), item.year, venue].filter(Boolean).join(' · ')
 }
 
