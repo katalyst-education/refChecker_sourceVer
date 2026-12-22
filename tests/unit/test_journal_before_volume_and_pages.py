@@ -53,6 +53,25 @@ def test_reads_a_written_out_journal_that_every_check_accepts(tail, journal, dep
     assert not are_venues_substantially_different(journal, deposited)
 
 
+@pytest.mark.parametrize(("cited", "deposited"), [
+    ("Journal of Banking and Finance", "Journal of Banking & Finance"),
+    ("Journal of Banking & Finance", "Journal of Banking and Finance"),
+    ("Journal of Economic Behavior and Organization", "Journal of Economic Behavior &amp; Organization"),
+    ("Zeitschrift für Boden und Wasser", "Zeitschrift für Boden & Wasser"),
+])
+def test_a_written_out_and_names_the_same_journal(cited, deposited):
+    assert matches_cited_venue(cited, [deposited])
+
+
+@pytest.mark.parametrize(("cited", "deposited"), [
+    ("Science and Engineering", "Science and Engineering Ethics"),
+    ("Journal of Banking and Finance", "Journal of Banking"),
+    ("Journal of Banking and Finance", "Journal of Finance"),
+])
+def test_a_written_out_and_does_not_join_other_journals(cited, deposited):
+    assert not matches_cited_venue(cited, [deposited])
+
+
 @pytest.mark.parametrize("citation", [
     "Ahrens, J. Is spring early? Nature 521, 436–444 (2015).",
     "Ahrens, J.: Packing small boxes. Nature 521(7), 436–444 (2015).",
@@ -74,7 +93,10 @@ def test_reads_the_journal_after_other_title_endings(citation):
     "Lecture Notes in Computer Science 1234, 56–78 (2010).", "Proceedings of Machine Learning Research 97, 1–10 (2019).",
     "Advances in Neural Information Processing Systems 30, 5998–6008 (2017).", "In Nature 521, 436–444 (2015).",
     "Technical Report 12, 3–9 (2015).", "Research Report 12, 3–9 (2015).", "US Patent 5,123,456 (1999).", "Science Press 12, 3–9 (2015).",
-    "Part 12, 3–9 (2015).", "Preprint 12, 3–9 (2004).",
+    "Part 12, 3–9 (2015).", "Preprint 12, 3–9 (2004).", "A review of Science 12, 3–9 (2015).",
+    *(f"{word} 12, 34–56 (2015)." for word in (
+        "Kapitel", "Teil", "Band", "Heft", "Vol", "Abstract", "Paper", "Session", "Springer", "Annals of Mathematics Studies",
+        "Book", "Lecture", "Figure", "Table", "Tagungsband", "Science China")),
     # No complete, unambiguous volume, pages and year.
     "Nature 521 (2015).", "Nature (2015).", "Nature 521, 436–444 (in press).",
     "Nature 521, 436–444 (2015); correction 522, 12 (2015).",

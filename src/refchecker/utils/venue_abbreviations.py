@@ -32,6 +32,7 @@ medical / anatomy / surgery / radiology cluster the user is testing.
 from __future__ import annotations
 
 from typing import Dict, Optional, Sequence, Set
+import html
 import re
 
 
@@ -504,6 +505,8 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     Returns False when it cannot confidently align the cores (caller then runs
     the standard mismatch check), so it only ever SUPPRESSES false positives.
     """
+    # Crossref can deposit "Banking &amp; Finance".
+    venue1, venue2 = (html.unescape(venue) if isinstance(venue, str) else venue for venue in (venue1, venue2))
     # Identical once punctuation, case and line-wrap hyphens are ignored
     # ("Journal of ap-plied physics" ↔ "Journal of Applied Physics").
     key1, key2 = _alnum_key(venue1), _alnum_key(venue2)
@@ -523,6 +526,10 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
 
     c1s, c2s = _strip_connectors(c1), _strip_connectors(c2)
     if c1s == c2s:
+        return True
+    # "Banking and Finance" is "Banking & Finance". Only for equal names: without
+    # its "and", "Science and Engineering" would abbreviate "Science and Engineering Ethics".
+    if [t for t in c1s.split() if t not in ('and', 'und')] == [t for t in c2s.split() if t not in ('and', 'und')]:
         return True
     # Token-by-token abbreviation match in EITHER direction (either side may be
     # the abbreviated form). _looks_like_word_abbreviation drops stopwords.
