@@ -102,6 +102,26 @@ def _redact_signed_url(url: str) -> str:
     return str(url).split("?", 1)[0]
 
 
+_SIGNED_QUERY = re.compile(
+    r"\?[^\s'\"<>]*(?:signature|accesskeyid|security-token|x-amz-)[^\s'\"<>]*", re.IGNORECASE)
+
+
+def _drop_signed_queries(record: logging.LogRecord) -> bool:
+    """Drop the query of signed addresses from a log record.
+
+    Exceptions of requests quote the address they failed on, so every message
+    that carries an exception can carry its credentials too.
+    """
+    message = record.getMessage()
+    redacted = _SIGNED_QUERY.sub("", message)
+    if redacted != message:
+        record.msg, record.args = redacted, None
+    return True
+
+
+logger.addFilter(_drop_signed_queries)
+
+
 class _PrefixedStream:
     """A read-only stream that replays a sniffed prefix ahead of the rest.
 
@@ -2347,4 +2367,4 @@ def main():
         downloader.close()
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
