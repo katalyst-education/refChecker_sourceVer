@@ -234,7 +234,7 @@ def resolve_input_spec(input_spec):
 
     if spec.startswith('http'):
         # OpenReview forum URLs → convert to PDF download URL
-        if 'openreview.net/forum' in spec:
+        if 'openreview.net/forum' in spec.lower():
             from urllib.parse import urlparse, parse_qs
             parsed = urlparse(spec)
             params = parse_qs(parsed.query)
