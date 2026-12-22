@@ -303,7 +303,7 @@ def test_kept_archives_rebuild_a_deleted_database(tmp_path, run, monkeypatch):
     for path in tmp_path.glob('s2.db*'):
         path.unlink()
 
-    assert run(action=LOCAL_IMPORTS[1]) == (True, [], R1, ALL)
+    assert run() == (True, [f'{name} not modified' for name in FILES], R1, ALL)
 
 
 def test_local_import_does_not_complete_an_unfinished_download(tmp_path, run, monkeypatch):

@@ -359,11 +359,12 @@ def test_complete_database_with_archives_of_7c1305c7_is_updated_by_diffs(tmp_pat
     run(Server(R1))
     _forget_import_records(tmp_path)
     _as_7c1305c7_left_it(tmp_path)
+    kept = {path.name: path.read_bytes() for path in tmp_path.glob('*.gz')}
     monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '')
 
     assert run(Server(R1)) == (True, ['latest'], R1, True)
     assert run(Server(R2)) == (True, ['latest', 'diffs', 'update_files', 'delete_files'], R2, True)
-    assert _untouched(tmp_path, _shards(FIRST))
+    assert len(kept) == 3 and _untouched(tmp_path, kept)
 
 
 @pytest.mark.parametrize('killed_at', [3, 1], ids=['first archive', 'second archive'])
@@ -470,6 +471,28 @@ def test_offline_import_that_misses_papers_is_a_failure(tmp_path, keep, monkeypa
 
     assert _command(tmp_path, monkeypatch, _offline(), *options) == 1
     assert _untouched(tmp_path, files)
+
+
+@pytest.mark.parametrize('options', [FORCED, FORCED[:1]], ids=['forced', 'not forced'])
+@pytest.mark.parametrize('older_version', [False, True])
+@pytest.mark.parametrize('finished', [False, True])
+def test_kept_downloads_alone_do_not_complete_a_new_database(
+        tmp_path, run, monkeypatch, finished, older_version, options):
+    """Nothing tells whether they are all there, so only the file list of the release can."""
+    monkeypatch.setenv('REFCHECKER_S2_KEEP_ARCHIVES', '1')
+    run(Server(R1, None if finished else ('archive', 'connection', 1)))
+    if older_version:
+        _as_7c1305c7_left_it(tmp_path)
+    _delete_database(tmp_path)
+    kept = {path.name: path.read_bytes() for path in tmp_path.glob('*.gz')}
+    assert len(kept) == (3 if finished else 2)
+
+    assert _command(tmp_path, monkeypatch, Server(R1), *options) == 1
+
+    server = Server(R1)
+    assert run(server) == (True, ['latest', 'listing'] + ['archive'] * 3, R1, True)
+    assert server.not_modified == len(kept), 'what is already there is not downloaded again'
+    assert _untouched(tmp_path, kept)
 
 
 @pytest.mark.parametrize('archives_left', [True, False])

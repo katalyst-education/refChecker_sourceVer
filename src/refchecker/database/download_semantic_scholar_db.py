@@ -59,6 +59,12 @@ logger = logging.getLogger(__name__)
 
 LATEST_SNAPSHOT_FILENAME = "latest_snapshot.txt"
 
+# What the database holds, see SemanticScholarDownloader._import_state().
+EMPTY = "empty"
+DOWNLOAD_UNFINISHED = "download unfinished"
+LOCAL_ARCHIVES_ONLY = "local archives only"
+COMPLETE = "complete"
+
 # The datasets API often reports size 0, so assume a typical papers shard.
 DEFAULT_ARCHIVE_SIZE_BYTES = 2 * 1024 ** 3
 # Rows inserted from an archive occupy several times its compressed size.
@@ -1325,11 +1331,11 @@ class SemanticScholarDownloader:
                 continue
         
         if not failed_files:
-            release_id = self.get_last_release_id()
-            if release_id:
+            state = self._import_state()
+            if state == COMPLETE:
                 if total_records:
-                    self._record_processing_metadata(release_id, total_records)
-            elif self._download_started():
+                    self._record_processing_metadata(self.get_last_release_id(), total_records)
+            elif state == DOWNLOAD_UNFINISHED:
                 logger.warning(
                     "The dataset download is unfinished; local archives alone do not "
                     "complete it. Refresh the database to fetch the remaining files."
@@ -1386,13 +1392,8 @@ class SemanticScholarDownloader:
 
         try:
             # An unfinished first download is completed file by file below; its
-            # leftover archives are not a local import. Versions that did not
-            # record the start of a download still left the .meta of its archive.
-            unfinished = not self.get_last_release_id() and (
-                self._download_started()
-                or any(os.path.exists(path + ".meta") for path in self._find_local_dataset_files())
-            )
-            if not unfinished and not self.process_local_files(
+            # leftover archives are not a local import.
+            if self._import_state() != DOWNLOAD_UNFINISHED and not self.process_local_files(
                 force_reprocess=force_reprocess,
                 incremental=True,
             ):
@@ -1778,14 +1779,21 @@ class SemanticScholarDownloader:
         ).fetchone()
         return row is not None
 
-    def _built_from_local_archives(self) -> bool:
-        """Whether the papers come from local archives alone.
-
-        Once those are all read, at most the name of their release is missing.
-        """
-        return not self._download_started() and self.conn.execute(
+    def _import_state(self) -> str:
+        """What the database holds; every decision on completeness is based on this."""
+        if self.get_last_release_id():
+            return COMPLETE
+        # A new database knows of no download, but the .meta of a kept archive
+        # does. Whether all archives are there, only the release's list can tell.
+        if self._download_started() or any(
+            os.path.exists(path + ".meta") for path in self._find_local_dataset_files()
+        ):
+            return DOWNLOAD_UNFINISHED
+        if self.conn.execute(
             "SELECT 1 FROM metadata WHERE key GLOB 'file_records_*' AND value > '0' LIMIT 1"
-        ).fetchone() is not None
+        ).fetchone():
+            return LOCAL_ARCHIVES_ONLY
+        return EMPTY
 
     def _has_room_for_next_archive(self, file_meta) -> bool:
         """Refuse to download when the disk can't absorb the archive plus growth.
@@ -2232,7 +2240,7 @@ def main():
                 incremental=db_exists  # Only incremental if DB exists
             ):
                 return 1
-            if not downloader.get_last_release_id() and not downloader._built_from_local_archives():
+            if downloader._import_state() not in (COMPLETE, LOCAL_ARCHIVES_ONLY):
                 logger.error("The database is not complete yet: no release is recorded")
                 return 1
             
