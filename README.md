@@ -76,6 +76,13 @@ refchecker-webui
 
 Then open `http://localhost:8000`.
 
+Without accounts, the server answers only under `localhost`, an IP address, or the
+host of `SITE_URL`, and refuses changes requested by other websites. To open it under
+another name, list that name in `REFCHECKER_ALLOWED_HOSTS` (comma-separated, no
+wildcards), for example `REFCHECKER_ALLOWED_HOSTS=nas.local,refs.example.org`.
+Behind a reverse proxy, set `SITE_URL` to the address in the browser, or have the
+proxy pass on the original `Host` header including its port; `X-Forwarded-Host` is ignored.
+
 Check one paper from the command line:
 
 ```bash

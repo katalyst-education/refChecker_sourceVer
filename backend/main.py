@@ -73,6 +73,7 @@ from .database import (
     get_data_dir,
     get_logs_dir,
 )
+from .request_origin import RequestOriginMiddleware
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
 from .document_xml import DocumentXmlBudgetExceeded
@@ -3530,6 +3531,13 @@ async def prevent_folder_response_caching(request: Request, call_next):
         response.headers.update(headers)
     return response
 
+
+# Added last, so it runs before every other middleware and all handlers.
+app.add_middleware(
+    RequestOriginMiddleware,
+    allowed_origins=_cors_origins,
+    allowed_hosts=os.environ.get("REFCHECKER_ALLOWED_HOSTS", ""),
+)
 
 app.include_router(folder_router(lambda: db))
 

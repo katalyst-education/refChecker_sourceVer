@@ -248,6 +248,20 @@ describe('InputSection bulk mode', () => {
     expect(within(refused).getAllByRole('listitem')).toHaveLength(1)
   })
 
+  it('shows why the server refused the page instead of blaming the input', async () => {
+    const detail = 'Request from another website refused.'
+    mocks.startBatchCheck.mockRejectedValueOnce({ response: { status: 403, data: { detail } } })
+    render(<InputSection />)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter URLs or arXiv IDs instead' }))
+    fireEvent.change(screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i), { target: { value: '2401.12345' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 paper' }))
+
+    expect(await screen.findByText(new RegExp(detail))).toBeVisible()
+    expect(screen.queryByText(/Check your input/)).toBeNull()
+  })
+
   it('forwards browser-stored keys when starting a bulk URL batch', async () => {
     render(<InputSection />)
 

@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock, MagicMock
 
+# The names the test clients use for the server (read when backend.main is imported)
+os.environ["REFCHECKER_ALLOWED_HOSTS"] = "testserver,test"
+
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 

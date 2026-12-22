@@ -42,6 +42,8 @@ function startErrorMessage(error) {
   const status = error?.response?.status
   // A lost response or server error does not prove that no scan was created.
   const beforeRetry = ' Check Recent checks before trying again.'
+  const detail = error?.response?.data?.detail
+  if (status === 403 && typeof detail === 'string') return detail
   if (status === 405) return 'Starting checks is not allowed on this server.'
   if (status === 429) return 'Too many checks are running. Wait for a check to finish or submit fewer documents.'
   if (status >= 500) return 'The server returned an error.' + beforeRetry

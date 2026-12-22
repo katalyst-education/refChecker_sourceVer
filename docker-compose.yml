@@ -32,6 +32,8 @@ services:
       - REFCHECKER_DEBUG_KEEP=${REFCHECKER_DEBUG_KEEP:-}
       # Optional GROBID server (enable with --profile grobid)
       - GROBID_URL=${GROBID_URL:-http://grobid:8070}
+      # Names besides localhost and IP addresses under which the app is opened (comma-separated)
+      - REFCHECKER_ALLOWED_HOSTS=${REFCHECKER_ALLOWED_HOSTS:-}
       # Multi-user auth
       - REFCHECKER_MULTIUSER=${REFCHECKER_MULTIUSER:-false}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}

@@ -16,7 +16,8 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: backendTarget,
-        changeOrigin: true,
+        // The backend compares the page's origin with the host it was asked for.
+        changeOrigin: false,
         ws: true,
       },
     },
