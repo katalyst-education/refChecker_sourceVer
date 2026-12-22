@@ -1339,7 +1339,10 @@ class SemanticScholarDownloader:
                 try:
                     self._record_processing_metadata(self.get_latest_release_id(), total_records)
                 except Exception as e:
-                    logger.warning(f"Could not update release ID: {e}")
+                    logger.warning(
+                        "All local archives are imported, but their release could not be "
+                        f"looked up ({e}). The next run that reaches the API records it."
+                    )
         
         logger.info(f"Total records processed: {total_records:,}")
         if skipped_files > 0:
@@ -1775,6 +1778,15 @@ class SemanticScholarDownloader:
         ).fetchone()
         return row is not None
 
+    def _built_from_local_archives(self) -> bool:
+        """Whether the papers come from local archives alone.
+
+        Once those are all read, at most the name of their release is missing.
+        """
+        return not self._download_started() and self.conn.execute(
+            "SELECT 1 FROM metadata WHERE key GLOB 'file_records_*' AND value > '0' LIMIT 1"
+        ).fetchone() is not None
+
     def _has_room_for_next_archive(self, file_meta) -> bool:
         """Refuse to download when the disk can't absorb the archive plus growth.
 
@@ -2180,7 +2192,7 @@ def main():
                 incremental=db_exists  # Only incremental if DB exists
             ):
                 return 1
-            if not downloader.get_last_release_id():
+            if not downloader.get_last_release_id() and not downloader._built_from_local_archives():
                 logger.error("The database is not complete yet: no release is recorded")
                 return 1
             

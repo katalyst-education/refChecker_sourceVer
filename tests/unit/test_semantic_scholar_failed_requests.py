@@ -320,3 +320,45 @@ def test_interrupted_import_of_an_old_archive_is_not_resumed_over_a_newer_releas
     downloader = SemanticScholarDownloader(output_dir=str(tmp_path), db_path=str(tmp_path / 's2.db'))
     assert not any(downloader._needs_import(str(tmp_path / name)) for name in own_files)
     downloader.close()
+
+
+# --- The command line ---
+
+FORCED = ('--process-local-files', '--force-reprocess')
+
+
+def _offline():
+    return Server(R1, ('latest', 'connection', 99))
+
+
+def test_offline_import_of_own_archives_is_a_success_without_a_release(tmp_path, run, keep, monkeypatch, caplog):
+    own_files = _put(tmp_path, _shards(FIRST))
+
+    assert _command(tmp_path, monkeypatch, _offline(), *FORCED) == 0
+    assert 'release' in ' '.join(r.getMessage() for r in caplog.records if r.levelname == 'WARNING')
+    assert run(Server(R1)) == (True, ['latest'], R1, True)
+    assert _untouched(tmp_path, own_files)
+
+
+@pytest.mark.parametrize('files, options', [
+    ({**_shards(FIRST), 'b.gz': b'unreadable'}, FORCED),
+    (_shards(FIRST), FORCED[:1]),
+    ({}, FORCED),
+    ({'other.gz': gzip.compress(b'not a paper\n')}, FORCED),
+], ids=['unreadable archive', 'not forced', 'no archive', 'no paper'])
+def test_offline_import_that_misses_papers_is_a_failure(tmp_path, keep, monkeypatch, files, options):
+    _put(tmp_path, files)
+
+    assert _command(tmp_path, monkeypatch, _offline(), *options) == 1
+    assert _untouched(tmp_path, files)
+
+
+@pytest.mark.parametrize('archives_left', [True, False])
+def test_offline_import_of_an_unfinished_download_is_a_failure(tmp_path, run, keep, monkeypatch, archives_left):
+    _unfinished_download(tmp_path, run)
+    (tmp_path / 'c.gz').unlink()
+    if not archives_left:
+        for path in tmp_path.glob('*.gz*'):
+            path.unlink()
+
+    assert _command(tmp_path, monkeypatch, _offline(), *FORCED) == 1
