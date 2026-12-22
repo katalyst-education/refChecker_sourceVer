@@ -41,7 +41,6 @@ from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPool
 from refchecker.utils import provider_http
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
-from urllib.parse import urlsplit
 
 from refchecker.utils.book_editions import assess_book_edition, is_book_citation, isbn_key
 from refchecker.utils.candidate_identity import (
@@ -1642,15 +1641,6 @@ class EnhancedHybridReferenceChecker:
         if 'URL references paper' in subreason:
             return f'Paper not verified but URL references paper: {web_url}'
         return f'Cited URL does not reference this paper: {web_url}'
-
-    @staticmethod
-    def _is_openreview_page(url: str) -> bool:
-        """Whether the URL's host is OpenReview's; a lookalike or unparsable URL is not."""
-        try:
-            host = (urlsplit(url).hostname or '').rstrip('.')
-        except ValueError:
-            return False
-        return host == 'openreview.net' or host.endswith('.openreview.net')
 
     def _build_unverified_error_details(self, attempted_apis: List[str],
                                         failed_apis: List[Dict[str, Any]]) -> str:
@@ -4291,11 +4281,13 @@ class EnhancedHybridReferenceChecker:
         web_url = reference.get('cited_url') or reference.get('url', '')
         if web_url and web_url.startswith('http'):
             try:
+                from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
                 from refchecker.checkers.webpage_checker import WebPageChecker
                 # In a scan the cited OpenReview page is one more request to that provider: it
                 # obeys the provider's cooldown and the deadline and cancellation of the check.
                 openreview_page = (provider_http.scan_retry_after_is_tracked()
-                                   and self._is_openreview_page(WebPageChecker.reference_url(reference)))
+                                   and OpenReviewReferenceChecker.is_openreview_url(
+                                       WebPageChecker.reference_url(reference)))
                 webpage_checker = WebPageChecker(request_provider='openreview' if openreview_page else None)
                 with provider_http.request_scope(
                     check_cancelled=self._raise_if_cancelled if openreview_page else None,
