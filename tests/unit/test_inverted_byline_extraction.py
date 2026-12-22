@@ -210,3 +210,109 @@ def test_numbered_entries_keep_a_dotted_doi_suffix_and_the_year_before_a_volume(
     reference, = _make_cli_checker(None).parse_references(source)
 
     assert (reference["year"], reference["doi"]) == (2021, "10.1136/bmj.n71")
+
+
+INNER_PUNCTUATION_TITLES = [
+    "What is AI? A survey",
+    "Attention! A new model",
+    "The U.S. economy in crisis",
+    "U.S. policy on climate",
+    "Effects of E. coli on cells",
+    "The work of J. S. Bach in Leipzig",
+    "Part 1. Foundations of logic",
+    "Python 3. A tutorial",
+    "Trust in AI. A meta-analysis",
+    "Boxes, etc. in storage",
+    "Approx. inference for all",
+    "Smith et al. revisited",
+    "No. 5 in context",
+    "What next? Lessons from 2020",
+    "The work of J. S. Bach",
+]
+
+
+@pytest.mark.parametrize("title", INNER_PUNCTUATION_TITLES)
+@pytest.mark.parametrize(("citation", "authors"), [
+    ("Ahrens, J. {}. Journal of Tests 4, 10–19 (2022).", ["Ahrens, J."]),
+    ("Ahrens, J., Keller, M., and Ortiz, P. {}. arXiv preprint arXiv:2001.01234, 2022.",
+     ["Ahrens, J.", "Keller, M.", "Ortiz, P."]),
+    ("Ahrens, J., & Keller, M. (2022). {}. Journal of Tests, 4(2), 10–19.", ["Ahrens, J.", "Keller, M."]),
+    ("Ahrens, J. and Keller, M. {}. J. Test. Res. 4, 10–19 (2022).", ["Ahrens, J.", "Keller, M."]),
+])
+def test_punctuation_inside_a_title_does_not_end_it(citation, authors, title):
+    source = f"[8] {citation.format(title)}"
+
+    reference, = _make_cli_checker(None).parse_references(source)
+
+    assert (reference["authors"], reference["title"], reference["year"]) == (authors, title, 2022)
+    _assert_source(reference, source)
+
+
+@pytest.mark.parametrize("publication", [
+    "Nature 521, 436–444 (2022).",
+    "Nat. Commun. 4, 10–19 (2022).",
+    "J. Phys. A: Math. Theor. 4, 10–19 (2022).",
+    "IEEE Trans. Pattern Anal. Mach. Intell. 42, 10–19 (2022).",
+    "npj Digit. Med. 3, 1 (2022).",
+    "eLife 9, e123 (2022).",
+    "Cell. 2022 Jan 5;180(1):1-9.",
+    "In: Doe, K. (ed.) Tests, pp. 1–9. Springer, Berlin (2022).",
+    "New York, NY: Springer, 2022.",
+    "Springer. New York. 2022.",
+    "U.S. Geological Survey, 2022.",
+    "Journal of Tests. Advance online publication. https://doi.org/10.1000/abc.2022",
+    "bioRxiv (2022). doi:10.1101/2022.01.01.123456.",
+    "https://example.org/report (2022).",
+])
+@pytest.mark.parametrize("title", ["Packing small boxes", "What is AI? A survey", "The U.S. economy in crisis"])
+def test_the_title_ends_where_the_publication_details_begin(title, publication):
+    parts = parse_inverted_byline_citation(f"[8] Ahrens, J., and Keller, M. {title}. {publication}")
+
+    assert (parts.title.text, parts.publication_tail.text) == (title, f". {publication}")
+
+
+@pytest.mark.parametrize(("citation", "title"), [
+    ("Ahrens, J. J. S. Bach and his time. Journal of Tests 4, 10–19 (2022).", "J. S. Bach and his time"),
+    ("Ahrens, J., Keller, M., and Ortiz, P. J. S. Bach and his time. Journal of Tests 4, 10–19 (2022).",
+     "J. S. Bach and his time"),
+    ("Ahrens, J., & Keller, M. (2022). J. S. Bach and his time. Journal of Tests, 4(2), 10–19.",
+     "J. S. Bach and his time"),
+    # The same shape with the third initial of an author.
+    ("Ortiz, P. J. S. Deep learning. arXiv preprint arXiv:2001.01234, 2022.", "Deep learning"),
+    ("Ortiz, P. J. S. Learning in networks. arXiv preprint arXiv:2001.01234, 2022.", "Learning in networks"),
+])
+def test_initials_between_byline_and_title_cost_no_title(citation, title):
+    reference, = _make_cli_checker(None).parse_references(f"[8] {citation}")
+
+    assert reference["title"] == title
+
+
+def test_a_third_initial_stays_unresolved_only_where_it_may_name_a_person_in_the_title():
+    person = "[8] Ahrens, J. J. S. Bach and his time. Nature 521, 436–444 (2022)."
+    author = "[8] Ortiz, P. J. S. Deep learning. Nature 521, 436–444 (2022)."
+    coauthors = "[8] Ahrens, J. Q., and Ortiz, P. J. S. Learning in networks. Nature 521, 436–444 (2022)."
+
+    assert parse_inverted_byline_citation(person) == CitationParts()
+    assert parse_inverted_byline_citation(author).author_names == ("Ortiz, P. J. S.",)
+    assert parse_inverted_byline_citation(coauthors).author_names == ("Ahrens, J. Q.", "Ortiz, P. J. S.")
+
+
+@pytest.mark.parametrize("citation", [
+    "Ahrens, J. No. 5 in context. Journal of Tests 4, 10–19 (2022).",
+    "Smith, J. Jr. Packing small boxes. Test Press, 2020.",
+    "Ahrens, J., & Keller, M. (2022). J. S. Bach and his time. Journal of Tests, 4(2), 10–19.",
+    # A title of two letters fails the row check however it is bounded.
+    "Ahrens, J. It. Test Press, 2020.",
+])
+def test_a_short_title_fragment_does_not_drop_the_entry(citation):
+    others = [
+        f"[{number}] A. Author and B. Writer, “Packing small boxes, part {number},” J. Tests, vol. 4, pp. 1–9, 2022."
+        for number in range(1, 5)
+    ]
+    checker = _make_cli_checker(None)
+
+    alone = checker.parse_references(f"[5] {citation}")
+    listed = checker.parse_references("\n".join([*others, f"[5] {citation}"]))
+
+    assert [reference["entry_number"] for reference in alone] == [5]
+    assert [reference["entry_number"] for reference in listed] == [1, 2, 3, 4, 5]
