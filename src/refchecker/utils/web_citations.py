@@ -246,9 +246,12 @@ def _words(text):
 
 def _printed_text(reference):
     text, title = reference.get('raw_text') or '', reference.get('title') or ''
+    edited = (reference.get('manual_edit') or {}).get('edited_fields') or ()
     known = ''.join(_words(text))  # joined, because a line break can split a word
-    if text.lstrip().startswith('@') or any(word not in known for word in _words(title)):
+    if 'title' in edited or text.lstrip().startswith('@') or any(word not in known for word in _words(title)):
         text = title  # BibTeX source, or a title the user added; the parser cuts a year out of its title
+    if 'year' in edited:
+        text = _PRINTED_YEAR.sub(str(reference.get('year') or ''), text)
     return _LABEL.sub('', without_access_note(text), count=1)
 
 

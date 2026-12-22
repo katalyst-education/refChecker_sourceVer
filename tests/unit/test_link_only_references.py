@@ -14,6 +14,7 @@ import requests
 from backend import database
 from backend import refchecker_wrapper as wrapper
 from backend.database import Database
+from backend.reference_editing import apply_manual_reference_edit
 from backend.reference_result import citation_verification_input, project_verification_result
 from backend.reference_status import is_source_unavailable
 from backend.refchecker_wrapper import ProgressRefChecker
@@ -440,6 +441,40 @@ def test_a_title_the_user_added_to_a_link_is_compared(web):
     _found(web)
     [row] = _scan([_link(DOI, title='Cooking pasta at home', authors=[], url_reference=True)])
     assert row['status'] == 'warning'
+
+
+@pytest.mark.parametrize('doi, overrides', [
+    ('10.5555/pebbles', {'year': 2020}),
+    ('10.5555/pebbles', {'title': 'Quill & Ostrow, Econometrica 47 (2020) 263'}),
+    # Here the DOI contains the new year as well.
+    ('10.5555/j.peb.2020.05.003', {'title': 'Quill & Ostrow, Econometrica 47 (2020) 263'}),
+    ('10.5555/j.peb.2020.05.003', {'title': TITLE}),
+])
+def test_a_correction_by_the_user_replaces_the_printed_text(web, doi, overrides):
+    web.answers[f'api.crossref.org/works/{doi}'] = (200, {'message': {**WORK, 'DOI': doi}})
+    [saved] = _scan([_parse(f'Quill & Ostrow, Econometrica 47 (1979) 263. https://doi.org/{doi}')])
+    assert [warning['error_type'] for warning in saved['warnings']] == ['year']
+    edited = citation_verification_input(saved)
+    apply_manual_reference_edit(edited, overrides)
+    [row] = _scan([edited])
+    assert (row['status'], row['warnings']) == ('verified', [])
+
+
+def test_a_wrong_correction_by_the_user_is_reported(web):
+    _found(web)
+    [saved] = _scan([_parse(f'Quill & Ostrow, Econometrica 47 (2020) 263. {DOI}')])
+    edited = citation_verification_input(saved)
+    apply_manual_reference_edit(edited, {'year': 1979})
+    [row] = _scan([edited])
+    assert [warning['error_type'] for warning in row['warnings']] == ['year']
+
+
+@pytest.mark.parametrize('answer, unavailable', [(404, False), (503, True), ((429, ''), True)])
+def test_a_read_entry_with_a_missing_arxiv_id_is_not_found(web, answer, unavailable):
+    web.answers.update({'arxiv.org/bibtex/2099.99999': answer, 'arxiv.org/abs/2099.99999': 404,
+                        'graph/v1/paper/search': (200, {'data': []})})
+    [row] = _scan([{'title': TITLE, 'authors': ['Ada Quill'], 'year': 2020, 'url': 'https://arxiv.org/abs/2099.99999'}])
+    assert (row['status'], is_source_unavailable(row)) == ('unverified', unavailable), row['errors']
 
 
 def test_an_entry_without_a_title_keeps_its_author_for_the_comparison(web):

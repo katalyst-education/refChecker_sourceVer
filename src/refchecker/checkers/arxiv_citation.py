@@ -787,7 +787,7 @@ class ArXivCitationChecker:
         only_identifier = not (cited_title or cited_authors or cited_year)
         if not bibtex_content:
             logger.debug(f"ArXivCitationChecker: Could not fetch BibTeX for {arxiv_id}")
-            if only_identifier and arxiv_page_is_missing(f"{self.base_url}/{arxiv_id}"):
+            if arxiv_page_is_missing(f"{self.base_url}/{arxiv_id}"):
                 return None, [], None
             return None, [{"error_type": "api_failure", "error_details": f"Could not fetch ArXiv BibTeX for {arxiv_id}"}], None
         
