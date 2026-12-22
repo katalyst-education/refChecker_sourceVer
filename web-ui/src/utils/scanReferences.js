@@ -1,4 +1,13 @@
-import { isSourceUnavailableReference } from './referenceStatus'
+import { getEffectiveReferenceStatus, isSourceUnavailableReference } from './referenceStatus'
+
+// Mirrors _USER_CHANGE_FIELDS in backend/refchecker_wrapper.py.
+const USER_CHANGE_FIELDS = ['user_verdict', 'review_list', 'review_revision', 'correction_applied', 'manual_edit']
+
+// The running scan checks these rows again: a source did not answer, or the cited page answered
+// HTTP 429. It leaves alone what the user changed.
+const maybeRechecked = row => !USER_CHANGE_FIELDS.some(field => row?.[field])
+  && getEffectiveReferenceStatus(row || {}, true) === 'unverified'
+  && (isSourceUnavailableReference(row) || !!row.errors?.some(issue => issue?.http_status === 429))
 
 const byDocumentPosition = (a, b) => (a.index ?? Infinity) - (b.index ?? Infinity)
 
@@ -66,7 +75,7 @@ export function mergeScanReferences(current, packets) {
       const incoming = type === 'checking_reference' ? { status } : { ...ref, status }
       // Reconnecting may be how we first learn an unanswered row was rechecked.
       // Once settled, an older snapshot cannot bring back the provisional row.
-      const settlesProvisional = type === 'scan_reference_snapshot' && isSourceUnavailableReference(existing)
+      const settlesProvisional = type === 'scan_reference_snapshot' && maybeRechecked(existing)
         && !unfinished(incoming) && status !== 'unchecked' && !isSourceUnavailableReference(incoming)
       const keep = existing && listed && !settlesProvisional && (!unfinished(existing)
         || (existing.status === 'checking' && status === 'pending'))

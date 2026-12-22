@@ -205,6 +205,41 @@ describe('useCheckStore', () => {
     expect(useCheckStore.getState().references).toEqual([{ ...noMatch, index: 0, scan_position: 0 }])
   })
 
+  it('lets a reconnected scan snapshot settle a row whose cited page asked for a pause', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const limited = { ref_uid: 'a', index: 1, title: 'A', status: 'unverified',
+      errors: [{ error_type: 'unverified', verification_reason: 'url_access_failed', http_status: 429 }] }
+    const verified = { ...limited, status: 'verified', errors: [] }
+    useCheckStore.setState({ references: [{ ...limited, index: 0, scan_position: 0 }] })
+
+    useCheckStore.getState().mergePolledReferences([verified])
+    useCheckStore.getState().mergePolledReferences([limited])
+
+    expect(useCheckStore.getState().references).toEqual([{ ...verified, index: 0, scan_position: 0 }])
+  })
+
+  it.each([
+    ['judged', { user_verdict: { verdict: 'correct' } }],
+    ['moved to a list', { review_list: 'checked' }],
+    ['reviewed', { review_revision: 2 }],
+    ['corrected', { correction_applied: true }],
+    ['edited', { title: 'Edited', manual_edit: { original: { title: 'A' } } }],
+    ['confirmed although the page was limited', { status: 'verified' }],
+    ['found with a warning although the page was limited', { status: 'warning', warnings: [{ error_type: 'year' }] }],
+  ])('keeps a row that was %s when an older snapshot arrives', async (_change, change) => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const errors = reason => [{ error_type: 'unverified', verification_reason: reason, http_status: 429 }]
+    for (const reason of ['url_access_failed', 'provider_failure']) {
+      const limited = { ref_uid: 'a', index: 1, title: 'A', status: 'unverified', errors: errors(reason) }
+      const current = { ...limited, ...change, index: 0, scan_position: 0 }
+      for (const older of [{ ...limited, errors: errors('url_access_failed') }, { ...limited, status: 'verified', errors: [] }]) {
+        useCheckStore.setState({ references: [current] })
+        useCheckStore.getState().mergePolledReferences([older])
+        expect(useCheckStore.getState().references).toEqual([current])
+      }
+    }
+  })
+
   it('routes database progress by check, session and UID without changing verdicts', async () => {
     const { logger } = await import('../utils/logger')
     const warn = vi.spyOn(logger, 'warn')
