@@ -83,8 +83,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const phase = inProgress ? startPhaseText(statusMessage) : null
   const canMove = checkId > 0 && isComplete && lists.length > 0
   const { refs, corrections, forRow, remove, canDeleteFromLibrary } = useDetailActions({ checkId, format, canMove })
-  const rows = useMemo(() => buildDetailRows(references, { format, decisions: corrections.decisions, isComplete }),
-    [references, format, corrections.decisions, isComplete])
+  const rows = useMemo(() => buildDetailRows(references, { format, decisions: corrections.decisions, isComplete, inProgress }),
+    [references, format, corrections.decisions, isComplete, inProgress])
   const counts = useMemo(() => countStatuses(rows), [rows])
   const narrow = useNarrow()
   const [tab, setTab] = useState('references')

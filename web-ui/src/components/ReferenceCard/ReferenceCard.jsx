@@ -14,7 +14,7 @@ import {
   citedDocumentKindData,
   formatDocumentKindDetail,
 } from '../../utils/formatters'
-import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { getEffectiveReferenceStatus, isSourceUnavailableReference, SOURCE_UNAVAILABLE_MESSAGE } from '../../utils/referenceStatus'
 import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { fetchAuthorProfile, findAuthorProfile, getVenueProfile } from '../../utils/api'
@@ -1082,12 +1082,14 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 </svg>
               </span>
               <div>
-                <div>Could not verify: {reference.title || 'Unknown'}</div>
-                {reference.errors?.find(e => e.error_type === 'unverified') && (
-                  <div>
-                    Subreason: {renderTextWithLinks(reference.errors.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')}
-                  </div>
-                )}
+                {isSourceUnavailableReference(reference) ? <div>{SOURCE_UNAVAILABLE_MESSAGE}</div> : <>
+                  <div>Could not verify: {reference.title || 'Unknown'}</div>
+                  {reference.errors?.find(e => e.error_type === 'unverified') && (
+                    <div>
+                      Subreason: {renderTextWithLinks(reference.errors.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')}
+                    </div>
+                  )}
+                </>}
               </div>
             </div>
           )}

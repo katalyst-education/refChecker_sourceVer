@@ -34,7 +34,7 @@ from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_TH
 from refchecker.utils.venue_utils import resolve_publication_type
 
 from backend.pasted_text_title import display_pasted_text_title
-from backend.reference_status import effective_reference_status
+from backend.reference_status import effective_reference_status, is_source_unavailable
 from backend.user_verdict import user_verdict_label, user_verdict_original_status
 
 # Status / band colours are the SourceVerifier app's REAL design tokens
@@ -215,11 +215,14 @@ def _issues_for(ref: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     errors: List[str] = []
     major: List[str] = []
     minor: List[str] = []
-    for er in (ref.get("errors") or []):
-        if not isinstance(er, dict):
-            continue
-        d = er.get("error_details") or _humanize_issue_type(er.get("error_type"), "Unspecified error")
-        errors.append(str(d))
+    if is_source_unavailable(ref):
+        errors.append("Source unavailable: a source did not answer.")
+    else:
+        for er in (ref.get("errors") or []):
+            if not isinstance(er, dict):
+                continue
+            d = er.get("error_details") or _humanize_issue_type(er.get("error_type"), "Unspecified error")
+            errors.append(str(d))
     for wn in (ref.get("warnings") or []):
         if not isinstance(wn, dict):
             continue

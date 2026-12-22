@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import cases from '../../../../tests/fixtures/source_unavailable_cases.json'
+import { exportResultsAsCsv, exportResultsAsJsonl, exportResultsAsMarkdown, exportResultsAsPlainText } from '../../utils/formatters'
 import { isSourceUnavailableReference } from '../../utils/referenceStatus'
 import { describeCheck, summarizeBatch, summarizeCheck } from '../Start/checkSummary'
 import DetailCard from './card/DetailCard'
@@ -22,15 +23,17 @@ describe('references whose source did not answer', () => {
   })
 
   it('are provisional only while the check runs', () => {
-    const running = buildDetailRows([unavailable(), notFound, verified], { isComplete: false })
+    const running = buildDetailRows([unavailable(), notFound, verified], { inProgress: true })
     expect(running.map(row => row.provisional)).toEqual([true, false, false])
     const finished = buildDetailRows([unavailable(), notFound, verified], { isComplete: true })
     expect(finished.map(row => row.provisional)).toEqual([false, false, false])
     expect(finished.map(row => row.status)).toEqual(['unverified', 'unverified', 'verified'])
+    const [failed] = buildDetailRows([unavailable()], { isComplete: false, inProgress: false })
+    expect(failed.provisional).toBe(false)
   })
 
   it('read "Source unavailable" instead of "not found"', () => {
-    const [running] = buildDetailRows([unavailable()], { isComplete: false })
+    const [running] = buildDetailRows([unavailable()], { inProgress: true })
     expect(bannerFor(running)).toEqual({ strong: 'Source unavailable.', text: ' A source did not answer. This reference is checked again before the check ends.' })
     const [finished, missing] = buildDetailRows([unavailable(), notFound], { isComplete: true })
     expect(bannerFor(finished)).toEqual({ strong: 'Source unavailable.', text: ' A source did not answer, so this reference could not be checked.' })
@@ -38,7 +41,7 @@ describe('references whose source did not answer', () => {
   })
 
   it('carry the chip "Provisional" on the card while the check runs', () => {
-    const [row] = buildDetailRows([unavailable()], { isComplete: false })
+    const [row] = buildDetailRows([unavailable()], { inProgress: true })
     render(<DetailCard row={row} format="ieee" actions={{ on: {} }} />)
     expect(screen.getByText('Provisional')).toBeInTheDocument()
     expect(screen.getByText('Source unavailable.')).toBeInTheDocument()
@@ -88,7 +91,7 @@ describe('Recent checks', () => {
 
   it('counts only the references no database holds', () => {
     const summary = check([unavailable(), notFound, verified])
-    expect(describeCheck(summary)).toEqual({ tone: 'missing', headline: '1 reference likely doesn’t exist.', detail: '1 verified · 1 source unavailable' })
+    expect(describeCheck(summary)).toEqual({ tone: 'missing', headline: '1 reference likely doesn’t exist.', detail: '1 verified · 1 reference with source unavailable' })
   })
 
   it('keeps the wording for checks without unavailable sources', () => {
@@ -100,4 +103,19 @@ describe('Recent checks', () => {
     expect([batch.unverified, batch.sourceUnavailable, batch.documentsMissing]).toEqual([3, 2, 1])
     expect(describeCheck(batch, { batch: true }).headline).toBe('1 reference likely doesn’t exist.')
   })
+
+  it('only promises a retry for the unavailable references in still-running documents', () => {
+    const batch = summarizeBatch([check([unavailable(), verified]), check([unavailable(2)], 'in_progress')])
+    expect(describeCheck(batch, { batch: true }).detail).toContain('1 reference to check again')
+    expect(describeCheck(batch, { batch: true }).detail).toContain('1 reference with source unavailable')
+  })
 })
+
+it.each([exportResultsAsCsv, exportResultsAsJsonl, exportResultsAsMarkdown, exportResultsAsPlainText])(
+  '%s only uses not-found language for a source that answered', exportReport => {
+    const report = exportReport({ stats: { total_refs: 2, unverified_count: 2 }, references: [unavailable(), notFound] })
+    expect(report.match(/Source unavailable/g)).toHaveLength(1)
+    expect(report.match(/Paper not found by any checker/g)).toHaveLength(1)
+    expect(report).not.toContain('Provisional')
+  },
+)

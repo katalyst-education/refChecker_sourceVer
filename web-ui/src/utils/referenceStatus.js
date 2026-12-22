@@ -50,6 +50,7 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
 }
 
 const SOURCE_UNAVAILABLE_REASONS = ['provider_failure', 'timeout']
+export const SOURCE_UNAVAILABLE_MESSAGE = 'Source unavailable: a source did not answer.'
 
 /**
  * Whether a row is unverified because a source did not answer (it failed, or

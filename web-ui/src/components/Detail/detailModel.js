@@ -46,7 +46,7 @@ export function citationUses(ref) {
 }
 
 /** One row per reference in document order. */
-export function buildDetailRows(references, { format = 'ieee', decisions = {}, isComplete = false } = {}) {
+export function buildDetailRows(references, { format = 'ieee', decisions = {}, isComplete = false, inProgress = false } = {}) {
   return (references || []).map((raw, position) => {
     if (!raw) return null
     const ref = styleFiltered(raw, format)
@@ -57,7 +57,7 @@ export function buildDetailRows(references, { format = 'ieee', decisions = {}, i
       label: referenceLabel(raw, position),
       status,
       // A source did not answer: the running check checks the reference again.
-      provisional: !isComplete && status === 'unverified' && isSourceUnavailableReference(ref),
+      provisional: inProgress && status === 'unverified' && isSourceUnavailableReference(ref),
       listId: getReviewList(raw),
       uses: citationUses(raw),
     }

@@ -95,6 +95,21 @@ describe('usePresence — batch-room live results routing (R26)', () => {
     expect(mocks.mergeHistoryScanReferences).toHaveBeenCalledTimes(1)
   })
 
+  it('passes on a rechecked result with the same stable UID and dedups its duplicate', () => {
+    renderHook(() => usePresence('batch-42'))
+    const first = { type: 'reference_result', check_id: 99, ref_uid: 'stable-ref', index: 1, status: 'unverified',
+      errors: [{ error_type: 'unverified', verification_reason: 'timeout' }] }
+    const next = { ...first, status: 'verified', errors: [], verified_url: 'https://example.test/work' }
+    mocks.handlers.onMessage(first)
+    mocks.handlers.onMessage(next)
+    mocks.handlers.onMessage({ ...next })
+
+    expect(mocks.mergeHistoryScanReferences).toHaveBeenCalledTimes(2)
+    expect(mocks.mergeHistoryScanReferences).toHaveBeenLastCalledWith(99, [expect.objectContaining({
+      data: expect.objectContaining({ ref_uid: 'stable-ref', status: 'verified', errors: [] }),
+    })])
+  })
+
   it('still updates the roster from a presence_state/join/leave event and does not route it as a result', () => {
     const { result, rerender } = renderHook(() => usePresence('batch-42'))
 

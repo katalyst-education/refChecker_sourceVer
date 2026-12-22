@@ -192,6 +192,19 @@ describe('useCheckStore', () => {
     expect(useHistoryStore.getState().history[0].results).toHaveLength(1)
   })
 
+  it('lets a reconnected scan snapshot settle a provisional row without regressing it later', async () => {
+    const { useCheckStore } = await import('./useCheckStore')
+    const provisional = { ref_uid: 'a', index: 1, title: 'A', status: 'unverified',
+      errors: [{ error_type: 'unverified', verification_reason: 'timeout' }] }
+    const noMatch = { ...provisional, errors: [{ error_type: 'unverified', verification_reason: 'no_match' }] }
+    useCheckStore.setState({ references: [{ ...provisional, index: 0, scan_position: 0 }] })
+
+    useCheckStore.getState().mergePolledReferences([noMatch])
+    useCheckStore.getState().mergePolledReferences([provisional])
+
+    expect(useCheckStore.getState().references).toEqual([{ ...noMatch, index: 0, scan_position: 0 }])
+  })
+
   it('routes database progress by check, session and UID without changing verdicts', async () => {
     const { logger } = await import('../utils/logger')
     const warn = vi.spyOn(logger, 'warn')

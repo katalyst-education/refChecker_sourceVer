@@ -100,6 +100,26 @@ def test_verdict_names_minor_warnings_only_when_all_are_minor():
         '3 of 4 references have warnings to review; 1 verified.', 'medium')
 
 
+@pytest.mark.parametrize('fmt', ['html', 'md', 'pdf', 'docx'])
+@pytest.mark.parametrize('batch', [False, True])
+def test_report_distinguishes_unavailable_sources_from_an_answered_no_match(fmt, batch):
+    detail = 'Paper not found by any checker'
+    check = {'references': [
+        {'title': title, 'index': index, 'status': 'unverified', 'errors': [
+            {'error_type': 'unverified', 'error_details': detail, 'verification_reason': reason},
+        ]}
+        for index, (title, reason) in enumerate([
+            ('Provider failure', 'provider_failure'), ('Time expired', 'timeout'), ('No match', 'no_match'),
+        ], start=1)
+    ]}
+    render = export.render_batch_export if batch else export.render_export
+    body, _, _ = render([check] if batch else check, fmt)
+    report = ' '.join(unicodedata.normalize('NFKC', _text(body, fmt)).split())
+    assert report.count('Source unavailable') == 2
+    assert report.count(detail) == 1
+    assert 'Provisional' not in report
+
+
 class TestFindingsAreNeverSilentlyDropped:
     def test_warning_without_details_is_reported_by_type(self):
         errors, major, minor = export._issues_for(

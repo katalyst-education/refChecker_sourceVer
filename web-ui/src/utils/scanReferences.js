@@ -1,3 +1,5 @@
+import { isSourceUnavailableReference } from './referenceStatus'
+
 const byDocumentPosition = (a, b) => (a.index ?? Infinity) - (b.index ?? Infinity)
 
 /**
@@ -61,9 +63,13 @@ export function mergeScanReferences(current, packets) {
       if (!existing && !listed && !ref.ref_uid) continue
       const status = type === 'checking_reference' ? 'checking'
         : (ref.status || (listed ? 'pending' : 'checked')).toLowerCase()
-      const keep = existing && listed && (!unfinished(existing)
-        || (existing.status === 'checking' && status === 'pending'))
       const incoming = type === 'checking_reference' ? { status } : { ...ref, status }
+      // Reconnecting may be how we first learn an unanswered row was rechecked.
+      // Once settled, an older snapshot cannot bring back the provisional row.
+      const settlesProvisional = type === 'scan_reference_snapshot' && isSourceUnavailableReference(existing)
+        && !unfinished(incoming) && status !== 'unchecked' && !isSourceUnavailableReference(incoming)
+      const keep = existing && listed && !settlesProvisional && (!unfinished(existing)
+        || (existing.status === 'checking' && status === 'pending'))
       const row = { ...existing, ...(keep ? {} : incoming), scan_position: position, index: position }
       const target = slot ?? rows.length
       rows[target] = row

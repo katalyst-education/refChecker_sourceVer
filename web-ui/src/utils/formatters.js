@@ -1,5 +1,5 @@
 import { shouldSuppressVenueWarning, venuesCoreMatch } from './venueAbbreviations'
-import { getEffectiveReferenceStatus } from './referenceStatus'
+import { getEffectiveReferenceStatus, isSourceUnavailableReference, SOURCE_UNAVAILABLE_MESSAGE } from './referenceStatus'
 
 /**
  * Pick the singular or plural form of a noun for a count.
@@ -1206,7 +1206,9 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
           })
         }
         
-        if (unverifiedError && status === 'unverified') {
+        if (isSourceUnavailableReference(ref)) {
+          lines.push('', SOURCE_UNAVAILABLE_MESSAGE)
+        } else if (unverifiedError && status === 'unverified') {
           lines.push('')
           lines.push(`**Could not verify:** ${unverifiedError.error_details || 'Paper not found by any checker'}`)
         }
@@ -1345,7 +1347,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
         })
       }
       const unverifiedError = ref.errors?.find(e => e.error_type === 'unverified')
-      if (unverifiedError && status === 'UNVERIFIED') {
+      if (isSourceUnavailableReference(ref)) {
+        lines.push('    ' + SOURCE_UNAVAILABLE_MESSAGE)
+      } else if (unverifiedError && status === 'UNVERIFIED') {
         lines.push(`    Could not verify: ${unverifiedError.error_details || 'Paper not found by any checker'}`)
       }    })
   }
@@ -1553,7 +1557,9 @@ export function exportResultsAsBibtex({ references }) {
  * shape regardless of which path produced the report.
  */
 function _flattenReferenceForReport(ref, index, paperTitle, paperSource, isCheckComplete = true) {
-  const errors = (ref.errors || []).map(formatIssueLine)
+  const unavailable = isSourceUnavailableReference(ref)
+  const errors = (ref.errors || []).map(issue => unavailable && String(issue?.error_type || '').toLowerCase() === 'unverified'
+    ? SOURCE_UNAVAILABLE_MESSAGE : formatIssueLine(issue))
   const warnings = (ref.warnings || []).map(formatIssueLine)
   return {
     index,
