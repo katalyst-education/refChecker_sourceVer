@@ -32,6 +32,8 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import requests
 
+from refchecker.utils import provider_http
+
 logger = logging.getLogger(__name__)
 
 
@@ -120,6 +122,7 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
 
     try:
         resp = requests.get(url, timeout=timeout)
+        provider_http.note_scan_retry_after('arxiv_citation', resp)
         # Only answers are kept. A cached 429 or 503 page would later be
         # returned as the content of the page.
         if resp.status_code in (200, 404):

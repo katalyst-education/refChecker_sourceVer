@@ -39,6 +39,7 @@ from typing import Dict, List, Tuple, Optional, Any
 from pybtex.database import parse_string
 from pybtex.exceptions import PybtexError
 
+from refchecker.utils import provider_http
 from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
 from refchecker.utils.arxiv_versions import submission_years
 from refchecker.utils.text_utils import (
@@ -210,6 +211,7 @@ class ArXivCitationChecker:
         try:
             self.rate_limiter.wait()
             response = requests.get(url, timeout=self.timeout)
+            provider_http.note_scan_retry_after('arxiv_citation', response)
             response.raise_for_status()
         except requests.exceptions.RequestException as exc:
             logger.debug("ArXiv title search failed: %s", exc)

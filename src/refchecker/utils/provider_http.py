@@ -173,7 +173,8 @@ def wait_within_scope(seconds, *, wait=None):
 
 def adapter_retry_blocked(provider, delay):
     """Leave these adapters to the scan's retry when they cannot retry now."""
-    return (scan_retry_after_remaining((provider,)) > 0
+    # arXiv's cooldown is only noted for the recheck; no request of the first pass is left out for it.
+    return (provider != 'arxiv_citation' and scan_retry_after_remaining((provider,)) > 0
             or provider in _DEADLINE_BOUND_ADAPTERS and delay >= _SCOPE.get()[0] - time.monotonic())
 
 

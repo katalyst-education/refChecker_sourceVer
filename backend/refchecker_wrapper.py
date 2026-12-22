@@ -7,6 +7,7 @@ import re
 import io
 import asyncio
 import logging
+import math
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1410,9 +1411,13 @@ def _recheck_cooldown_remaining():
     return max(provider_http.cooldown_remaining().values(), default=0.0)
 
 
-def _scan_cooldown_for_row(row):
-    failed_sources = (provider for issue in row.get('errors') or []
-                      for provider in issue.get('sources_failed') or [])
+def _scan_cooldown_for_row(row, time_left=math.inf):
+    failed_sources = {provider for issue in row.get('errors') or []
+                      for provider in issue.get('sources_failed') or []}
+    # arXiv is asked during its cooldown too, so one that outlasts the budget
+    # must not cost the row the answer of another source.
+    if len(failed_sources) > 1 and provider_http.scan_retry_after_remaining(('arxiv_citation',)) >= time_left:
+        failed_sources.discard('arxiv_citation')
     return provider_http.scan_retry_after_remaining(failed_sources)
 
 
@@ -3927,7 +3932,7 @@ class ProgressRefChecker:
                 if (attempts.get(idx, 0) >= RECHECK_MAX_ROUNDS or not is_source_unavailable(row)
                         or any(row.get(field) for field in _USER_CHANGE_FIELDS)):
                     continue
-                wait = max(paced_wait, _scan_cooldown_for_row(row))
+                wait = max(paced_wait, _scan_cooldown_for_row(row, deadline - now))
                 if now + wait >= deadline:
                     continue
                 if wait > 0:

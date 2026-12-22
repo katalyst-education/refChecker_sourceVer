@@ -1611,6 +1611,7 @@ class NonArxivReferenceChecker:
             logger.debug(f"Querying ArXiv API: {arxiv_url}")
             
             response = requests.get(arxiv_url, timeout=30)
+            provider_http.note_scan_retry_after('arxiv_citation', response)
             response.raise_for_status()
             
             # Parse XML response

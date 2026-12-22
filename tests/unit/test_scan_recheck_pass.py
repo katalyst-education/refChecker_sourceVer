@@ -1394,3 +1394,147 @@ def test_econbiz_keeps_its_own_retries_without_a_cooldown_of_the_scan(clock, ada
             hybrid.econbiz.search('title:(anything)')
 
     assert sends == [(start, 30), (start + 1, 30), (start + 3, 30)] and clock.now == start + 3
+
+
+@pytest.mark.parametrize('retry_after, waited', [(4, 4), (90, 90), (3600, 0)])
+def test_the_recheck_waits_for_the_retry_after_of_arxiv(clock, adapter_scan, retry_after, waited):
+    """The first pass asks as often as without Retry-After; only the recheck waits, if the budget allows it."""
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(clock.now)
+        if clock.now < sends[0] + retry_after:
+            return _adapter_answer('arxiv_id', 429, retry_after - (clock.now - sends[0]))
+        return _adapter_answer('arxiv_id', 200, url=url)
+
+    _, checker, ref = adapter_scan('arxiv_id', send)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert is_source_unavailable(frames[0]) and frames[0]['errors'][0]['sources_failed'] == ['arxiv_citation']
+    asked_early = [at for at in sends if at < sends[0] + retry_after]
+    assert len(asked_early) == 2 and sum(clock.pauses) == pytest.approx(max(0, waited - (asked_early[1] - sends[0])))
+    assert row['status'] == ('verified' if waited else 'unverified') and len(frames) == (2 if waited else 1)
+
+
+@pytest.mark.parametrize('lookup', ['record', 'title search', 'Semantic Scholar'])
+@pytest.mark.parametrize('scan, status, retry_after, noted', [
+    (True, 429, 3600, 3600), (True, 429, None, 0), (True, 503, 3600, 0), (False, 429, 3600, 0),
+])
+def test_only_an_explicit_retry_after_of_arxiv_is_noted_and_holds_no_request(
+        clock, adapter_scan, lookup, scan, status, retry_after, noted):
+    from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
+
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(url)
+        return _adapter_answer('arxiv_id', status, retry_after)
+
+    hybrid, _, _ = adapter_scan('arxiv_id', send)
+    semantic_scholar = NonArxivReferenceChecker.__new__(NonArxivReferenceChecker)
+    ask = {'record': lambda: hybrid.arxiv_citation.fetch_bibtex('2401.00007'),
+           'title search': lambda: hybrid.arxiv_citation.find_arxiv_id_by_title(_FIXTURE_TITLE),
+           'Semantic Scholar': lambda: semantic_scholar._get_paper_from_arxiv_api('2401.00007')}[lookup]
+    with provider_http.ScanRetryAfter().track() if scan else provider_http.request_scope():
+        assert ask() is None
+        assert provider_http.scan_retry_after_remaining(['arxiv_citation']) == noted
+        assert ask() is None
+    assert len(sends) == 2
+
+
+_DRAFT = {'title': 'Early draft about sparse attention kernels', 'authors': ['Ana Example', 'Ben Sample'], 'year': 2023}
+_FINAL = {'title': 'Sparse attention kernels revisited for long documents',
+          'authors': ['Ana Example', 'Ben Sample', 'Cid Third'], 'year': 2024}
+_UNRELATED = {'title': 'Totally unrelated work on marine biology surveys', 'authors': ['Zoe Ocean'], 'year': 2024}
+
+
+def _arxiv_with_versions(answered):
+    """arXiv holds a paper in two versions and an unrelated one; ``answered(kind)`` is called after each answer."""
+    papers = {'2401.00007': [_DRAFT, _FINAL], '2402.00008': [_UNRELATED]}
+
+    def send(url, **kwargs):
+        page = _web_page(url, 200)
+        if 'export.arxiv.org' in url:
+            kind, page = 'search', _adapter_answer('arxiv_id', 200)
+        else:
+            arxiv_id, _, version = url.rsplit('/', 1)[-1].partition('v')
+            versions = papers[arxiv_id]
+            paper = versions[int(version or len(versions)) - 1]
+            kind = 'record' if '/bibtex/' in url else 'version' if version else 'page'
+            if kind == 'record':
+                page._content = (f'@misc{{x, title={{{paper["title"]}}}, author={{{" and ".join(paper["authors"])}}}, '
+                                 f'year={{{paper["year"]}}}, eprint={{{arxiv_id}}}}}').encode()
+            else:
+                authors = ''.join(f'<meta name="citation_author" content="{name}">' for name in paper['authors'])
+                history = ''.join(f'<b>[v{number}]</b> Mon, 1 Jan {held["year"]} 10:00:00 UTC (10 KB)'
+                                  for number, held in enumerate(versions, 1))
+                page._content = (f'<meta name="citation_title" content="{paper["title"]}">{authors}'
+                                 f'<h1>{paper["title"]}</h1><div class="submission-history">{history}</div>').encode()
+        return answered(kind) or page
+
+    return send
+
+
+@pytest.mark.parametrize('retry_after', [4, 3600])
+@pytest.mark.parametrize('cited, arxiv_id, limited, status', [
+    pytest.param(_DRAFT, '2401.00007', 'record', 'warning', id='older version, pause after its record'),
+    pytest.param(_DRAFT, '2401.00007', 'page', 'warning', id='older version, pause after its page'),
+    pytest.param({**_FINAL, 'year': 2023}, '2401.00007', 'record', 'verified', id='year of the first version'),
+    pytest.param(_FINAL, '2402.00008', 'search', 'error', id='wrong ID, title known to Semantic Scholar'),
+])
+def test_the_cooldown_another_row_opens_at_arxiv_changes_no_finding(
+        clock, adapter_scan, monkeypatch, tmp_path, cited, arxiv_id, limited, status, retry_after):
+    def scan(pause):
+        def answered(kind):
+            if pause and kind == limited:
+                provider_http.note_scan_retry_after('arxiv_citation', _Response(429, retry_after))
+                if kind == 'search':  # the other row itself is refused
+                    return _adapter_answer('arxiv_id', 429, retry_after)
+
+        def semantic_scholar(reference):
+            if reference['title'] != _FINAL['title']:
+                return None, [], None
+            return {**_FINAL, 'authors': [{'name': name} for name in _FINAL['authors']], 'externalIds': {},
+                    'url': 'https://www.semanticscholar.org/paper/p'}, [], 'https://www.semanticscholar.org/paper/p'
+
+        cache = Database(str(tmp_path / f'{pause}.db'))
+        asyncio.run(cache.init_db())
+        monkeypatch.setattr(database, 'db', cache)
+        hybrid, checker, _ = adapter_scan('arxiv_id', _arxiv_with_versions(answered))
+        hybrid.semantic_scholar = SimpleNamespace(verify_reference=semantic_scholar, database_label='Semantic Scholar')
+        rows = _scan_rows(checker, [{**MISSING, 'ref_uid': 'other row'},
+                                    {**cited, 'url': f'https://arxiv.org/abs/{arxiv_id}', 'ref_uid': 'cited'}])
+        return rows, len([event for event, _ in checker.events if event == 'reference_result'])
+
+    rows, results = scan(pause=True)
+    assert rows[1]['status'] == status
+    assert (rows, results) == scan(pause=False) and clock.pauses == []
+
+
+def test_an_arxiv_failure_is_repeated_during_the_cooldown_of_another_row(clock, adapter_scan):
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append(url)
+        provider_http.note_scan_retry_after('arxiv_citation', _Response(429, 3600))
+        return _adapter_answer('arxiv_id', 503 if len(sends) == 1 else 200, url=url)
+
+    _, checker, ref = adapter_scan('arxiv_id', send)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert row['status'] == 'verified' and len(frames) == 1 and clock.pauses == []
+
+
+@pytest.mark.parametrize('retry_after, waited', [(90, 90), (3600, 0)])
+def test_a_cooldown_of_arxiv_beyond_the_budget_does_not_cost_the_answer_of_another_source(clock, retry_after, waited):
+    source, noted = _Source(clock), []
+
+    def verify(reference):
+        if noted:
+            return source.verify(reference)
+        noted.append(provider_http.note_scan_retry_after('arxiv_citation', _Response(429, retry_after)))
+        return None, [{**SOURCE_FAILED[0], 'sources_failed': ['arxiv_citation', 'openalex']}], None
+
+    rows, _, _ = _scan(SimpleNamespace(verify=verify), [FOUND])
+
+    assert [row['status'] for row in rows.values()] == ['verified'] and sum(clock.pauses) == pytest.approx(waited)
