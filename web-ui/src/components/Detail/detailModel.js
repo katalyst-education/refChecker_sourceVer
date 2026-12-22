@@ -226,6 +226,17 @@ function verdictBanner(ref) {
   return { strong, text: ' Checker result: ' + (STATUS_LABEL[status] || status) + ' — ' + finding.strong + finding.text }
 }
 
+// Opening of the backend's finding about a cited page it left alone during a rate limit.
+const PAGE_NOT_REQUESTED = 'The cited page was not requested while '
+
+/** The stored reason why the cited page could not be read or was not requested; '' for any other finding. */
+function citedPageReason(ref, unavailable) {
+  const issue = (ref.errors || []).find(item => unavailable
+    ? String(item?.error_details || '').startsWith(PAGE_NOT_REQUESTED)
+    : item?.verification_reason === 'url_access_failed')
+  return String(issue?.error_details || '').trim()
+}
+
 /** Banner copy (§8): a SemiBold sentence and an optional regular sentence. */
 export function bannerFor(row) {
   const { status, ref } = row
@@ -237,11 +248,14 @@ export function bannerFor(row) {
     return { strong: 'Matches the published record.', text: ' Title, authors, year and venue agree.' }
   }
   if (status === 'unverified' && isSourceUnavailableReference(ref)) {
+    const reason = citedPageReason(ref, true)
     return { strong: 'Source unavailable.', text: row.provisional
-      ? ' A source did not answer. This reference is checked again before the check ends.'
-      : ' A source did not answer, so this reference could not be checked.' }
+      ? ' ' + (reason || 'A source did not answer').replace(/\.$/, '') + '. This reference is checked again before the check ends.'
+      : ' ' + (reason || 'A source did not answer, so this reference could not be checked.') }
   }
-  if (status === 'unverified') return { strong: 'Could not verify.', text: ' The paper was not found in any of the searched databases.' }
+  if (status === 'unverified') {
+    return { strong: 'Could not verify.', text: ' ' + (citedPageReason(ref, false) || 'The paper was not found in any of the searched databases.') }
+  }
   if (status === 'not-checked') return { strong: 'Not checked yet.', text: ' This reference is still waiting for its check.' }
   if (status === 'corrected') {
     const fields = correctedFields(ref).map(field => FIELD_NAMES[field])

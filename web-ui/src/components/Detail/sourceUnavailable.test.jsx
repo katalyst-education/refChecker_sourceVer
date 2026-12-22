@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import cases from '../../../../tests/fixtures/source_unavailable_cases.json'
@@ -57,6 +58,44 @@ describe('references whose source did not answer', () => {
     render(<DetailCard row={missing} format="ieee" actions={{ on: {} }} />)
     expect(screen.queryByText('Vorläufig')).not.toBeInTheDocument()
     expect(screen.getByText(NOT_FOUND_TEXT.trim())).toBeInTheDocument()
+  })
+})
+
+describe('references whose cited page could not be read', () => {
+  const NOT_REQUESTED = 'The cited page was not requested while its website limits requests (HTTP 429).'
+  const LIMITED = 'The website limits requests (HTTP 429). Cited URL: https://site.example/a. Paper not found by any checker'
+  const row = (issue, options = { isComplete: true }) => buildDetailRows([{
+    ref_uid: 'p1', title: 'Cited page', status: 'unverified', warnings: [], suggestions: [],
+    errors: [{ error_type: 'unverified', ...issue }],
+  }], options)[0]
+
+  it('name the reason the page gave instead of a missing paper', () => {
+    const limited = row({ verification_reason: 'url_access_failed', http_status: 429, error_details: LIMITED })
+    expect(bannerFor(limited)).toEqual({ strong: 'Could not verify.', text: ' ' + LIMITED })
+    render(<DetailCard row={limited} format="ieee" actions={{ on: {} }} />)
+    expect(screen.getByText(LIMITED)).toBeInTheDocument()
+    expect(screen.queryByText(NOT_FOUND_TEXT.trim())).not.toBeInTheDocument()
+  })
+
+  it.each([
+    NOT_REQUESTED,
+    NOT_REQUESTED + ' Paper not found by any checker',
+    'The cited page was not requested while OpenReview limits requests (HTTP 429). Paper not found by any checker',
+  ])('say that the page was not requested: %s', details => {
+    const issue = { verification_reason: 'provider_failure', error_details: details }
+    expect(bannerFor(row(issue))).toEqual({ strong: 'Source unavailable.', text: ' ' + details })
+    const recheck = details + (details.endsWith('.') ? '' : '.') + ' This reference is checked again before the check ends.'
+    expect(bannerFor(row(issue, { inProgress: true }))).toEqual({ strong: 'Source unavailable.', text: ' ' + recheck })
+  })
+
+  it('keep the general sentence when no reason is stored', () => {
+    expect(bannerFor(row({ verification_reason: 'url_access_failed' })).text).toBe(NOT_FOUND_TEXT)
+    expect(bannerFor(row({ verification_reason: 'timeout', error_details: 'Verification timed out.' })).text)
+      .toBe(' A source did not answer, so this reference could not be checked.')
+  })
+
+  it.each(['utils/web_access_errors.py', 'checkers/enhanced_hybrid_checker.py'])('starts like the backend text in %s', file => {
+    expect(readFileSync('../src/refchecker/' + file, 'utf8')).toContain('The cited page was not requested while ')
   })
 })
 
