@@ -54,6 +54,9 @@ logger = logging.getLogger(__name__)
 BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v16'
 
 
+_OPENREVIEW_PAGE = re.compile(r'(?:https?://)?(?:[\w-]+\.)*openreview\.net/(?:forum|pdf)\b', re.IGNORECASE)
+
+
 def cache_key_for_spec(input_spec: str) -> str:
     """Derive a stable, filesystem-safe cache key from a paper spec.
 
@@ -62,12 +65,13 @@ def cache_key_for_spec(input_spec: str) -> str:
     """
     spec = input_spec.strip()
 
-    # OpenReview forum URL → openreview_{id}
-    if 'openreview.net/forum' in spec or 'openreview.net/pdf' in spec:
+    # OpenReview forum URL → openreview_{id}. The id becomes a folder name, so
+    # anything but a plain one is hashed with the rest of the URL below.
+    if _OPENREVIEW_PAGE.match(spec):
         parsed = urlparse(spec)
         params = parse_qs(parsed.query)
         forum_id = params.get('id', [None])[0]
-        if forum_id:
+        if forum_id and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', forum_id):
             return f"openreview_{forum_id}"
 
     # arXiv URL → arxiv_{id}
