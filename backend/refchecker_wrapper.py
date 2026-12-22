@@ -4063,7 +4063,7 @@ class ProgressRefChecker:
             wait_time = time.time() - iter_start
             debug_log(f"[TIMING] Iteration {iteration}: wait took {wait_time:.3f}s, {len(done)} done, {len(pending_tasks)} pending")
             
-            for task in done:
+            for task in sorted(done, key=task_to_idx.__getitem__):
                 idx = task_to_idx[task]
                 
                 try:

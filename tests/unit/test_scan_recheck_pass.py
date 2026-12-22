@@ -274,6 +274,24 @@ def test_only_references_whose_source_did_not_answer_are_checked_again(clock):
     assert announced.count('Adam a me#1') == 1  # the row keeps its provisional result while it is checked again
 
 
+def test_checks_that_finish_together_are_reported_in_document_order(clock):
+    checker = _checker(_Source(clock))
+    rows = _numbered(REFERENCES * 2)
+    record, reported = checker.progress_callback, []
+
+    async def record_slowly(event, data):
+        await record(event, data)
+        if event == 'reference_result':
+            reported.append(data['ref_uid'])
+            if len(reported) == 1:  # every other check finishes while this result is still being sent
+                await asyncio.wait([task for task in asyncio.all_tasks() if task.get_name().startswith('ref-check-')])
+
+    checker.progress_callback = record_slowly
+    asyncio.run(checker._check_references_parallel(rows, len(rows)))
+
+    assert reported == [row['ref_uid'] for row in rows]
+
+
 def test_the_pass_waits_for_the_cooldown_to_end(clock):
     source = _Source(clock, {FOUND['title']: [20]})
 
