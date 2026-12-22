@@ -130,6 +130,11 @@ def note_scan_retry_after(provider, response):
     return delay
 
 
+def scan_retry_after_is_tracked():
+    """Whether this check belongs to a scan that tracks adapter cooldowns."""
+    return _SCAN_RETRY_AFTER.get() is not None
+
+
 def scan_retry_after_remaining(providers):
     scan = _SCAN_RETRY_AFTER.get()
     return scan.remaining(providers) if scan is not None else 0.0

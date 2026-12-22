@@ -459,19 +459,23 @@ def _deny_transport(*args, **kwargs):
 
 @pytest.fixture
 def adapter_scan(clock, monkeypatch):
-    from refchecker.checkers import dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker
-    from refchecker.checkers.webpage_checker import WebPageChecker
+    from refchecker import authenticated_browser
+    from refchecker.checkers import dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker, webpage_checker
 
     Hybrid = enhanced_hybrid_checker.EnhancedHybridReferenceChecker
     initialize = Hybrid._initialize_checker
-    for module in (dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker):
+    WebPageChecker = webpage_checker.WebPageChecker
+    verify_raw_url = WebPageChecker.verify_raw_url_for_unverified_reference
+    for module in (dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker, webpage_checker):
         monkeypatch.setattr(module, 'time', clock)
     monkeypatch.setattr(requests.sessions.Session, 'request', _deny_transport)
     monkeypatch.setattr(requests, 'get', _deny_transport)
-    monkeypatch.setattr(WebPageChecker, 'verify_raw_url_for_unverified_reference',
-                        lambda *_: (None, [], None))
+    monkeypatch.setattr(authenticated_browser, 'current_authenticated_browser_profile', lambda: None)
 
-    def make(name, send, *, cancel_event=None):
+    def make(name, send, *, cancel_event=None, send_web=None):
+        monkeypatch.setattr(webpage_checker, 'get_public_url', send_web or _deny_transport)
+        monkeypatch.setattr(WebPageChecker, 'verify_raw_url_for_unverified_reference',
+                            verify_raw_url if send_web else lambda *_: (None, [], None))
         target = ('OpenReviewReferenceChecker' if name.startswith('openreview_') else
                   'OpenLibraryReferenceChecker' if name == 'open_library' else
                   f'{name.title()}SruReferenceChecker')
@@ -526,6 +530,25 @@ def _adapter_answer(name, status, retry_after=None, *, hit=False):
     return response
 
 
+def _web_page(url, status, title=''):
+    response = requests.Response()
+    response.status_code = status
+    response.url = url
+    response._content = f'<html><title>{title}</title><h1>{title}</h1></html>'.encode()
+    return response
+
+
+def _limit_each_check(monkeypatch, clock, *, seconds):
+    """Give every check of a reference the deadline the scan gives it, on the fake clock."""
+    monkeypatch.setattr(wrapper, 'REFERENCE_TIMEOUT_SECONDS', seconds)
+
+    async def scoped_inline(check, *args):
+        with provider_http.request_scope(deadline=clock.now + wrapper.REFERENCE_TIMEOUT_SECONDS):
+            return check(*args)
+
+    monkeypatch.setattr(wrapper, '_run_reference_check', scoped_inline)
+
+
 def _scan_adapter(checker, reference):
     rows, *counts = asyncio.run(checker._check_references_parallel([reference], 1))
     frames = [row for event, row in checker.events if event == 'reference_result']
@@ -540,7 +563,7 @@ def test_real_adapter_long_retry_after_skips_followup_without_sleeping(clock, ad
         sends.append(url)
         return _adapter_answer(name, 429, 3600)
 
-    _hybrid, checker, ref = adapter_scan(name, send)
+    _hybrid, checker, ref = adapter_scan(name, send, send_web=send)
     started_at = clock.now
     row, _, frames = _scan_adapter(checker, ref)
 
@@ -560,21 +583,15 @@ def test_real_adapter_short_retry_after_recovers_like_full_scan(clock, adapter_s
         sends.append(clock.now)
         return _adapter_answer(name, 429, 4) if down else _adapter_answer(name, 200, hit=hit)
 
-    _, nominal, ref = adapter_scan(name, send)
+    _, nominal, ref = adapter_scan(name, send, send_web=send if name == 'openreview_id' else None)
     expected, expected_counts, _ = _scan_adapter(nominal, ref)
     empty_cache = Database(str(tmp_path / 'recovery.db'))
     asyncio.run(empty_cache.init_db())
     monkeypatch.setattr(database, 'db', empty_cache)
-    _, checker, ref = adapter_scan(name, send)
+    _, checker, ref = adapter_scan(name, send, send_web=send if name == 'openreview_id' else None)
     sends.clear()
     down = True
-    monkeypatch.setattr(wrapper, 'REFERENCE_TIMEOUT_SECONDS', 2)
-
-    async def scoped_inline(check, *args):
-        with provider_http.request_scope(deadline=clock.now + wrapper.REFERENCE_TIMEOUT_SECONDS):
-            return check(*args)
-
-    monkeypatch.setattr(wrapper, '_run_reference_check', scoped_inline)
+    _limit_each_check(monkeypatch, clock, seconds=2)
     record = checker.progress_callback
 
     async def recover(event, data):
@@ -589,6 +606,8 @@ def test_real_adapter_short_retry_after_recovers_like_full_scan(clock, adapter_s
     assert len(frames) == 2 and is_source_unavailable(frames[0])
     assert frames[0]['errors'][0]['sources_negative'] == 0
     assert len(sends) > 1 and sends[1] - sends[0] == pytest.approx(4)
+    if name == 'openreview_id':
+        assert len(sends) == 2
     assert sum(clock.pauses) == pytest.approx(4)
     assert _finding(row) == _finding(expected) and counts == expected_counts
 
@@ -638,6 +657,221 @@ def test_real_hybrid_openreview_deadline_is_not_a_nonmatch(clock, adapter_scan, 
     assert data is None and findings[0]['verification_reason'] == 'provider_failure'
     assert findings[0]['sources_failed'] == ['openreview'] and findings[0]['sources_negative'] == 0
 
+
+
+@pytest.mark.parametrize('api_duration, web_timeouts', [(2, []), (0.25, [0.75])])
+def test_openreview_page_obeys_the_budget_of_the_recheck_pass(clock, adapter_scan, api_duration, web_timeouts):
+    api_sends, web_sends = [], []
+    start = clock.now
+
+    def send(url, *, timeout, **kwargs):
+        api_sends.append((url, clock.now - start, timeout))
+        if len(api_sends) == 1:
+            clock.now += api_duration
+        return _adapter_answer('openreview_id', 503)
+
+    def send_web(url, *, timeout, **kwargs):
+        web_sends.append((url, clock.now - start, timeout))
+        return _adapter_answer('openreview_id', 429, 3600)
+
+    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    provisional = {'status': 'unverified', 'errors': [{**SOURCE_FAILED[0], 'sources_failed': ['openreview']}]}
+    rows = {0: provisional}
+    budget = wrapper.RECHECK_BUDGET_SECONDS
+    scope = provider_http.ScanRetryAfter()
+    scope.note('openreview', budget - 1)  # the recheck starts one second before its budget ends
+    with scope.track():
+        asyncio.run(checker._recheck_unavailable_references([ref], rows, 1, {}))
+
+    # One lookup only: it starts with the search, and no request outlasts the budget.
+    assert [sent[1:] for sent in api_sends if sent[0].endswith('/notes/search')] == [(budget - 1, 1)]
+    assert all(sent_at + timeout <= budget for _, sent_at, timeout in api_sends + web_sends)
+    if api_duration > 1:
+        assert rows[0] is provisional and not checker.events
+    else:
+        assert rows[0] is not provisional and is_source_unavailable(rows[0])
+    assert web_sends == [(_FIXTURE_OR_URL, budget - 1 + api_duration, timeout) for timeout in web_timeouts]
+
+
+def test_openreview_page_is_not_requested_after_the_deadline_of_the_check(clock, adapter_scan, monkeypatch):
+    """The row stays unavailable instead; the only later request is the scan's recheck of it."""
+    api_sends, web_sends = [], []
+    start = clock.now
+
+    def send(url, *, timeout, **kwargs):
+        api_sends.append((clock.now - start, timeout))
+        if len(api_sends) > 1:
+            return _adapter_answer('openreview_id', 429, 3600)
+        clock.now += 2  # the answer arrives as the deadline of the check ends
+        return _adapter_answer('openreview_id', 200)
+
+    def send_web(url, *, timeout, **kwargs):
+        web_sends.append((clock.now - start, timeout))
+        return _adapter_answer('openreview_id', 429, 3600)
+
+    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    _limit_each_check(monkeypatch, clock, seconds=2)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert web_sends == []
+    assert api_sends == [(0, 2), (2, 2)]
+    assert len(frames) == 2 and all(is_source_unavailable(frame) for frame in frames)
+    assert row['errors'][0]['sources_failed'] == ['openreview']
+
+
+@pytest.mark.parametrize('cancelled_during', ['lookup', 'page_route'])
+def test_openreview_page_is_not_requested_after_cancellation(adapter_scan, monkeypatch, cancelled_during):
+    from refchecker import authenticated_browser
+    from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+
+    cancel = threading.Event()
+    sends = []
+
+    def send(url, **kwargs):
+        sends.append('api')
+        if cancelled_during == 'lookup':
+            cancel.set()
+        return _adapter_answer('openreview_id', 503)
+
+    def send_web(url, **kwargs):
+        sends.append('page')
+        return _adapter_answer('openreview_id', 429, 3600)
+
+    hybrid, _, ref = adapter_scan('openreview_id', send, cancel_event=cancel, send_web=send_web)
+    if cancelled_during == 'page_route':
+        # The lookup has failed; the cancellation arrives while the page's route is chosen.
+        monkeypatch.setattr(authenticated_browser, 'current_authenticated_browser_profile', lambda: cancel.set())
+    with provider_http.ScanRetryAfter().track(), pytest.raises(VerificationCancelled):
+        hybrid.verify_reference(ref)
+    assert sends and set(sends) == {'api'}
+
+
+@pytest.mark.parametrize('web_status, page_title', [
+    (429, ''), (404, ''), (401, ''), (200, 'A completely different page'),
+])
+def test_openreview_page_does_not_replace_an_api_outage(adapter_scan, web_status, page_title):
+    """Without a match the row stays unavailable, so the scan checks it again."""
+    def send(url, **kwargs):
+        return _adapter_answer('openreview_id', 503)
+
+    def send_web(url, **kwargs):
+        return _web_page(url, web_status, page_title)
+
+    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) > 1 and all(is_source_unavailable(frame) for frame in frames)
+    assert [finding['verification_reason'] for finding in row['errors']] == ['provider_failure']
+    assert row['errors'][0]['sources_failed'] == ['openreview'] and row['errors'][0]['sources_negative'] == 0
+
+
+@pytest.mark.parametrize('venue', [None, 'ICLR'])
+def test_openreview_page_still_verifies_a_reference_during_an_api_outage(adapter_scan, venue):
+    """A page naming the paper verifies the row, with a venue through "URL references paper"."""
+    def send(url, **kwargs):
+        return _adapter_answer('openreview_id', 503)
+
+    def send_web(url, **kwargs):
+        return _web_page(url, 200, _FIXTURE_TITLE)
+
+    hybrid, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    if venue:
+        ref['venue'] = venue
+    with provider_http.ScanRetryAfter().track():
+        data, findings, _ = hybrid.verify_reference(dict(ref))
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) == 1 and row['status'] == 'verified'
+    if venue:
+        assert data is None and [finding.get('verification_reason') for finding in findings] == ['provider_failure', None]
+        assert 'URL references paper' in findings[1]['error_details']
+    else:
+        assert data['_matched_database'] == 'Web Page'
+
+
+@pytest.mark.parametrize('page_retry_after, waited', [(4, 4), (3600, 0)])
+def test_retry_after_of_the_openreview_page_holds_the_recheck(clock, adapter_scan, page_retry_after, waited):
+    api_sends, web_sends = [], []
+
+    def send(url, **kwargs):
+        api_sends.append(clock.now)
+        return _adapter_answer('openreview_id', 200 if web_sends else 503, hit=True)
+
+    def send_web(url, **kwargs):
+        web_sends.append(clock.now)
+        return _adapter_answer('openreview_id', 429, page_retry_after)
+
+    _, checker, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(web_sends) == 1 and sum(clock.pauses) == pytest.approx(waited)
+    assert is_source_unavailable(frames[0])
+    if waited:
+        assert row['status'] == 'verified' and api_sends[-1] - web_sends[0] == pytest.approx(waited)
+    else:
+        assert len(frames) == 1 and max(api_sends) <= web_sends[0]
+
+
+def test_openreview_page_keeps_its_url_finding_after_an_answered_search(adapter_scan):
+    web_sends = []
+
+    def send(url, **kwargs):
+        return _adapter_answer('openreview_title', 200)
+
+    def send_web(url, *, timeout, **kwargs):
+        web_sends.append((url, timeout))
+        return _web_page(url, 404)
+
+    _, checker, ref = adapter_scan('openreview_title', send, send_web=send_web)
+    ref['cited_url'] = _FIXTURE_OR_URL
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert web_sends == [(_FIXTURE_OR_URL, 15)]
+    assert len(frames) == 1 and not is_source_unavailable(row)
+    assert row['errors'][0]['verification_reason'] == 'url_access_failed'
+    assert row['errors'][0]['http_status'] == 404
+
+
+@pytest.mark.parametrize('scan, web_url', [
+    (False, _FIXTURE_OR_URL),
+    (True, 'https://example.org/article'),
+    (True, 'https://openreview.net.example.org/forum?id=sourceFixture7'),
+])
+def test_a_page_outside_a_scan_or_on_another_host_keeps_its_url_access_finding(adapter_scan, scan, web_url):
+    def send(url, **kwargs):
+        return _adapter_answer('openreview_id', 429, 3600)
+
+    sent = []
+
+    def send_web(url, *, timeout, **kwargs):
+        sent.append((url, timeout))
+        return _adapter_answer('openreview_id', 429, 3600)
+
+    hybrid, _, ref = adapter_scan('openreview_id', send, send_web=send_web)
+    ref.update(openreview_url=ref['url'], url=web_url)
+    if scan:
+        with provider_http.ScanRetryAfter().track():
+            data, findings, _ = hybrid.verify_reference(ref)
+    else:
+        data, findings, _ = hybrid.verify_reference(ref)
+    assert sent == [(web_url, 15)]
+    assert data is None and findings[0]['verification_reason'] == 'url_access_failed'
+
+
+@pytest.mark.parametrize('url, expected', [
+    (_FIXTURE_OR_URL, True),
+    ('http://OpenReview.net./pdf?id=sourceFixture7', True),
+    ('https://api2.openreview.net/notes?id=sourceFixture7', True),
+    ('https://openreview.net.example.org/forum?id=sourceFixture7', False),
+    ('https://example.org/?source=openreview.net', False),
+    ('https://notopenreview.net/forum?id=sourceFixture7', False),
+    ('http://[not-an-address/forum', False),
+    ('', False),
+])
+def test_only_openreview_hosts_count_as_openreview_pages(url, expected):
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+
+    assert EnhancedHybridReferenceChecker._is_openreview_page(url) is expected
 
 
 def test_real_adapter_cooldown_does_not_block_an_unrelated_row_or_new_scan(clock, adapter_scan):

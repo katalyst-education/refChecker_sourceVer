@@ -41,6 +41,7 @@ from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPool
 from refchecker.utils import provider_http
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
+from urllib.parse import urlsplit
 
 from refchecker.utils.book_editions import assess_book_edition, is_book_citation, isbn_key
 from refchecker.utils.candidate_identity import (
@@ -1641,6 +1642,15 @@ class EnhancedHybridReferenceChecker:
         if 'URL references paper' in subreason:
             return f'Paper not verified but URL references paper: {web_url}'
         return f'Cited URL does not reference this paper: {web_url}'
+
+    @staticmethod
+    def _is_openreview_page(url: str) -> bool:
+        """Whether the URL's host is OpenReview's; a lookalike or unparsable URL is not."""
+        try:
+            host = (urlsplit(url).hostname or '').rstrip('.')
+        except ValueError:
+            return False
+        return host == 'openreview.net' or host.endswith('.openreview.net')
 
     def _build_unverified_error_details(self, attempted_apis: List[str],
                                         failed_apis: List[Dict[str, Any]]) -> str:
@@ -4282,8 +4292,15 @@ class EnhancedHybridReferenceChecker:
         if web_url and web_url.startswith('http'):
             try:
                 from refchecker.checkers.webpage_checker import WebPageChecker
-                webpage_checker = WebPageChecker()
-                wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
+                # In a scan the cited OpenReview page is one more request to that provider: it
+                # obeys the provider's cooldown and the deadline and cancellation of the check.
+                openreview_page = (provider_http.scan_retry_after_is_tracked()
+                                   and self._is_openreview_page(WebPageChecker.reference_url(reference)))
+                webpage_checker = WebPageChecker(request_provider='openreview' if openreview_page else None)
+                with provider_http.request_scope(
+                    check_cancelled=self._raise_if_cancelled if openreview_page else None,
+                ):
+                    wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
                 if wp_data:
                     from refchecker.utils.url_utils import extract_arxiv_id_from_url
                     final_url = (wp_data.get('web_metadata') or {}).get('final_url')
@@ -4296,6 +4313,13 @@ class EnhancedHybridReferenceChecker:
                 if not wp_errors:
                     return None, [search_finding], wp_url
                 web_finding = wp_errors[0]
+                subreason = web_finding.get('error_details', '')
+                if (openreview_page and 'openreview' in failed_api_names
+                        and 'URL references paper' not in subreason):
+                    # OpenReview did not answer. Its page may confirm the paper, but a page
+                    # that is unreadable or does not match must not replace that failure:
+                    # the row stays unavailable and the scan checks it again.
+                    return None, [search_finding], wp_url
                 if web_finding.get('requires_authentication'):
                     return None, wp_errors, wp_url
                 if web_finding.get('verification_reason') == 'url_access_failed':
@@ -4309,13 +4333,15 @@ class EnhancedHybridReferenceChecker:
                         **web_finding,
                         'error_details': f'{details}. {failure_reason}',
                     }], wp_url
-                subreason = web_finding.get('error_details', '')
                 return None, [search_finding, {
                     'error_type': 'unverified' if 'URL references paper' in subreason else 'url',
                     'error_details': self._url_failure_message(subreason, web_url),
                 }], wp_url
             except VerificationCancelled:
                 raise
+            except (provider_http.DeadlineReached, provider_http.RateLimited) as exc:
+                # Refused before sending: the page was not asked, the search finding stands.
+                logger.debug("Enhanced Hybrid: OpenReview page not requested: %s", exc)
             except Exception as exc:
                 logger.debug(f"Enhanced Hybrid: Web page verification failed: {exc}")
 

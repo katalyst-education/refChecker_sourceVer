@@ -8,6 +8,7 @@ from urllib.parse import urlparse, urljoin
 from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
+from refchecker.utils import provider_http
 from refchecker.utils.text_utils import strip_latex_commands
 from refchecker.utils.url_utils import get_public_url
 from refchecker.utils.web_access_errors import (
@@ -98,14 +99,16 @@ class WebPageChecker:
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
     
-    def __init__(self, request_delay: float = 1.0):
+    def __init__(self, request_delay: float = 1.0, *, request_provider: Optional[str] = None):
         """
         Initialize web page checker
         
         Args:
             request_delay: Delay between requests to be respectful to servers
+            request_provider: Adapter whose scan cooldown and request scope also apply to this fetch
         """
         self.request_delay = request_delay
+        self.request_provider = request_provider
         self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -116,7 +119,8 @@ class WebPageChecker:
         }
         self.last_request_time = 0
     
-    def _reference_url(self, reference: Dict[str, Any]) -> str:
+    @staticmethod
+    def reference_url(reference: Dict[str, Any]) -> str:
         """Return the reference's web URL, accepting either field name.
 
         Extracted references carry the link as ``cited_url``; some callers
@@ -183,7 +187,7 @@ class WebPageChecker:
         its author metadata and incorrectly compares the cited authors with
         the hosting organization.
         """
-        url = self._reference_url(reference)
+        url = self.reference_url(reference)
         if not url:
             return False
         try:
@@ -274,8 +278,9 @@ class WebPageChecker:
         
         return any(domain in parsed.netloc for domain in doc_domains)
     
-    def _respectful_request(self, url: str, timeout: int = 15) -> Optional[requests.Response]:
+    def _respectful_request(self, url: str, timeout: float = 15) -> Optional[requests.Response]:
         """Make a rate-limited request; preserve transport exceptions for callers."""
+        self._provider_timeout(timeout)  # refused before either route is tried
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -300,10 +305,14 @@ class WebPageChecker:
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
                 try:
+                    timeout = self._provider_timeout(timeout)
                     response = get_public_url(url, headers=self.request_headers, timeout=timeout)
                 except ValueError as exc:
                     # Keep policy refusals and resolver errors in the same access-result contract.
                     raise requests.exceptions.InvalidURL(str(exc)) from exc
+            if self.request_provider:
+                # HTTP 429 from the page opens the provider's cooldown in the scan, as from its API.
+                provider_http.note_scan_retry_after(self.request_provider, response)
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
         except requests.exceptions.RequestException as e:
@@ -312,12 +321,20 @@ class WebPageChecker:
         finally:
             self.last_request_time = time.time()
     
+    def _provider_timeout(self, timeout: float) -> float:
+        """Seconds the request may take now; raises while the provider's scan refuses requests."""
+        if not self.request_provider:
+            return timeout
+        return provider_http.adapter_request_timeout(self.request_provider, timeout)
+
     _url_access_failure = staticmethod(url_access_failure)
 
     def _request_page(self, url):
         """Return request-local diagnostics for every webpage verification route."""
         try:
             response = self._respectful_request(url)
+        except (provider_http.DeadlineReached, provider_http.RateLimited):
+            raise  # refused before sending; that says nothing about the cited URL
         except requests.exceptions.RequestException as exc:
             return None, request_access_failure(exc)
         if response is None:
@@ -376,7 +393,7 @@ class WebPageChecker:
         logger.debug(f"Verifying web page reference: {reference.get('title', 'Untitled')}")
         
         # Extract web URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url or not self.is_explicit_web_reference(reference):
             logger.debug("No verifiable web URL found in reference")
             return None, [], None
@@ -992,7 +1009,7 @@ class WebPageChecker:
         logger.debug(f"Checking unverified URL reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url:
             return "paper not found and URL doesn't reference it"  # No URL to check
         
@@ -1083,7 +1100,7 @@ class WebPageChecker:
         logger.debug(f"Verifying raw URL for unverified reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url:
             return None, [{"error_type": "unverified", "error_details": "paper not found and URL doesn't reference it"}], None
         
