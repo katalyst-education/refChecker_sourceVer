@@ -768,6 +768,23 @@ def test_openreview_page_does_not_replace_an_api_outage(adapter_scan, web_status
     assert row['errors'][0]['sources_failed'] == ['openreview'] and row['errors'][0]['sources_negative'] == 0
 
 
+@pytest.mark.parametrize('web_url', [_FIXTURE_OR_URL, _OTHER_PAGE])
+@pytest.mark.parametrize('web_status', [401, 403, 404])
+def test_an_outage_keeps_the_hint_that_the_cited_page_denied_access(adapter_scan, web_status, web_url):
+    """The outage stays the reason; that the page asks for a login or blocks access is additional."""
+    _, checker, ref = adapter_scan('openreview_id', lambda url, **_: _adapter_answer('openreview_id', 503),
+                                   send_web=lambda url, **_: _web_page(url, web_status))
+    ref.update(openreview_url=ref['url'], url=web_url)
+    row, _, frames = _scan_adapter(checker, ref)
+
+    assert len(frames) > 1 and all(is_source_unavailable(frame) for frame in frames)
+    assert [finding['verification_reason'] for finding in row['errors']] == ['provider_failure']
+    assert [(hint['requires_authentication'], hint['authentication_url']) for hint in row['warnings']] == (
+        [(True, web_url)] if web_status == 401 else [])
+    assert ('(HTTP 503). The website blocked access to the cited page (HTTP 403).'
+            in row['errors'][0]['error_details']) is (web_status == 403)
+
+
 @pytest.mark.parametrize('venue', [None, 'ICLR'])
 def test_openreview_page_still_verifies_a_reference_during_an_api_outage(adapter_scan, venue):
     """A page naming the paper verifies the row, with a venue through "URL references paper"."""

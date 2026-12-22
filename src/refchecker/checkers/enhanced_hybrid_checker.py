@@ -4317,7 +4317,13 @@ class EnhancedHybridReferenceChecker:
                         and 'URL references paper' not in subreason):
                     # A source did not answer. The page may confirm the paper, but a page
                     # that is unreadable or does not match must not replace that failure:
-                    # the row stays unavailable and the scan checks it again.
+                    # the row stays unavailable and the scan checks it again. That the page asks
+                    # for a login or blocks access is kept as a hint for the user.
+                    if web_finding.get('requires_authentication'):
+                        return None, [search_finding, web_finding], wp_url
+                    if web_finding.get('access_failure_type') == 'access_blocked':
+                        hint = self._url_failure_message(subreason, web_url, 'access_blocked')
+                        search_finding['error_details'] = f"{failure_reason.rstrip('.')}. {hint}"
                     return None, [search_finding], wp_url
                 if web_finding.get('requires_authentication'):
                     return None, wp_errors, wp_url
