@@ -40,22 +40,22 @@ describe('references whose source did not answer', () => {
     expect(bannerFor(missing)).toEqual({ strong: 'Could not verify.', text: NOT_FOUND_TEXT })
   })
 
-  it('carry the chip "Provisional" on the card while the check runs', () => {
+  it('carry the chip "Vorläufig" on the card while the check runs', () => {
     const [row] = buildDetailRows([unavailable()], { inProgress: true })
     render(<DetailCard row={row} format="ieee" actions={{ on: {} }} />)
-    expect(screen.getByText('Provisional')).toBeInTheDocument()
+    expect(screen.getByText('Vorläufig')).toBeInTheDocument()
     expect(screen.getByText('Source unavailable.')).toBeInTheDocument()
   })
 
   it('carry no chip once the check is complete', () => {
     const [row, missing] = buildDetailRows([unavailable(), notFound], { isComplete: true })
     const { unmount } = render(<DetailCard row={row} format="ieee" actions={{ on: {} }} />)
-    expect(screen.queryByText('Provisional')).not.toBeInTheDocument()
+    expect(screen.queryByText('Vorläufig')).not.toBeInTheDocument()
     expect(screen.getByText('Source unavailable.')).toBeInTheDocument()
     expect(screen.queryByText(NOT_FOUND_TEXT.trim())).not.toBeInTheDocument()
     unmount()
     render(<DetailCard row={missing} format="ieee" actions={{ on: {} }} />)
-    expect(screen.queryByText('Provisional')).not.toBeInTheDocument()
+    expect(screen.queryByText('Vorläufig')).not.toBeInTheDocument()
     expect(screen.getByText(NOT_FOUND_TEXT.trim())).toBeInTheDocument()
   })
 })
@@ -116,6 +116,6 @@ it.each([exportResultsAsCsv, exportResultsAsJsonl, exportResultsAsMarkdown, expo
     const report = exportReport({ stats: { total_refs: 2, unverified_count: 2 }, references: [unavailable(), notFound] })
     expect(report.match(/Source unavailable/g)).toHaveLength(1)
     expect(report.match(/Paper not found by any checker/g)).toHaveLength(1)
-    expect(report).not.toContain('Provisional')
+    expect(report).not.toContain('Vorläufig')
   },
 )

@@ -117,7 +117,7 @@ def test_report_distinguishes_unavailable_sources_from_an_answered_no_match(fmt,
     report = ' '.join(unicodedata.normalize('NFKC', _text(body, fmt)).split())
     assert report.count('Source unavailable') == 2
     assert report.count(detail) == 1
-    assert 'Provisional' not in report
+    assert 'Vorläufig' not in report
 
 
 class TestFindingsAreNeverSilentlyDropped:

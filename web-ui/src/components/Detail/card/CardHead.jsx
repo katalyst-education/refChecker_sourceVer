@@ -8,7 +8,7 @@ export default function CardHead({ row, saved, onSaveToList, saveRef, onClose })
     <div className="sv-card__head">
       <p className="sv-card__eyebrow">{row.label.name + uses}</p>
       <StatusTag status={row.status} />
-      {row.provisional && <span className="sv-tag sv-tag--provisional">Provisional</span>}
+      {row.provisional && <span className="sv-tag sv-tag--provisional">Vorläufig</span>}
       {onSaveToList && (
         <button ref={saveRef} type="button" className={'no-hover-fx sv-card__icon-btn' + (saved ? ' is-saved' : '')} aria-label="Save to list"
           aria-pressed={saved} onClick={onSaveToList}>
