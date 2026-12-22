@@ -51,6 +51,7 @@ from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.utils.publication_fields import STRUCTURED_CITATION_BASIS, journal_citation_locator
 from refchecker.utils.reference_metadata import attach_bibliography_sources, cited_metadata_changed
 from refchecker.utils.reference_metadata import normalize_reference_fields as _normalize_reference_fields
+from refchecker.utils.web_citations import mark_url_reference
 from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
@@ -2713,7 +2714,7 @@ class ProgressRefChecker:
             # is recomputed from len(references) here (after all extraction /
             # de-dup / merge passes have run) so processed can never overshoot
             # an early estimate and push the bar past 100% ("28/23 · 122%").
-            references = ensure_reference_uids(references)
+            references = [mark_url_reference(ref) for ref in ensure_reference_uids(references)]
             total_refs = len(references)
             await self.emit_progress("references_extracted", {
                 "total_refs": total_refs,

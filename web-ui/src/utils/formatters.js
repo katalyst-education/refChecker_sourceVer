@@ -1667,7 +1667,8 @@ export function exportReferenceAsPlainText(ref) {
   // the Semantic Scholar / OpenAlex lookup URLs that show up in the
   // verifier's authoritative_urls field — those aren't valid citations.
   const url = _preferredCitationUrl(corrected)
-  if (url) {
+  // A cited bare URL is its own title.
+  if (url && url !== corrected.title) {
     citation += ` ${url}`
   }
 
@@ -1907,7 +1908,7 @@ export function exportReferenceAsStyle(ref, style, index = 0, options = null) {
   // Merge per-call options on top of the per-style defaults.
   const opts = { ...(CITATION_STYLE_DEFAULTS[style] || {}), ...(options || {}) }
   const rawUrl = _preferredCitationUrl(corrected)
-  const url = opts.include_url === false ? '' : rawUrl
+  const url = opts.include_url === false || rawUrl === corrected.title ? '' : rawUrl
   const isBook = !corrected.isChapter && Boolean(corrected.edition || corrected.isbn || ['book', 'whole-book', 'monograph'].includes(corrected.bibtex_type || corrected.type))
   const mainVenue = isBook ? corrected.publisher || corrected.venue : corrected.venue || corrected.publisher
   const title = corrected.title || ''

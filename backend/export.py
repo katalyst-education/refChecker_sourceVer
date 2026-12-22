@@ -247,7 +247,7 @@ def _citation_line(authors: Any, year: Any, title: Any, venue: Any,
         title or "",
         venue or "",
         f"doi:{doi}" if doi else "",
-        url or "",
+        url if url and url != title else "",
     ]
     s = ". ".join(p for p in parts if p).strip()
     return s or None

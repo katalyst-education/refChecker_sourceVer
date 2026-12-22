@@ -18,6 +18,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
 from backend.reference_status import effective_reference_status as _get_effective_reference_status
+from refchecker.utils.web_citations import URL_REFERENCE, mark_url_reference
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
@@ -168,7 +169,17 @@ def _sanitize_loaded_reference_results(results: Any) -> Any:
                 normalized["dismissed_corrected_reference"] = candidate
             normalized["corrected_reference"] = None
         cleaned.append(normalized)
-    return ensure_reference_uids(cleaned)
+    # The UID of an older row depends on the authors it was stored with.
+    return [_without_url_stand_in(row) for row in ensure_reference_uids(cleaned)]
+
+
+def _without_url_stand_in(row: Any) -> Any:
+    """Older rows name the parser's "URL Reference" as an author."""
+    if isinstance(row, dict):
+        mark_url_reference(row)
+        if isinstance(row.get("cited_metadata"), dict):
+            row["cited_metadata"] = mark_url_reference(dict(row["cited_metadata"]))
+    return row
 
 
 def _read_provider_health(value: Optional[str]) -> List[Dict[str, Any]]:
@@ -3688,7 +3699,7 @@ class Database:
         if not isinstance(result, dict):
             return {}
         result.pop("correction_applied", None)
-        return result
+        return _without_url_stand_in(result)
 
     @classmethod
     def _cached_citation_year_matches(cls, ref: Dict[str, Any], result: Dict[str, Any]) -> bool:
@@ -3977,7 +3988,7 @@ class Database:
         for item in items:
             name = str(item or "").strip().strip('"\'[]')
             name = re.sub(r"\s+", " ", name).strip()
-            if name:
+            if name and name != URL_REFERENCE:
                 names.append(name)
         return names
 
@@ -4198,8 +4209,11 @@ class Database:
             """,
             (*params, limit, offset, *access_params),
         )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+        rows = [dict(r) for r in await cursor.fetchall()]
+        for row in rows:
+            if row["authors"] == json.dumps([URL_REFERENCE]):
+                row["authors"] = "[]"
+        return rows
 
     async def count_verified_references(self, q: Optional[str] = None, status: Optional[str] = None) -> int:
         async with aiosqlite.connect(self.db_path) as db:

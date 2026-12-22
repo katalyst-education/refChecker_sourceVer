@@ -219,7 +219,7 @@ def fixup_reference_fields(reference):
     # --- Author-list-as-title ---
     title = reference.get('title', '') or ''
     authors = reference.get('authors', []) or []
-    if title and not authors:
+    if title and not authors and not reference.get('url_reference'):
         words = title.split()
         if len(words) >= 8:
             capitalized = sum(1 for w in words if w[0].isupper() and w.isalpha())

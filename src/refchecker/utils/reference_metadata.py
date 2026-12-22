@@ -10,6 +10,7 @@ from refchecker.utils.citation_urls import citation_links, strip_citation_url_pu
 from refchecker.utils.contributors import CONTRIBUTOR_FIELDS, author_names, contributor_snapshot
 from refchecker.utils.book_editions import edition_label, split_title_edition
 from refchecker.utils.doi_utils import extract_doi_from_url, normalize_doi
+from refchecker.utils.web_citations import mark_url_reference
 from refchecker.utils.publication_fields import (
     DOCUMENT_KIND_TYPES, GENERIC_REFERENCE_TYPES, PUBLICATION_FIELDS, SPECIFIC_THESIS_TYPES, DocumentKind,
     classify_document_tail, names_container, parse_publication_tail, publication_tail, publication_value_key,
@@ -47,7 +48,7 @@ _CITATION_IDENTITY_FIELDS = (
     'first_page', 'last_page', 'biblio',
 )
 CITED_REFERENCE_FIELDS = (
-    _CITATION_FIELDS + CONTRIBUTOR_FIELDS + ('venue', 'journal', 'url', 'cited_url')
+    _CITATION_FIELDS + CONTRIBUTOR_FIELDS + ('venue', 'journal', 'url', 'cited_url', 'url_reference')
     + _CITATION_IDENTITY_FIELDS
 )
 REFERENCE_SOURCE_FIELDS = ('raw_text', 'entry_number', 'extraction_provenance')
@@ -129,6 +130,7 @@ def cited_metadata_changed(previous, extracted):
 
 def normalize_reference_fields(reference):
     """Normalize display fields and lift identifiers from cited text."""
+    mark_url_reference(reference)
     for field in ('venue', 'journal', 'publisher', 'title'):
         value = reference.get(field)
         if isinstance(value, str):

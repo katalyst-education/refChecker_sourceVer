@@ -3921,7 +3921,8 @@ class EnhancedHybridReferenceChecker:
         # Normal scans skip URL-only references, but an explicit "Search all DBs"
         # request must still enter the checker pipeline.
         authors = reference.get('authors', [])
-        if authors and "URL Reference" in authors and not force_all_databases:
+        url_reference = "URL Reference" in authors if authors else reference.get('url_reference')
+        if url_reference and not force_all_databases:
             logger.debug("Enhanced Hybrid: Skipping verification for URL reference")
             return None, [], reference.get('cited_url') or reference.get('url')
         

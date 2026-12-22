@@ -4242,7 +4242,8 @@ def format_authors_for_display(authors):
     if isinstance(authors, str):
         authors = [authors]
     
-    formatted_authors = [format_author_for_display(author) for author in authors]
+    from refchecker.utils.web_citations import URL_REFERENCE
+    formatted_authors = [format_author_for_display(author) for author in authors if author != URL_REFERENCE]
     return ', '.join(formatted_authors)
 
 

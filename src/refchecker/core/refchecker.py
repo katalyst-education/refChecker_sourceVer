@@ -82,6 +82,7 @@ from refchecker.utils.text_normalization import (
     compose_spacing_accents, join_line_break_fragments, line_break_fragment_readings, normalize_initial_spacing,
     normalize_wrapped_hyphens, repair_pdf_reference_glue,
 )
+from refchecker.utils.web_citations import mark_url_reference, read_web_citation, without_access_note
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -2551,6 +2552,9 @@ class ArxivReferenceChecker:
 
         # Check if this is a URL-based reference (common in some papers)
         if re.search(r'https?://', cleaned_ref):
+            web_citation = read_web_citation(cleaned_ref)
+            if web_citation:
+                return web_citation.authors, clean_title_basic(web_citation.title)
             # This is likely a URL reference, not a standard academic citation
             # Handle multi-line URLs by removing newlines and reconstructing
             url_pattern = r'(https?://[^\s]*(?:\n[^\s\[\]]*)*)'
@@ -3601,6 +3605,7 @@ class ArxivReferenceChecker:
         force_all_databases=False,
     ):
         """Verify and identity-check results for every public checking path."""
+        mark_url_reference(reference)
         self._fixup_reference_fields(reference)
         from refchecker.utils.reference_metadata import normalize_reference_components
         normalize_reference_components(reference)
@@ -5870,6 +5875,9 @@ class ArxivReferenceChecker:
                 else:
                     authors, title = self.extract_authors_title_fallback(ref)
                 title = clean_title(title) if title else ""
+                web_citation = read_web_citation(ref)
+                if web_citation and authors == web_citation.authors:
+                    year = web_citation.year or year
                 if not authors and arxiv_url:
                     authors = ["Unknown Author"]
                 final_authors = []
@@ -5936,7 +5944,8 @@ class ArxivReferenceChecker:
                 if url or doi:
                     logger.debug(f"Found non-arXiv reference {i+1}: {url or doi}")
                     year = None
-                    end_year_match = re.search(r',\s+((19|20)\d{2})\s*\.?\s*$', ref)
+                    dated_ref = without_access_note(ref)
+                    end_year_match = re.search(r',\s+((19|20)\d{2})\s*\.?\s*$', dated_ref)
                     if end_year_match:
                         year = int(end_year_match.group(1))
                     else:
@@ -5946,17 +5955,17 @@ class ArxivReferenceChecker:
                             r'(?:CoRR|abs/)[^,]*,?\s+((19|20)\d{2})',
                         ]
                         for pattern in year_patterns:
-                            pattern_match = re.search(pattern, ref)
+                            pattern_match = re.search(pattern, dated_ref)
                             if pattern_match:
                                 year = int(pattern_match.group(1))
                                 break
                         if year is None:
-                            all_years = re.findall(r'\b((19|20)\d{2})\b', ref)
+                            all_years = re.findall(r'\b((19|20)\d{2})\b', dated_ref)
                             if all_years:
                                 valid_years = []
                                 for potential_year, _ in all_years:
                                     page_pattern = rf'\d+\([^)]*\):\d*{potential_year}'
-                                    if not re.search(page_pattern, ref):
+                                    if not re.search(page_pattern, dated_ref):
                                         valid_years.append(int(potential_year))
                                 if valid_years:
                                     year = valid_years[-1]
@@ -5966,6 +5975,9 @@ class ArxivReferenceChecker:
                     else:
                         authors, title = self.extract_authors_title_fallback(ref)
                     title = clean_title(title) if title else ""
+                    web_citation = read_web_citation(ref)
+                    if web_citation and authors == web_citation.authors:
+                        year = web_citation.year
                     is_url_reference = False
                     for author in authors:
                         if isinstance(author, dict) and author.get('is_url_reference', False):
