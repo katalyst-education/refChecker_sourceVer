@@ -2796,8 +2796,14 @@ async def start_check(
         file = _form_default_value(file)
         user_id = get_user_id_filter(current_user)
         target_folder_id = _form_default_value(target_folder_id)
+        # A file is read only from this upload: a path named in the request would
+        # let the caller read any file of the server through the check.
+        if source_type not in ("url", "file", "text"):
+            raise HTTPException(status_code=400, detail="Unsupported source type")
         if target_folder_id is not None and (source_type != "file" or not file):
             raise HTTPException(422, "A target folder requires a file upload")
+        if source_type == "file" and not file:
+            raise HTTPException(status_code=400, detail="No file uploaded")
         await _validate_upload_folder(target_folder_id, user_id)
         source_text = _form_default_value(source_text)
         llm_config_id = _form_default_value(llm_config_id)
