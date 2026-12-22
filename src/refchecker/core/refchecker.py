@@ -6086,7 +6086,8 @@ class ArxivReferenceChecker:
         Enhanced deduplication using segment-based matching to handle chunk boundary issues.
         
         Treats references as duplicates if:
-        1. Title segments match exactly (case-insensitive)
+        1. Title segments match exactly (case-insensitive), unless both the
+           authors and the year contradict each other
         2. Either author segments match exactly OR one author segment is a substring of the other
            (handles cases where chunking cuts through author lists)
         """
@@ -6145,7 +6146,8 @@ class ArxivReferenceChecker:
         Check if two reference segments represent the same reference.
         
         Enhanced logic:
-        - If titles match exactly, they are considered duplicates (primary criterion)
+        - If titles match exactly, they are considered duplicates (primary criterion),
+          unless authors and year both show two different works
         - Special handling for author chunk boundary issues by checking substring/overlap
         """
         # Title must match exactly (case-insensitive) - primary criterion
@@ -6156,7 +6158,7 @@ class ArxivReferenceChecker:
         # If titles match exactly (case-insensitive), consider them duplicates
         # This handles the case where the same paper appears multiple times with different capitalization
         if seg1['title'].lower() == seg2['title'].lower():
-            return True
+            return not self._authors_and_year_contradict(seg1, seg2)
             
         # Special case: Check if one title is an arXiv identifier and the other is a real title
         # from the same paper (handles LLM extraction inconsistencies)
@@ -6178,6 +6180,31 @@ class ArxivReferenceChecker:
         
         return False
     
+    @staticmethod
+    def _authors_and_year_contradict(seg1, seg2):
+        """
+        True if both references name authors and a year, and share neither.
+
+        A copy from an overlapping chunk may lack either detail or spell a name
+        differently, so one missing or matching detail is no contradiction.
+        """
+        def names(segments):
+            return {word for word in re.findall(r'\w+', segments['author'].lower())
+                    if len(word) > 1 and word not in {'et', 'al', 'and'}}
+
+        def year(segments):
+            # An empty venue is dropped when parsing, which moves the year into its place
+            for value in (segments['year'], segments['venue']):
+                match = re.fullmatch(r'\(?(\d{4})[a-z]?\)?', value.strip())
+                if match:
+                    return match[1]
+            return None
+
+        names1, names2 = names(seg1), names(seg2)
+        year1, year2 = year(seg1), year(seg2)
+        return bool(names1 and names2 and year1 and year2
+                    and year1 != year2 and names1.isdisjoint(names2))
+
     def _deduplicate_bibliography_entries(self, bibliography):
         """
         Deduplicate bibliography entries using title and author comparison.
