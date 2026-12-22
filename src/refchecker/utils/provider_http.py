@@ -51,7 +51,9 @@ _LABELS = {'openalex': 'OpenAlex', 'semantic_scholar': 'Semantic Scholar', 'cros
 _HOSTS = {'api.openalex.org': 'openalex', 'api.semanticscholar.org': 'semantic_scholar',
           'api.crossref.org': 'crossref'}
 _ADAPTER_LABELS = {'openreview': 'OpenReview', 'dnb': 'DNB', 'tib': 'TIB', 'zdb': 'ZDB',
-                   'open_library': 'Open Library'}
+                   'open_library': 'Open Library', 'econbiz': 'EconBiz'}
+# The hybrid checker's repeat of these also ends with the deadline of the check.
+_DEADLINE_BOUND_ADAPTERS = ('openreview', 'dnb', 'tib', 'zdb', 'open_library')
 
 
 class RateLimited(requests.exceptions.RequestException):
@@ -171,10 +173,8 @@ def wait_within_scope(seconds, *, wait=None):
 
 def adapter_retry_blocked(provider, delay):
     """Leave these adapters to the scan's retry when they cannot retry now."""
-    if provider not in _ADAPTER_LABELS:
-        return False
     return (scan_retry_after_remaining((provider,)) > 0
-            or delay >= _SCOPE.get()[0] - time.monotonic())
+            or provider in _DEADLINE_BOUND_ADAPTERS and delay >= _SCOPE.get()[0] - time.monotonic())
 
 
 def reset():

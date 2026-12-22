@@ -462,9 +462,11 @@ def test_a_result_that_stays_unavailable_is_never_reused_from_the_cache(clock):
     assert not (cached and ProgressRefChecker._can_reuse_cached_result(cached['result']))
 
 
-_RATE_LIMITED_ADAPTERS = ('openreview_id', 'openreview_title', 'dnb', 'tib', 'zdb', 'open_library')
+_RATE_LIMITED_ADAPTERS = ('openreview_id', 'openreview_title', 'dnb', 'tib', 'zdb', 'open_library', 'econbiz')
+_ARXIV_LOOKUPS = ('arxiv_id',)
 _FIXTURE_TITLE = 'Synthetic bibliographic record for offline review'
 _FIXTURE_OR_URL = 'https://openreview.net/forum?id=sourceFixture7'
+_FIXTURE_ARXIV_URL = 'https://arxiv.org/abs/2401.00007'
 _OTHER_PAGE = 'https://ieeexplore.ieee.org/document/1234567'  # a scholarly host without an adapter of its own
 
 
@@ -479,14 +481,18 @@ def _deny_transport(*args, **kwargs):
 @pytest.fixture
 def adapter_scan(clock, monkeypatch):
     from refchecker import authenticated_browser
-    from refchecker.checkers import dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker, webpage_checker
+    from refchecker.checkers import (
+        arxiv_citation, dnb_sru, econbiz, enhanced_hybrid_checker, open_library, openreview_checker, webpage_checker)
+    from refchecker.utils import arxiv_rate_limiter
 
     Hybrid = enhanced_hybrid_checker.EnhancedHybridReferenceChecker
     initialize = Hybrid._initialize_checker
     WebPageChecker = webpage_checker.WebPageChecker
     verify_raw_url = WebPageChecker.verify_raw_url_for_unverified_reference
-    for module in (dnb_sru, enhanced_hybrid_checker, open_library, openreview_checker, webpage_checker):
+    for module in (arxiv_citation, arxiv_rate_limiter, dnb_sru, econbiz, enhanced_hybrid_checker, open_library,
+                   openreview_checker, webpage_checker):
         monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(arxiv_rate_limiter.ArXivRateLimiter, '_instance', None)
     monkeypatch.setattr(requests.sessions.Session, 'request', _deny_transport)
     monkeypatch.setattr(requests, 'get', _deny_transport)
     monkeypatch.setattr(authenticated_browser, 'current_authenticated_browser_profile', lambda: None)
@@ -497,6 +503,8 @@ def adapter_scan(clock, monkeypatch):
                             verify_raw_url if send_web else lambda *_: (None, [], None))
         target = ('OpenReviewReferenceChecker' if name.startswith('openreview_') else
                   'OpenLibraryReferenceChecker' if name == 'open_library' else
+                  'EconBizReferenceChecker' if name == 'econbiz' else
+                  'ArXivCitationChecker' if name in _ARXIV_LOOKUPS else
                   f'{name.title()}SruReferenceChecker')
 
         def initialize_only_target(self, module_name, class_name, *args, **kwargs):
@@ -504,7 +512,8 @@ def adapter_scan(clock, monkeypatch):
                 return initialize(self, module_name, class_name, *args, **kwargs)
 
         monkeypatch.setattr(Hybrid, '_initialize_checker', initialize_only_target)
-        hybrid = Hybrid(enable_openalex=False, enable_arxiv_citation=False, cancel_event=cancel_event)
+        monkeypatch.setattr(arxiv_rate_limiter, '_arxiv_cache', arxiv_rate_limiter._ArxivCache())
+        hybrid = Hybrid(enable_openalex=False, enable_arxiv_citation=name in _ARXIV_LOOKUPS, cancel_event=cancel_event)
         monkeypatch.setattr(hybrid, '_cross_verify_secondary', lambda *_: None)
         ref = {'title': _FIXTURE_TITLE, 'authors': ['Ana Example'], 'ref_uid': name}
         if name.startswith('openreview_'):
@@ -515,6 +524,12 @@ def adapter_scan(clock, monkeypatch):
                 ref['venue'] = 'ICLR'
             else:
                 ref['url'] = _FIXTURE_OR_URL
+        elif name in _ARXIV_LOOKUPS:
+            adapter = hybrid.arxiv_citation
+            monkeypatch.setattr(requests, 'get', send)
+            ref['year'] = 2024
+            if name == 'arxiv_id':
+                ref['url'] = _FIXTURE_ARXIV_URL
         else:
             adapter = getattr(hybrid, name)
             monkeypatch.setattr(adapter, '_wait_for_slot', lambda: None)
@@ -530,7 +545,7 @@ def adapter_scan(clock, monkeypatch):
     return make
 
 
-def _adapter_answer(name, status, retry_after=None, *, hit=False):
+def _adapter_answer(name, status, retry_after=None, *, hit=False, url=''):
     response = requests.Response()
     response.status_code = status
     if retry_after is not None:
@@ -543,6 +558,16 @@ def _adapter_answer(name, status, retry_after=None, *, hit=False):
         record = {'key': '/works/OL100007W', 'title': _FIXTURE_TITLE,
                   'author_name': ['Ana Example'], 'first_publish_year': 2024}
         response.json = lambda: {'docs': [record] if hit else []}
+    elif name == 'econbiz':
+        record = {'id': '10000000007', 'title': _FIXTURE_TITLE, 'creator': ['Example, Ana'], 'date': ['2024']}
+        response.json = lambda: {'hits': {'hits': [record] if hit else []}}
+    elif name in _ARXIV_LOOKUPS and '/bibtex/' in url:
+        response._content = (f'@misc{{example2024, title={{{_FIXTURE_TITLE}}}, author={{Ana Example}}, '
+                             f'year={{2024}}, eprint={{2401.00007}}}}').encode()
+    elif name in _ARXIV_LOOKUPS:
+        entry = (f'<entry><id>{_FIXTURE_ARXIV_URL}v1</id><title>{_FIXTURE_TITLE}</title>'
+                 '<author><name>Ana Example</name></author></entry>') if hit else ''
+        response._content = f'<feed xmlns="http://www.w3.org/2005/Atom">{entry}</feed>'.encode()
     else:
         response._content = (b'<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">'
                              b'<numberOfRecords>0</numberOfRecords><records/></searchRetrieveResponse>')
@@ -596,11 +621,11 @@ def test_real_adapter_long_retry_after_skips_followup_without_sleeping(clock, ad
 def test_real_adapter_short_retry_after_recovers_like_full_scan(clock, adapter_scan, monkeypatch, tmp_path, name):
     sends = []
     down = False
-    hit = name.startswith('openreview_') or name == 'open_library'
+    hit = name.startswith('openreview_') or name in ('open_library', 'econbiz', *_ARXIV_LOOKUPS)
 
     def send(url, **kwargs):
         sends.append(clock.now)
-        return _adapter_answer(name, 429, 4) if down else _adapter_answer(name, 200, hit=hit)
+        return _adapter_answer(name, 429, 4) if down else _adapter_answer(name, 200, hit=hit, url=url)
 
     _, nominal, ref = adapter_scan(name, send, send_web=send if name == 'openreview_id' else None)
     expected, expected_counts, _ = _scan_adapter(nominal, ref)
@@ -1289,3 +1314,83 @@ def test_real_adapter_short_retry_after_can_recover_in_same_lookup(clock, adapte
         assert row['errors'][0]['error_details'] == 'Paper not found on OpenReview'
     else:
         assert row['errors'][0]['verification_reason'] == 'no_match'
+
+
+def _scan_rows(checker, references):
+    rows, *_ = asyncio.run(checker._check_references_parallel(references, len(references)))
+    return rows
+
+
+@pytest.mark.parametrize('name, source', [
+    ('econbiz', 'econbiz'),
+])
+def test_a_long_cooldown_holds_its_source_only_and_ends_with_the_scan(clock, adapter_scan, name, source):
+    """One request for two rows of the source; a row of another source and the next scan go on."""
+    sends = []
+    down = True
+
+    def send(url, **kwargs):
+        sends.append(url)
+        return _adapter_answer(name, 429, 3600) if down else _adapter_answer(name, 200, hit=True, url=url)
+
+    hybrid, checker, ref = adapter_scan(name, send, send_web=send)
+    other = _Source(clock, {FOUND['title']: ['timeout']})
+    checker._verify_reference = lambda cited: (
+        other.verify(cited) if cited['ref_uid'] == 'other' else hybrid.verify_reference(cited))
+    rows = _scan_rows(checker, [ref, {**ref, 'year': 2024, 'ref_uid': 'same source'}, {**FOUND, 'ref_uid': 'other'}])
+
+    assert len(sends) == 1 and clock.pauses == []
+    for row in rows[:2]:
+        assert is_source_unavailable(row) and row['errors'][0]['sources_failed'] == [source]
+        assert row['errors'][0]['sources_negative'] == 0
+    assert rows[2]['status'] == 'verified' and other.lookups == [FOUND['title']] * 2
+
+    down = False
+    assert _scan_rows(checker, [ref])[0]['status'] == 'verified'
+
+
+def test_the_cooldowns_of_two_sources_are_waited_out_separately():
+    clock, scan = _Clock(), provider_http.ScanRetryAfter()
+    with pytest.MonkeyPatch.context() as patch, scan.track():
+        patch.setattr(provider_http, 'time', clock)
+        provider_http.note_scan_retry_after('econbiz', _Response(429, 5))
+        provider_http.note_scan_retry_after('arxiv_citation', _Response(429, 90))
+        waits = [wrapper._scan_cooldown_for_row({'errors': [{'sources_failed': [source]}]})
+                 for source in ('econbiz', 'arxiv_citation', 'dnb')]
+    assert waits == [5, 90, 0]
+
+
+@pytest.mark.parametrize('name', ['econbiz'])
+def test_cancelling_while_the_scan_waits_for_the_source_sends_nothing_more(clock, adapter_scan, name):
+    cancel, sends = threading.Event(), []
+    clock.on_pause = cancel.set
+
+    def send(url, **kwargs):
+        sends.append(url)
+        return _adapter_answer(name, 429, 30)
+
+    _, checker, ref = adapter_scan(name, send, send_web=send)
+    checker.cancel_event = cancel
+    with pytest.raises(asyncio.CancelledError):
+        _scan_adapter(checker, ref)
+
+    assert len(sends) == 1 and clock.pauses == [wrapper._RECHECK_CANCEL_POLL_SECONDS]
+
+
+@pytest.mark.parametrize('scan, status, retry_after', [
+    (False, 429, 3600), (False, 429, None), (False, 503, None), (True, 429, None), (True, 503, None), (True, 503, 3600),
+])
+def test_econbiz_keeps_its_own_retries_without_a_cooldown_of_the_scan(clock, adapter_scan, scan, status, retry_after):
+    sends = []
+
+    def send(url, *, timeout, **kwargs):
+        sends.append((clock.now, timeout))
+        return _adapter_answer('econbiz', status, retry_after)
+
+    hybrid, _, _ = adapter_scan('econbiz', send)
+    start = clock.now
+    with provider_http.ScanRetryAfter().track() if scan else provider_http.request_scope(deadline=start + 2):
+        with pytest.raises(requests.exceptions.HTTPError):
+            hybrid.econbiz.search('title:(anything)')
+
+    assert sends == [(start, 30), (start + 1, 30), (start + 3, 30)] and clock.now == start + 3

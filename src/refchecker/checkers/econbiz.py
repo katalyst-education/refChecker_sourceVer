@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from refchecker.config.settings import get_config
+from refchecker.utils import provider_http
 from refchecker.utils.text_utils import (
     calculate_title_similarity,
     clean_title_for_search,
@@ -142,8 +143,11 @@ class EconBizReferenceChecker:
             "size": min(max(int(limit), 1), 50),
             "sort": "score desc",
         }
+        in_scan = provider_http.scan_retry_after_is_tracked()
         for attempt in range(self.max_retries):
             try:
+                if in_scan:
+                    provider_http.adapter_request_timeout("econbiz", 30)
                 self._wait_for_slot()
                 logger.info(
                     "[ECONBIZ_TRACE] stage=request endpoint=%r fulltext=%s "
@@ -158,8 +162,14 @@ class EconBizReferenceChecker:
                     f"{self.base_url}/search",
                     params=params,
                     headers=self.headers,
-                    timeout=30,
+                    timeout=provider_http.adapter_request_timeout("econbiz", 30) if in_scan else 30,
                 )
+                scan_delay = provider_http.note_scan_retry_after("econbiz", response)
+                if scan_delay is not None and attempt < self.max_retries - 1:
+                    if scan_delay > 8:
+                        raise provider_http.RateLimited("econbiz", scan_delay)
+                    provider_http.wait_within_scope(max(min(8, 2 ** attempt), scan_delay))
+                    continue
                 if response.status_code == 429 or response.status_code >= 500:
                     if attempt < self.max_retries - 1:
                         logger.warning(
@@ -195,6 +205,8 @@ class EconBizReferenceChecker:
                     ],
                 )
                 return results
+            except (provider_http.DeadlineReached, provider_http.RateLimited):
+                raise
             except (requests.exceptions.RequestException, ValueError) as exc:
                 if attempt == self.max_retries - 1:
                     logger.error(
