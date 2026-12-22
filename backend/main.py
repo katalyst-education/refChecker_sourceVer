@@ -163,7 +163,7 @@ from .usage_tracking import (
     utcnow_sqlite,
 )
 from refchecker.utils.url_utils import (
-    validate_remote_fetch_url, extract_arxiv_id_from_url, paper_source_problem, remote_fetch_endpoint,
+    validate_remote_fetch_url, extract_arxiv_id_from_url, is_local_path, paper_source_problem, remote_fetch_endpoint,
 )
 
 # Configure logging
@@ -2914,7 +2914,7 @@ async def start_check(
                     validate_remote_fetch_url(raw_source)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
-            elif scheme and extract_arxiv_id_from_url(raw_source) is None:
+            elif is_local_path(raw_source) or scheme and extract_arxiv_id_from_url(raw_source) is None:
                 # A non-empty, non-HTTP(S) URL scheme that isn't a recognized
                 # arXiv identifier. urlparse reads "arXiv:2303.18223" as
                 # scheme="arxiv", so bare/prefixed arXiv IDs must be allowed
@@ -3754,7 +3754,10 @@ async def _extract_paper_text_for_check(
 async def _source_pdf_path_for_check(check: Dict[str, Any]) -> Optional[str]:
     """Return the original/cached PDF path for a stored check when available."""
     paper_source = check.get("paper_source", "") or ""
-    if paper_source and os.path.exists(paper_source) and paper_source.lower().endswith(".pdf"):
+    if (
+        check.get("source_type") != "url"  # a link never names a file of the server
+        and paper_source and os.path.exists(paper_source) and paper_source.lower().endswith(".pdf")
+    ):
         return paper_source
     if not paper_source:
         return None

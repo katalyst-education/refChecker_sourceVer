@@ -460,6 +460,14 @@ def extract_arxiv_id_from_url(url: str) -> Optional[str]:
 _BARE_ARXIV_ID = re.compile(r'(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?', re.IGNORECASE)
 
 
+_LOCAL_PATH = re.compile(r'(?:[a-z]:)?[\\/]|~|\.{1,2}[\\/]|file:', re.IGNORECASE)
+
+
+def is_local_path(value: str) -> bool:
+    """Whether a source given as a link is written as a file or network path, by its form alone."""
+    return bool(_LOCAL_PATH.match((value or '').strip()))
+
+
 def paper_source_problem(value: str) -> Optional[str]:
     """Explain why a bulk entry is neither an HTTP(S) URL nor an arXiv identifier.
 
@@ -478,7 +486,7 @@ def paper_source_problem(value: str) -> Optional[str]:
         return "The URL has no valid host name"
     if (parsed.scheme or '').lower() in {'http', 'https'}:
         return None if hostname else "The URL has no valid host name"
-    if extract_arxiv_id_from_url(entry) or _BARE_ARXIV_ID.fullmatch(entry):
+    if not is_local_path(entry) and (extract_arxiv_id_from_url(entry) or _BARE_ARXIV_ID.fullmatch(entry)):
         return None
     return "Not a URL (http:// or https://) or an arXiv ID"
 
