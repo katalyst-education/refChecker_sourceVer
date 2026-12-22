@@ -5555,6 +5555,7 @@ class ArxivReferenceChecker:
         """
         from refchecker.utils.biblatex_parser import parse_biblatex_references
         from refchecker.utils.citation_boundaries import parse_citation_boundaries
+        from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
 
         if parse_biblatex_references(bibliography_text, read_inverted_bylines=False):
             return references
@@ -5562,10 +5563,12 @@ class ArxivReferenceChecker:
         def printed(reference):
             return ' '.join(reference['raw_text'].split())
 
+        def is_quoted(raw_text):
+            return parse_citation_boundaries(raw_text).title and not parse_unquoted_book_boundaries(raw_text).title
+
         delimited = {
             printed(reference): reference for reference in references
-            if prefer_inverted_byline(
-                reference['raw_text'], parse_citation_boundaries(reference['raw_text'])).title
+            if parse_inverted_byline_citation(reference['raw_text']).title or is_quoted(reference['raw_text'])
         }
         return [delimited.get(printed(reference), reference)
                 for reference in self._parse_generic_references(bibliography_text)]

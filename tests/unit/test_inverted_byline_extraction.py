@@ -469,6 +469,16 @@ def test_a_quoted_title_keeps_its_bounds_behind_inverted_neighbours(citation):
     assert (reference["title"].rstrip("."), reference["year"]) == (citation.split("“")[1].split("”")[0].rstrip(",."), 2004)
 
 
+def test_an_unquoted_book_reading_does_not_replace_the_generic_one():
+    citation = ("Pieter Fitzgerald and Diego R. de Souza. The university press and its readers. "
+                "In International Conference on Water Systems, pages 608–630, 1988.")
+    generic, = _make_cli_checker(None)._parse_generic_references(f"[5] {citation}")
+
+    reference = _parse_behind_neighbours(citation)[-1]
+
+    assert (reference["authors"], reference["title"]) == (generic["authors"], generic["title"])
+
+
 @pytest.mark.parametrize("publication", [
     "In ICWS 2019, pages 4–28.",
     "In Proceedings of the 2019 Conference on Tides, pages 4–28.",
