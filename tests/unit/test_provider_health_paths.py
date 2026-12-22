@@ -231,7 +231,8 @@ def test_initial_numbering_report_matches_cli_bulk_and_web(monkeypatch, tmp_path
     web._bibliography_cache_identity = lambda: 'test'
     verified_refs = [dict(refs[0], verified_doi='10.1000/retracted'), *refs[1:]]
     web._check_references_parallel = AsyncMock(return_value=(verified_refs, 0, 0, 0, 0, len(refs), 0, 0, 0, len(refs)))
-    monkeypatch.setattr(wrapper, '_make_cli_checker', lambda *args: SimpleNamespace(parse_references=lambda text: []))
+    monkeypatch.setattr(wrapper, '_make_cli_checker', lambda *args: SimpleNamespace(
+        parse_references=lambda text: [], incomplete_extraction=None))
     monkeypatch.setattr(wrapper, 'cached_bibliography', lambda *args: refs)
     assert asyncio.run(web.check_paper(text, 'text'))['citation_order'] == legacy_report
     extracted = next(call.args[1] for call in web.emit_progress.await_args_list

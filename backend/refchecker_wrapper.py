@@ -55,6 +55,7 @@ from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
+from refchecker.llm.base import incomplete_extraction
 from refchecker.core.issue_policy import count_raw_errors
 from backend.reference_status import effective_reference_status, is_source_unavailable
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
@@ -1430,6 +1431,9 @@ class ProgressRefChecker:
     SourceVerifier wrapper with progress callbacks for real-time updates
     """
 
+    # The lost and total LLM blocks of the reference list read last, None if it is complete.
+    _incomplete_extraction = None
+
     def __init__(self,
                  llm_provider: Optional[str] = None,
                  llm_model: Optional[str] = None,
@@ -2386,6 +2390,7 @@ class ProgressRefChecker:
                         logger.info("Processing uploaded .txt file as plain text references")
                         cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
                         refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                        self._incomplete_extraction = cli_checker.incomplete_extraction
                         if refs:
                             arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                             set_extraction_method('text')
@@ -2453,6 +2458,7 @@ class ProgressRefChecker:
                     logger.info("Plain text input — treating entire text as bibliography")
                     cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
                     refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                    self._incomplete_extraction = cli_checker.incomplete_extraction
                     if refs:
                         arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                         set_extraction_method('text')
@@ -2497,8 +2503,8 @@ class ProgressRefChecker:
                 # attachment so cached bibliographies stay compact (a
                 # paragraph-of-text per ref bloats the cache and ties
                 # the cache to the specific paper body, defeating its
-                # cross-rerun share).
-                if references:
+                # cross-rerun share). A list with gaps is read again next time.
+                if references and not self._incomplete_extraction:
                     cache_bibliography(self.cache_dir, paper_source, references, bibliography_cache_identity)
 
             # Citation context attachment runs on BOTH cache-hit and
@@ -2717,6 +2723,7 @@ class ProgressRefChecker:
                 "bibliography_source_kind": bibliography_source_kind,
                 "references": results,
                 "citation_order": citation_order,
+                "incomplete_extraction": self._incomplete_extraction,
                 "provider_health": self.provider_health,
                 "summary": {
                     "total_refs": final_total_refs,
@@ -3193,6 +3200,7 @@ class ProgressRefChecker:
                 cli_checker.parse_references, bib_section, progress_callback=_chunk_progress,
             )
             self._last_reference_parser_method = cli_checker.last_reference_parser_method
+            self._incomplete_extraction = cli_checker.incomplete_extraction
             if cli_checker.fatal_error:
                 logger.error("Reference parsing failed (CLI fatal_error)")
                 return []
@@ -3358,6 +3366,7 @@ class ProgressRefChecker:
                     llm_refs = await asyncio.to_thread(cli_checker.llm_extractor.extract_references, bibtex_content)
                     if llm_refs:
                         processed = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
+                        self._incomplete_extraction = incomplete_extraction(llm_refs)
                         return processed, 'llm'
                 except Exception as e:
                     logger.warning(f"llm-only extraction failed: {e}")
@@ -3400,6 +3409,7 @@ class ProgressRefChecker:
                                     logger.info(f"LLM extraction improved quality ({llm_validation['quality_score']:.2f})")
                                     # Normalize field names (journal -> venue)
                                     processed_refs = [_normalize_reference_fields(ref) for ref in processed_refs]
+                                    self._incomplete_extraction = incomplete_extraction(llm_refs)
                                     return (processed_refs, 'llm')
                         except Exception as e:
                             error_msg = str(e)
@@ -3423,6 +3433,7 @@ class ProgressRefChecker:
                 # Parse as BibTeX format
                 logger.info("Detected BibTeX format from .bib file")
                 refs = await asyncio.to_thread(cli_checker.parse_references, bibtex_content)
+                self._incomplete_extraction = cli_checker.incomplete_extraction
                 if cli_checker.fatal_error:
                     logger.error("BibTeX parsing failed")
                     return ([], None)

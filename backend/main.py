@@ -3319,6 +3319,7 @@ async def run_check(
             refs_verified=result["summary"].get("refs_verified", 0),
             results=result["references"],
             citation_order=result.get("citation_order"),
+            incomplete_extraction=result.get("incomplete_extraction"),
             status='completed',
             extraction_method=result.get("extraction_method"),
             completed_at=completed_at,

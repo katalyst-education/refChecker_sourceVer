@@ -124,6 +124,14 @@ describe('reference review', () => {
     expect(screen.getByText('Check summary')).toBeVisible()
   })
 
+  it('says when parts of the bibliography could not be read, and only then', () => {
+    const { rerender } = render(<MainPanel />)
+    expect(screen.queryByText(/reference list may be incomplete/i)).toBeNull()
+    data.history.selectedCheck = { ...data.history.selectedCheck, incomplete_extraction: { failed_chunks: 1, total_chunks: 3 } }
+    rerender(<MainPanel />)
+    expect(screen.getByText(/reference list may be incomplete: 1 of 3 parts/i)).toBeVisible()
+  })
+
   it('keeps 36 rows and tiles for 36 UIDs from live through saved detail, including three unnumbered refs', () => {
     const total = 36
     const live = Array.from({ length: total }, (_, index) => ({

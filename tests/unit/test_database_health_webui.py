@@ -198,7 +198,8 @@ def test_scan_does_not_start_a_health_check(monkeypatch, tmp_path):
     checker.emit_progress = AsyncMock()
     checker._check_cancelled = AsyncMock()
     checker._bibliography_cache_identity = lambda: "test"
-    monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *args: SimpleNamespace(parse_references=lambda text: []))
+    monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *args: SimpleNamespace(
+        parse_references=lambda text: [], incomplete_extraction=None))
     monkeypatch.setattr(wrapper, "cached_bibliography", lambda *args: [])
 
     asked = []

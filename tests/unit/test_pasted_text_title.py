@@ -275,7 +275,8 @@ def test_wrapper_returns_and_announces_derived_title(monkeypatch, tmp_path):
     checker._check_cancelled = AsyncMock()
     checker._bibliography_cache_identity = lambda: "test"
     monkeypatch.setattr(wrapper, "_make_cli_checker",
-                        lambda *a: SimpleNamespace(parse_references=lambda text: []))
+                        lambda *a: SimpleNamespace(
+        parse_references=lambda text: [], incomplete_extraction=None))
     monkeypatch.setattr(wrapper, "cached_bibliography", lambda *a: [])
 
     paste = tmp_path / "pasted_wrapper.txt"
@@ -302,7 +303,8 @@ def _bare_checker(monkeypatch, tmp_path):
     checker._check_cancelled = AsyncMock()
     checker._bibliography_cache_identity = lambda: "test"
     monkeypatch.setattr(wrapper, "_make_cli_checker",
-                        lambda *a: SimpleNamespace(parse_references=lambda text: []))
+                        lambda *a: SimpleNamespace(
+        parse_references=lambda text: [], incomplete_extraction=None))
     monkeypatch.setattr(wrapper, "cached_bibliography", lambda *a: [])
     return checker
 

@@ -95,7 +95,8 @@ def _run_wrapper(path, monkeypatch, *, cached=True):
     )
     monkeypatch.setattr(wrapper, "cached_bibliography", Mock(return_value=refs if cached else None))
     if cached:
-        monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *_: SimpleNamespace(parse_references=Mock(return_value=[])))
+        monkeypatch.setattr(wrapper, "_make_cli_checker", lambda *_: SimpleNamespace(
+            parse_references=Mock(return_value=[]), incomplete_extraction=None))
     else:
         checker.bibliography_source_callback = None
         monkeypatch.setattr(wrapper, "cache_bibliography", Mock())

@@ -491,6 +491,7 @@ class Database:
                     results_json TEXT,
                     unchecked_references_json TEXT,
                     citation_order_json TEXT,
+                    incomplete_extraction_json TEXT,
                     retraction_lookup_json TEXT,
                     provider_health_json TEXT,
                     reference_lists_json TEXT,
@@ -797,6 +798,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN provider_health_json TEXT")
         if "citation_order_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN citation_order_json TEXT")
+        if "incomplete_extraction_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN incomplete_extraction_json TEXT")
         if "retraction_lookup_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN retraction_lookup_json TEXT")
         if "suggestions_count" not in columns:
@@ -1224,7 +1227,7 @@ class Database:
                 "llm_provider, llm_model, "
                 "status, source_type, batch_id, batch_label, "
                 "bibliography_source_kind, original_filename, results_json, reference_lists_json, provider_health_json, "
-                "removed_references_json IS NOT NULL AS has_removed_references"
+                "incomplete_extraction_json, removed_references_json IS NOT NULL AS has_removed_references"
             )
             if user_id is not None:
                 query = f"""
@@ -1252,6 +1255,7 @@ class Database:
                     # Include their saved lists alongside the reference rows.
                     item["reference_lists"] = _read_reference_lists(item.pop("reference_lists_json", None))
                     item["provider_health"] = _read_provider_health(item.pop("provider_health_json", None))
+                    item["incomplete_extraction"] = json.loads(item.pop("incomplete_extraction_json") or "null")
                     raw_results = item.pop('results_json', None)
                     has_removed = item.pop('has_removed_references')
                     # v0.7.65: recompute display stats from results_json
@@ -1324,6 +1328,7 @@ class Database:
                     if unchecked_json:
                         result["unchecked_references"] = json.loads(unchecked_json)
                     result["provider_health"] = _read_provider_health(result.pop("provider_health_json", None))
+                    result["incomplete_extraction"] = json.loads(result.pop("incomplete_extraction_json") or "null")
                     citation_order_json = result.pop("citation_order_json", None)
                     result["citation_order"] = json.loads(citation_order_json) if citation_order_json else None
                     result["retraction_lookup"] = json.loads(result.pop("retraction_lookup_json", None) or "{}")
@@ -1508,7 +1513,8 @@ class Database:
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
                                     citation_order: Optional[Dict[str, Any]] = None,
-                                    *, complete_folder_upload: bool = False) -> bool:
+                                    *, incomplete_extraction: Optional[Dict[str, int]] = None,
+                                    complete_folder_upload: bool = False) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         results = ensure_reference_uids(results)
         async with aiosqlite.connect(self.db_path) as db:
@@ -1551,6 +1557,9 @@ class Database:
             if citation_order is not None:
                 updates.append("citation_order_json = ?")
                 params.append(json.dumps(citation_order))
+            if incomplete_extraction is not None:
+                updates.append("incomplete_extraction_json = ?")
+                params.append(json.dumps(incomplete_extraction))
             if completed_at is not None:
                 updates.append("completed_at = ?")
                 params.append(completed_at)
