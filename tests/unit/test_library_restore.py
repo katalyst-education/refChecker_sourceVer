@@ -28,6 +28,7 @@ def library(tmp_path):
 def _sql(database, statement, *params):
     with sqlite3.connect(database.db_path) as con:
         con.row_factory = sqlite3.Row
+        con.text_factory = lambda text: text.decode("utf-8", "replace")
         return [dict(row) for row in con.execute(statement, params).fetchall()]
 
 
@@ -199,6 +200,24 @@ def test_a_damaged_result_of_an_existing_row_stays(library):
     _sql(library, "UPDATE verified_reference_identity SET result_json = '{damaged'")
     assert _restore(library)["errors"] == 0
     assert {row["result_json"] for row in _rows(library).values()} == {"{damaged"}
+
+
+@pytest.mark.parametrize("ref", [WIDGETS, REPORT])
+def test_a_row_with_broken_text_does_not_lock_the_library(library, ref):
+    broken = _check(library, [ref], "2024-01-01 10:00:00")
+    removed = _check(library, [GADGETS], "2024-02-01 10:00:00")
+    asyncio.run(library_check_removal.remove(library, removed))
+    _sql(library, "UPDATE verified_reference_identity SET result_json = CAST(X'7B22FF227D' AS TEXT)")
+    result = _restore(library)
+    assert (result["inserted"], result["updated"], result["errors"]) == (1, 1, 0)
+    assert {check for _, check in _sightings(library)} == {broken, removed}
+    [stored] = _sql(library, "SELECT hex(result_json) AS bytes FROM verified_reference_identity WHERE last_seen_check_id = ?", broken)
+    assert stored["bytes"] == "7B22FF227D"
+
+    # The next check with this reference stores a sound result again.
+    again = _check(library, [{**ref, "venue": "Again"}], "2024-03-01 10:00:00")
+    [row] = _sql(library, "SELECT venue, times_seen, result_json FROM verified_reference_identity WHERE last_seen_check_id = ?", again)
+    assert (row["venue"], row["times_seen"], json.loads(row["result_json"])["venue"]) == ("Again", 2, "Again")
 
 
 @pytest.mark.parametrize("column", ["paper_title", "results_json"])

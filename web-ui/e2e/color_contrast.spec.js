@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import { openRecentCheck, openSettings } from './helpers.js';
+import { focusRingContrast, openRecentCheck, openSettings } from './helpers.js';
 
 const reference = {
   index: 0, entry_number: 1, ref_uid: 'contrast-reference', title: 'Fixture reference',
@@ -27,6 +27,7 @@ const responses = {
   '/api/history': [check],
   '/api/history/401': check,
   '/api/history/401/reextract-errors': { operations: [] },
+  '/api/folders': [],
   '/api/llm-configs': [],
   '/api/references/seen/checks': { checks: [{ id: check.id, title: check.paper_title, timestamp: '2026-01-01 12:00:00' }] },
   '/api/references/seen': { total: 1, check: { removed: 0, kept: 1 }, items: [{
@@ -114,6 +115,25 @@ for (const colorScheme of ['light', 'dark']) {
     await page.getByRole('button', { name: 'Manage library' }).click();
     await expect(page.getByRole('menuitem', { name: 'Clear library' })).toBeVisible();
     await checkContrast(page, 'Reference library: one check and the menu');
+    await page.getByRole('menuitem', { name: 'Clear library' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Clear library' });
+    for (const name of ['Cancel', 'Clear library']) {
+      const button = dialog.getByRole('button', { name });
+      await expect(button).toBeFocused();
+      expect.soft(await focusRingContrast(button), `focus ring on “${name}”`).toBeGreaterThanOrEqual(3);
+      await page.keyboard.press('Tab');
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole('navigation', { name: 'SourceVerifier sections' }).getByRole('button', { name: 'My folders' }).click();
+    await page.getByRole('button', { name: /new folder/i }).first().click();
+    const folder = page.getByRole('dialog');
+    await folder.getByRole('textbox', { name: 'Folder name' }).fill('Synthetic folder');
+    const create = folder.locator('.sv-button--primary');
+    await folder.getByRole('button', { name: 'Cancel' }).press('Tab');
+    await expect(create).toBeFocused();
+    expect.soft(await focusRingContrast(create), 'focus ring on the primary button').toBeGreaterThanOrEqual(3);
     await page.keyboard.press('Escape');
 
     await openSettings(page);

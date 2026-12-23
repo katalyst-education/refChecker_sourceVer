@@ -3690,6 +3690,8 @@ class Database:
             and field not in {"review_list", "review_revision", "correction_applied", _LIBRARY_REPORT_IDENTITY}
         }
         async with aiosqlite.connect(self.db_path) as db:
+            # A stored row with invalid UTF-8 must not fail the write and leave its lock behind.
+            db.text_factory = lambda text: text.decode("utf-8", "replace")
             await db.execute("PRAGMA busy_timeout=5000")
             # Serialize matching and writing the designation so concurrent
             # reports cannot both claim an as-yet undesignated row.

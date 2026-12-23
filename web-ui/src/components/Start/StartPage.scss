@@ -550,8 +550,8 @@
 .sv-dialog__error { color: var(--sv-error); }
 .sv-dialog__actions { display: flex; }
 .sv-dialog__actions .sv-button { flex: 1; min-block-size: 48px; }
-// The blue focus colour is as dark as the red surface.
-.sv-dialog__actions .sv-button--danger:focus-visible { outline: 2px solid var(--sv-text-on-color); outline-offset: -4px; }
+// The focus colour hardly differs from these surfaces, the text colour always does.
+.sv-dialog__actions .sv-button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
 
 // ---- narrow layouts (<lg) ------------------------------------------------
 @media (max-width: 1023px) {

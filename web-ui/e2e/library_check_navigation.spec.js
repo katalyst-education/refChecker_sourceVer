@@ -143,10 +143,6 @@ test('Manage library removes references from exactly one selected scan, not the 
   await expect(cancel).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(confirm).toBeFocused();
-  const [ring, surface] = await confirm.evaluate(button => [getComputedStyle(button).outlineColor, getComputedStyle(button).backgroundColor]
-    .map(color => color.match(/[\d.]+/g).slice(0, 3).map(part => { const c = part / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }))
-    .map(([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue));
-  expect((Math.max(ring, surface) + 0.05) / (Math.min(ring, surface) + 0.05), 'focus ring on the red button').toBeGreaterThanOrEqual(3);
   listed.length = 0;
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('alert')).toHaveText(/library changed/i);
