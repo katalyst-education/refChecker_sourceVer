@@ -35,11 +35,17 @@ export function formatAuthors(raw) {
   return hasEtAlSentinel(authors) ? formatAuthorList(authors) : names.join(', ')
 }
 
-/** "Authors · year · venue"; an unverified row without a venue says why it names no record. */
+/** Why an unverified row names no record, in the words of its card in the check. */
+function missingRecordReason(item) {
+  if (isVerified(item) || item.matched_db) return ''
+  if (item.source_unavailable) return 'Source unavailable'
+  if (item.page_unreadable) return 'Could not verify'
+  return item.venue ? '' : 'no record found'
+}
+
+/** "Authors · year · venue", and for an unverified row why it names no record. */
 export function referenceMeta(item) {
-  const missing = item.source_unavailable ? 'Source unavailable' : 'no record found'
-  const venue = item.venue || (!isVerified(item) && !item.matched_db ? missing : '')
-  return [formatAuthors(item.authors), item.year, venue].filter(Boolean).join(' · ')
+  return [formatAuthors(item.authors), item.year, item.venue, missingRecordReason(item)].filter(Boolean).join(' · ')
 }
 
 /** Outbound link of a row: DOI, then arXiv, then the verified URL. No search-engine guess. */

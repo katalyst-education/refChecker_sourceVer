@@ -43,8 +43,18 @@ describe('libraryModel', () => {
   it('names an outage instead of a missing record when a source did not answer', () => {
     const row = { status: 'unverified', authors: 'Hofer, S.', year: 2020, source_unavailable: true }
     expect(referenceMeta(row)).toBe('Hofer, S. · 2020 · Source unavailable')
-    expect(referenceMeta({ ...row, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ')
+    expect(referenceMeta({ ...row, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ · Source unavailable')
     expect(referenceMeta({ ...row, source_unavailable: false })).toBe('Hofer, S. · 2020 · no record found')
+    expect(referenceMeta({ ...row, source_unavailable: false, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ')
+    expect(referenceMeta({ ...row, venue: 'BMJ', matched_db: 'Crossref' })).toBe('Hofer, S. · 2020 · BMJ')
+  })
+
+  it('does not say that no record was found when the cited page could not be read', () => {
+    const row = { status: 'unverified', authors: 'Hofer, S.', year: 2020, source_unavailable: false, page_unreadable: true }
+    expect(referenceMeta(row)).toBe('Hofer, S. · 2020 · Could not verify')
+    expect(referenceMeta({ ...row, venue: 'Project site' })).toBe('Hofer, S. · 2020 · Project site · Could not verify')
+    expect(referenceMeta({ ...row, source_unavailable: true })).toBe('Hofer, S. · 2020 · Source unavailable')
+    expect(referenceMeta({ ...row, status: 'verified' })).toBe('Hofer, S. · 2020')
   })
 
   it('links to DOI, arXiv or the verified URL, and never guesses a search link', () => {

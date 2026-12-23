@@ -40,6 +40,14 @@ def test_the_latest_result_decides(library):
         assert _only_row(library)["source_unavailable"] is unavailable
 
 
+def test_the_latest_result_says_whether_the_cited_page_could_not_be_read(library):
+    reference = {"title": "Synthetic project page", "authors": ["Ada Example"], "year": 2024, "status": "unverified"}
+    for reason, unreadable in (("url_access_failed", True), ("no_match", False), ("provider_failure", False)):
+        errors = [{"error_type": "unverified", "verification_reason": reason}]
+        asyncio.run(library.upsert_verified_reference({**reference, "errors": errors}))
+        assert _only_row(library)["page_unreadable"] is unreadable
+
+
 def test_an_unreadable_stored_result_names_no_outage(library):
     async def damage():
         import aiosqlite
@@ -50,4 +58,5 @@ def test_an_unreadable_stored_result_names_no_outage(library):
             await db.commit()
 
     asyncio.run(damage())
-    assert _only_row(library)["source_unavailable"] is False
+    row = _only_row(library)
+    assert (row["source_unavailable"], row["page_unreadable"]) == (False, False)

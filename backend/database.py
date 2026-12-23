@@ -4219,7 +4219,10 @@ class Database:
         )
         rows = [dict(r) for r in await cursor.fetchall()]
         for row in rows:
-            row["source_unavailable"] = is_source_unavailable(cls._decode_cached_result(row))
+            result = cls._decode_cached_result(row)
+            row["source_unavailable"] = is_source_unavailable(result)
+            row["page_unreadable"] = any(
+                issue.get("verification_reason") == "url_access_failed" for issue in result.get("errors") or [])
             del row["result_json"]
             if row["authors"] == json.dumps([URL_REFERENCE]):
                 row["authors"] = "[]"
