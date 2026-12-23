@@ -7,6 +7,7 @@ from backend.reference_result import project_verification_result
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils.author_lists import diff_author_lists
 from refchecker.utils.reference_evidence import compare_reference_evidence
+from refchecker.utils.verification_cache import build_verification_cache_key, cached_verification_matches
 
 REPOSITORY = {'name': 'pebbles', 'description': 'A simple pebble library', 'owner': {'login': 'pbl'},
               'created_at': '2011-02-13T00:00:00Z', 'archived': False}
@@ -35,6 +36,16 @@ def test_a_person_or_organization_behind_the_account_is_no_error(github, authors
     row = _check(authors=authors)
     assert (row['status'], row['errors'], row['warnings']) == ('verified', [], [])
     assert row['matched_database'] == 'GitHub' and not row['corrected_reference']
+
+
+@pytest.mark.parametrize('field, database, reused', [
+    ('errors', 'GitHub', False), ('warnings', 'GitHub File', False), ('errors', 'CrossRef', True)])
+def test_an_earlier_author_finding_about_an_account_is_checked_again(field, database, reused):
+    reference = {'title': 'Pebbles', 'authors': ['Quill, A.'], 'year': 2024, 'url': 'https://github.com/pbl/pebbles'}
+    saved = {'status': 'error', 'matched_database': database, 'errors': [], 'warnings': [],
+             'verification_cache_key': build_verification_cache_key(reference), field: [{'error_type': 'author'}]}
+    assert cached_verification_matches(reference, saved) is reused
+    assert cached_verification_matches(reference, {**saved, field: [{'error_type': 'title'}]})
 
 
 def test_the_other_findings_about_a_repository_stay(github):

@@ -218,7 +218,9 @@ def cached_verification_matches(reference, cached_result):
     older projected records can supply their explicit cited snapshot. A result
     for which arXiv did not deliver every version is never replayed. Nor is the
     result of a mere link that has no finding and names no record or page:
-    earlier versions confirmed such links without checking them.
+    earlier versions confirmed such links without checking them. An author
+    finding against a GitHub account is checked again as well: earlier versions
+    took the account for the author.
     """
     if not isinstance(cached_result, Mapping):
         return False
@@ -227,7 +229,11 @@ def cached_verification_matches(reference, cached_result):
         'matched_database', 'matched_db', 'verified_title', 'verified_via_website',
     )):
         return False
-    if has_unchecked_versions([*(cached_result.get('errors') or []), *(cached_result.get('warnings') or [])]):
+    findings = [*(cached_result.get('errors') or []), *(cached_result.get('warnings') or [])]
+    if has_unchecked_versions(findings):
+        return False
+    if str(cached_result.get('matched_database') or cached_result.get('matched_db')).startswith('GitHub') and any(
+            finding.get('error_type') == 'author' for finding in findings if isinstance(finding, Mapping)):
         return False
     current = build_verification_cache_key(reference)
     saved = cached_result.get('verification_cache_key')
