@@ -48,6 +48,28 @@ def test_the_latest_result_says_whether_the_cited_page_could_not_be_read(library
         assert _only_row(library)["page_unreadable"] is unreadable
 
 
+def test_a_page_behind_a_login_could_not_be_read(library):
+    finding = {"error_type": "authentication_required", "verification_reason": "authentication_required", "is_warning": True}
+    asyncio.run(library.upsert_verified_reference({
+        "title": "Synthetic project page", "authors": ["Ada Example"], "year": 2024, "status": "warning", "warnings": [finding]}))
+    assert _only_row(library)["page_unreadable"] is True
+
+
+def test_a_malformed_finding_does_not_block_the_library(library):
+    asyncio.run(library.upsert_verified_reference({"title": "Synthetic widgets in practice", "status": "unverified"}))
+
+    async def damage():
+        import aiosqlite
+
+        async with aiosqlite.connect(library.db_path) as db:
+            await db.execute("UPDATE verified_reference_identity SET result_json = ?",
+                             (json.dumps({"status": "verified", "warnings": [None, "x"]}),))
+            await db.commit()
+
+    asyncio.run(damage())
+    assert _only_row(library)["page_unreadable"] is False
+
+
 def test_an_unreadable_stored_result_names_no_outage(library):
     async def damage():
         import aiosqlite

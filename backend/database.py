@@ -4222,7 +4222,8 @@ class Database:
             result = cls._decode_cached_result(row)
             row["source_unavailable"] = is_source_unavailable(result)
             row["page_unreadable"] = any(
-                issue.get("verification_reason") == "url_access_failed" for issue in result.get("errors") or [])
+                isinstance(issue, dict) and issue.get("verification_reason") in ("url_access_failed", "authentication_required")
+                for issue in (*(result.get("errors") or ()), *(result.get("warnings") or ())))
             del row["result_json"]
             if row["authors"] == json.dumps([URL_REFERENCE]):
                 row["authors"] = "[]"
