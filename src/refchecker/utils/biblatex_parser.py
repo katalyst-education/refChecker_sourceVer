@@ -661,11 +661,15 @@ def parse_biblatex_entry_content(
     
     if not publication.get('venue') and quoted_parts.title and not journal:
         trailing_venue = _venue_before_year(tail)
-        # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
-        bounded = re.search('["\u201c]', content[:quoted_parts.title.start]) or (
-            quoted_parts.author_names and not re.search(r',\s*\w+$', quoted_parts.title.text))
-        if not trailing_venue and not has_locators and bounded:
+        quoted = re.search('["\u201c]', content[:quoted_parts.title.start])
+        if not trailing_venue and not has_locators and (quoted or quoted_parts.author_names):
             trailing_venue = _journal_before_volume(tail)
+            # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
+            # "Title, revisited" does not, and no abbreviated journal goes on with "The" or, after a word, "Nature".
+            last_word = None if quoted else re.search(r',\s*(\w+)$', quoted_parts.title.text)
+            if last_word and not last_word[1].islower() and (
+                    len(last_word[1]) == 1 or not re.match(r'(?:The|Nature)\b', trailing_venue)):
+                trailing_venue = ''
         if trailing_venue:
             publication['venue'] = trailing_venue
     if publication.get('venue'):

@@ -108,7 +108,24 @@ def test_leaves_every_other_ending_without_a_journal(tail):
     assert not _read(BYLINE + "Packing small boxes. " + tail)["journal"]
 
 
+@pytest.mark.parametrize(("title", "journal"), [
+    ("Features of boxes packed in Wuhan, China", "The Lancet"),
+    ("Boxes in Bonn, Germany", "Nature Communications"),
+    ("Boxes in the UK", "Nature"), ("Boxes in Leeds, UK", "Nature"),
+    ("Packing small boxes, revisited", "Nature"), ("Packing small boxes, revisited", "Science"),
+    ("Kisten packen, überarbeitet", "Journal of Neuroscience"),
+])
+def test_a_title_can_end_with_a_word_after_a_comma(title, journal):
+    reference = _read(f"{BYLINE}{title}. {journal} 26, 41–49 (2006).")
+    assert (reference["title"], reference["journal"]) == (title, journal)
+
+
 @pytest.mark.parametrize("citation", [
+    BYLINE + "Packing small boxes, Mater. Science 26, 41 (2006).",
+    BYLINE + "Packing small boxes, J. Food Science 26, 41 (2006).",
+    BYLINE + "Packing small boxes, J. Nature Conservation 26, 41 (2006).",
+    BYLINE + "Packing small boxes, Am. Economic Review 26, 41 (2006).",
+    BYLINE + "Packing small boxes, Biochem. Journal 26, 41 (2006).",
     "J. Ahrens, Packing small boxes, J. Synth. Tests 26, 41 (2006).",
     "Ahrens, J. Packing small boxes, J. Tests 26, 41 (2006).",
     "Ahrens, J. Packing small boxes, Phys. Letters 26, 41 (2006).",
