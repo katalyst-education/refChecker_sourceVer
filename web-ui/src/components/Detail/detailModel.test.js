@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bannerFor, buildDetailRows, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
+import { bannerFor, buildDetailRows, checkSummaryLines, contextMarker, countStatuses, deepSearchState, entrySegments, matchesView, paperItems, startPhaseText, verifiedAuthorsOffer } from './detailModel'
 
 const reference = (number, fields = {}) => ({
   ref_uid: 'r' + number, entry_number: number, title: 'Paper ' + number, status: 'verified', ...fields,
@@ -159,5 +159,54 @@ describe('user verdict after Keep original', () => {
   it('leaves rows without a verdict unchanged', () => {
     const [row] = buildDetailRows([reference(6, { status: 'unverified' })])
     expect(bannerFor(row)).toEqual({ strong: 'Could not verify.', text: ' The paper was not found in any of the searched databases.' })
+  })
+})
+
+describe('what a verified card claims', () => {
+  const cited = { title: 'Example Domain', authors: ['Example Team'], year: 2024, venue: 'Example Journal' }
+  const banner = fields => bannerFor(buildDetailRows([reference(1, { ...cited, cited_metadata: cited, ...fields })])[0])
+  const LINK = { strong: 'The cited link responds.', text: ' The title was matched roughly at most. Authors, year and venue were not confirmed.' }
+  const PDF = { strong: 'The cited link responds.', text: ' The PDF was not read: title, authors, year and venue were not compared.' }
+  const GITHUB = { strong: 'Found on GitHub.', text: ' Title and authors were compared at most with the repository details. Year and venue were not confirmed.' }
+
+  it.each([
+    ['a web page', { matched_database: 'Web Page', verified_via_website: true, author_list_diff: { status: 'uncertain' } }, LINK],
+    ['a page that only names the paper', { matched_database: 'Web page', verified_via_website: true }, LINK],
+    ['a row without a stored source', { verified_via_website: true }, LINK],
+    ['a PDF', { matched_database: 'PDF Document', verified_via_website: true }, PDF],
+    ['a GitHub repository or account', { matched_database: 'GitHub' }, GITHUB],
+    ['a GitHub file', { matched_database: 'GitHub File' }, GITHUB],
+  ])('names only what was checked for %s', (_, fields, expected) => {
+    expect(banner(fields)).toEqual(expected)
+  })
+
+  it('keeps the limits of a web page match beside a suggestion', () => {
+    expect(banner({ matched_database: 'Web Page', verified_via_website: true, suggestions: [{ suggestion_details: 'Add an access date.' }] }))
+      .toEqual({ ...LINK, text: LINK.text + ' Add an access date.' })
+  })
+
+  it('says the same as the checker result behind a user verdict', () => {
+    expect(banner({
+      status: 'unverified', matched_database: 'Web Page', verified_via_website: true,
+      user_verdict: { status: 'unverified', original: { status: 'verified' } },
+    })).toEqual({ strong: 'Marked unverified by you.', text: ' Checker result: Verified — ' + LINK.strong + LINK.text })
+  })
+
+  it.each([
+    ['all cited fields', {}, ' Title, authors, year and venue agree.'],
+    ['a database match whose cited link also names the paper', { verified_via_website: true }, ' Title, authors, year and venue agree.'],
+    ['no cited year and venue', { cited_metadata: { title: 'Example', authors: ['Example Team'] } }, ' Title and authors agree.'],
+    ['a journal instead of a venue', { cited_metadata: { title: 'Example', journal: 'Example Journal' } }, ' Title and venue agree.'],
+    ['only a title', { cited_metadata: { title: 'Example', authors: [], year: null, venue: '' } }, ' Title agrees.'],
+    ['only a link', { cited_metadata: { title: 'https://example.org/', authors: [], url_reference: true } }, ''],
+    ['an uncertain author comparison', { author_list_diff: { status: 'uncertain' } }, ' Title, year and venue agree. The author list could not be confirmed.'],
+    ['uncertain contributor roles', { contributor_assessment: { status: 'uncertain' } }, ' Title, year and venue agree. The author list could not be confirmed.'],
+  ])('lists the compared fields of a database match with %s', (_, fields, text) => {
+    expect(banner({ matched_database: 'CrossRef', ...fields })).toEqual({ strong: 'Matches the published record.', text })
+  })
+
+  it('does not credit the databases with every verified reference in the summary', () => {
+    const rows = buildDetailRows([reference(1, { matched_database: 'Web Page', verified_via_website: true }), reference(2, { matched_database: 'CrossRef' })])
+    expect(checkSummaryLines(rows, countStatuses(rows))[0]).toBe('2 references, 2 verified.')
   })
 })

@@ -237,15 +237,55 @@ function citedPageReason(ref, unavailable) {
   return String(issue?.error_details || '').trim()
 }
 
+const LINK_FINDING = { strong: 'The cited link responds.', text: ' The title was matched roughly at most. Authors, year and venue were not confirmed.' }
+const GITHUB_FINDING = { strong: 'Found on GitHub.', text: ' Title and authors were compared at most with the repository details. Year and venue were not confirmed.' }
+const DIRECT_FINDINGS = {
+  'web page': LINK_FINDING,
+  website: LINK_FINDING,
+  'pdf document': { ...LINK_FINDING, text: ' The PDF was not read: title, authors, year and venue were not compared.' },
+  github: GITHUB_FINDING,
+  'github file': GITHUB_FINDING,
+}
+
+/**
+ * What a match at the cited address showed; null for a database match. There
+ * is no published record behind it: the web page checker even accepts a page
+ * that blocks reading (HTTP 403), and it fills missing fields from the citation.
+ */
+export function directSourceFinding(ref) {
+  const source = ref.matched_database || (ref.verified_via_website ? 'Web page' : '')
+  return DIRECT_FINDINGS[source.trim().toLowerCase()] || null
+}
+
+/** The cited fields a database match confirmed; a field the citation lacks was not compared. */
+function agreementText(ref) {
+  const cited = citedSnapshot(ref)
+  const authorsCited = !cited.url_reference && cited.authors?.length > 0
+  const authorsOpen = authorsCited
+    && [ref.author_list_diff, ref.contributor_assessment].some(assessment => assessment?.status === 'uncertain')
+  const fields = [
+    !cited.url_reference && cited.title && 'title',
+    authorsCited && !authorsOpen && 'authors',
+    cited.year && 'year',
+    (cited.venue || cited.journal || cited.booktitle) && 'venue',
+  ].filter(Boolean)
+  const list = fields.length > 1 ? fields.slice(0, -1).join(', ') + ' and ' + fields[fields.length - 1] : fields[0]
+  const verb = fields.length > 1 || fields[0] === 'authors' ? ' agree.' : ' agrees.'
+  return (list ? ' ' + list[0].toUpperCase() + list.slice(1) + verb : '')
+    + (authorsOpen ? ' The author list could not be confirmed.' : '')
+}
+
 /** Banner copy (§8): a SemiBold sentence and an optional regular sentence. */
 export function bannerFor(row) {
   const { status, ref } = row
   const verdict = verdictBanner(ref)
   if (verdict) return verdict
   if (status === 'verified') {
+    const direct = directSourceFinding(ref)
+    const strong = direct?.strong || 'Matches the published record.'
     const suggestion = (ref.suggestions || [])[0]
-    if (suggestion) return { strong: 'Matches the published record.', text: ' ' + (suggestion.suggestion_details || suggestion.message || suggestion.error_details || 'A formatting suggestion is available.') }
-    return { strong: 'Matches the published record.', text: ' Title, authors, year and venue agree.' }
+    if (suggestion) return { strong, text: (direct?.text || '') + ' ' + (suggestion.suggestion_details || suggestion.message || suggestion.error_details || 'A formatting suggestion is available.') }
+    return { strong, text: direct?.text || agreementText(ref) }
   }
   if (status === 'unverified' && isSourceUnavailableReference(ref)) {
     const reason = citedPageReason(ref, true)
@@ -439,7 +479,7 @@ const refsList = rows => rows.slice(0, 6).map(row => row.label.entry).join(', ')
 
 /** Bullet points of "Summary of this check", written from the results. */
 export function checkSummaryLines(rows, counts) {
-  const lines = [rows.length + ' references, ' + counts.verified + ' verified against the databases.']
+  const lines = [rows.length + ' references, ' + counts.verified + ' verified.']
   const attention = rows.filter(row => row.status === 'warning' || row.status === 'error')
   if (attention.length) lines.push(attention.length + (attention.length === 1 ? ' needs' : ' need') + ' your decision: ' + refsList(attention) + '.')
   const corrected = rows.filter(row => row.status === 'corrected')

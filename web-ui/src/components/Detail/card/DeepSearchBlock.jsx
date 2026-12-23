@@ -2,6 +2,7 @@ import { exportReferenceAsStyle } from '../../../utils/formatters'
 import { sourceCountText } from '../../../utils/databaseHealth'
 import DetailButton from '../DetailButton'
 import { CheckmarkIcon, MagicWandIcon } from '../DetailIcons'
+import { directSourceFinding } from '../detailModel'
 
 const doiOf = ref => String(ref?.doi || ref?.verified_doi || '').replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
 
@@ -29,6 +30,7 @@ export default function DeepSearchBlock({ state, format, on, suggestBusy }) {
     let text
     try { text = exportReferenceAsStyle(record, format, 0) } catch { text = record.title || '' }
     const source = record.matched_database || 'the databases'
+    const direct = directSourceFinding(record)
     return (
       <section className="sv-deep sv-deep--success" aria-label="Deep search">
         <div className="sv-deep__status">
@@ -36,7 +38,7 @@ export default function DeepSearchBlock({ state, format, on, suggestBusy }) {
           <p className="sv-deep__title">Deep search found a verified match</p>
           <button type="button" className="no-hover-fx sv-dlink" onClick={on.deepSearch}>Search again</button>
         </div>
-        <p className="sv-deep__text">{searched + '. ' + source + ' has a record that matches this reference.'}</p>
+        <p className="sv-deep__text">{searched + '. ' + (direct ? direct.strong + direct.text : source + ' has a record that matches this reference.')}</p>
         <div className="sv-deep__record">
           <p>{text}</p>
           <p className="sv-helper">{'Found in ' + source + (doiOf(record) ? ' · doi.org/' + doiOf(record) : '')}</p>
