@@ -27,6 +27,8 @@
   --sv-warning: #f1c21b;
   --sv-error: #da1e28;
   --sv-text-on-error: #ffffff;
+  // Filled danger buttons keep this red in the dark theme, whose --sv-error is too light for white text.
+  --sv-button-danger: #da1e28;
   --sv-corrected: #4589ff;
   --sv-unverified: #8d8d8d;
   --sv-not-checked: #ffffff;

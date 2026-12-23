@@ -87,7 +87,7 @@ select.sv-settings__field { padding-inline-end: 40px; appearance: none; cursor: 
 .sv-settings__button:hover:not(:disabled) { background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-settings__button:disabled { border-color: var(--sv-border-subtle-01); color: var(--sv-text-helper); cursor: not-allowed; }
 .sv-settings__button--danger { padding-inline: 12px; border-color: var(--sv-error); background: var(--sv-layer-01); color: var(--sv-tag-red); letter-spacing: 0; line-height: 20px; }
-.sv-settings__button--danger:hover:not(:disabled) { background: var(--sv-error); color: var(--sv-text-on-color); }
+.sv-settings__button--danger:hover:not(:disabled) { background: var(--sv-button-danger); color: var(--sv-text-on-color); }
 
 .sv-settings__below { display: flex; flex-direction: column; gap: 6px; margin-block-start: 8px; min-inline-size: 0; }
 .sv-settings__message { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); overflow-wrap: anywhere; }

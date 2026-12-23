@@ -61,7 +61,7 @@
 .sv-button--primary { background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-button--primary:hover:not(:disabled) { filter: brightness(0.88); }
 .sv-button--secondary { background: var(--sv-text-secondary); color: var(--sv-layer-01); }
-.sv-button--danger { background: var(--sv-error); color: var(--sv-text-on-color); }
+.sv-button--danger { background: var(--sv-button-danger); color: var(--sv-text-on-color); }
 .sv-button--tertiary { min-block-size: 34px; padding: 7px 12px 7px 16px; border-color: var(--sv-primary); background: transparent; color: var(--sv-primary); }
 .sv-button--tertiary:hover:not(:disabled) { background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-button--ghost { min-block-size: 32px; padding: 7px 12px; background: transparent; color: var(--sv-primary); }
