@@ -56,7 +56,7 @@ export default function CardActions({ row, canApply, verifiedAuthors, pending, s
   return (
     <Actions containerRef={container} onKeyDown={escape} error={error} note={note} after={prompt}>
       {!canApply && verifiedAuthors?.length ? (
-        <DetailButton kind="primary" icon={CheckmarkIcon} width={170} inset={9} disabled={busy || searching || asking}
+        <DetailButton kind="primary" icon={CheckmarkIcon} inset={9} disabled={busy || searching || asking}
           title={'Replace the cited authors with the verified list: ' + verifiedAuthors.join('; ')}
           onClick={on.takeVerifiedAuthors}>Use verified authors</DetailButton>
       ) : (
