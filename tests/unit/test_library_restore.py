@@ -223,6 +223,7 @@ def test_an_unusable_reference_is_reported_and_does_not_stop_the_others(library)
 def test_a_check_deleted_meanwhile_stays_deleted(library, monkeypatch):
     _check(library, [WIDGETS], "2024-01-01 10:00:00")
     deleted = _check(library, [GADGETS], "2024-02-01 10:00:00")
+    _check(library, [REPORT], "2024-03-01 10:00:00")
     asyncio.run(library.clear_verified_references())
     upsert = library.upsert_verified_reference
 
@@ -232,7 +233,7 @@ def test_a_check_deleted_meanwhile_stays_deleted(library, monkeypatch):
 
     monkeypatch.setattr(library, "upsert_verified_reference", deleting)
     assert _restore(library)["errors"] == 0
-    assert [row["title"] for row in _rows(library).values()] == [WIDGETS["title"]]
+    assert {row["title"] for row in _rows(library).values()} == {WIDGETS["title"], REPORT["title"]}
 
 
 def test_a_series_that_a_later_citation_left_out_does_not_return(library):
