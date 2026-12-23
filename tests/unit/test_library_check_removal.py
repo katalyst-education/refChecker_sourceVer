@@ -190,15 +190,63 @@ class TestRowsFromBeforeTheSightings:
         assert asyncio.run(library.delete_check(deleted))
         assert _remove(library, first) == {"removed": 0, "kept": 1}
 
-    def test_title_keys_and_unreadable_results(self, library):
+    def test_a_row_without_a_doi_is_found_by_its_title(self, library):
         report = {"title": "Synthetic annual water quality survey", "authors": ["Bo Sample"], "year": 2019, "status": "unverified"}
         first = _check(library, [report])
-        broken = _check(library, [OTHER])
+        _check(library, [OTHER])
         _as_written_by_an_older_version(library, 2)
-        with sqlite3.connect(library.db_path) as con:
-            con.execute("UPDATE check_history SET results_json = '{not json' WHERE id = ?", (broken,))
         assert _remove(library, first) == {"removed": 1, "kept": 0}
         assert _seen(library) == {"other": 2}
+
+    @pytest.mark.parametrize("history_is_empty", [True, False])
+    def test_a_row_older_than_every_known_check_was_seen_by_a_deleted_one(self, library, history_is_empty):
+        deleted = _check(library, [SHARED])
+        kept_check = None if history_is_empty else _check(library, [SHARED])
+        assert asyncio.run(library.delete_check(deleted))
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE verified_reference_identity SET first_seen = '2020-01-01 10:00:00'")
+        _as_written_by_an_older_version(library, 6)
+        new = _check(library, [SHARED])
+        for check_id in filter(None, (new, kept_check)):
+            assert _preview(library, check_id) == _remove(library, check_id) == {"removed": 0, "kept": 1}
+
+    def test_first_seen_moves_on_with_the_check_it_came_from(self, library):
+        first, second = _check(library, [SHARED]), _check(library, [SHARED])
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE verified_reference_identity SET first_seen = '2020-01-01 10:00:05'")
+            con.execute("UPDATE check_history SET timestamp = '2020-01-01 10:00:00' WHERE id = ?", (first,))
+            con.execute("UPDATE check_history SET timestamp = '2021-01-01 10:00:00' WHERE id = ?", (second,))
+        _as_written_by_an_older_version(library, 6)
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+        assert _row(library, "shared")["first_seen"] == "2021-01-01 10:00:00"
+        assert _remove(library, second) == {"removed": 1, "kept": 0}
+
+    def test_a_check_that_cannot_be_read_may_contain_the_row(self, library):
+        first, second, broken = (_check(library, [SHARED]) for _ in range(3))
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE check_history SET results_json = '{not json' WHERE id = ?", (broken,))
+            con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ?", (first,))
+        _as_written_by_an_older_version(library, 3)
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+        assert _remove(library, second) == {"removed": 0, "kept": 1}
+
+    def test_a_reference_removed_from_another_check_was_still_seen_there(self, library):
+        first, second = _check(library, [SHARED]), _check(library, [OTHER, SHARED])
+        assert asyncio.run(library.remove_check_reference(second, None, lambda refs: 1))
+        assert len(asyncio.run(library.get_check_by_id(second))["results"]) == 1
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ? WHERE doi = ?", (first, SHARED["doi"]))
+        _as_written_by_an_older_version(library, 2)
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+
+    def test_a_damaged_reference_does_not_block_the_removal(self, library):
+        first = _check(library, [ONLY])
+        damaged = _check(library, [OTHER])
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE check_history SET results_json = ? WHERE id = ?",
+                        (json.dumps([{"title": None, "authors": {"a": 1}}, "text", None, OTHER]), damaged))
+        _as_written_by_an_older_version(library, 2)
+        assert _remove(library, first) == {"removed": 1, "kept": 0}
 
 
 @pytest.fixture
@@ -252,3 +300,15 @@ def test_a_running_check_has_to_finish_first(library, api):
     for method in ("GET", "DELETE"):
         assert api(17).request(method, path).status_code == 409
     assert _seen(library) == {"only": 1}
+
+
+@pytest.mark.parametrize("registry", ["active_checks", "active_reference_searches"])
+def test_work_that_still_writes_to_the_library_has_to_finish_first(library, api, monkeypatch, registry):
+    """A recheck leaves the check "completed" and stores its references again at the end."""
+    busy, other = (_check(library, [ref], user_id=17) for ref in (ONLY, OTHER))
+    monkeypatch.setattr(main, registry, {"synthetic-session": {"check_id": busy}})
+    for method in ("GET", "DELETE"):
+        response = api(17).request(method, PATH.format(check_id=busy))
+        assert (response.status_code, response.json()["detail"]) == (409, "Wait for the check to finish, then try again.")
+    assert _seen(library) == {"only": 1, "other": 1}
+    assert api(17).delete(PATH.format(check_id=other)).json() == {"removed": 1, "kept": 0}

@@ -4,6 +4,7 @@ A row that only this check contained is deleted. A row that anything else has
 seen as well stays and counts one check less. The check itself is not changed.
 """
 
+import json
 import logging
 from collections import defaultdict
 from typing import Dict, List, NamedTuple, Optional, Set
@@ -26,6 +27,8 @@ class _Kept(NamedTuple):
     others: Set[int]
     # Checks to note one by one: the mark "every check up to here counts" would still include the removed one.
     replaces_mark: Optional[Set[int]]
+    # Set when the removed check was the one that first_seen came from.
+    first_seen: Optional[str]
 
 
 class _Plan(NamedTuple):
@@ -62,7 +65,8 @@ async def remove(database, check_id: int) -> Dict[str, int]:
 
 async def _uncount(db, row: _Kept, check_id: int) -> None:
     await db.execute(
-        "UPDATE verified_reference_identity SET times_seen = ? WHERE identity_key = ?", (row.times_seen, row.key))
+        "UPDATE verified_reference_identity SET times_seen = ?, first_seen = COALESCE(?, first_seen) "
+        "WHERE identity_key = ?", (row.times_seen, row.first_seen, row.key))
     await db.execute(
         "DELETE FROM verified_reference_sighting WHERE identity_key = ? AND check_id = ?", (row.key, check_id))
     if row.replaces_mark is not None:
@@ -85,7 +89,7 @@ async def _uncount(db, row: _Kept, check_id: int) -> None:
 async def _plan(db, check_id: int, saved: _SavedChecks) -> _Plan:
     cursor = await db.execute(
         """
-        SELECT library.identity_key, library.times_seen, library.last_seen_check_id, sighting.check_id
+        SELECT library.identity_key, library.times_seen, library.last_seen_check_id, library.first_seen, sighting.check_id
         FROM verified_reference_identity AS library
         JOIN verified_reference_sighting AS sighting ON sighting.identity_key = library.identity_key
         WHERE library.identity_key IN (
@@ -94,12 +98,14 @@ async def _plan(db, check_id: int, saved: _SavedChecks) -> _Plan:
         (check_id, -check_id),
     )
     rows, sightings = {}, defaultdict(set)
-    for key, times_seen, last_check, sighted in await cursor.fetchall():
-        rows[key] = (times_seen or 0, last_check)
+    for key, times_seen, last_check, first_seen, sighted in await cursor.fetchall():
+        rows[key] = (times_seen or 0, last_check, first_seen)
         sightings[key].add(sighted)
+    cursor = await db.execute("SELECT id, timestamp FROM check_history WHERE timestamp IS NOT NULL")
+    started = dict(await cursor.fetchall())
 
     plan = _Plan([], [])
-    for key, (times_seen, last_check) in rows.items():
+    for key, (times_seen, last_check, first_seen) in rows.items():
         checks = {sighted for sighted in sightings[key] if sighted > 0}
         # A negative number marks a row counted before the table existed (see LIBRARY_SIGHTING_DDL).
         mark = -min(sightings[key]) if min(sightings[key]) <= 0 else None
@@ -109,19 +115,24 @@ async def _plan(db, check_id: int, saved: _SavedChecks) -> _Plan:
         if check_id not in checks | counted_before:
             continue
         others = (checks | counted_before) - {check_id}
+        first_seen_now = None
         if mark is None:
             # Seen by a run without a stored check, which only the counter knows about.
             seen_elsewhere = times_seen > len(checks)
         else:
             # An old counter is no evidence, it grew several times per check. But a row that
-            # is older than this check has been seen before, even if that check was deleted.
-            seen_elsewhere = _OLD_COUNTER < mark < check_id
+            # is older than the checks known to contain it was seen by one that is deleted now.
+            known = [started[check] for check in (check_id, *others) if check in started]
+            older = bool(first_seen) and all(first_seen < start for start in known)
+            seen_elsewhere = older or _OLD_COUNTER < mark < check_id
+            if others and not older and others <= started.keys():
+                first_seen_now = max(first_seen or "", min(started[check] for check in others))
         if not others and not seen_elsewhere:
             plan.removed.append(key)
             continue
         plan.kept.append(_Kept(
             key, max(times_seen - 1, 1), last_check == check_id, others,
-            counted_before - {check_id} if check_id in counted_before else None,
+            counted_before - {check_id} if check_id in counted_before else None, first_seen_now,
         ))
     return plan
 
@@ -129,6 +140,8 @@ async def _plan(db, check_id: int, saved: _SavedChecks) -> _Plan:
 async def _saved_checks(database, check_id: int) -> _SavedChecks:
     """Which saved checks contain the rows of this check that were counted before sightings were stored."""
     async with aiosqlite.connect(database.db_path) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN")  # One snapshot for all lookups.
         cursor = await db.execute(
             "SELECT MIN(check_id) FROM verified_reference_sighting WHERE check_id <= ? OR (check_id <= 0 AND "
             "identity_key IN (SELECT identity_key FROM verified_reference_sighting WHERE check_id = ?))",
@@ -143,8 +156,8 @@ async def _saved_checks(database, check_id: int) -> _SavedChecks:
             (check_id, check_id),
         )
         wanted = {key for (key,) in await cursor.fetchall()}
-        for ref in await _saved_references(database, db, check_id):
-            wanted.add(await _library_key(database, ref))
+        for ref in await _saved_references(database, db, check_id) or ():
+            wanted.add(await _library_key(database, db, ref))
         wanted.discard(None)
         cursor = await db.execute("SELECT alias_key FROM verified_reference_identity_alias")
         addresses = wanted | {alias for (alias,) in await cursor.fetchall()}
@@ -153,27 +166,39 @@ async def _saved_checks(database, check_id: int) -> _SavedChecks:
         cursor = await db.execute(
             "SELECT id FROM check_history WHERE id <= ? AND results_json IS NOT NULL AND results_json != ''", (-mark,))
         for (saved_id,) in await cursor.fetchall():
-            for ref in await _saved_references(database, db, saved_id):
-                key = await _library_key(database, ref, addresses)
-                if key in wanted:
-                    found[key].add(saved_id)
+            references = await _saved_references(database, db, saved_id)
+            if references is None:
+                # It may contain any of the rows. Better keep one too many than delete it.
+                keys = wanted
+            else:
+                keys = wanted & {await _library_key(database, db, ref, addresses) for ref in references}
+            for key in keys:
+                found[key].add(saved_id)
     return found
 
 
-async def _saved_references(database, db, check_id: int) -> list:
-    saved = await database._read_saved_results(db, check_id, "id")
-    return saved[-1] if saved else []
+async def _saved_references(database, db, check_id: int) -> Optional[list]:
+    """The references a check has or had before the user took them out of its list; None if they cannot be read."""
+    saved = await database._read_saved_results(db, check_id, "CAST(removed_references_json AS BLOB)")
+    if saved is None:
+        return None
+    removed, results = saved
+    try:
+        return results + [item["reference"] for item in json.loads(removed or "[]")]
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
-async def _library_key(database, ref, addresses: Optional[Set[str]] = None) -> Optional[str]:
+async def _library_key(database, db, ref, addresses: Optional[Set[str]] = None) -> Optional[str]:
     """The key of the library row for a saved reference; with ``addresses``, skip DOIs and arXiv IDs outside them."""
     try:
         key = database.reference_identity_key(ref)
         # A DOI or arXiv ID names its row directly. Only a title has to be compared with stored rows.
         if addresses is not None and key and key.startswith(("doi:", "arxiv:")) and key not in addresses:
             return None
-        row = await database.lookup_reference_identity(ref)
-    except (AttributeError, TypeError, ValueError) as error:
-        logger.warning("A saved reference could not be matched with the library: %s", error)
+        row = await database.find_reference_identity(db, ref)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        # Without a key it could not be stored in the library either.
+        logger.warning("A saved reference could not be matched with the library: %r", error)
         return None
     return row["identity_key"] if row else None

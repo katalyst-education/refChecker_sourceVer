@@ -139,6 +139,10 @@ file backup in that case.
 - The rollback is all or nothing per migration. One changed group blocks the
   rollback of every group of that migration.
 - A new library column added between merge and rollback blocks the rollback.
+- "Remove references from library" counts by check. After merging with a row from
+  an older version, removing the same check again lowers "Seen" once more. After a
+  rollback, a row can stay that only the removed check had seen. No row is deleted
+  that another check needs.
 - Saved checks are not rewritten. A stored weak key does not resolve through
   its alias; it can only name a row stored under that exact key.
 - The warning that compares a reference with other library rows matches on the

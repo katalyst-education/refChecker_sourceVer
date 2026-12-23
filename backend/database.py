@@ -3755,25 +3755,29 @@ class Database:
 
     async def lookup_reference_identity(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Read a Seen Refs identity, independent of verdict replay eligibility."""
-        ident = self.reference_identity_key(ref)
-        if not ident:
-            return None
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             await db.execute("BEGIN")  # Keep the key and its row in the same read snapshot.
-            ident = await self._resolve_identity_alias(db, ident, ref)
-            row = await self._select_reference_identity(db, ident)
-            if not ident.startswith("title:"):
-                return row
-            if ":report:" in ident or (row and self._stored_report_parts(row).number):
-                resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
-                resolved = await self._resolve_identity_alias(db, resolved, ref)
-                return row if resolved == ident else await self._select_reference_identity(db, resolved)
-            undesignated_key = ident + ":undesignated"
-            fallback = await self._resolve_identity_alias(db, undesignated_key, ref)
-            if row is not None and fallback == undesignated_key:
-                return row
-            return await self._select_reference_identity(db, fallback)
+            return await self.find_reference_identity(db, ref)
+
+    async def find_reference_identity(self, db, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The same on an open connection whose rows are ``aiosqlite.Row``."""
+        ident = self.reference_identity_key(ref)
+        if not ident:
+            return None
+        ident = await self._resolve_identity_alias(db, ident, ref)
+        row = await self._select_reference_identity(db, ident)
+        if not ident.startswith("title:"):
+            return row
+        if ":report:" in ident or (row and self._stored_report_parts(row).number):
+            resolved, _, _ = await self._report_designation_identity(db, ref, ident, require_number_match=True)
+            resolved = await self._resolve_identity_alias(db, resolved, ref)
+            return row if resolved == ident else await self._select_reference_identity(db, resolved)
+        undesignated_key = ident + ":undesignated"
+        fallback = await self._resolve_identity_alias(db, undesignated_key, ref)
+        if row is not None and fallback == undesignated_key:
+            return row
+        return await self._select_reference_identity(db, fallback)
 
     @classmethod
     async def _resolve_identity_alias(cls, db, ident: str, ref: Optional[Dict[str, Any]] = None) -> str:
