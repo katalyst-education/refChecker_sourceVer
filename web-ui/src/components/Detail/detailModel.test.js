@@ -165,15 +165,14 @@ describe('user verdict after Keep original', () => {
 describe('what a verified card claims', () => {
   const cited = { title: 'Example Domain', authors: ['Example Team'], year: 2024, venue: 'Example Journal' }
   const banner = fields => bannerFor(buildDetailRows([reference(1, { ...cited, cited_metadata: cited, ...fields })])[0])
-  const LINK = { strong: 'The cited link responds.', text: ' The title was matched roughly at most. Authors, year and venue were not confirmed.' }
-  const PDF = { strong: 'The cited link responds.', text: ' The PDF was not read: title, authors, year and venue were not compared.' }
-  const GITHUB = { strong: 'Found on GitHub.', text: ' Title and authors were compared at most with the repository details. Year and venue were not confirmed.' }
+  const LINK = { strong: 'The cited link responds.', text: ' Title, authors, year and venue were not confirmed against a published record.' }
+  const GITHUB = { ...LINK, strong: 'Found on GitHub.' }
 
   it.each([
     ['a web page', { matched_database: 'Web Page', verified_via_website: true, author_list_diff: { status: 'uncertain' } }, LINK],
     ['a page that only names the paper', { matched_database: 'Web page', verified_via_website: true }, LINK],
     ['a row without a stored source', { verified_via_website: true }, LINK],
-    ['a PDF', { matched_database: 'PDF Document', verified_via_website: true }, PDF],
+    ['a PDF', { matched_database: 'PDF Document', verified_via_website: true }, LINK],
     ['a GitHub repository or account', { matched_database: 'GitHub' }, GITHUB],
     ['a GitHub file', { matched_database: 'GitHub File' }, GITHUB],
   ])('names only what was checked for %s', (_, fields, expected) => {

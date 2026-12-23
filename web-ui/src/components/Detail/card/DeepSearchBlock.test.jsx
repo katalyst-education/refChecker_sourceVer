@@ -27,6 +27,6 @@ describe('DeepSearchBlock match', () => {
 
   it('says what was checked when only the cited page answered', () => {
     show({ matched_database: 'Web Page', verified_via_website: true })
-    expect(screen.getByText('12 active sources searched. The cited link responds. The title was matched roughly at most. Authors, year and venue were not confirmed.')).toBeVisible()
+    expect(screen.getByText('12 active sources searched. The cited link responds. Title, authors, year and venue were not confirmed against a published record.')).toBeVisible()
   })
 })

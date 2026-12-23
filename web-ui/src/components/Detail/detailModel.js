@@ -237,24 +237,21 @@ function citedPageReason(ref, unavailable) {
   return String(issue?.error_details || '').trim()
 }
 
-const LINK_FINDING = { strong: 'The cited link responds.', text: ' The title was matched roughly at most. Authors, year and venue were not confirmed.' }
-const GITHUB_FINDING = { strong: 'Found on GitHub.', text: ' Title and authors were compared at most with the repository details. Year and venue were not confirmed.' }
-const DIRECT_FINDINGS = {
-  'web page': LINK_FINDING,
-  website: LINK_FINDING,
-  'pdf document': { ...LINK_FINDING, text: ' The PDF was not read: title, authors, year and venue were not compared.' },
-  github: GITHUB_FINDING,
-  'github file': GITHUB_FINDING,
+const LINK_RESPONDS = 'The cited link responds.'
+const DIRECT_SOURCES = {
+  'web page': LINK_RESPONDS, website: LINK_RESPONDS, 'pdf document': LINK_RESPONDS,
+  github: 'Found on GitHub.', 'github file': 'Found on GitHub.',
 }
 
 /**
  * What a match at the cited address showed; null for a database match. There
- * is no published record behind it: the web page checker even accepts a page
- * that blocks reading (HTTP 403), and it fills missing fields from the citation.
+ * is no published record behind it: the checker compares a page only roughly,
+ * does not read a PDF and accepts a page that blocks reading (HTTP 403).
  */
 export function directSourceFinding(ref) {
   const source = ref.matched_database || (ref.verified_via_website ? 'Web page' : '')
-  return DIRECT_FINDINGS[source.trim().toLowerCase()] || null
+  const strong = DIRECT_SOURCES[source.trim().toLowerCase()]
+  return strong ? { strong, text: ' Title, authors, year and venue were not confirmed against a published record.' } : null
 }
 
 /** The cited fields a database match confirmed; a field the citation lacks was not compared. */
