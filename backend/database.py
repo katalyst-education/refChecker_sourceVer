@@ -1114,9 +1114,6 @@ class Database:
         # Cleanup, backfill and marker belong together: a failed backfill undoes
         # all of them, so the next start repeats it without counting refs twice.
         await db.execute("SAVEPOINT seen_refs_migration")
-        # After a failed attempt there are sightings already, but of the rows replaced here.
-        # _create_library_sightings adds the table again.
-        await db.execute("DROP TABLE IF EXISTS verified_reference_sighting")
 
         # Rows whose status was a real verification but whose result has none of
         # the new keys are pre-split. Matched in SQL: parsing the JSON per row
@@ -1228,6 +1225,17 @@ class Database:
                 logger.warning("seen-refs v3 backfill failed, retrying on the next start: %s", e)
                 return
 
+        async with db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_reference_sighting'"
+        ) as cursor:
+            if await cursor.fetchone():
+                # An earlier attempt failed after which sightings were recorded, but of rows
+                # that may just have been replaced or counted again: none of them is evidence.
+                await db.execute(
+                    "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
+                    "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
+                    "WHERE identity_key IS NOT NULL"
+                )
         await db.execute(
             "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('seen_refs_v', ?)",
             (str(TARGET_VERSION),),
