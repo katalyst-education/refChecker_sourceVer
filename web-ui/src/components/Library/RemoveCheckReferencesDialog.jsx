@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { previewCheckLibraryRemoval, removeCheckFromLibrary } from '../../utils/api'
 import StartDialog from '../Start/StartDialog'
-import { checkRemovalNotice, checkRemovalPreview } from './libraryModel'
+import { checkRemovalNotice, checkRemovalPreview, skippedLegacyRows } from './libraryModel'
 
 const failure = (error, fallback) => typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
 
@@ -37,6 +37,7 @@ export default function RemoveCheckReferencesDialog({ checkId, title, onClose, o
       <p>Remove the references of “{title}” from the reference library?</p>
       {!counts && !error && <p role="status">Looking up the references of this check…</p>}
       {counts && <p>{checkRemovalPreview(counts)}</p>}
+      {counts?.skipped > 0 && <p>{skippedLegacyRows(counts.skipped)}</p>}
       {found && <p>The check itself stays as it is. “Add references from earlier checks” in the library brings its references back.</p>}
     </StartDialog>
   )

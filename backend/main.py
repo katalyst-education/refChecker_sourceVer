@@ -10884,9 +10884,10 @@ async def list_seen_references(
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
     stays = None
+    check_counts = None
     if check_id is not None:
         await _get_accessible_check_or_404(check_id, current_user)
-        stays = await library_check_removal.rows_of_check(db, check_id)
+        stays, check_counts = await library_check_removal.filter_rows(db, check_id)
     # One snapshot: counters read separately from the page can disagree with it
     # (even go negative) while a running check adds references.
     page = await db.seen_references_page(
@@ -10897,8 +10898,7 @@ async def list_seen_references(
     if stays is not None:
         for row in rows:
             row["stays"] = stays[row["identity_key"]]
-        kept = sum(stays.values())
-        of_check = {"check": {"removed": len(stays) - kept, "kept": kept}}
+        of_check = {"check": check_counts}
     return {
         **of_check,
         "total": total,

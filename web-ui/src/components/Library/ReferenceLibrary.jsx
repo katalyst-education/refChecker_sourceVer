@@ -8,7 +8,7 @@ import { ArrowLeftIcon, ArrowRightIcon, SearchIcon, TrashCanIcon } from '../Star
 import { BookIcon, ChevronDownIcon, LaunchIcon } from '../Shell/ShellIcons'
 import ManageLibraryMenu from './ManageLibraryMenu'
 import RemoveCheckReferencesDialog from './RemoveCheckReferencesDialog'
-import { PAGE_SIZE, STATUS_FILTERS, canDeleteLibraryReferences, checkOptions, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, references, searchUrl, storedVerdict } from './libraryModel'
+import { PAGE_SIZE, STATUS_FILTERS, canDeleteLibraryReferences, checkOptions, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, references, searchUrl, skippedLegacyRows, storedVerdict } from './libraryModel'
 import '../Start/StartPage.scss'
 import '../Pages/Pages.scss'
 import './Library.scss'
@@ -69,7 +69,7 @@ function LibraryRow({ item, onOpenCheck, onRemove, markStaying }) {
 }
 
 /** Names the chosen check and offers to take its references out of the library, whatever the search shows of them. */
-function CheckBar({ title, total, shown, onRemove, onShowAll }) {
+function CheckBar({ title, total, shown, skipped, onRemove, onShowAll }) {
   const part = shown < total
   return (
     <div className="sv-library__bar" role="region" aria-label="References of this check">
@@ -77,6 +77,7 @@ function CheckBar({ title, total, shown, onRemove, onShowAll }) {
       {onRemove && total > 0 && <button type="button" className="no-hover-fx" onClick={onRemove}>
         {part ? 'Remove all ' + references(total) : 'Remove these references'}<TrashCanIcon size={16} /></button>}
       <button type="button" className="no-hover-fx" onClick={onShowAll}>Show all checks</button>
+      {skipped > 0 && <p className="sv-library__skipped">{skippedLegacyRows(skipped)}</p>}
     </div>
   )
 }
@@ -117,7 +118,9 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
           return
         }
         setData({ items, total, matched, counts: body.counts || null, growth: body.recent_growth || NO_GROWTH, dbPath: body.db_path || '',
-          ofCheck: request.checkId && body.check ? { id: request.checkId, total: body.check.removed + body.check.kept } : null })
+          ofCheck: request.checkId && body.check ? {
+            id: request.checkId, total: body.check.removed + body.check.kept, skipped: body.check.skipped ?? 0,
+          } : null })
         setError('')
       })
       .catch((problem) => {
@@ -264,7 +267,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
               </div>
             </div>
 
-            {ofCheck && <CheckBar title={chosenCheck.title} total={ofCheck.total} shown={data.matched}
+            {ofCheck && <CheckBar title={chosenCheck.title} total={ofCheck.total} shown={data.matched} skipped={ofCheck.skipped}
               onRemove={canDelete ? () => setDialog({ type: 'check', check: chosenCheck }) : null}
               onShowAll={() => setRequest(current => ({ ...current, checkId: null, offset: 0 }))} />}
 
@@ -284,7 +287,8 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
                 ))}
                 {!data.items.length && (
                   <div role="row" className="sv-library__row sv-library__row--empty">
-                    <div role="cell" className="sv-library__cell">{ofCheck?.total === 0 ? 'The library has no references from this check.'
+                    <div role="cell" className="sv-library__cell">{ofCheck?.total === 0
+                      ? (ofCheck.skipped ? 'No library references can be matched with certainty to this check.' : 'The library has no references from this check.')
                       : request.q ? 'No references match this search.' : 'No references with this status.'}</div>
                   </div>
                 )}

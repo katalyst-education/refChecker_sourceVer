@@ -81,6 +81,7 @@
 .sv-library__bar button { display: inline-flex; align-items: center; gap: 12px; min-block-size: 48px; padding: 0 16px; border: 0; border-inline-start: 1px solid currentColor; background: transparent; color: inherit; font-family: var(--sv-font); font-size: 14px; line-height: 20px; cursor: pointer; }
 .sv-library__bar button:hover { text-decoration: underline; }
 .sv-page .sv-library__bar button:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+.sv-library__skipped { flex: 1 1 100%; margin: 0; padding: 8px 16px; border-block-start: 1px solid currentColor; }
 
 .sv-library__stays { font-size: 12.5px; line-height: 19px; font-weight: 500; color: var(--sv-primary); }
 .sv-library__growth { color: var(--sv-text-secondary); }

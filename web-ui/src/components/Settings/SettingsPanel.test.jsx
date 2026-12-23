@@ -205,7 +205,7 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close browser' }))
 
     await waitFor(() => expect(mocks.closeAuthenticatedSourceSession).toHaveBeenCalled())
-    expect(screen.getByText('No authenticated source browser is currently open.')).toBeInTheDocument()
+    expect(await screen.findByText('No authenticated source browser is currently open.')).toBeInTheDocument()
   })
 
   it('renders Accounts & Teams section in single-user mode without crashing', async () => {

@@ -381,7 +381,7 @@ describe('Reference library filtered by a check', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
     expect(await screen.findByText(/^Removed 12 references of “Seminararbeit Feedback\.docx”/)).toHaveAttribute('role', 'status')
     expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(31)
-    expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null)
+    await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(bar()).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toHaveFocus()
@@ -394,6 +394,36 @@ describe('Reference library filtered by a check', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'podcast' } })
     expect(await within(bar()).findByText('16 references from “' + FEEDBACK + '”, 2 shown')).toBeInTheDocument()
     expect(within(bar()).getByRole('button', { name: 'Remove all 16 references' })).toBeInTheDocument()
+  })
+
+  it('explains skipped legacy rows separately in the filter, dialog and result', async () => {
+    const counts = { removed: 12, kept: 4, skipped: 2 }
+    api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId
+      ? ofCheck({ check: counts }) : page([attention])))
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: counts })
+    api.removeCheckFromLibrary.mockResolvedValue({ data: counts })
+    const skipped = '2 library entries are left unchanged because older checks cannot be matched with certainty.'
+    render(<ReferenceLibrary />)
+    await choose()
+    expect(within(bar()).getByText(skipped)).toBeInTheDocument()
+    expect(within(bar()).getByText('16 references from “' + FEEDBACK + '”')).toBeInTheDocument()
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Remove these references' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Remove references from library' }))
+    expect(await dialog.findByText(skipped)).toBeInTheDocument()
+    expect(dialog.getByText(/^12 references will be removed. 4 stay/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
+    expect(await screen.findByText(/Removed 12 references.*2 library entries are left unchanged/)).toHaveAttribute('role', 'status')
+  })
+
+  it('does not offer removal when only uncertain old rows remain', async () => {
+    api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId
+      ? page([], { total: 40, matched: 0, counts: { all: 0, verified: 0, unverified: 0 }, check: { removed: 0, kept: 0, skipped: 1 } })
+      : page([attention])))
+    render(<ReferenceLibrary />)
+    await choose()
+    expect(within(bar()).getByText('1 library entry is left unchanged because older checks cannot be matched with certainty.')).toBeInTheDocument()
+    expect(screen.getByText('No library references can be matched with certainty to this check.')).toBeInTheDocument()
+    expect(within(bar()).queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument()
   })
 
   it('has nothing to remove for a check without library rows', async () => {

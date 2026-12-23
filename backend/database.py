@@ -3505,6 +3505,7 @@ class Database:
 
     async def _report_designation_identity(
         self, db, ref: Dict[str, Any], ident: str, *, require_number_match: bool = False,
+        possible_keys: Optional[set[str]] = None,
     ) -> tuple[str, Optional[str], tuple[str, str]]:
         """Reuse a compatible existing title key without rekeying stored rows."""
         incoming_title = ref.get("title") or ref.get("verified_title")
@@ -3548,6 +3549,11 @@ class Database:
             if not exact and not (report.number or stored.number) and report.label and stored.label and report.label != stored.label:
                 continue
             candidates.append((key, stored, title if stored.label and not report.label else incoming_title))
+
+        if possible_keys is not None:
+            # Today's preferred row is not necessarily the one that existed when
+            # an old citation lacking a number or series was originally counted.
+            possible_keys.update(key for key, _, _ in candidates)
 
         if any(key == bare_key for key, _, _ in candidates):
             # Keep an already-separated citation stable if one candidate was later removed.
@@ -3766,14 +3772,19 @@ class Database:
             await db.execute("BEGIN")  # Keep the key and its row in the same read snapshot.
             return await self.find_reference_identity(db, ref)
 
-    async def find_stored_identity(self, db, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """The row upsert_verified_reference would write to; a report without its number may belong to a numbered row."""
+    async def legacy_sighting_keys(self, db, ref: Dict[str, Any]) -> set[str]:
+        """Stored rows an old citation could have been counted on, not today's preferred upsert row."""
         ident = self.reference_identity_key(ref)
         if not ident:
-            return None
+            return set()
         ident = await self._resolve_identity_alias(db, ident, ref)
-        ident, _, _ = await self._report_designation_identity(db, ref, ident)
-        return await self._select_reference_identity(db, await self._resolve_identity_alias(db, ident, ref))
+        possible: set[str] = set()
+        ident, _, _ = await self._report_designation_identity(db, ref, ident, possible_keys=possible)
+        ident = await self._resolve_identity_alias(db, ident, ref)
+        if not possible or ident not in possible:
+            if await self._select_reference_identity(db, ident):
+                possible.add(ident)
+        return possible
 
     async def find_reference_identity(self, db, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The same on an open connection whose rows are ``aiosqlite.Row``."""

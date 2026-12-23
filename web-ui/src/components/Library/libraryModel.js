@@ -18,17 +18,22 @@ export const canDeleteLibraryReferences = ({ isLoading, authRequired, localModeC
 export const references = (count) => number(count) + (count === 1 ? ' reference' : ' references')
 const staying = (kept) => number(kept) + (kept === 1 ? ' stays because it was' : ' stay because they were') + ' also seen in other checks'
 
+export const skippedLegacyRows = (skipped) => number(skipped)
+  + (skipped === 1 ? ' library entry is' : ' library entries are')
+  + ' left unchanged because older checks cannot be matched with certainty.'
+
 /** What removing one check from the library is going to do: rows only it contained go, the others count one check less. */
-export function checkRemovalPreview({ removed, kept }) {
-  if (!removed && !kept) return 'The library has no references from this check.'
+export function checkRemovalPreview({ removed, kept, skipped }) {
+  if (!removed && !kept) return skipped ? 'No confirmed references will be removed.' : 'The library has no references from this check.'
   const going = (removed ? references(removed) : 'No reference') + ' will be removed. '
   if (!kept) return going + (removed === 1 ? 'It was not seen in another check.' : 'None of them was seen in another check.')
   return going + staying(kept) + '; ' + (kept === 1 ? 'its' : 'their') + ' “Seen” count goes down.'
 }
 
 /** The same after the fact, with the numbers the server reports. */
-export const checkRemovalNotice = ({ removed, kept }, title) => (
-  'Removed ' + references(removed) + ' of “' + title + '” from the reference library.' + (kept ? ' ' + staying(kept) + '.' : '')
+export const checkRemovalNotice = ({ removed, kept, skipped }, title) => (
+  'Removed ' + references(removed) + ' of “' + title + '” from the reference library.'
+  + (kept ? ' ' + staying(kept) + '.' : '') + (skipped ? ' ' + skippedLegacyRows(skipped) : '')
 )
 
 /** Options of the check filter. Checks of the same name also show when they ran. */
