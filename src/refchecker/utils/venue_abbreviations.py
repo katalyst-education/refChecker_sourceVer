@@ -524,12 +524,12 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     def _strip_connectors(s: str) -> str:
         return ' '.join(t for t in s.split() if t not in _VENUE_CONNECTORS)
 
+    # "Banking and Finance" is "Banking & Finance", but "Business and Economics"
+    # is not "Business Economics", so the word is replaced instead of dropped.
+    if re.sub(r'\b(?:and|und)\b', '&', c1) == re.sub(r'\b(?:and|und)\b', '&', c2):
+        return True
     c1s, c2s = _strip_connectors(c1), _strip_connectors(c2)
     if c1s == c2s:
-        return True
-    # "Banking and Finance" is "Banking & Finance". Only for equal names: without
-    # its "and", "Science and Engineering" would abbreviate "Science and Engineering Ethics".
-    if [t for t in c1s.split() if t not in ('and', 'und')] == [t for t in c2s.split() if t not in ('and', 'und')]:
         return True
     # Token-by-token abbreviation match in EITHER direction (either side may be
     # the abbreviated form). _looks_like_word_abbreviation drops stopwords.

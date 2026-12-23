@@ -67,6 +67,8 @@ def test_a_written_out_and_names_the_same_journal(cited, deposited):
     ("Science and Engineering", "Science and Engineering Ethics"),
     ("Journal of Banking and Finance", "Journal of Banking"),
     ("Journal of Banking and Finance", "Journal of Finance"),
+    ("Journal of Business and Economics", "Journal of Business Economics"),
+    ("Journal of Marketing Management", "Journal of Marketing and Management"),
 ])
 def test_a_written_out_and_does_not_join_other_journals(cited, deposited):
     assert not matches_cited_venue(cited, [deposited])
@@ -96,7 +98,8 @@ def test_reads_the_journal_after_other_title_endings(citation):
     "Part 12, 3–9 (2015).", "Preprint 12, 3–9 (2004).", "A review of Science 12, 3–9 (2015).",
     *(f"{word} 12, 34–56 (2015)." for word in (
         "Kapitel", "Teil", "Band", "Heft", "Vol", "Abstract", "Paper", "Session", "Springer", "Annals of Mathematics Studies",
-        "Book", "Lecture", "Figure", "Table", "Tagungsband", "Science China")),
+        "Book", "Lecture", "Figure", "Table", "Tagungsband", "Science China",
+        "Volume", "Issue", "Article", "Pages", "Seite", "Erratum", "Bulletin", "Elsevier")),
     # No complete, unambiguous volume, pages and year.
     "Nature 521 (2015).", "Nature (2015).", "Nature 521, 436–444 (in press).",
     "Nature 521, 436–444 (2015); correction 522, 12 (2015).",

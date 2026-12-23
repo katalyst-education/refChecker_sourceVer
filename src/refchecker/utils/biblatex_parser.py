@@ -81,7 +81,7 @@ _FULL_JOURNAL_NAME = re.compile(
 _NOT_A_JOURNAL = re.compile(
     r'^an?\b|\b(?:in|proceedings|conference|symposium|workshop|session|press|springer|report|paper|abstract|part|'
     r'chapter|section|series|supplement|vol|kapitel|teil|band|heft|tagungsband|book|lecture|'
-    r'figure|table|mathematics studies)\b|^science china$',  # "Science China" is printed without its section
+    r'figure|table|erratum|elsevier|mathematics studies)\b|^(?:bulletin|science china)$',  # "Science China" is printed without its section
     re.IGNORECASE,
 )
 
@@ -664,7 +664,7 @@ def parse_biblatex_entry_content(
         # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
         bounded = re.search('["\u201c]', content[:quoted_parts.title.start]) or (
             quoted_parts.author_names and not re.search(r',\s*\w+$', quoted_parts.title.text))
-        if not trailing_venue and bounded:
+        if not trailing_venue and not has_locators and bounded:
             trailing_venue = _journal_before_volume(tail)
         if trailing_venue:
             publication['venue'] = trailing_venue
