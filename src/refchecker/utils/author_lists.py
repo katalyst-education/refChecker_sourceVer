@@ -156,6 +156,9 @@ def diff_author_lists(cited, actual):
                       reason='citation_truncated' if cited_truncated else 'authors_not_cited')
     elif not actual_names:
         result.update(status='uncertain', reason='actual_authors_unavailable')
+    elif actual_record.get('github_metadata') and (missing or extra):
+        # The account that hosts a repository does not name the people or the organization behind it.
+        result.update(status='uncertain', reason='repository_account', missing=[], extra=[], substitutions=[])
     else:
         from refchecker.utils.corporate_authorship import institutional_report, supported_institutional_citation
         if (missing or extra) and institutional_report(cited_record, actual_record, cited_names, actual_names):
@@ -197,7 +200,8 @@ def author_list_findings(diff):
     """Render a complete reviewable finding without guessing a replacement list."""
     if diff['status'] not in {'different', 'uncertain'}:
         return []
-    if diff['reason'] in {'actual_authors_unavailable', 'contributor_roles_unverified', 'citation_truncated', 'copied_web_metadata'}:
+    if diff['reason'] in {'actual_authors_unavailable', 'contributor_roles_unverified', 'citation_truncated',
+                          'copied_web_metadata', 'repository_account'}:
         return []
     if diff['reason'] == 'institutional_authorship_unverified':
         return [{'warning_type': 'author',

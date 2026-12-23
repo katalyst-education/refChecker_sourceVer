@@ -54,10 +54,11 @@ def compare_reference_evidence(reference, evidence):
     cited_contributors = normalize_contributors(reference)
     author_roles_uncertain = any(item['assessment']['role_evidence'] and item['assessment']['status'] != 'resolved'
                                  for item in (contributors, cited_contributors))
-    compare('author', EnhancedHybridReferenceChecker._candidate_author_names(reference),
-            None if author_roles_uncertain else EnhancedHybridReferenceChecker._candidate_author_names(evidence),
-            lambda a, b: diff_author_lists(reference, evidence)['status'] == 'confirmed')
     author_diff = diff_author_lists(reference, evidence)
+    names_no_authors = author_roles_uncertain or author_diff['reason'] == 'repository_account'
+    compare('author', EnhancedHybridReferenceChecker._candidate_author_names(reference),
+            None if names_no_authors else EnhancedHybridReferenceChecker._candidate_author_names(evidence),
+            lambda a, b: author_diff['status'] == 'confirmed')
     author_field = next(field for field in fields if field['field'] == 'author')
     if not copied_web_metadata and author_diff['status'] == 'uncertain' and author_field['status'] == 'different':
         author_field['status'] = 'unknown'
