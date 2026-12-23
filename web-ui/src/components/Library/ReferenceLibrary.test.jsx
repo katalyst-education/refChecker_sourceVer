@@ -49,6 +49,12 @@ const manage = name => {
 }
 const rowOf = async (title) => (await screen.findByText(title)).closest('[role="row"]')
 
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
 describe('Reference library', () => {
   it('keeps the library readable without offering deletion to a signed-in non-admin', async () => {
     useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 18, is_admin: false } })
@@ -401,8 +407,8 @@ describe('Reference library filtered by a check', () => {
   })
 
   it('only exposes rows and row actions from the current successful request', async () => {
-    const obsolete = Promise.withResolvers()
-    const current = Promise.withResolvers()
+    const obsolete = deferred()
+    const current = deferred()
     render(<ReferenceLibrary />)
     await choose()
     const oldTrash = screen.getByRole('button', { name: 'Remove “Attention is all you need” from the library' })

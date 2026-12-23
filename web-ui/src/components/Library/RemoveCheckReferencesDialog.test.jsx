@@ -16,6 +16,12 @@ const open = () => {
   return { ...props, dialog, submit: () => dialog.getByRole('button', { name: 'Remove from library' }) }
 }
 
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
 describe('RemoveCheckReferencesDialog', () => {
   it.each([
     [{ removed: 12, kept: 4 }, '12 references will be removed. 4 stay because they were also seen in other checks; their “Seen” count goes down.'],
@@ -79,7 +85,7 @@ describe('RemoveCheckReferencesDialog', () => {
   })
 
   it('discards a stale plan and requires a separate confirmation of the new preview', async () => {
-    const refreshedPreview = Promise.withResolvers()
+    const refreshedPreview = deferred()
     api.previewCheckLibraryRemoval.mockResolvedValueOnce(preview({ removed: 1, kept: 0 }))
       .mockReturnValueOnce(refreshedPreview.promise)
     api.removeCheckFromLibrary.mockRejectedValueOnce({ response: { status: 412 } })
