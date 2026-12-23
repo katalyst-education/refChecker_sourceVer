@@ -84,8 +84,11 @@ test('Manage library removes references from exactly one selected scan, not the 
     { id: 1, title: 'Same document.pdf', timestamp },
     { id: 2, title: 'Same document.pdf', timestamp: '2026-01-01 10:00:34' },
   ] } }));
-  await page.route('**/api/references/seen?**', route => {
+  let releaseSelectedRows;
+  const selectedRowsReady = new Promise(resolve => { releaseSelectedRows = resolve; });
+  await page.route('**/api/references/seen?**', async route => {
     const id = Number(new URL(route.request().url()).searchParams.get('check_id'));
+    if (id === 2) await selectedRowsReady;
     return route.fulfill({ json: {
       total: 2, matched: id ? 1 : 2,
       items: (id ? [id] : [1, 2]).map(index => ({ identity_key: 'fixture-' + index, title: 'Reference ' + index })),
@@ -100,9 +103,13 @@ test('Manage library removes references from exactly one selected scan, not the 
   await page.route('**/api/check/*/library-references', route => {
     if (route.request().method() === 'GET') {
       previews.push(new URL(route.request().url()).pathname);
-      return route.fulfill({ json: { removed: 1, kept: 0 }, headers: { etag: '"fixture-plan"' } });
+      const current = previews.length > 1;
+      return route.fulfill({ json: { removed: 1, kept: current ? 1 : 0 }, headers: { etag: current ? '"new-plan"' : '"old-plan"' } });
     }
-    return route.fulfill({ json: { removed: 1, kept: 0 } });
+    if (route.request().headers()['if-match'] === '"old-plan"') {
+      return route.fulfill({ status: 412, json: { detail: 'Removal plan changed' } });
+    }
+    return route.fulfill({ json: { removed: 1, kept: 1 } });
   });
 
   await page.goto('/');
@@ -116,7 +123,11 @@ test('Manage library removes references from exactly one selected scan, not the 
   await expect(filter).toBeFocused();
   await expect(filter).toHaveValue('');
   await expect(filter.getByRole('option', { name: /Same document\.pdf .*#1/ })).toHaveCount(1);
+  await expect(page.getByText('Reference 1', { exact: true })).toBeVisible();
   await filter.selectOption({ label: await filter.getByRole('option', { name: /Same document\.pdf .*#2/ }).textContent() });
+  await expect(page.getByText('Reference 1', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Remove “Reference 1”/ })).toHaveCount(0);
+  releaseSelectedRows();
   await page.getByRole('region', { name: 'References of this check' }).getByRole('button', { name: 'Remove these references' }).click();
   const dialog = page.getByRole('dialog', { name: 'Remove references from library' });
   await expect(dialog.getByText(/Same document\.pdf .*#2/)).toBeVisible();
@@ -124,7 +135,17 @@ test('Manage library removes references from exactly one selected scan, not the 
   expect(previews).toEqual(['/api/check/2/library-references']);
   expect(deletions).toEqual([]);
 
-  await dialog.getByRole('button', { name: 'Remove from library' }).click();
+  const confirm = dialog.getByRole('button', { name: 'Remove from library' });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/library changed/i);
+  await expect(dialog.getByText(/1 reference will be removed. 1 stays/)).toBeVisible();
+  expect(previews).toEqual(['/api/check/2/library-references', '/api/check/2/library-references']);
+  expect(deletions).toEqual([['/api/check/2/library-references', '"old-plan"']]);
+
+  await confirm.click();
   await expect(page.getByText(/Removed 1 reference of .*Same document\.pdf/)).toBeVisible();
-  expect(deletions).toEqual([['/api/check/2/library-references', '"fixture-plan"']]);
+  expect(deletions).toEqual([
+    ['/api/check/2/library-references', '"old-plan"'],
+    ['/api/check/2/library-references', '"new-plan"'],
+  ]);
 });
