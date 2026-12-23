@@ -9,7 +9,6 @@ from refchecker.utils.correction_patch import CORRECTION_FIELDS, CORRECTION_FIEL
 
 
 EDITABLE_REFERENCE_FIELDS = (*CORRECTION_FIELDS, "cited_url", "chapter")
-UNCHECKED_REFERENCE_STATUSES = frozenset({"pending", "checking", "in_progress", "queued", "processing", "started", "unchecked"})
 _FIELD_ALIASES = {alias: field for field, aliases in CORRECTION_FIELD_ALIASES.items() for alias in aliases}
 
 
@@ -137,16 +136,9 @@ def apply_manual_reference_edit(
     overrides: Dict[str, Any],
     *,
     edited_by: Optional[int] = None,
-    original_library_key: Optional[str] = None,
 ) -> None:
     """Apply a manual edit while retaining the first extracted field values."""
     existing = reference.get("manual_edit")
-    status = reference.get("status")
-    original_was_unchecked = isinstance(status, str) and status in UNCHECKED_REFERENCE_STATUSES
-    if isinstance(existing, dict):
-        # A later edit must not replace the first verified identity with the edit's own key.
-        original_library_key = existing.get("original_library_key")
-        original_was_unchecked = bool(existing.get("original_was_unchecked"))
     original = (
         existing.get("original")
         if isinstance(existing, dict) and isinstance(existing.get("original"), dict)
@@ -175,10 +167,6 @@ def apply_manual_reference_edit(
             "original_source_review": original_review,
             "resolved_source_fields": sorted(resolved_fields),
         }
-        if original_was_unchecked:
-            reference["manual_edit"]["original_was_unchecked"] = True
-        elif original_library_key:
-            reference["manual_edit"]["original_library_key"] = original_library_key
     else:
         # Manually changing every field back to the extracted values is
         # equivalent to Undo and should not leave a misleading edit badge.

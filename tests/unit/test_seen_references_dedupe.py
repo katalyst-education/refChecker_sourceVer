@@ -335,27 +335,36 @@ def test_rollback_restores_rows_counters_and_keys(db_path):
     assert dedupe.run(db_path, apply=True)['merged_groups'] == 1  # and the merge can be repeated
 
 
-def test_dedupe_preserves_unscoped_sightings_and_rolls_them_back(db_path):
-    _pair(db_path)
-    with sqlite3.connect(db_path) as con:
-        con.execute("UPDATE verified_reference_identity SET seen_without_check = 1 WHERE identity_key = ?", (OLD_KEY,))
-    before = _rows(db_path)
-    dedupe = _dedupe()
-    migration = dedupe.run(db_path, apply=True)
-    assert _rows(db_path)[0]["seen_without_check"] == 1
-    dedupe.rollback(db_path, migration["migration_id"], apply=True)
-    assert _rows(db_path) == before
+@pytest.mark.parametrize("merged_before_the_sightings", [True, False])
+def test_rows_restored_by_a_rollback_are_not_attributed_to_a_check(db_path, merged_before_the_sightings):
+    """The merge united the sightings, and an older journal has none: nobody knows any more who saw which row."""
+    from backend import library_check_removal
 
-
-def test_old_dedupe_journal_can_still_roll_back_after_the_new_column(db_path):
     _pair(db_path)
     before = _rows(db_path)
+    library = Database(db_path)
     dedupe = _dedupe()
-    migration = dedupe.run(db_path, apply=True)
-    with sqlite3.connect(db_path) as con:
-        con.execute(f"UPDATE {JOURNAL} SET row_json = json_remove(row_json, '$.seen_without_check')")
-    dedupe.rollback(db_path, migration["migration_id"], apply=True)
+    if merged_before_the_sightings:
+        with sqlite3.connect(db_path) as con:
+            con.execute("DROP TABLE verified_reference_sighting")
+    migration_id = dedupe.run(db_path, apply=True)["migration_id"]
+    asyncio.run(library.init_db())
+    dedupe.rollback(db_path, migration_id, apply=True)
     assert _rows(db_path) == before
+
+    async def seen_and_removed():
+        check_id = await library.create_pending_check("Synthetic paper", "synthetic.txt", "file")
+        for row in before:
+            await library.upsert_verified_reference(json.loads(row["result_json"]), check_id=check_id)
+        await library.update_check_status(check_id, "completed")
+        return await library_check_removal.remove(library, check_id)
+
+    assert asyncio.run(seen_and_removed())["removed"] == 0
+    restored = _rows(db_path)
+    assert {row["identity_key"]: row["times_seen"] for row in restored} == {row["identity_key"]: row["times_seen"] for row in before}
+    with sqlite3.connect(db_path) as con:
+        marked = {key for (key,) in con.execute("SELECT identity_key FROM verified_reference_sighting WHERE check_id <= 0")}
+    assert marked == {row["identity_key"] for row in before}
 
 
 def test_rollback_aborts_when_a_merged_row_changed_afterwards(db_path):

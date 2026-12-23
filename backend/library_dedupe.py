@@ -37,7 +37,6 @@ TABLE = "verified_reference_identity"
 ALIASES = "verified_reference_identity_alias"
 JOURNAL = "verified_reference_identity_dedupe_journal"
 SIGHTINGS = "verified_reference_sighting"
-_PROVENANCE_FLAGS = ("seen_without_check", "legacy_provenance_unknown")
 _JOURNAL_DDL = f"""
     CREATE TABLE IF NOT EXISTS {JOURNAL} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +274,15 @@ def _merge_sightings(conn: sqlite3.Connection, target: str, keys: List[str]) -> 
     return shared
 
 
+def _mark_unattributed(conn: sqlite3.Connection, key: str) -> None:
+    """Say that a restored row has counts nobody can assign: the merge united the sightings, an old journal has none."""
+    if _table_exists(conn, SIGHTINGS):
+        conn.execute(
+            f"INSERT OR IGNORE INTO {SIGHTINGS} (identity_key, check_id)"
+            " SELECT ?, -COALESCE(MAX(id), 0) FROM check_history", (key,),
+        )
+
+
 def _merge_group(conn: sqlite3.Connection, migration_id: str, kind: str, target: str, keys: List[str]) -> None:
     rows = [_select(conn, key) for key in keys]
     # Like a repeated check, the latest sighting wins; ties go to the smallest key.
@@ -285,9 +293,6 @@ def _merge_group(conn: sqlite3.Connection, migration_id: str, kind: str, target:
         times_seen=sum(row["times_seen"] or 0 for row in rows) - _merge_sightings(conn, target, keys),
         first_seen=min((row["first_seen"] for row in rows if row["first_seen"]), default=None),
     )
-    for flag in _PROVENANCE_FLAGS:
-        if flag in merged:
-            merged[flag] = max(row[flag] for row in rows)
     conn.executemany(f"DELETE FROM {TABLE} WHERE identity_key = ?", [(key,) for key in keys])
     _insert(conn, merged)
     conn.executemany(
@@ -385,15 +390,8 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
                 f"SELECT alias_key FROM {ALIASES} WHERE identity_key = ? AND migration_id = ? ORDER BY alias_key",
                 (target, migration_id),
             ).fetchall()
-            current, expected = _select(conn, target), state["after"]
-            # Old journals have no flag. A schema upgrade adds only the
-            # default, while a later actual CLI sighting still conflicts.
-            if expected is not None and current is not None:
-                for flag in _PROVENANCE_FLAGS:
-                    if flag not in expected and current.get(flag) == 0:
-                        current.pop(flag)
             conflicts += (
-                current != expected
+                _select(conn, target) != state["after"]
                 or any(_select(conn, key) is not None for key in replaced)
                 or [key for (key,) in aliases] != sorted(replaced)
             )
@@ -412,6 +410,7 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
                 conn.execute(f"DELETE FROM {TABLE} WHERE identity_key = ?", (target,))
                 for row in state["before"]:
                     _insert(conn, row)
+                    _mark_unattributed(conn, row["identity_key"])
             if entries:
                 conn.execute(f"DELETE FROM {ALIASES} WHERE migration_id = ?", (migration_id,))
                 conn.execute(

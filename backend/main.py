@@ -9644,7 +9644,6 @@ async def _verify_single_reference_impl(
                 target,
                 body.overrides or {},
                 edited_by=getattr(current_user, "id", None),
-                original_library_key=db.reference_identity_key(target),
             )
             correction_overwritten = original_citation != cited_metadata_snapshot(target)
         except ValueError as exc:
@@ -10998,7 +10997,12 @@ async def _require_idle_check(check_id: int, current_user: UserInfo) -> None:
 async def preview_check_library_removal(check_id: int, response: Response, current_user: UserInfo = Depends(require_user)):
     """How many library rows the removal below would delete, and how many would stay."""
     await _require_idle_check(check_id, current_user)
-    counts, token = await library_check_removal.confirmation(db, check_id)
+    try:
+        counts, token = await library_check_removal.confirmation(db, check_id, get_user_id_filter(current_user))
+    except library_check_removal.CheckNotFound:
+        raise HTTPException(status_code=404, detail="Check not found")
+    except library_check_removal.CheckNotFinished:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
     response.headers["ETag"] = token
     response.headers["Cache-Control"] = "no-store"
     return counts
@@ -11015,7 +11019,13 @@ async def remove_check_from_library(check_id: int, current_user: UserInfo = Depe
     # work checks the same reservation before registering its own work.
     _checks_removing_from_library.add(check_id)
     try:
-        return await library_check_removal.remove(db, check_id, expected_plan=if_match)
+        # The check may have changed since it was found idle, so the transaction looks at it again.
+        return await library_check_removal.remove(
+            db, check_id, expected_plan=if_match, user_id=get_user_id_filter(current_user))
+    except library_check_removal.CheckNotFound:
+        raise HTTPException(status_code=404, detail="Check not found")
+    except library_check_removal.CheckNotFinished:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
     except library_check_removal.PlanChanged:
         raise HTTPException(status_code=412, detail="The library changed. Review the updated preview before confirming again.")
     finally:

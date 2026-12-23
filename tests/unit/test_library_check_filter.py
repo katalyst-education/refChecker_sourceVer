@@ -87,13 +87,17 @@ def test_the_rows_of_a_check_say_whether_they_stay(library, get, older_version):
     if older_version:
         _from_an_older_version(library)
     body = get(check_id=first).json()
-    assert _stays(body) == {"1": False, "2": False, "3": True}
-    assert body["check"] == {"removed": 2, "kept": 1} == get(f"/api/check/{first}/library-references").json()
-    assert (body["total"], body["matched"], body["counts"]) == (4, 3, {"all": 3, "verified": 2, "unverified": 1})
+    # An older version recorded one check per row, so who shares a row written twice is unknown.
+    rows, numbers = ({}, {"kept": 0, "skipped": 1}) if older_version else ({"3": True}, {"kept": 1})
+    assert _stays(body) == {"1": False, "2": False, **rows}
+    assert body["check"] == {"removed": 2, **numbers} == get(f"/api/check/{first}/library-references").json()
+    shown = 2 + len(rows)
+    assert (body["total"], body["matched"], body["counts"]) == (4, shown, {"all": shown, "verified": shown - 1, "unverified": 1})
 
     get(f"/api/check/{first}/library-references", method="DELETE")
     body = get(check_id=first).json()
-    assert (body["items"], body["check"], body["total"]) == ([], {"removed": 0, "kept": 0}, 2)
+    left = {"removed": 0, "kept": 0, **({"skipped": 1} if older_version else {})}
+    assert (body["items"], body["check"], body["total"]) == ([], left, 2)
 
 
 def test_search_status_and_paging_work_within_the_check(library, get):
@@ -165,7 +169,8 @@ def test_the_removal_and_the_filter_use_the_same_rows(library):
 
 
 @pytest.mark.parametrize("remove_numbered, competing_row_exists, skipped", [
-    (True, True, 1), (False, True, 2), (True, False, 1), (False, False, 1),
+    # One of them is the shared reference 3. Report 13 was written once, so it is known not to be a candidate.
+    (True, True, 2), (False, True, 2), (True, False, 2), (False, False, 2),
 ])
 def test_legacy_reports_with_uncertain_sightings_are_never_changed(library, get, remove_numbered, competing_row_exists, skipped):
     numbered = _check(library, [1, 3], reports=[_report(12)])
@@ -186,43 +191,45 @@ def test_legacy_reports_with_uncertain_sightings_are_never_changed(library, get,
             rows = con.execute("""
                 SELECT r.*, s.check_id FROM verified_reference_identity r
                 LEFT JOIN verified_reference_sighting s USING (identity_key)
-                WHERE r.doi IS NULL OR r.doi = '' ORDER BY r.identity_key, s.check_id
+                WHERE r.doi IS NULL OR r.doi IN ('', '10.5555/3') ORDER BY r.identity_key, s.check_id
             """).fetchall()
             return rows, con.execute("SELECT * FROM check_history ORDER BY id").fetchall()
 
     unchanged = state()
-    assert len({row[0] for row in unchanged[0]}) == (2 if competing_row_exists else 1)
+    assert len({row[0] for row in unchanged[0]}) == (3 if competing_row_exists else 2)
     last_endpoint = f"/api/check/{last_numbered}/library-references"
     only_uncertain = {"removed": 0, "kept": 0, "skipped": 1}
     assert get(last_endpoint).json() == get(last_endpoint, method="DELETE").json() == only_uncertain
     assert state() == unchanged
     body = get(check_id=selected).json()
-    assert {item["doi"]: item["stays"] for item in body["items"]} == {
-        f"10.5555/{exclusive}": False, "10.5555/3": True,
-    }
-    expected = {"removed": 1, "kept": 1, "skipped": skipped}
+    assert _stays(body) == {exclusive: False}
+    expected = {"removed": 1, "kept": 0, "skipped": skipped}
     assert body["check"] == get(endpoint).json() == expected
     assert state() == unchanged
     assert get(endpoint, method="DELETE").json() == expected
-    assert state() == unchanged  # Including counters and every report sighting, not just row count.
+    assert state() == unchanged  # Including counters and every sighting, not just row count.
     assert get(check_id=selected).json()["check"] == {"removed": 0, "kept": 0, "skipped": skipped}
 
 
-@pytest.mark.parametrize("older_version", [True, False])
-def test_unambiguous_report_sightings_can_still_be_removed(library, get, older_version):
+def test_reports_with_recorded_sightings_can_be_removed_whatever_their_number(library, get):
     first = _check(library, [], reports=[_report(12)])
     _check(library, [], reports=[_report(13)])
     shared = _check(library, [], reports=[_report(12)])
-    if older_version:
-        _from_an_older_version(library)
-    else:
-        # A mixed-number family is only a risk without direct sightings.
-        _check(library, [], reports=[_report()])
+    _check(library, [], reports=[_report()])
     for selected, expected in [(first, {"removed": 0, "kept": 1}), (shared, {"removed": 1, "kept": 0})]:
         endpoint = f"/api/check/{selected}/library-references"
         item, = (body := get(check_id=selected).json())["items"]
         assert item["stays"] == bool(expected["kept"])
         assert body["check"] == get(endpoint).json() == get(endpoint, method="DELETE").json() == expected
+
+
+def test_an_old_report_written_once_can_be_removed(library, get):
+    first = _check(library, [], reports=[_report(12)])
+    _check(library, [], reports=[_report(13)])
+    _from_an_older_version(library)
+    endpoint = f"/api/check/{first}/library-references"
+    assert get(endpoint).json() == get(endpoint, method="DELETE").json() == {"removed": 1, "kept": 0}
+    assert get().json()["total"] == 1
 
 
 def test_confirmation_rejects_changed_rows_even_when_the_counts_match(library, get):

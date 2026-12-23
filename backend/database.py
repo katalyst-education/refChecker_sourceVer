@@ -51,8 +51,8 @@ LIBRARY_ALIAS_DDL = """
 """
 # Which check contained which library row. A check saves a reference many times
 # (first result, recheck rounds, completion) but counts once in times_seen.
-# A negative check_id marks a row counted before this table existed: every
-# check up to that number is part of its times_seen already.
+# Zero or a negative check_id marks a row counted before this table existed:
+# every check up to that number may be part of its times_seen already.
 LIBRARY_SIGHTING_DDL = """
     CREATE TABLE IF NOT EXISTS verified_reference_sighting (
         identity_key TEXT NOT NULL,
@@ -641,8 +641,6 @@ class Database:
                     last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
                     last_seen_check_id INTEGER,
                     last_seen_paper_title TEXT,
-                    seen_without_check INTEGER NOT NULL DEFAULT 0,
-                    legacy_provenance_unknown INTEGER NOT NULL DEFAULT 0,
                     logic_version INTEGER
                 )
             """)
@@ -803,26 +801,6 @@ class Database:
 
     async def _ensure_columns(self, db: aiosqlite.Connection):
         """Ensure new columns exist for older databases."""
-        async with db.execute("PRAGMA table_info(verified_reference_identity)") as cursor:
-            library_columns = {row[1] async for row in cursor}
-        if "seen_without_check" not in library_columns:
-            await db.execute("ALTER TABLE verified_reference_identity ADD COLUMN seen_without_check INTEGER NOT NULL DEFAULT 0")
-        if "legacy_provenance_unknown" not in library_columns:
-            await db.execute("ALTER TABLE verified_reference_identity ADD COLUMN legacy_provenance_unknown INTEGER NOT NULL DEFAULT 0")
-            cursor = await db.execute("SELECT 1 FROM sqlite_master WHERE name = 'verified_reference_sighting' AND type = 'table'")
-            if await cursor.fetchone():
-                # The earlier marker-only implementation could overwrite the only
-                # historical check (or a NULL from a CLI run). A post-upgrade
-                # sighting does not reconstruct that original provenance.
-                await db.execute("""
-                    UPDATE verified_reference_identity AS r SET legacy_provenance_unknown = 1
-                    WHERE EXISTS (SELECT 1 FROM verified_reference_sighting s
-                                  WHERE s.identity_key = r.identity_key AND s.check_id <= 0)
-                      AND NOT EXISTS (SELECT 1 FROM verified_reference_sighting s
-                                      WHERE s.identity_key = r.identity_key AND s.check_id > 0
-                                        AND s.check_id <= -(SELECT MIN(m.check_id) FROM verified_reference_sighting m
-                                                           WHERE m.identity_key = r.identity_key))
-                """)
         async with db.execute("PRAGMA table_info(check_history)") as cursor:
             columns = {row[1] async for row in cursor}
         if "folder_id" not in columns:
@@ -1044,30 +1022,27 @@ class Database:
 
     @staticmethod
     async def _create_library_sightings(db: aiosqlite.Connection):
-        """Add the sightings table if needed; preserve the last check of every legacy row."""
+        """Add the sightings table if needed, with what the older version recorded about its rows."""
         async with db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_reference_sighting'"
         ) as cursor:
             exists = await cursor.fetchone()
         if not exists:
             await db.execute(LIBRARY_SIGHTING_DDL)
+            # Every write used to count, so a count of one is a single write, and the row names
+            # its check. That record is complete; all other rows are marked.
             await db.execute(
                 "INSERT INTO verified_reference_sighting (identity_key, check_id) "
-                "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
-                "WHERE identity_key IS NOT NULL"
+                "SELECT identity_key, CASE WHEN times_seen = 1 AND last_seen_check_id > 0 THEN last_seen_check_id "
+                "ELSE -(SELECT COALESCE(MAX(id), 0) FROM check_history) END "
+                "FROM verified_reference_identity WHERE identity_key IS NOT NULL"
             )
-        # Also repairs installations that already have a legacy marker but
-        # have not yet copied the only check ID the old schema retained.
+        # A later check overwrites "last seen in", the only check an old row names.
         await db.execute(
             "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
             "SELECT r.identity_key, r.last_seen_check_id FROM verified_reference_identity r "
             "WHERE r.last_seen_check_id > 0 AND EXISTS (SELECT 1 FROM verified_reference_sighting s "
             "WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
-        )
-        await db.execute(
-            "UPDATE verified_reference_identity AS r SET seen_without_check = 1 "
-            "WHERE r.last_seen_check_id IS NULL AND r.seen_without_check = 0 AND EXISTS ("
-            "SELECT 1 FROM verified_reference_sighting s WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):
@@ -3678,8 +3653,8 @@ class Database:
                     (identity_key, title, authors, year, doi, arxiv_id, venue,
                      verified_url, matched_db, status, result_json,
                      times_seen, first_seen, last_seen,
-                     last_seen_check_id, last_seen_paper_title, logic_version, seen_without_check)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?, ?)
+                     last_seen_check_id, last_seen_paper_title, logic_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
                 ON CONFLICT(identity_key) DO UPDATE SET
                     title = excluded.title,
                     authors = excluded.authors,
@@ -3691,7 +3666,6 @@ class Database:
                     result_json = excluded.result_json,
                     logic_version = excluded.logic_version,
                     times_seen = verified_reference_identity.times_seen + ?,
-                    seen_without_check = MAX(verified_reference_identity.seen_without_check, excluded.seen_without_check),
                     last_seen = CURRENT_TIMESTAMP,
                     last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
                     last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
@@ -3715,7 +3689,6 @@ class Database:
                     check_id,
                     paper_title,
                     current_verification_logic_version(),
-                    int(check_id is None),
                     0 if already_counted else 1,
                 ),
             )
@@ -3803,7 +3776,7 @@ class Database:
             await db.execute("BEGIN")  # Keep the key and its row in the same read snapshot.
             return await self.find_reference_identity(db, ref)
 
-    async def legacy_sighting_keys(self, db, ref: Dict[str, Any]) -> set[str]:
+    async def library_rows_for_citation(self, db, ref: Dict[str, Any]) -> set[str]:
         """Stored rows an old citation could have been counted on, not today's preferred upsert row."""
         ident = self.reference_identity_key(ref)
         if not ident:
