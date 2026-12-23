@@ -171,8 +171,68 @@ def test_reports_stay_apart_when_a_row_without_designation_exists(library, first
         assert len(rows) == 2
         first_rows, second_rows = ({key for key, seen in _sightings(library) if seen == check} for check in checks)
         assert first_rows == {before["identity_key"]} and second_rows == set(rows) - first_rows
-        kept = ("first_seen", "last_seen", "last_seen_check_id", "last_seen_paper_title")
-        assert [rows[before["identity_key"]][field] for field in kept] == [before[field] for field in kept]
+        kept = set(before) - {"title", "result_json", "times_seen"}
+        assert {field: rows[before["identity_key"]][field] for field in kept} == {field: before[field] for field in kept}
+
+
+@pytest.mark.parametrize("old", [
+    {"report_number": "12"}, {"series": "Blue"}, {"title": REPORT["title"] + ". Technical Report"},
+    {"report_number": "12", "series": "Blue"},
+])
+def test_an_older_report_does_not_replace_the_verdict_of_the_row_it_joins(library, old):
+    _check(library, [{**REPORT, **old}], "2024-01-01 10:00:00")
+    asyncio.run(library.clear_verified_references())
+    _check(library, [{**REPORT, "status": "verified", "venue": "Newer"}], "2024-02-01 10:00:00")
+    _restore(library)
+    row = _rows(library)["title:synthetic annual measurements:2020"]
+    assert (row["status"], row["venue"], row["last_seen_check_id"], row["times_seen"]) == ("verified", "Newer", 2, 2)
+    replayed = asyncio.run(library.lookup_verified_reference(REPORT))
+    assert (replayed["status"], replayed["result"]["venue"]) == ("verified", "Newer")
+    if "report_number" in old:  # nor does the numbered report inherit the verdict of the bare one
+        assert asyncio.run(library.lookup_verified_reference({**REPORT, **old})) is None
+
+
+def test_a_damaged_result_of_an_existing_row_stays(library):
+    _check(library, [{**REPORT, "report_number": "12"}], "2024-01-01 10:00:00")
+    asyncio.run(library.clear_verified_references())
+    _check(library, [REPORT], "2024-02-01 10:00:00")
+    _sql(library, "UPDATE verified_reference_identity SET result_json = '{damaged'")
+    assert _restore(library)["errors"] == 0
+    assert {row["result_json"] for row in _rows(library).values()} == {"{damaged"}
+
+
+@pytest.mark.parametrize("column", ["paper_title", "results_json"])
+def test_a_damaged_check_does_not_stop_the_others(library, column):
+    damaged = _check(library, [WIDGETS], "2024-01-01 10:00:00")
+    _check(library, [GADGETS], "2024-02-01 10:00:00")
+    _sql(library, f"UPDATE check_history SET {column} = CAST(X'FF' AS TEXT) WHERE id = ?", damaged)
+    asyncio.run(library.clear_verified_references())
+    assert _restore(library)["walked_checks"] == 2
+    assert [row["title"] for row in _rows(library).values()] == [GADGETS["title"]]
+
+
+def test_an_unusable_reference_is_reported_and_does_not_stop_the_others(library):
+    check_id = _check(library, [GADGETS], "2024-01-01 10:00:00")
+    _sql(library, "UPDATE check_history SET results_json = ? WHERE id = ?",
+         json.dumps([{**WIDGETS, "doi": None, "title": 5}, GADGETS]), check_id)
+    asyncio.run(library.clear_verified_references())
+    result = _restore(library)
+    assert (result["walked_refs"], result["inserted"], result["updated"], result["errors"]) == (2, 1, 0, 1)
+
+
+def test_a_check_deleted_meanwhile_stays_deleted(library, monkeypatch):
+    _check(library, [WIDGETS], "2024-01-01 10:00:00")
+    deleted = _check(library, [GADGETS], "2024-02-01 10:00:00")
+    asyncio.run(library.clear_verified_references())
+    upsert = library.upsert_verified_reference
+
+    async def deleting(ref, **options):
+        await library.delete_check(deleted)
+        return await upsert(ref, **options)
+
+    monkeypatch.setattr(library, "upsert_verified_reference", deleting)
+    assert _restore(library)["errors"] == 0
+    assert [row["title"] for row in _rows(library).values()] == [WIDGETS["title"]]
 
 
 def test_a_series_that_a_later_citation_left_out_does_not_return(library):

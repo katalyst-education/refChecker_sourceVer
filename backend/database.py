@@ -929,10 +929,10 @@ class Database:
             await db.execute("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0")
 
     async def _read_saved_results(self, db: aiosqlite.Connection, check_id: int, columns: str) -> Optional[list]:
-        """Read ``columns`` and the parsed results of one check for a migration.
+        """Read ``columns`` and the parsed results of one check for a walk over all checks.
 
         Returns None, after logging the check, if the row cannot be used: raising
-        would undo the migration and block every later start. Text is fetched as
+        would undo a migration and block every later start. Text is fetched as
         a BLOB and decoded here, because SQLite reports invalid UTF-8 with the
         same exception type as a full disk; database errors do propagate.
         """
@@ -941,13 +941,15 @@ class Database:
                 f"SELECT {columns}, CAST(results_json AS BLOB) FROM check_history WHERE id = ?", (check_id,)
             ) as cursor:
                 row = await cursor.fetchone()
+            if row is None:
+                return None  # deleted meanwhile
             values = [value.decode("utf-8") if isinstance(value, bytes) else value for value in row]
             values[-1] = json.loads(values[-1])
             if not isinstance(values[-1], list):
                 raise ValueError("the saved results are not a list")
             return values
         except (ValueError, RecursionError, MemoryError) as e:
-            logger.warning("Saved results of check %s left out of the migration: %s: %s", check_id, type(e).__name__, e)
+            logger.warning("Saved results of check %s left out: %s: %s", check_id, type(e).__name__, e)
             return None
 
     async def _recompute_history_counts(self, db: aiosqlite.Connection):
@@ -3712,9 +3714,12 @@ class Database:
                     "SELECT title, result_json, last_seen FROM verified_reference_identity WHERE identity_key = ?", (ident,))
                 stored = await cursor.fetchone()
                 if stored and (ident not in restore.created or stored[2] > restore.seen_at):
+                    updates = []
                     # A designation still has to claim its row, or the next report would join it as well.
-                    claims = self._adds_report_designation(stored, ident, library_title, report_identity, already_counted)
-                    updates = [_LIBRARY_RESULT_UPDATE] if claims else []
+                    if designated := self._designated_row(stored, ident, library_title, report_identity, already_counted):
+                        await db.execute(
+                            "UPDATE verified_reference_identity SET title = ?, result_json = ? WHERE identity_key = ?",
+                            (*designated, ident))
                 elif not stored:
                     restore.created.add(ident)
             await db.execute(
@@ -3756,20 +3761,31 @@ class Database:
         return ident
 
     @classmethod
-    def _adds_report_designation(
+    def _designated_row(
         cls, stored, ident: str, title: Optional[str], report_identity: tuple[str, str], already_counted: bool,
-    ) -> bool:
-        """Whether a citation names the report number, series or label that its stored row still lacks.
+    ) -> Optional[tuple[str, str]]:
+        """Title and result of a stored row with the report number, series or label it lacked; None if it lacks nothing.
+
+        The verdict stays that of the row's own citation.
 
         A bare citation drops a series without a number from the row again, so a check
         that was counted before does not bring it back.
         """
         if not ident.startswith(("title:", _LIBRARY_LOCAL_KEY_PREFIX + "title:")):
-            return False
+            return None
+        try:
+            result = json.loads(stored[1] or "{}")
+        except ValueError:
+            return None
+        if not isinstance(result, dict):
+            return None
         old = cls._stored_report_parts({"title": stored[0], "result_json": stored[1]})
         new = cls._report_title_parts(title, {}, saved=report_identity)
-        return bool((new.number and not old.number) or (new.label and not old.label)
-                    or (new.series and not old.series and not already_counted))
+        labels = new.label and not old.label
+        if not (labels or (new.number and not old.number) or (new.series and not old.series and not already_counted)):
+            return None
+        result[_LIBRARY_REPORT_IDENTITY] = report_identity
+        return title if labels else stored[0], json.dumps(result, default=str)
 
     @staticmethod
     async def _record_sighting(db, ident: str, check_id: int) -> bool:
@@ -4493,29 +4509,21 @@ class Database:
                 ) as cursor:
                     checks = await cursor.fetchall()
                 for check_id, seen_at in checks:
-                    async with db.execute(
-                        "SELECT paper_title, results_json FROM check_history WHERE id = ?", (check_id,)
-                    ) as ch_cur:
-                        # No row: the check was deleted meanwhile.
-                        paper_title, results_json = await ch_cur.fetchone() or (None, None)
-                        walked_checks += 1
-                        if walked_checks % 100 == 0:
-                            logger.info(
-                                "backfill_seen_references: walked %d checks (%d refs so far)",
-                                walked_checks, walked_refs,
-                            )
-                        if not results_json:
+                    walked_checks += 1
+                    if walked_checks % 100 == 0:
+                        logger.info(
+                            "backfill_seen_references: walked %d checks (%d refs so far)",
+                            walked_checks, walked_refs,
+                        )
+                    saved = await self._read_saved_results(db, check_id, "CAST(paper_title AS BLOB)")
+                    if saved is None:
+                        continue
+                    paper_title, results = saved
+                    for ref in results:
+                        if not isinstance(ref, dict):
                             continue
+                        walked_refs += 1
                         try:
-                            results = json.loads(results_json)
-                        except Exception:
-                            continue
-                        if not isinstance(results, list):
-                            continue
-                        for ref in results:
-                            if not isinstance(ref, dict):
-                                continue
-                            walked_refs += 1
                             # Pre-check the identity key so we can count
                             # "skipped" without paying the upsert's open/
                             # commit overhead for refs that would no-op
@@ -4523,20 +4531,19 @@ class Database:
                             if not self.reference_identity_key(ref):
                                 skipped_no_identity += 1
                                 continue
-                            try:
-                                await self.upsert_verified_reference(
-                                    ref,
-                                    check_id=check_id,
-                                    paper_title=paper_title,
-                                    restore=LibraryRestore(seen_at, created),
-                                )
-                            except Exception as e:
-                                # One bad ref must not abort the rest.
-                                errors += 1
-                                logger.warning(
-                                    "backfill_seen_references: upsert failed for one ref: %s",
-                                    e,
-                                )
+                            await self.upsert_verified_reference(
+                                ref,
+                                check_id=check_id,
+                                paper_title=paper_title,
+                                restore=LibraryRestore(seen_at, created),
+                            )
+                        except Exception as e:
+                            # One bad ref must not abort the rest.
+                            errors += 1
+                            logger.warning(
+                                "backfill_seen_references: upsert failed for one ref: %s",
+                                e,
+                            )
         except Exception as e:
             logger.warning("backfill_seen_references walk failed: %s", e)
         after_count = await self.count_verified_references()
