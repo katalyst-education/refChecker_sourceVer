@@ -19,7 +19,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
 from backend.reference_status import (
-    effective_reference_status as _get_effective_reference_status, is_source_unavailable,
+    SOURCE_UNAVAILABLE_REASONS, effective_reference_status as _get_effective_reference_status,
 )
 from backend.user_verdict import revert_user_verdict
 from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
@@ -4224,10 +4224,10 @@ class Database:
             result = cls._decode_cached_result(row)
             with suppress(LookupError):  # the row says what the check found, also after the user's decision
                 result = revert_user_verdict(result)
-            row["source_unavailable"] = is_source_unavailable(result)
-            row["page_unreadable"] = any(
-                isinstance(issue, dict) and issue.get("verification_reason") in ("url_access_failed", "authentication_required")
-                for issue in (*(result.get("errors") or ()), *(result.get("warnings") or ())))
+            reasons = {issue.get("verification_reason") for issue in (*(result.get("errors") or ()), *(result.get("warnings") or ()))
+                       if isinstance(issue, dict)}
+            row["source_unavailable"] = not reasons.isdisjoint(SOURCE_UNAVAILABLE_REASONS)
+            row["page_unreadable"] = not reasons.isdisjoint(("url_access_failed", "authentication_required"))
             del row["result_json"]
             if row["authors"] == json.dumps([URL_REFERENCE]):
                 row["authors"] = "[]"

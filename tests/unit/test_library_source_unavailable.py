@@ -24,7 +24,18 @@ def _only_row(database):
     return row
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+# The status of a row can hide its outage behind another error; the library still names it.
+LIBRARY_CASES = [case for case in CASES if case["name"] not in ("real error beside a provider failure", "never checked")]
+
+
+def test_an_outage_beside_another_error_is_named(library):
+    asyncio.run(library.upsert_verified_reference({
+        "title": "Synthetic widgets in practice", "status": "error", "errors": [
+            {"error_type": "citation_placeholder"}, {"error_type": "unverified", "verification_reason": "provider_failure"}]}))
+    assert _only_row(library)["source_unavailable"] is True
+
+
+@pytest.mark.parametrize("case", LIBRARY_CASES, ids=lambda case: case["name"])
 def test_a_row_says_whether_a_source_did_not_answer(library, case):
     reference = {"title": "Synthetic widgets in practice", "authors": ["Ada Example"], "year": 2021, **case["reference"]}
     asyncio.run(library.upsert_verified_reference(reference))

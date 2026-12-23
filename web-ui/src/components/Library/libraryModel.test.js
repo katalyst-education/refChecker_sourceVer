@@ -50,6 +50,17 @@ describe('libraryModel', () => {
     expect(referenceMeta({ ...row, venue: 'BMJ', matched_db: 'Crossref' })).toBe('Hofer, S. · 2020 · BMJ')
   })
 
+  it('names no reason for a row whose check did not end or that found something', () => {
+    const row = { authors: 'Hofer, S.', year: 2020, venue: 'BMJ', source_unavailable: true }
+    for (const status of ['pending', 'unchecked', 'cancelled', 'check_failed', 'verified', 'suggestion']) {
+      expect(referenceMeta({ ...row, status })).toBe('Hofer, S. · 2020 · BMJ')
+    }
+    // A cited page can confirm the title and leave a warning without naming a database.
+    expect(referenceMeta({ ...row, status: 'warning', source_unavailable: false })).toBe('Hofer, S. · 2020 · BMJ')
+    expect(referenceMeta({ ...row, status: 'error' })).toBe('Hofer, S. · 2020 · BMJ · Source unavailable')
+    expect(referenceMeta({ ...row, status: 'error', source_unavailable: false })).toBe('Hofer, S. · 2020 · BMJ · no record found')
+  })
+
   it('does not say that no record was found when the cited page could not be read', () => {
     const row = { status: 'unverified', authors: 'Hofer, S.', year: 2020, source_unavailable: false, page_unreadable: true }
     expect(referenceMeta(row)).toBe('Hofer, S. · 2020 · Could not verify')

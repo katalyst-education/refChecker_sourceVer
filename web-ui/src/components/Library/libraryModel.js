@@ -37,10 +37,10 @@ export function formatAuthors(raw) {
 
 /** Why an unverified row names no record, in the words of its card in the check. */
 function missingRecordReason(item) {
-  if (isVerified(item) || item.matched_db) return ''
+  if (item.matched_db || !['unverified', 'error', 'warning'].includes(item.status)) return ''
   if (item.source_unavailable) return 'Source unavailable'
   if (item.page_unreadable) return 'Could not verify'
-  return 'no record found'
+  return item.status === 'warning' ? '' : 'no record found'
 }
 
 /** "Authors · year · venue", and for an unverified row why it names no record. */
