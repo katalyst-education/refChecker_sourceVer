@@ -4,6 +4,7 @@ A row that only this check contained is deleted. A row that anything else has
 seen as well stays and counts one check less. The check itself is not changed.
 """
 
+import hashlib
 import json
 import logging
 from collections import defaultdict
@@ -37,6 +38,17 @@ class _Plan(NamedTuple):
     kept: List[_Kept]
     skipped: List[str]
 
+    def stays(self) -> dict[str, bool]:
+        return {**dict.fromkeys(self.removed, False), **{row.key: True for row in self.kept}}
+
+    def etag(self) -> str:
+        data = (sorted(self.removed), sorted(self.skipped), [
+            (row.key, row.times_seen, row.was_last_seen_here, sorted(row.others),
+             sorted(row.replaces_mark) if row.replaces_mark is not None else None, row.first_seen)
+            for row in sorted(self.kept, key=lambda row: row.key)
+        ])
+        return '"' + hashlib.sha256(json.dumps(data).encode()).hexdigest() + '"'
+
     def counts(self) -> Dict[str, int]:
         counts = {"removed": len(self.removed), "kept": len(self.kept)}
         if self.skipped:
@@ -46,19 +58,31 @@ class _Plan(NamedTuple):
 
 async def rows_of_check(database, check_id: int) -> Dict[str, bool]:
     """The library rows of a check, and whether remove() would keep them."""
-    rows, _ = await filter_rows(database, check_id)
-    return rows
+    return (await _planned(database, check_id)).stays()
 
 
-async def filter_rows(database, check_id: int) -> tuple[Dict[str, bool], Dict[str, int]]:
-    """Return only confirmed, actionable rows and the same counts as the removal."""
-    plan = await _planned(database, check_id)
-    return {**dict.fromkeys(plan.removed, False), **{row.key: True for row in plan.kept}}, plan.counts()
+async def filtered_page(database, check_id: int, *, limit, offset, q, status, user_id) -> Optional[dict]:
+    """Permission, rows, markers and counts must all come from one snapshot."""
+    async with aiosqlite.connect(database.db_path) as db:
+        await db.execute("BEGIN")
+        if await database._library_check_status(db, check_id, user_id) is None:
+            return None
+        plan = await _plan(database, db, check_id)
+        stays = plan.stays()
+        page = await database._seen_references_page(db, limit, offset, q, status, keys=stays, user_id=user_id)
+        for item in page["items"]:
+            item["stays"] = stays[item["identity_key"]]
+        return {**page, "check": plan.counts()}
 
 
 async def preview(database, check_id: int) -> Dict[str, int]:
     """What remove() would do now, without changing anything."""
     return (await _planned(database, check_id)).counts()
+
+
+async def confirmation(database, check_id: int) -> tuple[Dict[str, int], str]:
+    plan = await _planned(database, check_id)
+    return plan.counts(), plan.etag()
 
 
 async def _planned(database, check_id: int) -> "_Plan":
@@ -67,11 +91,17 @@ async def _planned(database, check_id: int) -> "_Plan":
         return await _plan(database, db, check_id)
 
 
-async def remove(database, check_id: int) -> Dict[str, int]:
+class PlanChanged(Exception):
+    """The previously shown plan no longer describes this removal."""
+
+
+async def remove(database, check_id: int, *, expected_plan: Optional[str] = None) -> Dict[str, int]:
     async with aiosqlite.connect(database.db_path) as db:
         await db.execute("PRAGMA busy_timeout=5000")
         await db.execute("BEGIN IMMEDIATE")
         plan = await _plan(database, db, check_id)
+        if expected_plan is not None and expected_plan != plan.etag():
+            raise PlanChanged
         for key in plan.removed:
             await db.execute("DELETE FROM verified_reference_identity WHERE identity_key = ?", (key,))
             await db.execute("DELETE FROM verified_reference_sighting WHERE identity_key = ?", (key,))
@@ -137,7 +167,7 @@ async def _plan(database, db, check_id: int) -> _Plan:
         unknown_checks = {check for check in uncertain.get(key, ()) if mark is not None and check <= mark} - known_checks
         if check_id not in known_checks | unknown_checks:
             continue
-        if unknown_checks:
+        if unknown_checks or (mark is not None and times_seen < len(known_checks)):
             # Neither change the count nor turn any guess into a permanent sighting.
             plan.skipped.append(key)
             continue
@@ -155,6 +185,11 @@ async def _plan(database, db, check_id: int) -> _Plan:
             if others and not older and others <= started.keys():
                 first_seen_now = max(first_seen or "", min(started[check] for check in others))
         if not others and not seen_elsewhere:
+            if mark is not None and times_seen > len(known_checks):
+                # The excess might be old overcounting, but might remember a
+                # CLI run or deleted check. It cannot authorize hard deletion.
+                plan.skipped.append(key)
+                continue
             plan.removed.append(key)
             continue
         plan.kept.append(_Kept(
@@ -181,8 +216,12 @@ async def _saved_checks(database, db, check_id: int) -> tuple[_SavedChecks, _Sav
         (check_id, check_id),
     )
     wanted = {key for (key,) in await cursor.fetchall()}
-    for ref in await _saved_references(database, db, check_id) or ():
+    selected, selected_unresolved = await _saved_references(database, db, check_id)
+    for ref in selected:
         wanted.update(await _library_keys(database, db, ref))
+    if selected_unresolved:
+        cursor = await db.execute("SELECT identity_key FROM verified_reference_sighting WHERE check_id <= ?", (-check_id,))
+        wanted.update(key for (key,) in await cursor.fetchall())
     cursor = await db.execute("SELECT alias_key FROM verified_reference_identity_alias")
     addresses = wanted | {alias for (alias,) in await cursor.fetchall()}
 
@@ -194,12 +233,11 @@ async def _saved_checks(database, db, check_id: int) -> tuple[_SavedChecks, _Sav
     cursor = await db.execute(
         "SELECT id FROM check_history WHERE id <= ? AND results_json IS NOT NULL AND results_json != ''", (-mark,))
     for (saved_id,) in await cursor.fetchall():
-        references = await _saved_references(database, db, saved_id)
-        if references is None:
-            # It may contain any of the rows. Better keep one too many than delete it.
+        references, unresolved = await _saved_references(database, db, saved_id)
+        if unresolved:
+            # Missing verified identity or unreadable results: do not invent a sighting.
             for key in wanted:
-                found[key].add(saved_id)
-            continue
+                uncertain[key].add(saved_id)
         for ref in references:
             keys = await _library_keys(database, db, ref, addresses)
             matches = wanted & keys
@@ -242,18 +280,40 @@ def _report_evidence(database, ref) -> Optional[tuple[_ReportFamily, str, str]]:
         return None  # _library_keys already logged the malformed reference.
 
 
-async def _saved_references(database, db, check_id: int) -> Optional[list]:
-    """The references a check has, had before the user edited them or took them out; None if they cannot be read."""
-    saved = await database._read_saved_results(db, check_id, "CAST(removed_references_json AS BLOB)")
-    if saved is None:
-        return None
-    removed, results = saved
+async def _saved_references(database, db, check_id: int) -> tuple[list, bool]:
+    """Saved citations before any local edits, and whether some identities are missing."""
     try:
+        saved = await database._read_saved_results(db, check_id, "CAST(removed_references_json AS BLOB)")
+        if saved is None:
+            return [], True
+        removed, results = saved
         references = results + [item["reference"] for item in json.loads(removed or "[]")]
-        edits = [ref["manual_edit"] for ref in references if isinstance(ref, dict) and isinstance(ref.get("manual_edit"), dict)]
-        return references + [edit["original"] for edit in edits if "original" in edit]
     except (KeyError, TypeError, ValueError):
-        return None
+        return [], True
+    original_refs = []
+    unresolved = False
+    for ref in references:
+        edit = ref.get("manual_edit") if isinstance(ref, dict) else None
+        if not isinstance(edit, dict):
+            original_refs.append(ref)
+            continue
+        original = edit.get("original")
+        key = edit.get("original_library_key")
+        scheme, _, ident = key.partition(":") if isinstance(key, str) else (None, None, None)
+        if scheme in ("doi", "arxiv") and ident:
+            original_refs.append({"doi" if scheme == "doi" else "arxiv_id": ident})
+        elif isinstance(original, dict):
+            try:
+                original_key = database.reference_identity_key(original)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                original_key = None
+            if original_key and (original_key == key or original_key.startswith(("doi:", "arxiv:"))):
+                original_refs.append(original)
+            else:
+                unresolved = True
+        else:
+            unresolved = True
+    return original_refs, unresolved
 
 
 async def _library_keys(database, db, ref, addresses: Optional[Set[str]] = None) -> Set[str]:

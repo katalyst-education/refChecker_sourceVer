@@ -1022,23 +1022,25 @@ class Database:
 
     @staticmethod
     async def _create_library_sightings(db: aiosqlite.Connection):
-        """Add the sightings table once, leaving the stored counters as they are."""
+        """Add the sightings table if needed; preserve the last check of every legacy row."""
         async with db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_reference_sighting'"
         ) as cursor:
-            if await cursor.fetchone():
-                return
-        await db.execute(LIBRARY_SIGHTING_DDL)
-        await db.execute(
-            "INSERT INTO verified_reference_sighting (identity_key, check_id) "
-            "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
-            "WHERE identity_key IS NOT NULL"
-        )
-        # The one check known by number. It may be deleted already, and the next check overwrites the column.
+            exists = await cursor.fetchone()
+        if not exists:
+            await db.execute(LIBRARY_SIGHTING_DDL)
+            await db.execute(
+                "INSERT INTO verified_reference_sighting (identity_key, check_id) "
+                "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
+                "WHERE identity_key IS NOT NULL"
+            )
+        # Also repairs installations that already have a legacy marker but
+        # have not yet copied the only check ID the old schema retained.
         await db.execute(
             "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
-            "SELECT identity_key, last_seen_check_id FROM verified_reference_identity "
-            "WHERE identity_key IS NOT NULL AND last_seen_check_id > 0"
+            "SELECT r.identity_key, r.last_seen_check_id FROM verified_reference_identity r "
+            "WHERE r.last_seen_check_id > 0 AND EXISTS (SELECT 1 FROM verified_reference_sighting s "
+            "WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):
@@ -4288,16 +4290,30 @@ class Database:
         """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("BEGIN")  # every read below sees the same committed state
-            items = await self._select_seen_references(db, limit, offset, q, status, keys=keys, user_id=user_id)
-            total = await self._count_seen_references(db)
-            matched = await self._count_seen_references(db, q, keys=keys)
-            verified = await self._count_seen_references(db, q, "verified", keys)
-            recent_growth = await self._select_seen_references_recent_growth(db)
+            return await self._seen_references_page(db, limit, offset, q, status, keys=keys, user_id=user_id)
+
+    async def _seen_references_page(self, db, limit, offset, q, status, *, keys=None, user_id=None):
+        items = await self._select_seen_references(db, limit, offset, q, status, keys=keys, user_id=user_id)
+        total = await self._count_seen_references(db)
+        matched = await self._count_seen_references(db, q, keys=keys)
+        verified = await self._count_seen_references(db, q, "verified", keys)
+        recent_growth = await self._select_seen_references_recent_growth(db)
         return {
             "items": items, "total": total,
             "counts": {"all": matched, "verified": verified, "unverified": matched - verified},
             "recent_growth": recent_growth,
         }
+
+    async def library_check_status(self, check_id: int, user_id: Optional[int], *, include_teams: bool = True) -> Optional[str]:
+        async with aiosqlite.connect(self.db_path) as db:
+            return await self._library_check_status(db, check_id, user_id, include_teams=include_teams)
+
+    async def _library_check_status(self, db, check_id, user_id, *, include_teams=True):
+        teams = await self._select_user_team_ids(db, user_id) if include_teams and user_id is not None else []
+        access, params = self._check_access_filter(user_id, teams)
+        cursor = await db.execute(f"SELECT status FROM check_history WHERE id = ? AND {access}", (check_id, *params))
+        row = await cursor.fetchone()
+        return row[0] if row is not None else None
 
     async def list_library_checks(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """Finished checks with references the user may open, newest first, without their results."""
@@ -4308,7 +4324,9 @@ class Database:
             finished = ", ".join("?" * len(self.FINISHED_CHECK_STATUSES))
             cursor = await db.execute(
                 "SELECT id, custom_label, paper_title, paper_source, source_type, timestamp FROM check_history "
-                f"WHERE {access} AND total_refs > 0 AND status IN ({finished}) ORDER BY timestamp DESC, id DESC",
+                f"WHERE {access} AND status IN ({finished}) AND (total_refs > 0 OR EXISTS ("
+                "SELECT 1 FROM verified_reference_sighting s WHERE s.check_id = check_history.id)) "
+                "ORDER BY timestamp DESC, id DESC",
                 (*params, *self.FINISHED_CHECK_STATUSES),
             )
             return [dict(row) for row in await cursor.fetchall()]

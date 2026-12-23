@@ -45,7 +45,10 @@ def get(library):
 
     def request(path="/api/references/seen", user_id=None, method="GET", headers=None, **params):
         cookies = {} if user_id is None else {auth.COOKIE_NAME: auth.create_access_token(user_id, None, None)}
-        return TestClient(app, cookies=cookies).request(method, path, params=params, headers=headers)
+        client = TestClient(app, cookies=cookies)
+        if method == "DELETE" and headers is None:
+            headers = {"If-Match": client.get(path).headers.get("ETag", '"missing"')}
+        return client.request(method, path, params=params, headers=headers)
 
     return request
 
@@ -70,7 +73,6 @@ def _check(database, numbers, title="Synthetic paper", status="completed", user_
 def _from_an_older_version(database):
     with sqlite3.connect(database.db_path) as con:
         con.execute("DROP TABLE verified_reference_sighting")
-        con.execute("UPDATE verified_reference_identity SET times_seen = 6")
     asyncio.run(database.init_db())
 
 
@@ -236,6 +238,38 @@ def test_confirmation_rejects_changed_rows_even_when_the_counts_match(library, g
     asyncio.run(replace())
     fresh = get(endpoint)
     assert fresh.json() == shown.json()
+    assert get(endpoint, method="DELETE", headers={}).status_code == 428
     assert get(endpoint, method="DELETE", headers={"If-Match": shown.headers.get("ETag", '"original"')}).status_code == 412
     assert _stays(get(check_id=selected).json()) == {"2": False}
     assert get(endpoint, method="DELETE", headers={"If-Match": fresh.headers["ETag"]}).json() == fresh.json()
+
+
+def test_a_check_with_sightings_does_not_need_readable_results_to_be_filtered(library, get):
+    check_id = _check(library, [1])
+    with sqlite3.connect(library.db_path) as con:
+        con.execute("UPDATE check_history SET total_refs = 0, status = 'error', results_json = '{' WHERE id = ?", (check_id,))
+    assert [row["id"] for row in get("/api/references/seen/checks").json()["checks"]] == [check_id]
+    assert _stays(get(check_id=check_id).json()) == {"1": False}
+    endpoint = f"/api/check/{check_id}/library-references"
+    assert get(endpoint).json() == get(endpoint, method="DELETE").json() == {"removed": 1, "kept": 0}
+
+
+def test_filter_page_and_plan_share_one_read_snapshot(library, get, monkeypatch):
+    check_id = _check(library, [1])
+    original = library_check_removal._plan
+    once = True
+
+    async def plan_then_clear(*args):
+        nonlocal once
+        plan = await original(*args)
+        if once:
+            once = False
+            await library.clear_verified_references()  # A separate writer commits between the reads.
+        return plan
+
+    monkeypatch.setattr(library_check_removal, "_plan", plan_then_clear)
+    body = get(check_id=check_id).json()
+    assert _stays(body) == {"1": False}
+    assert body["check"] == {"removed": 1, "kept": 0}
+    assert (body["matched"], body["total"]) == (1, 1)
+    assert get(check_id=check_id).json()["check"] == {"removed": 0, "kept": 0}

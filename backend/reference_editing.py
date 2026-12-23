@@ -136,9 +136,13 @@ def apply_manual_reference_edit(
     overrides: Dict[str, Any],
     *,
     edited_by: Optional[int] = None,
+    original_library_key: Optional[str] = None,
 ) -> None:
     """Apply a manual edit while retaining the first extracted field values."""
     existing = reference.get("manual_edit")
+    if isinstance(existing, dict):
+        # A later edit must not replace the first verified identity with the edit's own key.
+        original_library_key = existing.get("original_library_key")
     original = (
         existing.get("original")
         if isinstance(existing, dict) and isinstance(existing.get("original"), dict)
@@ -167,6 +171,8 @@ def apply_manual_reference_edit(
             "original_source_review": original_review,
             "resolved_source_fields": sorted(resolved_fields),
         }
+        if original_library_key:
+            reference["manual_edit"]["original_library_key"] = original_library_key
     else:
         # Manually changing every field back to the extracted values is
         # equivalent to Undo and should not leave a misleading edit badge.

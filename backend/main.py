@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -1751,6 +1751,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["ETag"],
 )
 
 # Track active check sessions
@@ -9188,7 +9189,28 @@ async def _run_reference_search_job(
         active_reference_searches.pop(session_id, None)
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/search-all", status_code=202)
+# A check may have several concurrent reference requests, or one library removal, never both.
+_checks_verifying_in_request: "Counter[int]" = Counter()
+_checks_removing_from_library: set[int] = set()
+
+
+async def _verifies_in_request(check_id: int, _user: UserInfo = Depends(require_user)):
+    if check_id in _checks_removing_from_library:
+        if await db.library_check_status(check_id, get_user_id_filter(_user), include_teams=False) is None:
+            raise HTTPException(status_code=404, detail="Check not found")
+        if check_id in _checks_removing_from_library:
+            raise HTTPException(status_code=409, detail="Wait for the library removal to finish, then try again.")
+    _checks_verifying_in_request[check_id] += 1
+    try:
+        yield
+    finally:
+        _checks_verifying_in_request[check_id] -= 1
+        if not _checks_verifying_in_request[check_id]:
+            del _checks_verifying_in_request[check_id]
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/search-all", status_code=202,
+          dependencies=[Depends(_verifies_in_request)])
 async def start_reference_search(
     check_id: int, ref_id: str, body: _ReferenceSearchRequest,
     current_user: UserInfo = Depends(require_user),
@@ -9265,7 +9287,8 @@ async def start_reference_search(
     }
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/verify-async", status_code=202)
+@app.post("/api/history/{check_id}/references/{ref_id}/verify-async", status_code=202,
+          dependencies=[Depends(_verifies_in_request)])
 async def start_single_reference_verification(
     check_id: int, ref_id: str, body: _VerifySingleRequest,
     current_user: UserInfo = Depends(require_user),
@@ -9549,20 +9572,6 @@ async def decide_reference_warning(
     return {"decision": "dismissed", "reference": target}
 
 
-# Requests that verify one reference and store it in the library before they answer.
-_checks_verifying_in_request: "Counter[int]" = Counter()
-
-
-async def _verifies_in_request(check_id: int, _user: UserInfo = Depends(require_user)):
-    _checks_verifying_in_request[check_id] += 1
-    try:
-        yield
-    finally:
-        _checks_verifying_in_request[check_id] -= 1
-        if not _checks_verifying_in_request[check_id]:
-            del _checks_verifying_in_request[check_id]
-
-
 @app.post("/api/history/{check_id}/references/{ref_id}/verify", dependencies=[Depends(_verifies_in_request)])
 async def verify_single_reference(
     check_id: int,
@@ -9635,6 +9644,7 @@ async def _verify_single_reference_impl(
                 target,
                 body.overrides or {},
                 edited_by=getattr(current_user, "id", None),
+                original_library_key=db.reference_identity_key(target),
             )
             correction_overwritten = original_citation != cited_metadata_snapshot(target)
         except ValueError as exc:
@@ -10883,24 +10893,16 @@ async def list_seen_references(
     removal would delete and keep, and `stays` marks the kept rows."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    stays = None
-    check_counts = None
-    if check_id is not None:
-        await _get_accessible_check_or_404(check_id, current_user)
-        stays, check_counts = await library_check_removal.filter_rows(db, check_id)
-    # One snapshot: counters read separately from the page can disagree with it
-    # (even go negative) while a running check adds references.
-    page = await db.seen_references_page(
-        limit=limit, offset=offset, q=q, status=status, keys=stays, user_id=get_user_id_filter(current_user),
-    )
+    params = dict(limit=limit, offset=offset, q=q, status=status, user_id=get_user_id_filter(current_user))
+    if check_id is None:
+        page = await db.seen_references_page(**params)
+    else:
+        page = await library_check_removal.filtered_page(db, check_id, **params)
+        if page is None:
+            raise HTTPException(status_code=404, detail="Check not found")
     rows, total, counts = page["items"], page["total"], page["counts"]
-    of_check = {}
-    if stays is not None:
-        for row in rows:
-            row["stays"] = stays[row["identity_key"]]
-        of_check = {"check": check_counts}
     return {
-        **of_check,
+        **({"check": page["check"]} if check_id is not None else {}),
         "total": total,
         "matched": counts[status or "all"],
         "counts": counts,
@@ -10982,26 +10984,42 @@ async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest):
 
 async def _require_idle_check(check_id: int, current_user: UserInfo) -> None:
     """Refuse while a scan or a recheck may still store references of this check in the library."""
-    check = await _get_accessible_check_or_404(check_id, current_user)
+    status = await db.library_check_status(check_id, get_user_id_filter(current_user))
+    if status is None:
+        raise HTTPException(status_code=404, detail="Check not found")
     # A scan stays registered until its last write; a recheck leaves the check "completed".
     rechecked = any(job.get("check_id") == check_id for job in active_reference_searches.values())
-    if (check["status"] not in db.FINISHED_CHECK_STATUSES or rechecked or _checks_verifying_in_request[check_id]
-            or _session_id_for_check(check_id)):
+    if (status not in db.FINISHED_CHECK_STATUSES or rechecked or _checks_verifying_in_request[check_id]
+            or _session_id_for_check(check_id) or check_id in _checks_removing_from_library):
         raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
 
 
 @app.get("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
-async def preview_check_library_removal(check_id: int, current_user: UserInfo = Depends(require_user)):
+async def preview_check_library_removal(check_id: int, response: Response, current_user: UserInfo = Depends(require_user)):
     """How many library rows the removal below would delete, and how many would stay."""
     await _require_idle_check(check_id, current_user)
-    return await library_check_removal.preview(db, check_id)
+    counts, token = await library_check_removal.confirmation(db, check_id)
+    response.headers["ETag"] = token
+    response.headers["Cache-Control"] = "no-store"
+    return counts
 
 
 @app.delete("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
-async def remove_check_from_library(check_id: int, current_user: UserInfo = Depends(require_user)):
+async def remove_check_from_library(check_id: int, current_user: UserInfo = Depends(require_user),
+                                    if_match: Optional[str] = Header(default=None)):
     """Take the references of one check out of the shared library; the check stays as it is."""
     await _require_idle_check(check_id, current_user)
-    return await library_check_removal.remove(db, check_id)
+    if if_match is None:
+        raise HTTPException(status_code=428, detail="Preview the removal before confirming it.")
+    # No await between the idle check and the reservation. Starting reference
+    # work checks the same reservation before registering its own work.
+    _checks_removing_from_library.add(check_id)
+    try:
+        return await library_check_removal.remove(db, check_id, expected_plan=if_match)
+    except library_check_removal.PlanChanged:
+        raise HTTPException(status_code=412, detail="The library changed. Review the updated preview before confirming again.")
+    finally:
+        _checks_removing_from_library.discard(check_id)
 
 
 class _VenueProfileRequest(BaseModel):

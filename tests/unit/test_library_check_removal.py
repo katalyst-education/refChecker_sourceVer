@@ -63,11 +63,12 @@ def _remove(database, check_id):
     return asyncio.run(library_check_removal.remove(database, check_id))
 
 
-def _as_written_by_an_older_version(database, times_seen):
-    """No sightings, and counters that grew with every save."""
+def _as_written_by_an_older_version(database, times_seen=None):
+    """Remove direct sightings; optionally simulate an inaccurate legacy counter."""
     with sqlite3.connect(database.db_path) as con:
         con.execute("DROP TABLE verified_reference_sighting")
-        con.execute("UPDATE verified_reference_identity SET times_seen = ?", (times_seen,))
+        if times_seen is not None:
+            con.execute("UPDATE verified_reference_identity SET times_seen = ?", (times_seen,))
     asyncio.run(database.init_db())
 
 
@@ -151,23 +152,25 @@ class TestRowsFromBeforeTheSightings:
     def test_the_saved_checks_decide(self, library):
         first = _check(library, [ONLY, SHARED], "First paper")
         second = _check(library, [SHARED, OTHER], "Second paper")
-        _as_written_by_an_older_version(library, 8)
+        _as_written_by_an_older_version(library)
         assert _preview(library, first) == {"removed": 1, "kept": 1}
         assert _remove(library, first) == {"removed": 1, "kept": 1}
-        assert _seen(library) == {"shared": 7, "other": 8}
+        assert _seen(library) == {"shared": 1, "other": 1}
         assert _remove(library, first) == {"removed": 0, "kept": 0}
-        assert _seen(library) == {"shared": 7, "other": 8}
+        assert _seen(library) == {"shared": 1, "other": 1}
         # The remaining check is still counted, so its removal takes the row.
         asyncio.run(library.backfill_seen_references())
-        assert _seen(library) == {"only": 1, "shared": 8, "other": 8}
+        assert _seen(library) == {"only": 1, "shared": 2, "other": 1}
         _remove(library, first)
         assert _remove(library, second) == {"removed": 2, "kept": 0}
 
-    def test_a_counter_that_was_too_low_does_not_grow(self, library):
+    def test_a_counter_that_contradicts_known_sightings_is_not_trusted(self, library):
         checks = [_check(library, [SHARED]) for _ in range(4)]
         _as_written_by_an_older_version(library, 2)
-        seen = [_remove(library, check_id) and _seen(library).get("shared") for check_id in checks]
-        assert seen == [1, 1, 1, None]
+        before = _dump(library)
+        for check_id in checks:
+            assert _preview(library, check_id) == _remove(library, check_id) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
 
     def test_a_new_check_does_not_take_an_old_row(self, library):
         _check(library, [SHARED])
@@ -176,12 +179,20 @@ class TestRowsFromBeforeTheSightings:
         assert _remove(library, new) == {"removed": 1, "kept": 1}
         assert _seen(library) == {"shared": 2}
 
+    def test_an_unexplained_legacy_count_cannot_prove_exclusivity(self, library):
+        check_id = _check(library, [ONLY])
+        _as_written_by_an_older_version(library, 1)
+        asyncio.run(library.upsert_verified_reference(ONLY))  # CLI after migration, no check ID.
+        before = _dump(library)
+        assert _preview(library, check_id) == _remove(library, check_id) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
+
     def test_an_old_row_seen_again_by_a_new_check_stays(self, library):
         old = _check(library, [SHARED])
-        _as_written_by_an_older_version(library, 2)
+        _as_written_by_an_older_version(library)
         new = _check(library, [SHARED])
         assert _remove(library, old) == {"removed": 0, "kept": 1}
-        assert _seen(library) == {"shared": 2}
+        assert _seen(library) == {"shared": 1}
         assert _remove(library, new) == {"removed": 1, "kept": 0}
 
     def test_last_seen_in_is_evidence_for_a_deleted_check(self, library):
@@ -195,9 +206,9 @@ class TestRowsFromBeforeTheSightings:
         report = {"title": "Synthetic annual water quality survey", "authors": ["Bo Sample"], "year": 2019, "status": "unverified"}
         first = _check(library, [report])
         _check(library, [OTHER])
-        _as_written_by_an_older_version(library, 2)
+        _as_written_by_an_older_version(library)
         assert _remove(library, first) == {"removed": 1, "kept": 0}
-        assert _seen(library) == {"other": 2}
+        assert _seen(library) == {"other": 1}
 
     @pytest.mark.parametrize("history_is_empty", [True, False])
     def test_a_row_older_than_every_known_check_was_seen_by_a_deleted_one(self, library, history_is_empty):
@@ -217,7 +228,7 @@ class TestRowsFromBeforeTheSightings:
             con.execute("UPDATE verified_reference_identity SET first_seen = '2020-01-01 10:00:05'")
             con.execute("UPDATE check_history SET timestamp = '2020-01-01 10:00:00' WHERE id = ?", (first,))
             con.execute("UPDATE check_history SET timestamp = '2021-01-01 10:00:00' WHERE id = ?", (second,))
-        _as_written_by_an_older_version(library, 6)
+        _as_written_by_an_older_version(library)
         assert _remove(library, first) == {"removed": 0, "kept": 1}
         assert _row(library, "shared")["first_seen"] == "2021-01-01 10:00:00"
         assert _remove(library, second) == {"removed": 1, "kept": 0}
@@ -228,8 +239,8 @@ class TestRowsFromBeforeTheSightings:
             con.execute("UPDATE check_history SET results_json = '{not json' WHERE id = ?", (broken,))
             con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ?", (first,))
         _as_written_by_an_older_version(library, 3)
-        assert _remove(library, first) == {"removed": 0, "kept": 1}
-        assert _remove(library, second) == {"removed": 0, "kept": 1}
+        assert _remove(library, first) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _remove(library, second) == {"removed": 0, "kept": 0, "skipped": 1}
 
     def test_a_reference_removed_from_another_check_was_still_seen_there(self, library):
         first, second = _check(library, [SHARED]), _check(library, [OTHER, SHARED])
@@ -252,6 +263,60 @@ class TestRowsFromBeforeTheSightings:
             assert _remove(library, _check(library, [SHARED])) == {"removed": 0, "kept": 1}
         assert _remove(library, first) == {"removed": 0, "kept": 1}
 
+    def test_upgrading_an_existing_sightings_table_preserves_last_seen(self, library):
+        first, deleted = _check(library, [SHARED]), _check(library, [SHARED])
+        assert asyncio.run(library.delete_check(deleted))
+        _as_written_by_an_older_version(library, 4)
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("DELETE FROM verified_reference_sighting WHERE check_id > 0")
+        asyncio.run(library.init_db())
+        before = _dump(library)
+        asyncio.run(library.init_db())
+        assert _dump(library) == before
+        newer = _check(library, [SHARED])
+        assert _remove(library, newer) == {"removed": 0, "kept": 1}
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+        assert _seen(library) == {"shared": 3}
+
+    def test_a_locally_edited_doi_is_not_evidence_of_a_library_sighting(self, library):
+        first, edited_check = _check(library, [ONLY]), _check(library, [OTHER])
+        refs = asyncio.run(library.get_check_references(edited_check))
+        apply_manual_reference_edit(refs[0], {"title": ONLY["title"], "doi": ONLY["doi"]})
+        assert asyncio.run(library.replace_check_references(edited_check, refs))
+        _as_written_by_an_older_version(library)
+        assert _preview(library, first) == _remove(library, first) == {"removed": 1, "kept": 0}
+        assert _seen(library) == {"other": 1}
+
+    def test_an_old_manual_edit_without_the_original_verified_identifier_is_not_guessed(self, library):
+        canonical = dict(SHARED)
+        canonical["verified_doi"] = canonical.pop("doi")
+        first, edited_check, last = [_check(library, [canonical]) for _ in range(3)]
+        refs = asyncio.run(library.get_check_references(edited_check))
+        apply_manual_reference_edit(refs[0], {"title": "An unrelated title", "doi": "10.5555/edited"})
+        assert "original_library_key" not in refs[0]["manual_edit"]  # pre-upgrade edit
+        assert asyncio.run(library.replace_check_references(edited_check, refs))
+        _as_written_by_an_older_version(library, 3)
+        before = _dump(library)
+        for selected in (last, first):
+            assert _preview(library, selected) == _remove(library, selected) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
+
+    def test_a_new_manual_edit_preserves_the_original_verified_identifier(self, library):
+        canonical = dict(SHARED)
+        canonical["verified_doi"] = canonical.pop("doi")
+        first, edited_check, last = [_check(library, [canonical]) for _ in range(3)]
+        refs = asyncio.run(library.get_check_references(edited_check))
+        apply_manual_reference_edit(refs[0], {"doi": "10.5555/edited"},
+                                    original_library_key=library.reference_identity_key(refs[0]))
+        apply_manual_reference_edit(refs[0], {"doi": "10.5555/edited-again"},
+                                    original_library_key=library.reference_identity_key(refs[0]))
+        assert refs[0]["manual_edit"]["original_library_key"] == "doi:10.5555/shared"
+        assert asyncio.run(library.replace_check_references(edited_check, refs))
+        _as_written_by_an_older_version(library)
+        for selected in (last, first):
+            assert _preview(library, selected) == _remove(library, selected) == {"removed": 0, "kept": 1}
+        assert _preview(library, edited_check) == _remove(library, edited_check) == {"removed": 1, "kept": 0}
+
     def test_a_reference_edited_in_another_check_was_still_seen_there(self, library):
         first, second = _check(library, [SHARED]), _check(library, [SHARED])
         edited = asyncio.run(library.get_check_by_id(second))["results"]
@@ -269,7 +334,7 @@ class TestRowsFromBeforeTheSightings:
         with sqlite3.connect(library.db_path) as con:
             assert con.execute("SELECT COUNT(*) FROM verified_reference_identity").fetchone() == (1,)
             con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ?", (first,))
-        _as_written_by_an_older_version(library, 4)
+        _as_written_by_an_older_version(library)
         assert _remove(library, first) == {"removed": 0, "kept": 1}
         assert _remove(library, second) == {"removed": 1, "kept": 0}
 
@@ -279,7 +344,7 @@ class TestRowsFromBeforeTheSightings:
         with sqlite3.connect(library.db_path) as con:
             con.execute("UPDATE check_history SET results_json = ? WHERE id = ?",
                         (json.dumps([{"title": None, "authors": {"a": 1}}, "text", None, OTHER]), damaged))
-        _as_written_by_an_older_version(library, 2)
+        _as_written_by_an_older_version(library)
         assert _remove(library, first) == {"removed": 1, "kept": 0}
 
 
@@ -303,6 +368,11 @@ def api(library, monkeypatch):
     return client
 
 
+def _approved_delete(client, path):
+    token = client.get(path).headers["ETag"]
+    return client.delete(path, headers={"If-Match": token})
+
+
 @pytest.mark.parametrize("method", ["GET", "DELETE"])
 @pytest.mark.parametrize("user_id,expected", [(18, 403), (None, 401)])
 def test_only_an_admin_may_ask_or_remove(library, api, method, user_id, expected):
@@ -315,10 +385,10 @@ def test_only_an_admin_may_ask_or_remove(library, api, method, user_id, expected
 def test_an_admin_and_the_local_user_can_remove(library, api, monkeypatch):
     path = PATH.format(check_id=_check(library, [ONLY], user_id=17))
     assert api(17).get(path).json() == {"removed": 1, "kept": 0}
-    assert api(17).delete(path).json() == {"removed": 1, "kept": 0}
+    assert _approved_delete(api(17), path).json() == {"removed": 1, "kept": 0}
     monkeypatch.setattr(auth, "get_available_providers", lambda: [])
     path = PATH.format(check_id=_check(library, [OTHER]))
-    assert api(None).delete(path).json() == {"removed": 1, "kept": 0}
+    assert _approved_delete(api(None), path).json() == {"removed": 1, "kept": 0}
 
 
 def test_a_foreign_or_unknown_check_is_not_found(library, api):
@@ -345,7 +415,7 @@ def test_work_that_still_writes_to_the_library_has_to_finish_first(library, api,
         response = api(17).request(method, PATH.format(check_id=busy))
         assert (response.status_code, response.json()["detail"]) == (409, "Wait for the check to finish, then try again.")
     assert _seen(library) == {"only": 1, "other": 1}
-    assert api(17).delete(PATH.format(check_id=other)).json() == {"removed": 1, "kept": 0}
+    assert _approved_delete(api(17), PATH.format(check_id=other)).json() == {"removed": 1, "kept": 0}
 
 
 @pytest.mark.parametrize("path", [
@@ -371,4 +441,22 @@ def test_the_library_waits_for_requests_that_verify_one_reference(library, api, 
     client = TestClient(app, cookies={auth.COOKIE_NAME: auth.create_access_token(17, None, None)})
     assert client.post(path.format(check_id=check_id, ref_id="1"), json={"title": "Synthetic"}).status_code == 418
     assert during == [409, 409]
-    assert api(17).delete(PATH.format(check_id=check_id)).json() == {"removed": 1, "kept": 0}
+    assert _approved_delete(api(17), PATH.format(check_id=check_id)).json() == {"removed": 1, "kept": 0}
+
+
+@pytest.mark.parametrize("action", ["verify", "verify-async", "investigate-suggestion", "search-all"])
+def test_reference_work_cannot_start_during_removal(library, api, monkeypatch, action):
+    check_id = _check(library, [ONLY], user_id=17)
+    path = f"/api/history/{{check_id}}/references/{{ref_id}}/{action}"
+    app = FastAPI()
+    app.router.routes.extend(r for r in main.app.routes if isinstance(r, APIRoute) and r.path == path)
+    client = TestClient(app, cookies={auth.COOKIE_NAME: auth.create_access_token(17, None, None)})
+    original = library_check_removal.remove
+
+    async def paused(*args, **kwargs):
+        response = await asyncio.to_thread(client.post, path.format(check_id=check_id, ref_id="1"), json={})
+        assert response.status_code == 409, response.text
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(library_check_removal, "remove", paused)
+    assert _approved_delete(api(17), PATH.format(check_id=check_id)).json() == {"removed": 1, "kept": 0}
