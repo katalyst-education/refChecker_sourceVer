@@ -536,6 +536,33 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     return _looks_like_word_abbreviation(c1s, c2s) or _looks_like_word_abbreviation(c2s, c1s)
 
 
+# A subtitle that describes the journal, or its acronym, names no other journal.
+_DESCRIPTIVE_SUBTITLE = re.compile(
+    r'\s*[A-Z]{2,}\b(?!\s*\d)|.*\b(?:journal|official|publication|organ|magazine|zeitschrift|revue|issn)\b', re.S)
+_SECTION_TAIL = re.compile(r'\s(?:[a-z]|[ivx]+)$', re.I)
+
+
+def venues_name_different_titles(venue1: Optional[str], venue2: Optional[str]) -> bool:
+    """Tell apart sister titles that `venues_core_match` lets pass.
+
+    That comparison only suppresses findings, so it tolerates a further word
+    ('Cell Reports' ↔ 'Cell Reports Medicine') and any subtitle ('Radiology' ↔
+    'Radiology: Artificial Intelligence'). Stating agreement needs more.
+    """
+    (head1, _, tail1), (head2, _, tail2) = (html.unescape(venue or '').partition(':') for venue in (venue1, venue2))
+    if (tail1 or tail2) and not venues_core_match(tail1, tail2) and not all(
+        not tail.strip() or _DESCRIPTIVE_SUBTITLE.match(tail) or _SECTION_TAIL.search(head.strip())
+        for head, tail in ((head1, tail1), (head2, tail2))
+    ):
+        return True
+    words1, words2 = (
+        _filter_venue_tokens(re.sub(r'\s*\([^()]*\)\s*$', '', _venue_core(head)), drop_stopwords=True)
+        for head in (head1, head2))
+    return len(words1) != len(words2) and all(
+        _token_abbrev_match(left, right) or _token_abbrev_match(right, left)
+        for left, right in zip(words1, words2))
+
+
 def matches_cited_venue(cited: Optional[str], candidates: Sequence[str]) -> bool:
     """Accept an individual venue or a title with a separately confirmed parenthetical venue."""
     if any(venues_core_match(cited, candidate) for candidate in candidates):

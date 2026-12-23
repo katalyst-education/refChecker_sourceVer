@@ -254,18 +254,22 @@ export function directSourceFinding(ref) {
   return strong ? { strong, text: ' Title, authors, year and venue were not confirmed against a published record.' } : null
 }
 
-/** The cited fields a database match confirmed; a field the citation lacks was not compared. */
+/**
+ * The cited fields a database match confirmed; a field the citation lacks was
+ * not compared. Results saved before `agreed_fields` existed list every cited field.
+ */
 function agreementText(ref) {
   const cited = citedSnapshot(ref)
   const authorsCited = !cited.url_reference && cited.authors?.length > 0
   const authorsOpen = authorsCited
     && [ref.author_list_diff, ref.contributor_assessment].some(assessment => assessment?.status === 'uncertain')
+  const agreed = field => !Array.isArray(ref.agreed_fields) || ref.agreed_fields.includes(field)
   const fields = [
     !cited.url_reference && cited.title && 'title',
     authorsCited && !authorsOpen && 'authors',
     cited.year && 'year',
     (cited.venue || cited.journal || cited.booktitle) && 'venue',
-  ].filter(Boolean)
+  ].filter(field => field && agreed(field))
   const list = fields.length > 1 ? fields.slice(0, -1).join(', ') + ' and ' + fields[fields.length - 1] : fields[0]
   const verb = fields.length > 1 || fields[0] === 'authors' ? ' agree.' : ' agrees.'
   return (list ? ' ' + list[0].toUpperCase() + list.slice(1) + verb : '')

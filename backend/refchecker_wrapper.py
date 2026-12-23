@@ -40,6 +40,7 @@ from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
 from refchecker.utils.bibtex_parser import parse_bibtex_entries
 from backend.reference_result import (
+    agreed_reference_fields,
     project_cited_evidence,
     project_verification_result,
     safe_correction_candidate,
@@ -3774,6 +3775,15 @@ class ProgressRefChecker:
                         )
                         cached_result["errors"] = fresh_errors
                         cached_result["warnings"] = fresh_warnings
+                        # The cached year and venue are an earlier citation's own
+                        # values, so they only count where its record agreed.
+                        if "agreed_fields" in cached_result:
+                            agreed = agreed_reference_fields(
+                                reference, verified_truth, [*fresh_errors, *fresh_warnings],
+                            )
+                            cached_result["agreed_fields"] = [
+                                field for field in agreed if field in cached_result["agreed_fields"]
+                            ]
                         from refchecker.utils.author_lists import diff_author_lists
                         cached_result['author_list_diff'] = diff_author_lists(reference, verified_truth)
                         # Status follows the same precedence the

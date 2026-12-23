@@ -18,11 +18,15 @@ from typing import Any, Dict, Iterable, List, Optional
 from backend.reference_status import classify_verification_result
 from backend.reference_urls import build_authoritative_urls
 from refchecker.core.retraction import verified_work_doi
+from refchecker.utils.author_lists import diff_author_lists
 from refchecker.utils.contributors import normalize_contributor_record
 from refchecker.utils.correction_patch import build_correction_patch, sanitize_correction_candidate
 from refchecker.utils.doi_utils import extract_cited_doi
+from refchecker.utils.publication_years import _coerce_year
 from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS
 from refchecker.utils.reference_suggestions import suppress_redundant_arxiv_suggestions
+from refchecker.utils.text_utils import compare_titles_with_latex_cleaning, titles_align_with_subtitle_tolerance
+from refchecker.utils.venue_utils import record_confirms_venue
 from refchecker.utils.verification_cache import build_verification_cache_key
 
 
@@ -135,6 +139,81 @@ def citation_verification_input(reference: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+# Records of these kinds repeat values of the citation, so they confirm none.
+_COPIED_EVIDENCE_BASES = {"arxiv_preprint_fallback", "econbiz_fulltext_evidence"}
+
+
+def _record_years(record: Dict[str, Any]) -> set:
+    """The publication years a record carries; Crossref deposits several dates."""
+    values = [next((record[key] for key in (
+        "publication_year", "year", "pub_year", "publicationDate", "publication_date",
+    ) if record.get(key)), None)]
+    for key in ("published-print", "published-online", "published", "issued"):
+        date = record.get(key)
+        parts = date.get("date-parts") if isinstance(date, dict) else None
+        values.extend(part[0] for part in (parts or [])[:1] if part)
+    return {_coerce_year(value) for value in values} - {None}
+
+
+def _titles_agree(cited_title: Any, record: Dict[str, Any]) -> bool:
+    title = record.get("title") or record.get("display_name")
+    if not isinstance(cited_title, str) or not isinstance(title, str):
+        return False
+    titles = [title] + ([f"{title}: {record['subtitle']}"] if isinstance(record.get("subtitle"), str) else [])
+    return any(
+        cited_title.casefold().split() == value.casefold().split()
+        or titles_align_with_subtitle_tolerance(cited_title, value)
+        or compare_titles_with_latex_cleaning(cited_title, value) >= 0.9
+        for value in titles
+    )
+
+
+def agreed_reference_fields(
+    cited: Dict[str, Any], record: Optional[Dict[str, Any]], findings: Iterable[Dict[str, Any]],
+) -> List[str]:
+    """Name the cited fields that the matched record really confirms.
+
+    A field the record lacks, or whose comparison stayed open, is left out: the
+    verified card states this list as fact.
+    """
+    record = record or {}
+    if (record.get("web_metadata") or record.get("pdf_metadata")
+            or record.get("_verification_basis") in _COPIED_EVIDENCE_BASES):
+        return []
+    # OpenReview fills gaps of its record from the citation.
+    source = record.get("openreview_metadata") or record
+    disputed = {
+        str(item.get("error_type") or item.get("warning_type") or "").lower()
+        for item in findings if not item.get("is_info") and not item.get("is_suggestion")
+    }
+    agreed = []
+
+    def add(field: str, confirmed: Any, *kinds: str) -> None:
+        if confirmed and not any(kind.startswith(kinds) for kind in disputed):
+            agreed.append(field)
+
+    # A bare link was cited without a title or authors of its own.
+    named_work = not cited.get("url_reference")
+    add("title", named_work and _titles_agree(cited.get("title"), source), "title")
+
+    difference = (record.get("_author_list_diff") or diff_author_lists(cited, source)).get("status")
+    roles = (record.get("_contributor_assessment") or {}).get("status")
+    # Several databases can confirm the cited authors against the selected one.
+    others_confirm = (record.get("_evidence_reconciliation") or {}).get("decision") == "accept_cited_authors"
+    add("authors", named_work and cited.get("authors") and roles != "uncertain" and (
+        difference == "confirmed" or (difference == "different" and others_confirm)), "author")
+
+    cited_year = _coerce_year(cited.get("year"))
+    assessment = record.get("_publication_year_assessment") or {}
+    supported_elsewhere = (assessment.get("classification") in {"verified", "metadata_discrepancy"}
+                           and _coerce_year(assessment.get("cited_year")) == cited_year)
+    add("year", cited_year and (cited_year in _record_years(source) or supported_elsewhere), "year", "publication_year")
+
+    cited_venue = cited.get("venue") or cited.get("journal") or cited.get("booktitle")
+    add("venue", record_confirms_venue(cited_venue, source), "venue", "journal", "host_book")
+    return agreed
+
+
 def project_verification_result(
     reference: Dict[str, Any],
     verified_data: Optional[Dict[str, Any]],
@@ -158,6 +237,8 @@ def project_verification_result(
     findings = findings or []
     status, sanitized = classify_verification_result(cited, verified_data, findings, verified_url)
     formatted_errors, formatted_warnings, formatted_infos, formatted_suggestions = _format_findings(sanitized)
+    # Before the display enrichment below adds values from other lookups.
+    agreed_fields = agreed_reference_fields(cited, verified_data, sanitized)
 
     url_references_paper = any(
         "url references paper" in (entry.get("error_details") or "").lower()
@@ -210,6 +291,7 @@ def project_verification_result(
         "arxiv_id": arxiv_id or None,
         "pmid": pmid or None,
         "status": status,
+        "agreed_fields": agreed_fields,
         "errors": formatted_errors,
         "warnings": formatted_warnings,
         "infos": formatted_infos,
@@ -291,7 +373,7 @@ def project_verification_result(
 
 # These must be removed before merging a fresh projection into a persisted row.
 VERIFICATION_DERIVED_FIELDS = frozenset({
-    "status", "errors", "warnings", "infos", "suggestions", "verified_url",
+    "status", "agreed_fields", "errors", "warnings", "infos", "suggestions", "verified_url",
     "authoritative_urls", "matched_database", "matched_db", "evidence_reconciliation",
     "contributors", "contributor_assessment", "author_list_diff",
     "verification_cache_key", "candidate_identity_assessment", "source_confirmation_assessments",

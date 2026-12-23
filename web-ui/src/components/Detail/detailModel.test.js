@@ -204,6 +204,22 @@ describe('what a verified card claims', () => {
     expect(banner({ matched_database: 'CrossRef', ...fields })).toEqual({ strong: 'Matches the published record.', text })
   })
 
+  it.each([
+    ['every cited field', ['title', 'authors', 'year', 'venue'], {}, ' Title, authors, year and venue agree.'],
+    ['no year in the record', ['title', 'authors', 'venue'], {}, ' Title, authors and venue agree.'],
+    ['neither year nor venue in the record', ['title', 'authors'], {}, ' Title and authors agree.'],
+    ['only the authors', ['authors'], {}, ' Authors agree.'],
+    ['nothing', [], {}, ''],
+    ['a field the citation lacks', ['title', 'year'], { cited_metadata: { title: 'Example' } }, ' Title agrees.'],
+    ['an uncertain author comparison', ['title', 'year'], { author_list_diff: { status: 'uncertain' } }, ' Title and year agree. The author list could not be confirmed.'],
+  ])('names only what the record confirmed: %s', (_, agreed_fields, fields, text) => {
+    expect(banner({ matched_database: 'CrossRef', agreed_fields, ...fields })).toEqual({ strong: 'Matches the published record.', text })
+  })
+
+  it('keeps the text of a web page match with confirmed fields', () => {
+    expect(banner({ matched_database: 'Web Page', agreed_fields: ['title'] })).toEqual(LINK)
+  })
+
   it('does not credit the databases with every verified reference in the summary', () => {
     const rows = buildDetailRows([reference(1, { matched_database: 'Web Page', verified_via_website: true }), reference(2, { matched_database: 'CrossRef' })])
     expect(checkSummaryLines(rows, countStatuses(rows))[0]).toBe('2 references, 2 verified.')
