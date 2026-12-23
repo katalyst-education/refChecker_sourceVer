@@ -206,6 +206,17 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
     focusTitle(count => count + 1)
   }
 
+  const onStaleCheck = () => {
+    setDialog(current => ({ ...current, listReloaded: true }))
+    reload()
+  }
+
+  const closeCheckDialog = () => {
+    setDialog(null)
+    // The reloaded list no longer has the button that opened the dialog.
+    if (dialog.listReloaded) focusTitle(count => count + 1)
+  }
+
   const showCheckFilter = (forRemoval) => {
     setChoosingRemoval(forRemoval)
     setRequest(current => current.checkId ? { ...current, checkId: null, offset: 0 } : current)
@@ -349,7 +360,8 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
         </StartDialog>
       )}
       {canDelete && dialog?.type === 'check' && (
-        <RemoveCheckReferencesDialog key={dialog.check.id} checkId={dialog.check.id} title={dialog.check.title} onClose={() => setDialog(null)} onRemoved={onCheckRemoved} />
+        <RemoveCheckReferencesDialog key={dialog.check.id} checkId={dialog.check.id} title={dialog.check.title}
+          onClose={closeCheckDialog} onRemoved={onCheckRemoved} onStale={onStaleCheck} />
       )}
       {canDelete && dialog?.type === 'clear' && (
         <StartDialog title="Clear library" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>

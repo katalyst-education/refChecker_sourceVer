@@ -7,7 +7,7 @@ const failure = (error, fallback) => typeof error?.response?.data?.detail === 's
 const isStrongETag = (value) => typeof value === 'string' && /^"[^"]*"$/.test(value)
 
 /** Confirms taking the references of one check out of the shared library, with the numbers the server expects. */
-export default function RemoveCheckReferencesDialog({ checkId, title, onClose, onRemoved }) {
+export default function RemoveCheckReferencesDialog({ checkId, title, onClose, onRemoved, onStale }) {
   const [preview, setPreview] = useState(null)
   const [previewRevision, setPreviewRevision] = useState(0)
   const [error, setError] = useState('')
@@ -44,6 +44,7 @@ export default function RemoveCheckReferencesDialog({ checkId, title, onClose, o
         setPreview(null)
         setError('The library changed. Review the new preview and confirm again.')
         setPreviewRevision(revision => revision + 1)
+        onStale()
       } else {
         setError(failure(problem, 'The references could not be removed. Please try again.'))
       }

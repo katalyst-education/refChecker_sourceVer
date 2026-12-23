@@ -84,11 +84,13 @@ test('Manage library removes references from exactly one selected scan, not the 
     { id: 1, title: 'Same document.pdf', timestamp },
     { id: 2, title: 'Same document.pdf', timestamp: '2026-01-01 10:00:34' },
   ] } }));
+  const listed = [];
   let releaseSelectedRows;
   const selectedRowsReady = new Promise(resolve => { releaseSelectedRows = resolve; });
   await page.route('**/api/references/seen?**', async route => {
     const id = Number(new URL(route.request().url()).searchParams.get('check_id'));
     if (id === 2) await selectedRowsReady;
+    listed.push(id);
     return route.fulfill({ json: {
       total: 2, matched: id ? 1 : 2,
       items: (id ? [id] : [1, 2]).map(index => ({ identity_key: 'fixture-' + index, title: 'Reference ' + index })),
@@ -123,9 +125,9 @@ test('Manage library removes references from exactly one selected scan, not the 
   await page.getByRole('menuitem', { name: 'Remove references from one document…' }).click();
   await expect(filter).toBeFocused();
   await expect(filter).toHaveValue('');
-  await expect(filter.getByRole('option', { name: /Same document\.pdf .*#1/ })).toHaveCount(1);
+  await expect(filter.getByRole('option', { name: /#1 .*Same document\.pdf/ })).toHaveCount(1);
   await expect(page.getByText('Reference 1', { exact: true })).toBeVisible();
-  await filter.selectOption({ label: await filter.getByRole('option', { name: /Same document\.pdf .*#2/ }).textContent() });
+  await filter.selectOption({ label: await filter.getByRole('option', { name: /#2 .*Same document\.pdf/ }).textContent() });
   await expect(page.getByText('Reference 1', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Remove “Reference 1”/ })).toHaveCount(0);
   releaseSelectedRows();
@@ -137,8 +139,19 @@ test('Manage library removes references from exactly one selected scan, not the 
   expect(deletions).toEqual([]);
 
   const confirm = dialog.getByRole('button', { name: 'Remove from library' });
-  await confirm.click();
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(confirm).toBeFocused();
+  const [ring, surface] = await confirm.evaluate(button => [getComputedStyle(button).outlineColor, getComputedStyle(button).backgroundColor]
+    .map(color => color.match(/[\d.]+/g).slice(0, 3).map(part => { const c = part / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }))
+    .map(([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue));
+  expect((Math.max(ring, surface) + 0.05) / (Math.min(ring, surface) + 0.05), 'focus ring on the red button').toBeGreaterThanOrEqual(3);
+  listed.length = 0;
+  await page.keyboard.press('Enter');
   await expect(dialog.getByRole('alert')).toHaveText(/library changed/i);
+  await expect(cancel).toBeFocused();
+  await expect.poll(() => [...new Set(listed)]).toEqual([2]);
   await expect(dialog.getByText(/1 reference will be removed. 1 stays/)).toBeVisible();
   expect(new Set(previews)).toEqual(new Set(['/api/check/2/library-references']));
   expect(deletions).toEqual([['/api/check/2/library-references', '"old-plan"']]);

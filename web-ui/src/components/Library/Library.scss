@@ -56,7 +56,7 @@
 .sv-library__pill[aria-pressed='true'] { border-color: var(--sv-primary); background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-page .sv-library__pill:focus-visible { outline-offset: 1px; }
 
-.sv-library__checks { position: relative; display: block; inline-size: 250px; }
+.sv-library__checks { position: relative; display: block; inline-size: 340px; }
 .sv-library__checks svg { position: absolute; inset-inline-end: 12px; inset-block-start: 12px; color: var(--sv-text-primary); pointer-events: none; }
 
 .sv-library__checks select {

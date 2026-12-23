@@ -10,7 +10,7 @@ beforeEach(() => vi.resetAllMocks())
 afterEach(cleanup)
 
 const open = () => {
-  const props = { onClose: vi.fn(), onRemoved: vi.fn() }
+  const props = { onClose: vi.fn(), onRemoved: vi.fn(), onStale: vi.fn() }
   render(<RemoveCheckReferencesDialog checkId={8} title="Fixture paper" {...props} />)
   const dialog = within(screen.getByRole('dialog', { name: 'Remove references from library' }))
   return { ...props, dialog, submit: () => dialog.getByRole('button', { name: 'Remove from library' }) }
@@ -60,11 +60,12 @@ describe('RemoveCheckReferencesDialog', () => {
   it('keeps the dialog open and explains a refusal', async () => {
     api.previewCheckLibraryRemoval.mockResolvedValue(preview({ removed: 1, kept: 0 }))
     api.removeCheckFromLibrary.mockRejectedValue({ response: { data: { detail: 'Wait for the check to finish, then try again.' } } })
-    const { dialog, onRemoved, submit } = open()
+    const { dialog, onRemoved, onStale, submit } = open()
     await waitFor(() => expect(submit()).toBeEnabled())
     fireEvent.click(submit())
     expect(await dialog.findByRole('alert')).toHaveTextContent('Wait for the check to finish')
     expect(onRemoved).not.toHaveBeenCalled()
+    expect(onStale).not.toHaveBeenCalled()
     expect(submit()).toBeEnabled()
   })
 
@@ -90,11 +91,14 @@ describe('RemoveCheckReferencesDialog', () => {
       .mockReturnValueOnce(refreshedPreview.promise)
     api.removeCheckFromLibrary.mockRejectedValueOnce({ response: { status: 412 } })
       .mockResolvedValueOnce({ data: { removed: 0, kept: 2 } })
-    const { dialog, onRemoved, submit } = open()
+    const { dialog, onRemoved, onStale, submit } = open()
     await waitFor(() => expect(submit()).toBeEnabled())
+    submit().focus()
     fireEvent.click(submit())
 
     expect(await dialog.findByRole('alert')).toHaveTextContent(/review the new preview/i)
+    expect(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    expect(onStale).toHaveBeenCalledOnce()
     expect(api.previewCheckLibraryRemoval.mock.calls).toEqual([[8], [8]])
     expect(submit()).toBeDisabled()
     expect(dialog.queryByText(/1 reference will be removed/)).not.toBeInTheDocument()

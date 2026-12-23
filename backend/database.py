@@ -62,6 +62,19 @@ LIBRARY_SIGHTING_DDL = """
 """
 
 
+_LIBRARY_RESULT_UPDATE = ", ".join(f"{column} = excluded.{column}" for column in (
+    "title", "authors", "year", "venue", "verified_url", "matched_db", "status", "result_json", "logic_version"))
+_LIBRARY_LAST_SEEN_UPDATE = "last_seen = excluded.last_seen, " + ", ".join(
+    f"{column} = COALESCE(excluded.{column}, verified_reference_identity.{column})"
+    for column in ("last_seen_check_id", "last_seen_paper_title"))
+
+
+class LibraryRestore(NamedTuple):
+    """Adding library rows from saved checks again: when the check ran, and the rows created so far."""
+    seen_at: str
+    created: set[str]
+
+
 class _ReportDesignation(NamedTuple):
     base: str
     label: str
@@ -3626,6 +3639,7 @@ class Database:
         paper_title: Optional[str] = None,
         *,
         already_counted: bool = False,
+        restore: Optional[LibraryRestore] = None,
     ) -> Optional[str]:
         """Persist a single verified reference into the global identity index.
 
@@ -3633,6 +3647,8 @@ class Database:
         without touching first_seen. `times_seen` grows once per
         ``check_id``; without one, on every call unless
         ``already_counted``. Skips refs without a safe identity key.
+        With ``restore``, only rows it created follow the result, at the time of
+        the check; every other row just counts the check if it had not yet.
 
         ``check_id`` and ``paper_title`` (when provided) are stored as
         ``last_seen_check_id`` / ``last_seen_paper_title`` so the Seen
@@ -3690,28 +3706,28 @@ class Database:
             )
             if check_id is not None:
                 already_counted = not await self._record_sighting(db, ident, check_id)
+            updates = [_LIBRARY_RESULT_UPDATE, _LIBRARY_LAST_SEEN_UPDATE]
+            if restore:
+                cursor = await db.execute(
+                    "SELECT title, result_json, last_seen FROM verified_reference_identity WHERE identity_key = ?", (ident,))
+                stored = await cursor.fetchone()
+                if stored and (ident not in restore.created or stored[2] > restore.seen_at):
+                    # A designation still has to claim its row, or the next report would join it as well.
+                    claims = self._adds_report_designation(stored, ident, library_title, report_identity, already_counted)
+                    updates = [_LIBRARY_RESULT_UPDATE] if claims else []
+                elif not stored:
+                    restore.created.add(ident)
             await db.execute(
-                """
+                f"""
                 INSERT INTO verified_reference_identity
                     (identity_key, title, authors, year, doi, arxiv_id, venue,
                      verified_url, matched_db, status, result_json,
                      times_seen, first_seen, last_seen,
                      last_seen_check_id, last_seen_paper_title, logic_version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                        COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP), ?, ?, ?)
                 ON CONFLICT(identity_key) DO UPDATE SET
-                    title = excluded.title,
-                    authors = excluded.authors,
-                    year = excluded.year,
-                    venue = excluded.venue,
-                    verified_url = excluded.verified_url,
-                    matched_db = excluded.matched_db,
-                    status = excluded.status,
-                    result_json = excluded.result_json,
-                    logic_version = excluded.logic_version,
-                    times_seen = verified_reference_identity.times_seen + ?,
-                    last_seen = CURRENT_TIMESTAMP,
-                    last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
-                    last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
+                    {", ".join([*updates, "times_seen = verified_reference_identity.times_seen + ?"])}
                 """,
                 (
                     ident,
@@ -3729,6 +3745,7 @@ class Database:
                     ),
                     status,
                     json.dumps(result, default=str),
+                    *[restore.seen_at if restore else None] * 2,
                     check_id,
                     paper_title,
                     current_verification_logic_version(),
@@ -3737,6 +3754,22 @@ class Database:
             )
             await db.commit()
         return ident
+
+    @classmethod
+    def _adds_report_designation(
+        cls, stored, ident: str, title: Optional[str], report_identity: tuple[str, str], already_counted: bool,
+    ) -> bool:
+        """Whether a citation names the report number, series or label that its stored row still lacks.
+
+        A bare citation drops a series without a number from the row again, so a check
+        that was counted before does not bring it back.
+        """
+        if not ident.startswith(("title:", _LIBRARY_LOCAL_KEY_PREFIX + "title:")):
+            return False
+        old = cls._stored_report_parts({"title": stored[0], "result_json": stored[1]})
+        new = cls._report_title_parts(title, {}, saved=report_identity)
+        return bool((new.number and not old.number) or (new.label and not old.label)
+                    or (new.series and not old.series and not already_counted))
 
     @staticmethod
     async def _record_sighting(db, ident: str, check_id: int) -> bool:
@@ -4425,9 +4458,10 @@ class Database:
 
         Walks every completed/cancelled `check_history` row that has a
         `results_json` payload and upserts every reference into the global
-        identity index via :meth:`upsert_verified_reference`. A row counts
-        each check once, so this is safe to invoke repeatedly — duplicates
-        merge, and `times_seen` only grows for checks not counted yet.
+        identity index via :meth:`upsert_verified_reference`. Missing rows
+        come back with the times of their checks. Existing rows keep their
+        result, times and "last seen in"; `times_seen` only grows for checks
+        not counted yet, so this is safe to invoke repeatedly.
 
         Used as a recovery workaround when the per-emit hook + post-check
         backstop silently dropped references in earlier versions (the
@@ -4447,14 +4481,23 @@ class Database:
         walked_refs = 0
         skipped_no_identity = 0
         errors = 0
+        created: set[str] = set()
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute("PRAGMA busy_timeout=5000")
+                # Oldest first, so that a restored row ends with its latest check.
                 async with db.execute(
-                    "SELECT id, paper_title, results_json FROM check_history "
-                    "WHERE status IN ('completed', 'cancelled') AND results_json IS NOT NULL"
-                ) as ch_cur:
-                    async for check_id, paper_title, results_json in ch_cur:
+                    "SELECT id, COALESCE(datetime(completed_at), datetime(started_at), datetime(timestamp), "
+                    "CURRENT_TIMESTAMP) AS seen_at FROM check_history "
+                    "WHERE status IN ('completed', 'cancelled') AND results_json IS NOT NULL ORDER BY seen_at, id"
+                ) as cursor:
+                    checks = await cursor.fetchall()
+                for check_id, seen_at in checks:
+                    async with db.execute(
+                        "SELECT paper_title, results_json FROM check_history WHERE id = ?", (check_id,)
+                    ) as ch_cur:
+                        # No row: the check was deleted meanwhile.
+                        paper_title, results_json = await ch_cur.fetchone() or (None, None)
                         walked_checks += 1
                         if walked_checks % 100 == 0:
                             logger.info(
@@ -4485,6 +4528,7 @@ class Database:
                                     ref,
                                     check_id=check_id,
                                     paper_title=paper_title,
+                                    restore=LibraryRestore(seen_at, created),
                                 )
                             except Exception as e:
                                 # One bad ref must not abort the rest.

@@ -48,13 +48,14 @@ export function checkOptions(checks) {
   const names = checks.map(({ id, title, timestamp }) => {
     const ran = new Date(String(timestamp).replace(' ', 'T') + 'Z') // stored as UTC
     const when = titles.get(title) > 1 && !Number.isNaN(ran.getTime())
-      ? ' (' + ran.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ')' : ''
-    return { id, name: title + when }
+      ? ran.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+    return { id, plain: title, when, name: when ? title + ' (' + when + ')' : title }
   })
   const nameCounts = countNames(names.map(check => check.name))
-  return names.map(({ id, name }) => {
-    const title = nameCounts.get(name) > 1 ? name + ' · Check #' + id : name
-    return { id, title, label: 'From: ' + title }
+  return names.map(({ id, plain, when, name }) => {
+    const number = nameCounts.get(name) > 1 ? 'Check #' + id : ''
+    // The closed list cuts off the end of a long name, so what tells the checks apart comes first.
+    return { id, title: name + (number && ' · ' + number), label: 'From: ' + [number, when, plain].filter(Boolean).join(' · ') }
   })
 }
 

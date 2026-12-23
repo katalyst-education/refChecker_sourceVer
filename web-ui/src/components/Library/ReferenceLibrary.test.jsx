@@ -357,8 +357,9 @@ describe('Reference library filtered by a check', () => {
     await screen.findByRole('option', { name: 'From: ' + FEEDBACK })
     const names = within(filter()).getAllByRole('option').map(option => option.textContent)
     expect(names.slice(0, 2)).toEqual(['From all checks', 'From: ' + FEEDBACK])
-    expect(names[2]).toMatch(/^From: Podcasts\.pdf \(.*22.*\)$/)
-    expect(names[3]).toMatch(/^From: Podcasts\.pdf \(.*2.*\)$/)
+    // The time comes first: the closed list cuts off the end.
+    expect(names[2]).toMatch(/^From: 22 .*2026.* · Podcasts\.pdf$/)
+    expect(names[3]).toMatch(/^From: 2 .*2026.* · Podcasts\.pdf$/)
     expect(names[2]).not.toBe(names[3])
     expect(bar()).not.toBeInTheDocument()
     expect(screen.queryByText(/Stays in the library/)).not.toBeInTheDocument()
@@ -390,8 +391,8 @@ describe('Reference library filtered by a check', () => {
     expect(filter()).toHaveFocus()
     expect(filter()).toHaveValue('')
     expect(filter()).toHaveAccessibleDescription(/Choose one document or scan/)
-    expect(within(filter()).getByRole('option', { name: /Podcasts\.pdf .*Check #30/ })).toHaveValue('30')
-    const scan = within(filter()).getByRole('option', { name: /Podcasts\.pdf .*Check #12/ })
+    expect(within(filter()).getByRole('option', { name: /Check #30 .*Podcasts\.pdf/ })).toHaveValue('30')
+    const scan = within(filter()).getByRole('option', { name: /Check #12 .*Podcasts\.pdf/ })
     await choose(Number(scan.value))
     fireEvent.click(within(bar()).getByRole('button', { name: 'Remove these references' }))
 
@@ -451,6 +452,40 @@ describe('Reference library filtered by a check', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(bar()).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toHaveFocus()
+  })
+
+  it('reloads the list when the library changed behind the dialog', async () => {
+    api.removeCheckFromLibrary.mockRejectedValueOnce({ response: { status: 412 } })
+    render(<ReferenceLibrary />)
+    await choose()
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Remove these references' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Remove references from library' }))
+    await dialog.findByText(/^12 references will be removed/)
+    api.listSeenReferences.mockResolvedValue(ofCheck({ items: [podcasts], check: { removed: 11, kept: 4 } }))
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 11, kept: 4 }, headers: { etag: '"new-plan"' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
+    expect(await dialog.findByText(/^11 references will be removed/)).toBeInTheDocument()
+    expect(await screen.findByText('15 references from “' + FEEDBACK + '”')).toBeInTheDocument()
+    expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null, 31)
+    expect(screen.queryByText(attention.title)).not.toBeInTheDocument()
+
+    // The button that opened the dialog was replaced with the list.
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toHaveFocus()
+    expect(filter()).toHaveValue('31')
+  })
+
+  it('returns to the removal button when nothing had changed', async () => {
+    render(<ReferenceLibrary />)
+    await choose()
+    const button = within(bar()).getByRole('button', { name: 'Remove these references' })
+    button.focus()
+    fireEvent.click(button)
+    const cancel = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    fireEvent.click(cancel)
+    expect(button).toHaveFocus()
   })
 
   it('says that a search does not limit what is removed', async () => {
