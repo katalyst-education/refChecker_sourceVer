@@ -39,11 +39,21 @@ class _Plan(NamedTuple):
         return {"removed": len(self.removed), "kept": len(self.kept)}
 
 
+async def rows_of_check(database, check_id: int) -> Dict[str, bool]:
+    """The library rows of a check, and whether remove() would keep them."""
+    plan = await _planned(database, check_id)
+    return {**dict.fromkeys(plan.removed, False), **{row.key: True for row in plan.kept}}
+
+
 async def preview(database, check_id: int) -> Dict[str, int]:
     """What remove() would do now, without changing anything."""
+    return (await _planned(database, check_id)).counts()
+
+
+async def _planned(database, check_id: int) -> "_Plan":
     saved = await _saved_checks(database, check_id)
     async with aiosqlite.connect(database.db_path) as db:
-        return (await _plan(db, check_id, saved)).counts()
+        return await _plan(db, check_id, saved)
 
 
 async def remove(database, check_id: int) -> Dict[str, int]:
@@ -111,7 +121,9 @@ async def _plan(db, check_id: int, saved: _SavedChecks) -> _Plan:
         mark = -min(sightings[key]) if min(sightings[key]) <= 0 else None
         counted_before: Set[int] = set()
         if mark is not None:
-            counted_before = {check for check in (*saved.get(key, ()), last_check) if check and check <= mark}
+            counted_before = {check for check in saved.get(key, ()) if check <= mark}
+            if last_check:
+                counted_before.add(last_check)
         if check_id not in checks | counted_before:
             continue
         others = (checks | counted_before) - {check_id}
@@ -178,13 +190,15 @@ async def _saved_checks(database, check_id: int) -> _SavedChecks:
 
 
 async def _saved_references(database, db, check_id: int) -> Optional[list]:
-    """The references a check has or had before the user took them out of its list; None if they cannot be read."""
+    """The references a check has, had before the user edited them or took them out; None if they cannot be read."""
     saved = await database._read_saved_results(db, check_id, "CAST(removed_references_json AS BLOB)")
     if saved is None:
         return None
     removed, results = saved
     try:
-        return results + [item["reference"] for item in json.loads(removed or "[]")]
+        references = results + [item["reference"] for item in json.loads(removed or "[]")]
+        edits = [ref["manual_edit"] for ref in references if isinstance(ref, dict) and isinstance(ref.get("manual_edit"), dict)]
+        return references + [edit["original"] for edit in edits if "original" in edit]
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -196,7 +210,7 @@ async def _library_key(database, db, ref, addresses: Optional[Set[str]] = None) 
         # A DOI or arXiv ID names its row directly. Only a title has to be compared with stored rows.
         if addresses is not None and key and key.startswith(("doi:", "arxiv:")) and key not in addresses:
             return None
-        row = await database.find_reference_identity(db, ref)
+        row = await database.find_stored_identity(db, ref)
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         # Without a key it could not be stored in the library either.
         logger.warning("A saved reference could not be matched with the library: %r", error)

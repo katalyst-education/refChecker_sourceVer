@@ -15,7 +15,7 @@ export const canDeleteLibraryReferences = ({ isLoading, authRequired, localModeC
   !isLoading && (authRequired ? user?.is_admin === true : localModeConfirmed === true)
 )
 
-const references = (count) => number(count) + (count === 1 ? ' reference' : ' references')
+export const references = (count) => number(count) + (count === 1 ? ' reference' : ' references')
 const staying = (kept) => number(kept) + (kept === 1 ? ' stays because it was' : ' stay because they were') + ' also seen in other checks'
 
 /** What removing one check from the library is going to do: rows only it contained go, the others count one check less. */
@@ -30,6 +30,18 @@ export function checkRemovalPreview({ removed, kept }) {
 export const checkRemovalNotice = ({ removed, kept }, title) => (
   'Removed ' + references(removed) + ' of “' + title + '” from the reference library.' + (kept ? ' ' + staying(kept) + '.' : '')
 )
+
+/** Options of the check filter. Checks of the same name also show when they ran. */
+export function checkOptions(checks) {
+  const uses = {}
+  for (const { title } of checks) uses[title] = (uses[title] || 0) + 1
+  return checks.map(({ id, title, timestamp }) => {
+    const ran = new Date(String(timestamp).replace(' ', 'T') + 'Z') // stored as UTC
+    const when = uses[title] > 1 && !Number.isNaN(ran.getTime())
+      ? ' (' + ran.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ')' : ''
+    return { id, title, label: 'From: ' + title + when }
+  })
+}
 
 /** The library knows two states: the stored verdict is "verified", or it is not. */
 export const isVerified = (item) => item?.status === 'verified'

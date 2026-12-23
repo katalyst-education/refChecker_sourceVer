@@ -6,6 +6,7 @@ import ReferenceLibrary from './ReferenceLibrary'
 
 const api = vi.hoisted(() => ({
   listSeenReferences: vi.fn(), removeSeenReference: vi.fn(), clearSeenReferences: vi.fn(), backfillSeenReferences: vi.fn(),
+  listLibraryChecks: vi.fn(), previewCheckLibraryRemoval: vi.fn(), removeCheckFromLibrary: vi.fn(),
 }))
 vi.mock('../../utils/api', () => api)
 
@@ -31,6 +32,7 @@ beforeEach(() => {
     close() { this.removeAttribute('open') },
   })
   api.listSeenReferences.mockResolvedValue(page([attention, podcasts]))
+  api.listLibraryChecks.mockResolvedValue({ data: { checks: [] } })
 })
 
 afterEach(() => {
@@ -41,6 +43,10 @@ afterEach(() => {
   delete HTMLDialogElement.prototype.close
 })
 
+const manage = name => {
+  fireEvent.click(screen.getByRole('button', { name: 'Manage library' }))
+  fireEvent.click(within(screen.getByRole('menu', { name: 'Manage library' })).getByRole('menuitem', { name }))
+}
 const rowOf = async (title) => (await screen.findByText(title)).closest('[role="row"]')
 
 describe('Reference library', () => {
@@ -51,7 +57,8 @@ describe('Reference library', () => {
     const row = within(await rowOf('Attention is all you need'))
     expect(row.getByRole('link', { name: /at its source/ })).toBeInTheDocument()
     expect(row.queryByRole('button', { name: /from the library/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Clear library' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage library' }))
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Refresh', 'Add references from earlier checks'])
   })
 
   it('offers global deletion to a signed-in admin', async () => {
@@ -60,14 +67,29 @@ describe('Reference library', () => {
 
     const row = within(await rowOf('Attention is all you need'))
     expect(row.getByRole('button', { name: /from the library/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Clear library' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage library' }))
+    expect(screen.getByRole('menuitem', { name: 'Clear library' })).toBeInTheDocument()
   })
 
-  it('shows Clear library as a danger button next to the page title', async () => {
+  it('has a Manage library menu next to the page title that works with the keyboard', async () => {
     render(<ReferenceLibrary />)
-    const clear = await screen.findByRole('button', { name: 'Clear library' })
-    expect(clear).toHaveClass('sv-button', 'sv-button--danger')
-    expect(clear.closest('.sv-page__head')).toContainElement(screen.getByRole('heading', { level: 1, name: 'Reference library' }))
+    await screen.findByText('Attention is all you need')
+    const button = screen.getByRole('button', { name: 'Manage library' })
+    expect(button.closest('.sv-page__head')).toContainElement(screen.getByRole('heading', { level: 1, name: 'Reference library' }))
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(button)
+    const items = screen.getAllByRole('menuitem')
+    expect(items[0]).toHaveFocus()
+    fireEvent.keyDown(items[0], { key: 'ArrowUp' })
+    expect(items.at(-1)).toHaveFocus()
+    fireEvent.keyDown(items.at(-1), { key: 'ArrowDown' })
+    expect(items[0]).toHaveFocus()
+    fireEvent.keyDown(items[0], { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
 
   it('lists references with status, source, count and the pager', async () => {
@@ -197,10 +219,10 @@ describe('Reference library', () => {
     api.backfillSeenReferences.mockResolvedValue({ data: { walked_checks: 3, walked_refs: 40, inserted: 5, updated: 35, skipped_no_identity: 0 } })
     render(<ReferenceLibrary />)
     await screen.findByText('Attention is all you need')
-    fireEvent.click(screen.getByRole('button', { name: 'Add references from earlier checks' }))
+    manage('Add references from earlier checks')
     expect(await screen.findByRole('status')).toHaveTextContent('Scanned 3 checks (40 references): 5 new, 35 already known, 0 skipped without an identifier.')
     expect(api.backfillSeenReferences).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Clear library' }))
+    manage('Clear library')
     expect(api.clearSeenReferences).not.toHaveBeenCalled()
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Clear library' })).getByRole('button', { name: 'Clear library' }))
     await waitFor(() => expect(api.clearSeenReferences).toHaveBeenCalledTimes(1))
@@ -212,12 +234,23 @@ describe('Reference library', () => {
     render(<ReferenceLibrary />)
     await screen.findByRole('heading', { name: 'Your library is empty' })
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Clear library' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manage library' })).not.toBeInTheDocument()
     expect(screen.getByText('Library file: cache/refchecker.db')).toBeInTheDocument()
     api.listSeenReferences.mockResolvedValue(page([attention], { total: 2, matched: 2 }))
     fireEvent.click(screen.getByRole('button', { name: 'Add references from earlier checks' }))
     expect(await screen.findByText('Attention is all you need')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Scanned 1 checks (2 references): 2 new')
+  })
+
+  it('returns focus to the menu button when Clear library is cancelled', async () => {
+    render(<ReferenceLibrary />)
+    await screen.findByText('Attention is all you need')
+    manage('Clear library')
+    const cancel = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    fireEvent.click(cancel)
+    expect(screen.getByRole('button', { name: 'Manage library' })).toHaveFocus()
+    expect(api.clearSeenReferences).not.toHaveBeenCalled()
   })
 
   it('returns to the unfiltered empty state after clearing a filtered library', async () => {
@@ -227,7 +260,7 @@ describe('Reference library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unverified 53' }))
     await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, 'unverified'))
     api.listSeenReferences.mockResolvedValue(page([], { total: 0, matched: 0, counts: { all: 0, verified: 0, unverified: 0 } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Clear library' }))
+    manage('Clear library')
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear library' }))
     expect(await screen.findByRole('heading', { name: 'Your library is empty' })).toBeInTheDocument()
     expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null)
@@ -238,8 +271,10 @@ describe('Reference library', () => {
     api.backfillSeenReferences.mockReturnValue(new Promise(() => {}))
     render(<ReferenceLibrary />)
     await screen.findByText('Attention is all you need')
-    fireEvent.click(screen.getByRole('button', { name: 'Add references from earlier checks' }))
-    expect(screen.getByRole('button', { name: 'Add references from earlier checks' })).toBeDisabled()
+    manage('Add references from earlier checks')
+    fireEvent.click(screen.getByRole('button', { name: 'Manage library' }))
+    expect(screen.getByRole('menuitem', { name: 'Add references from earlier checks' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Remove “Attention is all you need” from the library' }))
     const cancel = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })
     expect(cancel).toBeEnabled()
@@ -255,7 +290,7 @@ describe('Reference library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText('26–26 of 26 references')
     api.listSeenReferences.mockImplementation((limit, offset) => Promise.resolve(page(offset === 0 ? [attention] : [], { matched: 1 })))
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    manage('Refresh')
     expect(await screen.findByText('1–1 of 1 reference')).toBeInTheDocument()
     expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null)
   })
@@ -284,5 +319,119 @@ describe('Reference library', () => {
     expect(pills.getByRole('button', { name: 'All' })).toBeInTheDocument()
     expect(pills.getByRole('button', { name: 'Verified' })).toBeInTheDocument()
     expect(screen.getByText('1–2 of 2 references')).toBeInTheDocument()
+  })
+})
+
+describe('Reference library filtered by a check', () => {
+  const FEEDBACK = 'Seminararbeit Feedback.docx'
+  const checks = [
+    { id: 31, title: FEEDBACK, timestamp: '2026-12-23 10:00:00' },
+    { id: 30, title: 'Podcasts.pdf', timestamp: '2026-12-22 09:30:00' },
+    { id: 12, title: 'Podcasts.pdf', timestamp: '2026-11-02 08:05:00' },
+  ]
+  const ofCheck = (extra = {}) => page([{ ...attention, stays: true }, { ...podcasts, stays: false }], {
+    total: 40, matched: 16, counts: { all: 16, verified: 14, unverified: 2 }, check: { removed: 12, kept: 4 }, ...extra })
+  const filter = () => screen.getByRole('combobox', { name: 'Show the references of one check' })
+  const bar = () => screen.queryByRole('region', { name: 'References of this check' })
+  const choose = async (id = 31) => {
+    await screen.findByRole('option', { name: 'From: ' + FEEDBACK })
+    fireEvent.change(filter(), { target: { value: String(id) } })
+    await waitFor(() => expect(bar()).toBeInTheDocument())
+  }
+
+  beforeEach(() => {
+    api.listLibraryChecks.mockResolvedValue({ data: { checks } })
+    api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId ? ofCheck() : page([attention, podcasts], { total: 40, matched: 40 })))
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 12, kept: 4 } })
+    api.removeCheckFromLibrary.mockResolvedValue({ data: { removed: 12, kept: 4 } })
+  })
+
+  it('offers every check and tells checks of the same name apart by their time', async () => {
+    render(<ReferenceLibrary />)
+    await screen.findByRole('option', { name: 'From: ' + FEEDBACK })
+    const names = within(filter()).getAllByRole('option').map(option => option.textContent)
+    expect(names.slice(0, 2)).toEqual(['From all checks', 'From: ' + FEEDBACK])
+    expect(names[2]).toMatch(/^From: Podcasts\.pdf \(.*22.*\)$/)
+    expect(names[3]).toMatch(/^From: Podcasts\.pdf \(.*2.*\)$/)
+    expect(names[2]).not.toBe(names[3])
+    expect(bar()).not.toBeInTheDocument()
+    expect(screen.queryByText(/Stays in the library/)).not.toBeInTheDocument()
+  })
+
+  it('shows the references of one check, marks those that stay, and leads back to all checks', async () => {
+    render(<ReferenceLibrary />)
+    await choose()
+    expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null, 31)
+    expect(within(bar()).getByText('16 references from “' + FEEDBACK + '”')).toBeInTheDocument()
+    expect(within(await rowOf('Attention is all you need')).getByText('Stays in the library: also seen in other checks')).toBeInTheDocument()
+    expect(within(await rowOf(podcasts.title)).queryByText(/Stays in the library/)).not.toBeInTheDocument()
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Show all checks' }))
+    await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null))
+    await waitFor(() => expect(bar()).not.toBeInTheDocument())
+    expect(filter()).toHaveValue('')
+  })
+
+  it('removes the references of the check after confirmation and returns to the whole library', async () => {
+    render(<ReferenceLibrary />)
+    await choose()
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Remove these references' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Remove references from library' }))
+    expect(await dialog.findByText(/^12 references will be removed\. 4 stay/)).toBeInTheDocument()
+    expect(api.removeCheckFromLibrary).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
+    expect(await screen.findByText(/^Removed 12 references of “Seminararbeit Feedback\.docx”/)).toHaveAttribute('role', 'status')
+    expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(31)
+    expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(bar()).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Reference library' })).toHaveFocus()
+  })
+
+  it('says that a search does not limit what is removed', async () => {
+    render(<ReferenceLibrary />)
+    await choose()
+    api.listSeenReferences.mockResolvedValue(ofCheck({ matched: 2, counts: { all: 2, verified: 2, unverified: 0 } }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'podcast' } })
+    expect(await within(bar()).findByText('16 references from “' + FEEDBACK + '”, 2 shown')).toBeInTheDocument()
+    expect(within(bar()).getByRole('button', { name: 'Remove all 16 references' })).toBeInTheDocument()
+  })
+
+  it('has nothing to remove for a check without library rows', async () => {
+    api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId
+      ? page([], { total: 40, matched: 0, counts: { all: 0, verified: 0, unverified: 0 }, check: { removed: 0, kept: 0 } }) : page([attention])))
+    render(<ReferenceLibrary />)
+    await choose()
+    expect(within(bar()).getByText('0 references from “' + FEEDBACK + '”')).toBeInTheDocument()
+    expect(within(bar()).queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument()
+    expect(screen.getByText('The library has no references from this check.')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Your library is empty' })).not.toBeInTheDocument()
+  })
+
+  it('lets a signed-in non-admin filter but not remove', async () => {
+    useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 18, is_admin: false } })
+    render(<ReferenceLibrary />)
+    await choose()
+    expect(within(bar()).getAllByRole('button').map(button => button.textContent)).toEqual(['Show all checks'])
+    expect(screen.queryByText(/Stays in the library/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the library usable when the checks cannot be loaded', async () => {
+    api.listLibraryChecks.mockRejectedValue(new Error('offline'))
+    render(<ReferenceLibrary />)
+    expect(await screen.findByText('Attention is all you need')).toBeInTheDocument()
+    expect(within(filter()).getAllByRole('option')).toHaveLength(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('goes back to all checks when the chosen check was deleted meanwhile', async () => {
+    render(<ReferenceLibrary />)
+    await choose()
+    api.listLibraryChecks.mockResolvedValue({ data: { checks: checks.slice(1) } })
+    api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => checkId
+      ? Promise.reject({ response: { status: 404, data: { detail: 'Check not found' } } }) : Promise.resolve(page([attention])))
+    act(() => { window.dispatchEvent(new Event('refchecker:check-completed')) })
+    await waitFor(() => expect(filter()).toHaveValue(''))
+    await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   })
 })

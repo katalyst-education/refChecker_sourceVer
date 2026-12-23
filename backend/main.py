@@ -4,6 +4,7 @@ FastAPI application for SourceVerifier Web UI
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from collections import Counter
 import asyncio
 import time
 import uuid
@@ -9548,7 +9549,21 @@ async def decide_reference_warning(
     return {"decision": "dismissed", "reference": target}
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/verify")
+# Requests that verify one reference and store it in the library before they answer.
+_checks_verifying_in_request: "Counter[int]" = Counter()
+
+
+async def _verifies_in_request(check_id: int, _user: UserInfo = Depends(require_user)):
+    _checks_verifying_in_request[check_id] += 1
+    try:
+        yield
+    finally:
+        _checks_verifying_in_request[check_id] -= 1
+        if not _checks_verifying_in_request[check_id]:
+            del _checks_verifying_in_request[check_id]
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/verify", dependencies=[Depends(_verifies_in_request)])
 async def verify_single_reference(
     check_id: int,
     ref_id: str,
@@ -10329,7 +10344,7 @@ class _InvestigateSuggestionRequest(BaseModel):
     observations: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/investigate-suggestion")
+@app.post("/api/history/{check_id}/references/{ref_id}/investigate-suggestion", dependencies=[Depends(_verifies_in_request)])
 async def investigate_reference_suggestion(
     check_id: int, ref_id: str, body: _InvestigateSuggestionRequest,
     current_user: UserInfo = Depends(require_user),
@@ -10853,6 +10868,7 @@ async def list_seen_references(
     offset: int = 0,
     q: Optional[str] = None,
     status: Optional[Literal["verified", "unverified"]] = None,
+    check_id: Optional[int] = None,
     current_user: UserInfo = Depends(require_user),
 ):
     """Page through the global identity-keyed reference cache.
@@ -10862,16 +10878,29 @@ async def list_seen_references(
     times it's been seen across checks. `q` does a substring match on
     title/authors/doi/venue/year when supplied. status narrows the page to verified or
     unverified rows; matched is the number of rows for the search and status,
-    and counts gives the rows per status for the search."""
+    and counts gives the rows per status for the search. check_id narrows all
+    of this to the rows of one check: `check` then says how many of them its
+    removal would delete and keep, and `stays` marks the kept rows."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
+    stays = None
+    if check_id is not None:
+        await _get_accessible_check_or_404(check_id, current_user)
+        stays = await library_check_removal.rows_of_check(db, check_id)
     # One snapshot: counters read separately from the page can disagree with it
     # (even go negative) while a running check adds references.
     page = await db.seen_references_page(
-        limit=limit, offset=offset, q=q, status=status, user_id=get_user_id_filter(current_user),
+        limit=limit, offset=offset, q=q, status=status, keys=stays, user_id=get_user_id_filter(current_user),
     )
     rows, total, counts = page["items"], page["total"], page["counts"]
+    of_check = {}
+    if stays is not None:
+        for row in rows:
+            row["stays"] = stays[row["identity_key"]]
+        kept = sum(stays.values())
+        of_check = {"check": {"removed": len(stays) - kept, "kept": kept}}
     return {
+        **of_check,
         "total": total,
         "matched": counts[status or "all"],
         "counts": counts,
@@ -10883,6 +10912,16 @@ async def list_seen_references(
         "db_path": str(getattr(db, "db_path", "")),
         "recent_growth": page["recent_growth"],
     }
+
+
+@app.get("/api/references/seen/checks")
+async def list_library_checks(current_user: UserInfo = Depends(require_user)):
+    """The checks the library can be filtered by. Recent checks hold only the newest ones."""
+    checks = await db.list_library_checks(get_user_id_filter(current_user))
+    return {"checks": [
+        {"id": check["id"], "title": check["custom_label"] or display_pasted_text_title(check), "timestamp": check["timestamp"]}
+        for check in checks
+    ]}
 
 
 async def _require_seen_reference_delete_admin(
@@ -10946,7 +10985,8 @@ async def _require_idle_check(check_id: int, current_user: UserInfo) -> None:
     check = await _get_accessible_check_or_404(check_id, current_user)
     # A scan stays registered until its last write; a recheck leaves the check "completed".
     rechecked = any(job.get("check_id") == check_id for job in active_reference_searches.values())
-    if check["status"] not in db.FINISHED_CHECK_STATUSES or rechecked or _session_id_for_check(check_id):
+    if (check["status"] not in db.FINISHED_CHECK_STATUSES or rechecked or _checks_verifying_in_request[check_id]
+            or _session_id_for_check(check_id)):
         raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
 
 

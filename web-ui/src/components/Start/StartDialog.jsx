@@ -3,13 +3,19 @@ import { useEffect, useRef } from 'react'
 /** Modal confirmation/input dialog in the start-page style (native <dialog>). */
 export default function StartDialog({ title, submitLabel = title, closeLabel = 'Cancel', danger = false, busy = false, canSubmit = true, error, onClose, onSubmit, children }) {
   const ref = useRef(null)
+  const opener = useRef(document.activeElement)
   useEffect(() => {
     const dialog = ref.current
     if (!dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal()
       else dialog.setAttribute('open', '')
     }
-    return () => { if (typeof dialog.close === 'function') dialog.close(); else dialog.removeAttribute('open') }
+    return () => {
+      if (typeof dialog.close === 'function') dialog.close()
+      else dialog.removeAttribute('open')
+      // The dialog is out of the page by now, so the browser does not return focus itself.
+      if (!document.activeElement || document.activeElement === document.body) opener.current?.focus()
+    }
   }, [])
   return (
     <dialog ref={ref} className="sv-dialog" aria-labelledby="sv-dialog-title"

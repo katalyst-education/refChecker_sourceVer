@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { backfillSeenReferences, clearSeenReferences, listSeenReferences, removeSeenReference } from '../../utils/api'
+import { backfillSeenReferences, clearSeenReferences, listLibraryChecks, listSeenReferences, removeSeenReference } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import EmptyPanel from '../Pages/EmptyPanel'
 import StartDialog from '../Start/StartDialog'
 import { ArrowLeftIcon, ArrowRightIcon, SearchIcon, TrashCanIcon } from '../Start/StartIcons'
-import { BookIcon, LaunchIcon } from '../Shell/ShellIcons'
-import { PAGE_SIZE, STATUS_FILTERS, canDeleteLibraryReferences, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, searchUrl, storedVerdict } from './libraryModel'
+import { BookIcon, ChevronDownIcon, LaunchIcon } from '../Shell/ShellIcons'
+import ManageLibraryMenu from './ManageLibraryMenu'
+import RemoveCheckReferencesDialog from './RemoveCheckReferencesDialog'
+import { PAGE_SIZE, STATUS_FILTERS, canDeleteLibraryReferences, checkOptions, externalUrl, formatCount, isVerified, pageSummary, referenceMeta, references, searchUrl, storedVerdict } from './libraryModel'
 import '../Start/StartPage.scss'
 import '../Pages/Pages.scss'
 import './Library.scss'
 
 const failure = (error, fallback) => typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : fallback
 const NO_GROWTH = { last_24_hours: 0, last_7_days: 0 }
+const BACKFILL_HINT = 'Scans all completed checks again and adds their references. Duplicates are merged.'
+const UNFILTERED = { q: '', status: 'all', offset: 0, checkId: null }
 
 function ExternalLink({ item }) {
   const direct = externalUrl(item)
@@ -29,7 +33,7 @@ function ExternalLink({ item }) {
   )
 }
 
-function LibraryRow({ item, onOpenCheck, onRemove }) {
+function LibraryRow({ item, onOpenCheck, onRemove, markStaying }) {
   const verified = isVerified(item)
   const verdict = storedVerdict(item)
   const title = item.title || '(no title)'
@@ -45,6 +49,7 @@ function LibraryRow({ item, onOpenCheck, onRemove }) {
       <div role="cell" className="sv-library__cell sv-library__cell--reference">
         <span className="sv-library__title">{title}</span>
         <span className="sv-library__meta">{referenceMeta(item)}</span>
+        {markStaying && item.stays && <span className="sv-library__stays">Stays in the library: also seen in other checks</span>}
       </div>
       <div role="cell" className="sv-library__cell sv-library__cell--found" data-label="Found in">{item.matched_db || '–'}</div>
       <div role="cell" className="sv-library__cell sv-library__cell--seen" data-label="Seen">{formatCount(item.times_seen)}×</div>
@@ -63,14 +68,28 @@ function LibraryRow({ item, onOpenCheck, onRemove }) {
   )
 }
 
+/** Names the chosen check and offers to take its references out of the library, whatever the search shows of them. */
+function CheckBar({ title, total, shown, onRemove, onShowAll }) {
+  const part = shown < total
+  return (
+    <div className="sv-library__bar" role="region" aria-label="References of this check">
+      <span>{references(total) + ' from “' + title + '”' + (part ? ', ' + formatCount(shown) + ' shown' : '')}</span>
+      {onRemove && total > 0 && <button type="button" className="no-hover-fx" onClick={onRemove}>
+        {part ? 'Remove all ' + references(total) : 'Remove these references'}<TrashCanIcon size={16} /></button>}
+      <button type="button" className="no-hover-fx" onClick={onShowAll}>Show all checks</button>
+    </div>
+  )
+}
+
 /**
  * Reference library (Figma 136:3832 populated, 152:10841 empty): every
- * reference from the checks, stored once. Search, status filter and paging
- * run on the server (GET /api/references/seen).
+ * reference from the checks, stored once. Search, check and status filter and
+ * paging run on the server (GET /api/references/seen).
  */
 export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
   const canDelete = useAuthStore(canDeleteLibraryReferences)
-  const [request, setRequest] = useState({ q: '', status: 'all', offset: 0, revision: 0 })
+  const [request, setRequest] = useState({ ...UNFILTERED, revision: 0 })
+  const [checks, setChecks] = useState([])
   const [term, setTerm] = useState('')
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -80,12 +99,13 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
   const [scanning, setScanning] = useState(false)
   const [notice, setNotice] = useState('')
   const title = useRef(null)
+  const [titleFocus, focusTitle] = useState(0)
   const reload = (change = {}) => setRequest(current => ({ ...current, ...change, revision: current.revision + 1 }))
 
   useEffect(() => {
     let stale = false
     setLoading(true)
-    listSeenReferences(PAGE_SIZE, request.offset, request.q || null, request.status === 'all' ? null : request.status)
+    listSeenReferences(PAGE_SIZE, request.offset, request.q || null, request.status === 'all' ? null : request.status, ...(request.checkId ? [request.checkId] : []))
       .then(({ data: body }) => {
         if (stale) return
         const total = body.total || 0
@@ -96,13 +116,29 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
           setRequest(current => ({ ...current, offset: Math.floor((matched - 1) / PAGE_SIZE) * PAGE_SIZE }))
           return
         }
-        setData({ items, total, matched, counts: body.counts || null, growth: body.recent_growth || NO_GROWTH, dbPath: body.db_path || '' })
+        setData({ items, total, matched, counts: body.counts || null, growth: body.recent_growth || NO_GROWTH, dbPath: body.db_path || '',
+          ofCheck: request.checkId && body.check ? { id: request.checkId, total: body.check.removed + body.check.kept } : null })
         setError('')
       })
-      .catch((problem) => { if (!stale) setError(failure(problem, 'The library could not be loaded. Please try again.')) })
+      .catch((problem) => {
+        if (stale) return
+        // The chosen check was deleted meanwhile.
+        if (request.checkId && problem?.response?.status === 404) setRequest(current => ({ ...current, checkId: null, offset: 0 }))
+        else setError(failure(problem, 'The library could not be loaded. Please try again.'))
+      })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
   }, [request])
+
+  // Without the list of checks the library still works, only unfiltered.
+  useEffect(() => {
+    let stale = false
+    listLibraryChecks().then(({ data: body }) => { if (!stale) setChecks(checkOptions(body?.checks || [])) }).catch(() => {})
+    return () => { stale = true }
+  }, [request.revision])
+
+  // The page takes focus only once the dialog that had it is gone.
+  useEffect(() => { if (titleFocus) title.current?.focus() }, [titleFocus])
 
   // The search runs on the server; wait for a pause in typing before asking.
   useEffect(() => {
@@ -138,7 +174,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
         setNotice('')
         // An emptied library shows its empty state, whatever was filtered before.
         setTerm('')
-        reload({ offset: 0, q: '', status: 'all' })
+        reload(UNFILTERED)
       } else {
         await removeSeenReference(dialog.item)
         // Removing the last row of a later page steps back one page.
@@ -146,13 +182,23 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
       }
       setDialog(null)
       // The button that opened the dialog is gone or about to go: keep focus on the page.
-      title.current?.focus()
+      focusTitle(count => count + 1)
     } catch (problem) {
       setDialog(current => ({ ...current, error: failure(problem, 'The request failed. Please try again.') }))
     } finally { setBusy(false) }
   }
 
-  const filtered = !!request.q || request.status !== 'all'
+  const onCheckRemoved = (text) => {
+    setDialog(null)
+    setNotice(text)
+    setTerm('')
+    reload(UNFILTERED)
+    focusTitle(count => count + 1)
+  }
+
+  const chosenCheck = request.checkId ? checks.find(check => check.id === request.checkId) : null
+  const ofCheck = chosenCheck && data?.ofCheck?.id === chosenCheck.id ? data.ofCheck : null
+  const filtered = !!request.q || request.status !== 'all' || !!request.checkId
   const isEmptyLibrary = !!data && data.total === 0 && !filtered && !error
   const pager = data && pageSummary({ offset: request.offset, shown: data.items.length, matched: data.matched, total: data.total })
   const growth = data?.growth || NO_GROWTH
@@ -165,10 +211,11 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <h1 className="sv-page__title" tabIndex={-1} ref={title}>Reference library</h1>
             <p className="sv-page__lead">The library merges references it recognizes as the same work, so a work usually appears once even when several checks cite it. “Seen” shows how often a work was recorded.</p>
           </div>
-          {canDelete && data && !isEmptyLibrary && (
-            <button type="button" className="no-hover-fx sv-button sv-button--danger sv-page__action" onClick={() => setDialog({ type: 'clear' })}>
-              Clear library<TrashCanIcon size={16} /></button>
-          )}
+          {data && !isEmptyLibrary && <ManageLibraryMenu items={[
+            { key: 'refresh', label: 'Refresh', disabled: loading, onSelect: () => reload() },
+            { key: 'backfill', label: 'Add references from earlier checks', disabled: scanning, title: BACKFILL_HINT, onSelect: backfill },
+            ...(canDelete ? [{ key: 'clear', label: 'Clear library', danger: true, icon: <TrashCanIcon size={16} />, onSelect: () => setDialog({ type: 'clear' }) }] : []),
+          ]} />}
         </div>
 
         {error && (
@@ -177,6 +224,7 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <button type="button" className="no-hover-fx sv-link" onClick={() => reload()}>Try again</button>
           </p>
         )}
+        {data && notice && <p role="status" className="sv-library__notice">{notice}</p>}
         {!data && !error && <p role="status" className="sv-page__status">Loading references…</p>}
 
         {isEmptyLibrary && (
@@ -195,6 +243,17 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
                 <input type="search" aria-label="Search by title, author, venue, year or DOI" placeholder="Search by title, author, venue, year or DOI"
                   value={term} onChange={(event) => setTerm(event.target.value)} />
               </label>
+              <span className="sv-library__checks">
+                <select aria-label="Show the references of one check" value={request.checkId || ''} onChange={(event) => {
+                  const checkId = Number(event.target.value) || null
+                  setNotice('')
+                  setRequest(current => ({ ...current, checkId, offset: 0 }))
+                }}>
+                  <option value="">From all checks</option>
+                  {checks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                <ChevronDownIcon size={16} />
+              </span>
               <div className="sv-library__pills" role="group" aria-label="Status">
                 {STATUS_FILTERS.map(({ id, label }) => (
                   <button key={id} type="button" className="no-hover-fx sv-library__pill" aria-pressed={request.status === id}
@@ -203,10 +262,11 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
                   </button>
                 ))}
               </div>
-              {(growth.last_24_hours > 0 || growth.last_7_days > 0) && (
-                <p className="sv-library__growth">+{formatCount(growth.last_24_hours)} in the last 24 hours · +{formatCount(growth.last_7_days)} in the last 7 days</p>
-              )}
             </div>
+
+            {ofCheck && <CheckBar title={chosenCheck.title} total={ofCheck.total} shown={data.matched}
+              onRemove={canDelete ? () => setDialog({ type: 'check', check: chosenCheck }) : null}
+              onShowAll={() => setRequest(current => ({ ...current, checkId: null, offset: 0 }))} />}
 
             <div className="sv-library__panel">
               <div className="sv-library__table" role="table" aria-label="References" aria-busy={loading || undefined}>
@@ -219,12 +279,13 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
                   <div role="columnheader" className="sv-library__cell sv-library__cell--actions"><span className="sv-visually-hidden">Actions</span></div>
                 </div>
                 {data.items.map(item => (
-                  <LibraryRow key={item.identity_key} item={item} onOpenCheck={onOpenCheck}
+                  <LibraryRow key={item.identity_key} item={item} onOpenCheck={onOpenCheck} markStaying={!!ofCheck && canDelete}
                     onRemove={canDelete ? (target) => setDialog({ type: 'remove', item: target }) : undefined} />
                 ))}
                 {!data.items.length && (
                   <div role="row" className="sv-library__row sv-library__row--empty">
-                    <div role="cell" className="sv-library__cell">{request.q ? 'No references match this search.' : 'No references with this status.'}</div>
+                    <div role="cell" className="sv-library__cell">{ofCheck?.total === 0 ? 'The library has no references from this check.'
+                      : request.q ? 'No references match this search.' : 'No references with this status.'}</div>
                   </div>
                 )}
               </div>
@@ -243,20 +304,26 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
 
         {data && (
           <div className="sv-library__tools">
-            <button type="button" className="no-hover-fx sv-link" disabled={loading} onClick={() => reload()}>Refresh</button>
-            <button type="button" className="no-hover-fx sv-link" disabled={scanning}
-              title="Scans all completed checks again and adds their references. Duplicates are merged."
-              onClick={backfill}>Add references from earlier checks</button>
+            {isEmptyLibrary ? (
+              <>
+                <button type="button" className="no-hover-fx sv-link" disabled={loading} onClick={() => reload()}>Refresh</button>
+                <button type="button" className="no-hover-fx sv-link" disabled={scanning} title={BACKFILL_HINT} onClick={backfill}>Add references from earlier checks</button>
+              </>
+            ) : (growth.last_24_hours > 0 || growth.last_7_days > 0) && (
+              <span className="sv-library__growth">+{formatCount(growth.last_24_hours)} in the last 24 hours · +{formatCount(growth.last_7_days)} in the last 7 days</span>
+            )}
             {data.dbPath && <span className="sv-library__file" title={data.dbPath}>Library file: {data.dbPath.split(/[\\/]/).slice(-2).join('/')}</span>}
           </div>
         )}
-        {data && notice && <p role="status" className="sv-page__status sv-library__notice">{notice}</p>}
       </div>
 
       {canDelete && dialog?.type === 'remove' && (
         <StartDialog title="Remove reference" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>
           <p>Remove “{dialog.item.title || 'this reference'}” from the library? Existing checks stay as they are; the reference is added again the next time a check contains it.</p>
         </StartDialog>
+      )}
+      {canDelete && dialog?.type === 'check' && (
+        <RemoveCheckReferencesDialog checkId={dialog.check.id} title={dialog.check.title} onClose={() => setDialog(null)} onRemoved={onCheckRemoved} />
       )}
       {canDelete && dialog?.type === 'clear' && (
         <StartDialog title="Clear library" danger busy={busy} error={dialog.error} onClose={() => setDialog(null)} onSubmit={submitDialog}>

@@ -28,8 +28,9 @@ const responses = {
   '/api/history/401': check,
   '/api/history/401/reextract-errors': { operations: [] },
   '/api/llm-configs': [],
-  '/api/references/seen': { total: 1, items: [{
-    ...reference, identity_key: reference.ref_uid, times_seen: 1,
+  '/api/references/seen/checks': { checks: [{ id: check.id, title: check.paper_title, timestamp: '2026-01-01 12:00:00' }] },
+  '/api/references/seen': { total: 1, check: { removed: 0, kept: 1 }, items: [{
+    ...reference, identity_key: reference.ref_uid, times_seen: 1, stays: true,
     last_seen_check_id: check.id, last_seen_paper_title: check.paper_title,
   }] },
   '/api/settings': { extraction_mode: { value: 'cascade' }, db_path: { value: '' } },
@@ -108,6 +109,12 @@ for (const colorScheme of ['light', 'dark']) {
       .getByRole('button', { name: 'Reference library' }).click();
     await expect(page.getByRole('table', { name: 'References' }).getByText(reference.title, { exact: true })).toBeVisible();
     await checkContrast(page, 'Reference library');
+    await page.getByRole('combobox', { name: 'Show the references of one check' }).selectOption(String(check.id));
+    await expect(page.getByRole('region', { name: 'References of this check' })).toBeVisible();
+    await page.getByRole('button', { name: 'Manage library' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Clear library' })).toBeVisible();
+    await checkContrast(page, 'Reference library: one check and the menu');
+    await page.keyboard.press('Escape');
 
     await openSettings(page);
     const settings = page.getByRole('main', { name: 'Settings' });

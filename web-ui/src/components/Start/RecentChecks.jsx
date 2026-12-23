@@ -3,13 +3,10 @@ import { useShallow } from 'zustand/react/shallow'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useStyleStore } from '../../stores/useStyleStore'
-import { useAuthStore } from '../../stores/useAuthStore'
 import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 import { sourceCountText, summarizeHealth } from '../../utils/databaseHealth'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
-import RemoveCheckReferencesDialog from '../Library/RemoveCheckReferencesDialog'
-import { canDeleteLibraryReferences } from '../Library/libraryModel'
 import ShareModal from '../Modals/ShareModal'
 import RecentCheckRow from './RecentCheckRow'
 import StartDialog from './StartDialog'
@@ -39,7 +36,6 @@ export default function RecentChecks({ onOpenCheck }) {
     currentCheckId: state.currentCheckId, status: state.status, references: state.references, stats: state.stats, sessionId: state.sessionId,
   })))
   const style = useStyleStore(state => state.format)
-  const canDeleteFromLibrary = useAuthStore(canDeleteLibraryReferences)
   // Same numbers and wording as the availability drawer ("x of y active sources available").
   const databaseCount = useDatabaseHealthStore(state => {
     const { active, available } = summarizeHealth(state.providers || [])
@@ -257,7 +253,6 @@ export default function RecentChecks({ onOpenCheck }) {
       recheck: terminal ? () => recheck(row) : null,
       rename: () => setDialog({ type: 'rename', row, name: row.type === 'batch' ? row.label || row.title : row.title }),
       cancel: !terminal && (row.type === 'batch' || row.item.session_id) ? () => cancel(row) : null,
-      removeFromLibrary: canDeleteFromLibrary && terminal && row.type === 'single' ? () => setDialog({ type: 'library', row }) : null,
       delete: () => askDelete(row),
     }
   }
@@ -312,10 +307,6 @@ export default function RecentChecks({ onOpenCheck }) {
               onChange={(event) => { const name = event.target.value; setDialog(current => ({ ...current, name })) }} />
           </label>
         </StartDialog>
-      )}
-      {dialog?.type === 'library' && (
-        <RemoveCheckReferencesDialog checkId={dialog.row.item.id} title={dialog.row.title} onClose={() => setDialog(null)}
-          onRemoved={(text) => { setDialog(null); setNotice({ tone: 'info', text }) }} />
       )}
       {share && <ShareModal checkId={share.checkId} batchId={share.batchId} title={share.title} onClose={() => setShare(null)} />}
     </section>

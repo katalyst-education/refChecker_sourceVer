@@ -12,7 +12,7 @@ import sqlite3
 import sys
 from contextlib import suppress
 from datetime import datetime
-from typing import List, Optional, Dict, Any, NamedTuple
+from typing import List, Optional, Dict, Any, Iterable, NamedTuple
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -1033,6 +1033,12 @@ class Database:
             "INSERT INTO verified_reference_sighting (identity_key, check_id) "
             "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) FROM verified_reference_identity "
             "WHERE identity_key IS NOT NULL"
+        )
+        # The one check known by number. It may be deleted already, and the next check overwrites the column.
+        await db.execute(
+            "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
+            "SELECT identity_key, last_seen_check_id FROM verified_reference_identity "
+            "WHERE identity_key IS NOT NULL AND last_seen_check_id > 0"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):
@@ -3760,6 +3766,15 @@ class Database:
             await db.execute("BEGIN")  # Keep the key and its row in the same read snapshot.
             return await self.find_reference_identity(db, ref)
 
+    async def find_stored_identity(self, db, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The row upsert_verified_reference would write to; a report without its number may belong to a numbered row."""
+        ident = self.reference_identity_key(ref)
+        if not ident:
+            return None
+        ident = await self._resolve_identity_alias(db, ident, ref)
+        ident, _, _ = await self._report_designation_identity(db, ref, ident)
+        return await self._select_reference_identity(db, await self._resolve_identity_alias(db, ident, ref))
+
     async def find_reference_identity(self, db, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The same on an open connection whose rows are ``aiosqlite.Row``."""
         ident = self.reference_identity_key(ref)
@@ -4171,15 +4186,19 @@ class Database:
         return out
 
     @staticmethod
-    def _seen_references_filter(q: Optional[str] = None, status: Optional[str] = None):
+    def _seen_references_filter(q: Optional[str] = None, status: Optional[str] = None,
+                                keys: Optional[Iterable[str]] = None):
         """WHERE clause and parameters shared by the Seen Refs list and its counts.
 
         status is "verified" or "unverified"; unverified means every row whose
         stored verdict is not exactly "verified". q matches title, authors, DOI
-        and the venue and year shown on each row.
+        and the venue and year shown on each row. keys limits the list to these rows.
         """
         clauses: List[str] = []
         params: List[Any] = []
+        if keys is not None:
+            clauses.append("identity_key IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(list(keys)))
         if q:
             like = f"%{q.lower()}%"
             clauses.append(
@@ -4200,11 +4219,11 @@ class Database:
             return await self._select_seen_references(db, limit, offset, q, status)
 
     @classmethod
-    async def _select_seen_references(cls, db, limit, offset, q, status, *, user_id=None) -> List[Dict[str, Any]]:
+    async def _select_seen_references(cls, db, limit, offset, q, status, *, keys=None, user_id=None) -> List[Dict[str, Any]]:
         access, access_params = cls._check_access_filter(
             user_id, await cls._select_user_team_ids(db, user_id) if user_id is not None else [],
         )
-        where, params = cls._seen_references_filter(q, status)
+        where, params = cls._seen_references_filter(q, status, keys)
         db.row_factory = aiosqlite.Row
         # The cache is global, but the origin is a check, not cached public metadata.
         # In particular the cached title can be left over from a different check.
@@ -4242,14 +4261,15 @@ class Database:
             return await self._count_seen_references(db, q, status)
 
     @classmethod
-    async def _count_seen_references(cls, db, q=None, status=None) -> int:
-        where, params = cls._seen_references_filter(q, status)
+    async def _count_seen_references(cls, db, q=None, status=None, keys=None) -> int:
+        where, params = cls._seen_references_filter(q, status, keys)
         cursor = await db.execute(f"SELECT COUNT(*) FROM verified_reference_identity{where}", params)
         row = await cursor.fetchone()
         return int(row[0] if row else 0)
 
     async def seen_references_page(self, limit: int = 200, offset: int = 0, q: Optional[str] = None,
-                                   status: Optional[str] = None, *, user_id: Optional[int] = None) -> Dict[str, Any]:
+                                   status: Optional[str] = None, *, keys: Optional[Iterable[str]] = None,
+                                   user_id: Optional[int] = None) -> Dict[str, Any]:
         """Read one library page with its counters from a single snapshot.
 
         Checks add rows while the library is open. Separate reads could count a
@@ -4257,16 +4277,30 @@ class Database:
         """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("BEGIN")  # every read below sees the same committed state
-            items = await self._select_seen_references(db, limit, offset, q, status, user_id=user_id)
+            items = await self._select_seen_references(db, limit, offset, q, status, keys=keys, user_id=user_id)
             total = await self._count_seen_references(db)
-            matched = await self._count_seen_references(db, q)
-            verified = await self._count_seen_references(db, q, "verified")
+            matched = await self._count_seen_references(db, q, keys=keys)
+            verified = await self._count_seen_references(db, q, "verified", keys)
             recent_growth = await self._select_seen_references_recent_growth(db)
         return {
             "items": items, "total": total,
             "counts": {"all": matched, "verified": verified, "unverified": matched - verified},
             "recent_growth": recent_growth,
         }
+
+    async def list_library_checks(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Finished checks with references the user may open, newest first, without their results."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            access, params = self._check_access_filter(
+                user_id, await self._select_user_team_ids(db, user_id) if user_id is not None else [])
+            finished = ", ".join("?" * len(self.FINISHED_CHECK_STATUSES))
+            cursor = await db.execute(
+                "SELECT id, custom_label, paper_title, paper_source, source_type, timestamp FROM check_history "
+                f"WHERE {access} AND total_refs > 0 AND status IN ({finished}) ORDER BY timestamp DESC, id DESC",
+                (*params, *self.FINISHED_CHECK_STATUSES),
+            )
+            return [dict(row) for row in await cursor.fetchall()]
 
     @staticmethod
     async def _select_seen_references_recent_growth(db) -> Dict[str, int]:

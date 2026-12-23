@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend import auth, library_check_removal, main
 from backend.database import Database
+from backend.reference_editing import apply_manual_reference_edit
 
 PATH = "/api/check/{check_id}/library-references"
 
@@ -239,6 +240,39 @@ class TestRowsFromBeforeTheSightings:
         _as_written_by_an_older_version(library, 2)
         assert _remove(library, first) == {"removed": 0, "kept": 1}
 
+    @pytest.mark.parametrize("newer_check", [False, True])
+    def test_the_check_a_row_was_last_seen_in_stays_known(self, library, newer_check):
+        """It is the only trace of a deleted check, whatever sees the row later."""
+        first, deleted = _check(library, [SHARED]), _check(library, [SHARED])
+        if not newer_check:  # deleted before the update, so no mark covers it
+            assert asyncio.run(library.delete_check(deleted))
+        _as_written_by_an_older_version(library, 6)
+        if newer_check:
+            assert asyncio.run(library.delete_check(deleted))
+            assert _remove(library, _check(library, [SHARED])) == {"removed": 0, "kept": 1}
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+
+    def test_a_reference_edited_in_another_check_was_still_seen_there(self, library):
+        first, second = _check(library, [SHARED]), _check(library, [SHARED])
+        edited = asyncio.run(library.get_check_by_id(second))["results"]
+        apply_manual_reference_edit(edited[0], {"doi": "10.5555/edited", "title": "Another synthetic title"})
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE check_history SET results_json = ? WHERE id = ?", (json.dumps(edited), second))
+            con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ?", (first,))
+        _as_written_by_an_older_version(library, 2)
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+
+    def test_a_report_cited_without_its_number_belongs_to_the_numbered_row(self, library):
+        bare = {"title": "Synthetic groundwater monitoring programme", "authors": ["Eva Muster"], "year": 2018, "status": "unverified"}
+        numbered = {**bare, "cited_metadata": {**bare, "type": "techreport", "report_number": "12"}}
+        first, second = _check(library, [numbered]), _check(library, [bare])
+        with sqlite3.connect(library.db_path) as con:
+            assert con.execute("SELECT COUNT(*) FROM verified_reference_identity").fetchone() == (1,)
+            con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ?", (first,))
+        _as_written_by_an_older_version(library, 4)
+        assert _remove(library, first) == {"removed": 0, "kept": 1}
+        assert _remove(library, second) == {"removed": 1, "kept": 0}
+
     def test_a_damaged_reference_does_not_block_the_removal(self, library):
         first = _check(library, [ONLY])
         damaged = _check(library, [OTHER])
@@ -312,3 +346,29 @@ def test_work_that_still_writes_to_the_library_has_to_finish_first(library, api,
         assert (response.status_code, response.json()["detail"]) == (409, "Wait for the check to finish, then try again.")
     assert _seen(library) == {"only": 1, "other": 1}
     assert api(17).delete(PATH.format(check_id=other)).json() == {"removed": 1, "kept": 0}
+
+
+@pytest.mark.parametrize("path", [
+    "/api/history/{check_id}/references/{ref_id}/verify",
+    "/api/history/{check_id}/references/{ref_id}/investigate-suggestion",
+])
+def test_the_library_waits_for_requests_that_verify_one_reference(library, api, monkeypatch, path):
+    """These answer in the request itself and store the reference at its end."""
+    check_id = _check(library, [ONLY], user_id=17)
+    during = []
+
+    async def slow(*_args, **_kwargs):
+        client = api(17)
+        during.extend(await asyncio.to_thread(
+            lambda: [client.request(method, PATH.format(check_id=check_id)).status_code for method in ("GET", "DELETE")]))
+        raise main.HTTPException(status_code=418)
+
+    # Both read the stored references first.
+    monkeypatch.setattr(library, "get_check_references", slow)
+    monkeypatch.setattr(main, "_verify_single_reference_impl", slow)
+    app = FastAPI()
+    app.router.routes.extend(r for r in main.app.routes if isinstance(r, APIRoute) and r.path == path)
+    client = TestClient(app, cookies={auth.COOKIE_NAME: auth.create_access_token(17, None, None)})
+    assert client.post(path.format(check_id=check_id, ref_id="1"), json={"title": "Synthetic"}).status_code == 418
+    assert during == [409, 409]
+    assert api(17).delete(PATH.format(check_id=check_id)).json() == {"removed": 1, "kept": 0}

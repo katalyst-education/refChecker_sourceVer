@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { previewCheckLibraryRemoval, removeCheckFromLibrary } from '../../utils/api'
 import StartDialog from '../Start/StartDialog'
 import { checkRemovalNotice, checkRemovalPreview } from './libraryModel'
@@ -10,10 +10,6 @@ export default function RemoveCheckReferencesDialog({ checkId, title, onClose, o
   const [counts, setCounts] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const opener = useRef(document.activeElement)
-
-  // The page behind a modal dialog takes focus only once the dialog is gone.
-  useEffect(() => () => opener.current?.focus(), [])
   useEffect(() => {
     let stale = false
     previewCheckLibraryRemoval(checkId)

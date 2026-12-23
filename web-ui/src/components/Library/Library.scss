@@ -56,7 +56,34 @@
 .sv-library__pill[aria-pressed='true'] { border-color: var(--sv-primary); background: var(--sv-primary); color: var(--sv-text-on-primary); }
 .sv-page .sv-library__pill:focus-visible { outline-offset: 1px; }
 
-.sv-library__growth { margin: 0 0 0 auto; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-library__checks { position: relative; display: block; inline-size: 250px; }
+.sv-library__checks svg { position: absolute; inset-inline-end: 12px; inset-block-start: 12px; color: var(--sv-text-primary); pointer-events: none; }
+
+.sv-library__checks select {
+  inline-size: 100%;
+  block-size: 40px;
+  padding: 0 40px 0 12px;
+  border: 1px solid var(--sv-border-subtle-00);
+  border-block-end-color: var(--sv-border-strong-01);
+  border-radius: 0;
+  appearance: none;
+  background: var(--sv-layer-01);
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+// The chosen check, above its rows (Carbon's batch action bar).
+.sv-library__bar { display: flex; flex-wrap: wrap; min-block-size: 48px; background: var(--sv-primary); color: var(--sv-text-on-primary); font-size: 14px; line-height: 20px; }
+.sv-library__bar > span { flex: 1 1 260px; align-self: center; min-inline-size: 0; padding: 8px 16px; overflow-wrap: anywhere; }
+.sv-library__bar button { display: inline-flex; align-items: center; gap: 12px; min-block-size: 48px; padding: 0 16px; border: 0; border-inline-start: 1px solid currentColor; background: transparent; color: inherit; font-family: var(--sv-font); font-size: 14px; line-height: 20px; cursor: pointer; }
+.sv-library__bar button:hover { text-decoration: underline; }
+.sv-page .sv-library__bar button:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+
+.sv-library__stays { font-size: 12.5px; line-height: 19px; font-weight: 500; color: var(--sv-primary); }
+.sv-library__growth { color: var(--sv-text-secondary); }
 
 .sv-library__panel { background: var(--sv-layer-01); border: 1px solid var(--sv-border-subtle-00); }
 .sv-library__table[aria-busy='true'] .sv-library__row { opacity: 0.6; }
@@ -155,7 +182,7 @@ a.sv-library__action:any-link {
 .sv-library__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin-block-start: 12px; font-size: 12.5px; line-height: 18px; }
 .sv-library__tools .sv-link { min-block-size: 24px; }
 .sv-library__file { margin-inline-start: auto; color: var(--sv-text-helper); overflow-wrap: anywhere; }
-.sv-library__notice { margin-block: 8px 0; }
+.sv-library__notice { margin: 0 0 12px; padding: 12px 16px; border-inline-start: 3px solid var(--sv-primary); background: var(--sv-layer-01); font-size: 14px; line-height: 20px; color: var(--sv-text-primary); overflow-wrap: anywhere; }
 
 // Not drawn in Figma: below the desktop breakpoint each reference becomes a
 // stacked card and the column header is kept for assistive technology only.
@@ -183,6 +210,8 @@ a.sv-library__action:any-link {
   .sv-library__cell--last::before { flex-shrink: 0; white-space: pre; }
   .sv-library__check { white-space: normal; overflow-wrap: anywhere; }
   .sv-library__search { flex: 1 1 100%; inline-size: auto; }
-  .sv-library__growth { margin-inline-start: 0; }
+  .sv-library__checks { inline-size: 100%; }
+  .sv-library__manage { align-self: flex-start; }
+  .sv-library__manage .sv-menu { inset-inline: 0 auto; }
   .sv-library__file { margin-inline-start: 0; }
 }

@@ -3,10 +3,9 @@ import { OverflowMenuVerticalIcon } from './DetailIcons'
 
 /**
  * Overflow menu for the views the frames do not draw (corrections overview,
- * the original document, the classic reference list and the check details),
- * followed by actions on the whole check ({ key, label, onSelect }).
+ * the original document, the classic reference list and the check details).
  */
-export default function MoreViewsMenu({ views, onOpen, actions = [], button }) {
+export default function MoreViewsMenu({ views, onOpen, button }) {
   const [open, setOpen] = useState(false)
   const menu = useRef(null)
   useEffect(() => {
@@ -18,7 +17,6 @@ export default function MoreViewsMenu({ views, onOpen, actions = [], button }) {
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [open, button])
-  const label = actions.length ? 'More views and actions' : 'More views'
   const close = () => { setOpen(false); button.current?.focus() }
   const onKeyDown = event => {
     const items = [...menu.current.querySelectorAll('[role="menuitem"]')]
@@ -31,23 +29,16 @@ export default function MoreViewsMenu({ views, onOpen, actions = [], button }) {
   }
   return (
     <div className="sv-more">
-      <button ref={button} type="button" className="no-hover-fx sv-more__btn" aria-label={label} aria-haspopup="menu"
+      <button ref={button} type="button" className="no-hover-fx sv-more__btn" aria-label="More views" aria-haspopup="menu"
         aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <OverflowMenuVerticalIcon size={16} />
       </button>
       {open && (
-        <ul ref={menu} role="menu" aria-label={label} className="sv-more__menu" onKeyDown={onKeyDown}>
+        <ul ref={menu} role="menu" aria-label="More views" className="sv-more__menu" onKeyDown={onKeyDown}>
           {views.map(view => (
             <li key={view.key} role="none">
               <button type="button" role="menuitem" className="no-hover-fx sv-more__item" tabIndex={-1}
                 onClick={() => { setOpen(false); onOpen(view.key) }}>{view.label}</button>
-            </li>
-          ))}
-          {views.length > 0 && actions.length > 0 && <li role="separator" className="sv-more__divider" />}
-          {actions.map(action => (
-            <li key={action.key} role="none">
-              <button type="button" role="menuitem" className="no-hover-fx sv-more__item sv-more__item--danger" tabIndex={-1}
-                onClick={() => { close(); action.onSelect() }}>{action.label}</button>
             </li>
           ))}
         </ul>

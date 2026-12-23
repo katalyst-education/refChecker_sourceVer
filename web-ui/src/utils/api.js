@@ -233,8 +233,13 @@ export const listLLMModels = (provider, api_key, endpoint) =>
 
 // Global identity-keyed reference cache ("Seen References" tab)
 // `status` ('verified' | 'unverified') narrows the page on the server.
-export const listSeenReferences = (limit = 200, offset = 0, q = null, status = null) =>
-  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}), ...(status ? { status } : {}) } })
+// With a check id only the rows of that check are listed; `stays` marks those
+// its removal keeps, and `check` counts both kinds.
+export const listSeenReferences = (limit = 200, offset = 0, q = null, status = null, checkId = null) =>
+  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}), ...(status ? { status } : {}), ...(checkId ? { check_id: checkId } : {}) },
+    ...(checkId ? { timeout: 120000 } : {}) })
+// The checks the library can be filtered by, newest first: { checks: [{ id, title, timestamp }] }.
+export const listLibraryChecks = () => api.get('/references/seen/checks')
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>
