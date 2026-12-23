@@ -8,8 +8,9 @@ import pytest
 
 from backend import database
 from backend.reference_editing import apply_manual_reference_edit
+from refchecker.utils.venue_utils import record_confirms_venue
 from backend.reference_result import (
-    mark_reference_unverified, merge_fresh_verification, project_verification_result,
+    agreed_reference_fields, mark_reference_unverified, merge_fresh_verification, project_verification_result,
 )
 from backend.refchecker_wrapper import ProgressRefChecker
 from backend.user_verdict import apply_user_verdict, revert_user_verdict
@@ -251,3 +252,38 @@ def test_an_older_cached_result_stays_without_the_field(monkeypatch):
         result = _replay(monkeypatch, {**CITED, 'venue': venue}, saved)
         assert result['from_cache'] is True
         assert 'agreed_fields' not in result
+
+
+@pytest.mark.parametrize("cited, found, agrees", [
+    # One letter at the end names a section, it does not abbreviate a word.
+    ("Physical Review A", "Physical Review Applied", False),
+    ("Phys. Rev. A", "Physical Review A", True),
+    ("Proc. Natl. Acad. Sci. U.S.A.", "Proceedings of the National Academy of Sciences of the United States of America", True),
+    # A place in brackets tells journals apart, an acronym does not.
+    ("Biochemistry", "Biochemistry (Moscow)", False),
+    ("Proceedings of the National Academy of Sciences", "Proceedings of the National Academy of Sciences (PNAS)", True),
+    ("Nano Letters", "Nano letters (Print)", True),
+    ("JAMA", "JAMA: The Journal of the American Medical Association", True),
+    ("Circulation", "Circulation: Journal of the American Heart Association", True),
+    ("Circulation", "Circulation: Heart Failure", False),
+    ("Radiology", "Radiology: Artificial Intelligence", False),
+    ("ICLR 2022", "ICLR 2024 poster", False),
+    ("ICLR 2024", "ICLR 2024 poster", True),
+    ("NeurIPS 2021", "Neural Information Processing Systems", True),
+])
+def test_the_venue_agrees_only_with_the_same_journal_or_meeting(cited, found, agrees):
+    assert record_confirms_venue(cited, {"venue": found}) is agrees
+
+
+@pytest.mark.parametrize("cited, publisher, agrees", [
+    ("Springer", "Springer Berlin Heidelberg", True), ("Wiley", "John Wiley & Sons, Inc.", True),
+    ("Springer", "Elsevier", False), ("MIT Press", "Cambridge University Press", False),
+])
+def test_a_book_agrees_with_a_longer_name_of_its_publisher(cited, publisher, agrees):
+    assert record_confirms_venue(cited, {"type": "book", "title": "Pebbles", "publisher": publisher}) is agrees
+
+
+@pytest.mark.parametrize("dates", [[2015], [None], "2015", [[]], {}, [["2015"]]])
+def test_a_malformed_date_does_not_stop_the_check(dates):
+    record = {"title": "Pebbles", "issued": {"date-parts": dates}}
+    assert "title" in agreed_reference_fields({"title": "Pebbles", "year": 2015}, record, [])

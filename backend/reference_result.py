@@ -151,7 +151,8 @@ def _record_years(record: Dict[str, Any]) -> set:
     for key in ("published-print", "published-online", "published", "issued"):
         date = record.get(key)
         parts = date.get("date-parts") if isinstance(date, dict) else None
-        values.extend(part[0] for part in (parts or [])[:1] if part)
+        if isinstance(parts, list) and parts and isinstance(parts[0], list):
+            values.extend(parts[0][:1])
     return {_coerce_year(value) for value in values} - {None}
 
 

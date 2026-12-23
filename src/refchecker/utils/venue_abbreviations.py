@@ -538,8 +538,16 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
 
 # A subtitle that describes the journal, or its acronym, names no other journal.
 _DESCRIPTIVE_SUBTITLE = re.compile(
-    r'\s*[A-Z]{2,}\b(?!\s*\d)|.*\b(?:journal|official|publication|organ|magazine|zeitschrift|revue|issn)\b', re.S)
+    r'\s*[A-Z]{2,}\b(?!\s*\d)|(?i:.*\b(?:journal|official|publication|organ|magazine|zeitschrift|revue|issn)\b)', re.S)
+# 'Proceedings of … (PNAS)', 'Nano letters (Print)'; a place as in 'Biochemistry (Moscow)' names another journal.
+_ACRONYM_OR_MEDIUM = re.compile(r'\s*\((?:[A-Z][A-Za-z&-]*[A-Z][A-Za-z&-]*|(?i:print|online)|\d{4})\)\s*$')
 _SECTION_TAIL = re.compile(r'\s(?:[a-z]|[ivx]+)$', re.I)
+
+
+def venue_place(venue: str) -> str:
+    """The place that tells 'Biochemistry (Moscow)' from 'Biochemistry', or ''."""
+    match = re.search(r'\(([^()]+)\)\s*$', _ACRONYM_OR_MEDIUM.sub('', venue))
+    return match[1].strip().casefold() if match else ''
 
 
 def venues_name_different_titles(venue1: Optional[str], venue2: Optional[str]) -> bool:
@@ -558,6 +566,10 @@ def venues_name_different_titles(venue1: Optional[str], venue2: Optional[str]) -
     words1, words2 = (
         _filter_venue_tokens(re.sub(r'\s*\([^()]*\)\s*$', '', _venue_core(head)), drop_stopwords=True)
         for head in (head1, head2))
+    # One letter at the end names a section ('Physical Review A'), except in 'Sci. U.S.A.'.
+    if len(words1) > 1 and len(words2) > 1 and words1[-1] != words2[-1] and any(
+            len(words[-1]) == 1 < len(words[-2]) for words in (words1, words2)):
+        return True
     return len(words1) != len(words2) and all(
         _token_abbrev_match(left, right) or _token_abbrev_match(right, left)
         for left, right in zip(words1, words2))
