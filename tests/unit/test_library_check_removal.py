@@ -181,10 +181,18 @@ class TestRowsFromBeforeTheSightings:
 
     def test_an_unexplained_legacy_count_cannot_prove_exclusivity(self, library):
         check_id = _check(library, [ONLY])
-        _as_written_by_an_older_version(library, 1)
-        asyncio.run(library.upsert_verified_reference(ONLY))  # CLI after migration, no check ID.
+        _as_written_by_an_older_version(library, 2)  # One old, unrecorded occurrence.
         before = _dump(library)
         assert _preview(library, check_id) == _remove(library, check_id) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
+
+    def test_a_later_cli_sighting_cannot_hide_a_contradictory_legacy_counter(self, library):
+        checks = [_check(library, [SHARED]) for _ in range(2)]
+        _as_written_by_an_older_version(library, 1)  # Contradicts two actual sightings.
+        asyncio.run(library.upsert_verified_reference(SHARED))  # Now 2, not evidence that the CLI never saw it.
+        before = _dump(library)
+        for check in reversed(checks):
+            assert _preview(library, check) == _remove(library, check) == {"removed": 0, "kept": 0, "skipped": 1}
         assert _dump(library) == before
 
     def test_an_old_row_seen_again_by_a_new_check_stays(self, library):

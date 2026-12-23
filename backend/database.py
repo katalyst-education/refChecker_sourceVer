@@ -641,6 +641,7 @@ class Database:
                     last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
                     last_seen_check_id INTEGER,
                     last_seen_paper_title TEXT,
+                    seen_without_check INTEGER NOT NULL DEFAULT 0,
                     logic_version INTEGER
                 )
             """)
@@ -801,6 +802,10 @@ class Database:
 
     async def _ensure_columns(self, db: aiosqlite.Connection):
         """Ensure new columns exist for older databases."""
+        async with db.execute("PRAGMA table_info(verified_reference_identity)") as cursor:
+            library_columns = {row[1] async for row in cursor}
+        if "seen_without_check" not in library_columns:
+            await db.execute("ALTER TABLE verified_reference_identity ADD COLUMN seen_without_check INTEGER NOT NULL DEFAULT 0")
         async with db.execute("PRAGMA table_info(check_history)") as cursor:
             columns = {row[1] async for row in cursor}
         if "folder_id" not in columns:
@@ -3651,8 +3656,8 @@ class Database:
                     (identity_key, title, authors, year, doi, arxiv_id, venue,
                      verified_url, matched_db, status, result_json,
                      times_seen, first_seen, last_seen,
-                     last_seen_check_id, last_seen_paper_title, logic_version)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
+                     last_seen_check_id, last_seen_paper_title, logic_version, seen_without_check)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?, ?)
                 ON CONFLICT(identity_key) DO UPDATE SET
                     title = excluded.title,
                     authors = excluded.authors,
@@ -3664,6 +3669,7 @@ class Database:
                     result_json = excluded.result_json,
                     logic_version = excluded.logic_version,
                     times_seen = verified_reference_identity.times_seen + ?,
+                    seen_without_check = MAX(verified_reference_identity.seen_without_check, excluded.seen_without_check),
                     last_seen = CURRENT_TIMESTAMP,
                     last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
                     last_seen_paper_title = COALESCE(excluded.last_seen_paper_title, verified_reference_identity.last_seen_paper_title)
@@ -3687,6 +3693,7 @@ class Database:
                     check_id,
                     paper_title,
                     current_verification_logic_version(),
+                    int(check_id is None),
                     0 if already_counted else 1,
                 ),
             )

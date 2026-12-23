@@ -335,6 +335,29 @@ def test_rollback_restores_rows_counters_and_keys(db_path):
     assert dedupe.run(db_path, apply=True)['merged_groups'] == 1  # and the merge can be repeated
 
 
+def test_dedupe_preserves_unscoped_sightings_and_rolls_them_back(db_path):
+    _pair(db_path)
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE verified_reference_identity SET seen_without_check = 1 WHERE identity_key = ?", (OLD_KEY,))
+    before = _rows(db_path)
+    dedupe = _dedupe()
+    migration = dedupe.run(db_path, apply=True)
+    assert _rows(db_path)[0]["seen_without_check"] == 1
+    dedupe.rollback(db_path, migration["migration_id"], apply=True)
+    assert _rows(db_path) == before
+
+
+def test_old_dedupe_journal_can_still_roll_back_after_the_new_column(db_path):
+    _pair(db_path)
+    before = _rows(db_path)
+    dedupe = _dedupe()
+    migration = dedupe.run(db_path, apply=True)
+    with sqlite3.connect(db_path) as con:
+        con.execute(f"UPDATE {JOURNAL} SET row_json = json_remove(row_json, '$.seen_without_check')")
+    dedupe.rollback(db_path, migration["migration_id"], apply=True)
+    assert _rows(db_path) == before
+
+
 def test_rollback_aborts_when_a_merged_row_changed_afterwards(db_path):
     _pair(db_path)
     dedupe = _dedupe()

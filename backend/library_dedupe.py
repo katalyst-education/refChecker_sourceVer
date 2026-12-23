@@ -284,6 +284,8 @@ def _merge_group(conn: sqlite3.Connection, migration_id: str, kind: str, target:
         times_seen=sum(row["times_seen"] or 0 for row in rows) - _merge_sightings(conn, target, keys),
         first_seen=min((row["first_seen"] for row in rows if row["first_seen"]), default=None),
     )
+    if "seen_without_check" in merged:
+        merged["seen_without_check"] = max(row["seen_without_check"] for row in rows)
     conn.executemany(f"DELETE FROM {TABLE} WHERE identity_key = ?", [(key,) for key in keys])
     _insert(conn, merged)
     conn.executemany(
@@ -381,8 +383,14 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
                 f"SELECT alias_key FROM {ALIASES} WHERE identity_key = ? AND migration_id = ? ORDER BY alias_key",
                 (target, migration_id),
             ).fetchall()
+            current, expected = _select(conn, target), state["after"]
+            # Old journals have no flag. A schema upgrade adds only the
+            # default, while a later actual CLI sighting still conflicts.
+            if expected is not None and "seen_without_check" not in expected and current is not None:
+                if current.get("seen_without_check") == 0:
+                    current.pop("seen_without_check")
             conflicts += (
-                _select(conn, target) != state["after"]
+                current != expected
                 or any(_select(conn, key) is not None for key in replaced)
                 or [key for (key,) in aliases] != sorted(replaced)
             )

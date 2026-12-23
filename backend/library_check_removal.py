@@ -138,7 +138,8 @@ async def _plan(database, db, check_id: int) -> _Plan:
     saved, uncertain = await _saved_checks(database, db, check_id)
     cursor = await db.execute(
         """
-        SELECT library.identity_key, library.times_seen, library.last_seen_check_id, library.first_seen, sighting.check_id
+        SELECT library.identity_key, library.times_seen, library.last_seen_check_id, library.first_seen,
+               library.seen_without_check, sighting.check_id
         FROM verified_reference_identity AS library
         JOIN verified_reference_sighting AS sighting ON sighting.identity_key = library.identity_key
         WHERE library.identity_key IN (
@@ -147,14 +148,14 @@ async def _plan(database, db, check_id: int) -> _Plan:
         (check_id, -check_id),
     )
     rows, sightings = {}, defaultdict(set)
-    for key, times_seen, last_check, first_seen, sighted in await cursor.fetchall():
-        rows[key] = (times_seen or 0, last_check, first_seen)
+    for key, times_seen, last_check, first_seen, unscoped, sighted in await cursor.fetchall():
+        rows[key] = (times_seen or 0, last_check, first_seen, bool(unscoped))
         sightings[key].add(sighted)
     cursor = await db.execute("SELECT id, timestamp FROM check_history WHERE timestamp IS NOT NULL")
     started = dict(await cursor.fetchall())
 
     plan = _Plan([], [], [])
-    for key, (times_seen, last_check, first_seen) in rows.items():
+    for key, (times_seen, last_check, first_seen, unscoped) in rows.items():
         checks = {sighted for sighted in sightings[key] if sighted > 0}
         # A negative number marks a row counted before the table existed (see LIBRARY_SIGHTING_DDL).
         mark = -min(sightings[key]) if min(sightings[key]) <= 0 else None
@@ -167,7 +168,7 @@ async def _plan(database, db, check_id: int) -> _Plan:
         unknown_checks = {check for check in uncertain.get(key, ()) if mark is not None and check <= mark} - known_checks
         if check_id not in known_checks | unknown_checks:
             continue
-        if unknown_checks or (mark is not None and times_seen < len(known_checks)):
+        if unknown_checks or (mark is not None and times_seen < len(known_checks) + unscoped):
             # Neither change the count nor turn any guess into a permanent sighting.
             plan.skipped.append(key)
             continue
@@ -184,7 +185,7 @@ async def _plan(database, db, check_id: int) -> _Plan:
             seen_elsewhere = older or _OLD_COUNTER < mark < check_id
             if others and not older and others <= started.keys():
                 first_seen_now = max(first_seen or "", min(started[check] for check in others))
-        if not others and not seen_elsewhere:
+        if not others and not seen_elsewhere and not unscoped:
             if mark is not None and times_seen > len(known_checks):
                 # The excess might be old overcounting, but might remember a
                 # CLI run or deleted check. It cannot authorize hard deletion.
