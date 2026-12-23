@@ -40,7 +40,7 @@ function missingRecordReason(item) {
   if (isVerified(item) || item.matched_db) return ''
   if (item.source_unavailable) return 'Source unavailable'
   if (item.page_unreadable) return 'Could not verify'
-  return item.venue ? '' : 'no record found'
+  return 'no record found'
 }
 
 /** "Authors · year · venue", and for an unverified row why it names no record. */

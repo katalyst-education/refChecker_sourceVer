@@ -45,7 +45,8 @@ describe('libraryModel', () => {
     expect(referenceMeta(row)).toBe('Hofer, S. · 2020 · Source unavailable')
     expect(referenceMeta({ ...row, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ · Source unavailable')
     expect(referenceMeta({ ...row, source_unavailable: false })).toBe('Hofer, S. · 2020 · no record found')
-    expect(referenceMeta({ ...row, source_unavailable: false, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ')
+    expect(referenceMeta({ ...row, source_unavailable: false, venue: 'BMJ' })).toBe('Hofer, S. · 2020 · BMJ · no record found')
+    expect(referenceMeta({ ...row, source_unavailable: false, venue: 'BMJ', status: 'verified' })).toBe('Hofer, S. · 2020 · BMJ')
     expect(referenceMeta({ ...row, venue: 'BMJ', matched_db: 'Crossref' })).toBe('Hofer, S. · 2020 · BMJ')
   })
 

@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import sys
+from contextlib import suppress
 from datetime import datetime
 from typing import List, Optional, Dict, Any, NamedTuple
 from pathlib import Path
@@ -20,6 +21,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from backend.reference_status import (
     effective_reference_status as _get_effective_reference_status, is_source_unavailable,
 )
+from backend.user_verdict import revert_user_verdict
 from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -4220,6 +4222,8 @@ class Database:
         rows = [dict(r) for r in await cursor.fetchall()]
         for row in rows:
             result = cls._decode_cached_result(row)
+            with suppress(LookupError):  # the row says what the check found, also after the user's decision
+                result = revert_user_verdict(result)
             row["source_unavailable"] = is_source_unavailable(result)
             row["page_unreadable"] = any(
                 isinstance(issue, dict) and issue.get("verification_reason") in ("url_access_failed", "authentication_required")

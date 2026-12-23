@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from backend.database import Database
+from backend.user_verdict import apply_user_verdict
 
 CASES = json.loads((Path(__file__).parents[1] / "fixtures" / "source_unavailable_cases.json").read_text(encoding="utf-8"))
 
@@ -53,6 +54,16 @@ def test_a_page_behind_a_login_could_not_be_read(library):
     asyncio.run(library.upsert_verified_reference({
         "title": "Synthetic project page", "authors": ["Ada Example"], "year": 2024, "status": "warning", "warnings": [finding]}))
     assert _only_row(library)["page_unreadable"] is True
+
+
+@pytest.mark.parametrize(("reason", "note"), [
+    ("timeout", "source_unavailable"), ("url_access_failed", "page_unreadable"), ("no_match", None)])
+def test_the_decision_of_the_user_keeps_the_reason_of_the_check(library, reason, note):
+    reference = {"title": "Synthetic widgets in practice", "authors": ["Ada Example"], "year": 2021, "status": "unverified",
+                 "errors": [{"error_type": "unverified", "verification_reason": reason}]}
+    asyncio.run(library.upsert_verified_reference(apply_user_verdict(reference, "unverified")))
+    row = _only_row(library)
+    assert [name for name in ("source_unavailable", "page_unreadable") if row[name]] == ([note] if note else [])
 
 
 def test_a_malformed_finding_does_not_block_the_library(library):
