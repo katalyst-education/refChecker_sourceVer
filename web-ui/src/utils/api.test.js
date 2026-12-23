@@ -31,6 +31,13 @@ vi.mock('./logger', () => ({ logger: mocks.logger }))
 import * as api from './api'
 import { useKeyStore } from '../stores/useKeyStore'
 
+it('sends the check removal preview ETag unchanged in If-Match, not in the body', () => {
+  api.removeCheckFromLibrary(17, '"fixture-plan"')
+  expect(mocks.apiInstance.delete).toHaveBeenCalledWith('/check/17/library-references', {
+    timeout: 120000, headers: { 'If-Match': '"fixture-plan"' },
+  })
+})
+
 it('logs folder routes and status without logging private request or error payloads', async () => {
   const [request, requestError] = mocks.apiInstance.interceptors.request.use.mock.calls[0]
   const [response, responseError] = mocks.apiInstance.interceptors.response.use.mock.calls[0]

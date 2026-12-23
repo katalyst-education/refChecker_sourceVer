@@ -411,11 +411,12 @@ export const removeSeenReference = (reference) => {
 
 // Take the references of one check out of the library: rows only this check
 // contained are deleted, rows other checks have seen stay. The preview changes
-// nothing. Both return { removed, kept }.
+// nothing. Both return { removed, kept, skipped? }; the preview also returns
+// an ETag, which must be sent unchanged in If-Match to execute that plan.
 export const previewCheckLibraryRemoval = (checkId) =>
   api.get(`/check/${checkId}/library-references`, { timeout: 120000 })
-export const removeCheckFromLibrary = (checkId) =>
-  api.delete(`/check/${checkId}/library-references`, { timeout: 120000 })
+export const removeCheckFromLibrary = (checkId, etag) =>
+  api.delete(`/check/${checkId}/library-references`, { timeout: 120000, headers: { 'If-Match': etag } })
 
 // Manually re-run the Seen-Refs backfill from check_history. Returns
 // diagnostic counters (walked / inserted / updated / skipped) so the

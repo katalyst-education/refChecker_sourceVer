@@ -36,15 +36,25 @@ export const checkRemovalNotice = ({ removed, kept, skipped }, title) => (
   + (kept ? ' ' + staying(kept) + '.' : '') + (skipped ? ' ' + skippedLegacyRows(skipped) : '')
 )
 
-/** Options of the check filter. Checks of the same name also show when they ran. */
+const countNames = (names) => {
+  const counts = new Map()
+  for (const name of names) counts.set(name, (counts.get(name) || 0) + 1)
+  return counts
+}
+
+/** Use the same distinguishing name in the filter and the removal confirmation. */
 export function checkOptions(checks) {
-  const uses = {}
-  for (const { title } of checks) uses[title] = (uses[title] || 0) + 1
-  return checks.map(({ id, title, timestamp }) => {
+  const titles = countNames(checks.map(check => check.title))
+  const names = checks.map(({ id, title, timestamp }) => {
     const ran = new Date(String(timestamp).replace(' ', 'T') + 'Z') // stored as UTC
-    const when = uses[title] > 1 && !Number.isNaN(ran.getTime())
+    const when = titles.get(title) > 1 && !Number.isNaN(ran.getTime())
       ? ' (' + ran.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ')' : ''
-    return { id, title, label: 'From: ' + title + when }
+    return { id, name: title + when }
+  })
+  const nameCounts = countNames(names.map(check => check.name))
+  return names.map(({ id, name }) => {
+    const title = nameCounts.get(name) > 1 ? name + ' · Check #' + id : name
+    return { id, title, label: 'From: ' + title }
   })
 }
 
@@ -94,17 +104,13 @@ export function externalUrl(item) {
 /** Fallback for rows without an identifier: a title search, labelled as a search in the UI. */
 export const searchUrl = (item) => item.title ? 'https://www.semanticscholar.org/search?q=' + encodeURIComponent(item.title) : null
 
-/**
- * "1–25 of 1,284 references" and "Page 1 of 52" for the pager. Without matches
- * the range names the whole library ("0 of 49 references"), not "0 of 0".
- */
-export function pageSummary({ offset, shown, matched, total = 0, pageSize = PAGE_SIZE }) {
+/** "1–25 of 1,284 references" and "Page 1 of 52" for the current result set. */
+export function pageSummary({ offset, shown, matched, pageSize = PAGE_SIZE }) {
   const pages = Math.max(1, Math.ceil(matched / pageSize))
   const page = Math.min(pages, Math.floor(offset / pageSize) + 1)
   const range = shown ? number(offset + 1) + '–' + number(offset + shown) : '0'
-  const of = matched || total
   return {
-    range: range + ' of ' + number(of) + (of === 1 ? ' reference' : ' references'),
+    range: range + ' of ' + number(matched) + (matched === 1 ? ' reference' : ' references'),
     page: 'Page ' + number(page) + ' of ' + number(pages),
     hasPrevious: offset > 0,
     hasNext: offset + shown < matched,

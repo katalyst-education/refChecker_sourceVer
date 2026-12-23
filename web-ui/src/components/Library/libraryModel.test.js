@@ -83,8 +83,7 @@ describe('libraryModel', () => {
     expect(pageSummary({ offset: 1275, shown: 9, matched: 1284 })).toMatchObject({ range: '1,276–1,284 of 1,284 references', page: 'Page 52 of 52', hasPrevious: true, hasNext: false })
     expect(pageSummary({ offset: 0, shown: 1, matched: 1 })).toMatchObject({ range: '1–1 of 1 reference', page: 'Page 1 of 1' })
     expect(pageSummary({ offset: 0, shown: 0, matched: 0 })).toMatchObject({ range: '0 of 0 references', hasNext: false })
-    // A search or filter without matches still names the size of the library.
-    expect(pageSummary({ offset: 0, shown: 0, matched: 0, total: 49 })).toMatchObject({ range: '0 of 49 references', page: 'Page 1 of 1', hasNext: false })
+    expect(pageSummary({ offset: 0, shown: 0, matched: 0, total: 49 }).range).toBe('0 of 0 references')
     expect(pageSummary({ offset: 0, shown: 2, matched: 2, total: 49 })).toMatchObject({ range: '1–2 of 2 references' })
   })
 })

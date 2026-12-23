@@ -167,8 +167,8 @@ describe('Reference library', () => {
     api.listSeenReferences.mockResolvedValue(page([], { matched: 0, counts: { all: 0, verified: 0, unverified: 0 } }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
     expect(await screen.findByText('No references match this search.')).toBeInTheDocument()
-    // The pager still says how many references the library holds.
-    expect(screen.getByText('0 of 1,284 references')).toBeInTheDocument()
+    expect(screen.getByText('0 of 0 references')).toBeInTheDocument()
+    expect(screen.queryByText('0 of 1,284 references')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Your library is empty' })).not.toBeInTheDocument()
     expect(screen.getByRole('searchbox')).toHaveValue('zzz')
   })
@@ -342,7 +342,7 @@ describe('Reference library filtered by a check', () => {
   beforeEach(() => {
     api.listLibraryChecks.mockResolvedValue({ data: { checks } })
     api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId ? ofCheck() : page([attention, podcasts], { total: 40, matched: 40 })))
-    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 12, kept: 4 } })
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 12, kept: 4 }, headers: { etag: '"plan-31"' } })
     api.removeCheckFromLibrary.mockResolvedValue({ data: { removed: 12, kept: 4 } })
   })
 
@@ -366,9 +366,69 @@ describe('Reference library filtered by a check', () => {
     expect(within(await rowOf('Attention is all you need')).getByText('Stays in the library: also seen in other checks')).toBeInTheDocument()
     expect(within(await rowOf(podcasts.title)).queryByText(/Stays in the library/)).not.toBeInTheDocument()
     fireEvent.click(within(bar()).getByRole('button', { name: 'Show all checks' }))
+    expect(filter()).toHaveFocus()
     await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null))
     await waitFor(() => expect(bar()).not.toBeInTheDocument())
     expect(filter()).toHaveValue('')
+  })
+
+  it('starts single-document removal from Manage library and confirms only the selected scan', async () => {
+    api.listLibraryChecks.mockResolvedValue({ data: { checks: [
+      checks[0], checks[1], { ...checks[2], timestamp: '2026-12-22 09:30:35' },
+    ] } })
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 12, kept: 4 }, headers: { etag: '"plan-12"' } })
+    render(<ReferenceLibrary />)
+    await choose()
+
+    manage('Remove references from one document…')
+    expect(filter()).toHaveFocus()
+    expect(filter()).toHaveValue('')
+    expect(filter()).toHaveAccessibleDescription(/Choose one document or scan/)
+    expect(within(filter()).getByRole('option', { name: /Podcasts\.pdf .*Check #30/ })).toHaveValue('30')
+    const scan = within(filter()).getByRole('option', { name: /Podcasts\.pdf .*Check #12/ })
+    await choose(Number(scan.value))
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Remove these references' }))
+
+    const dialog = within(screen.getByRole('dialog', { name: 'Remove references from library' }))
+    expect(dialog.getByText(/Podcasts\.pdf .*Check #12/)).toBeInTheDocument()
+    expect(await dialog.findByText(/^12 references will be removed\. 4 stay/)).toBeInTheDocument()
+    expect(api.previewCheckLibraryRemoval).toHaveBeenCalledExactlyOnceWith(12)
+    expect(api.removeCheckFromLibrary).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
+    expect(await screen.findByText(/^Removed 12 references of .*Check #12/)).toBeInTheDocument()
+    expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(12, '"plan-12"')
+    expect(api.clearSeenReferences).not.toHaveBeenCalled()
+  })
+
+  it('only exposes rows and row actions from the current successful request', async () => {
+    const obsolete = Promise.withResolvers()
+    const current = Promise.withResolvers()
+    render(<ReferenceLibrary />)
+    await choose()
+    const oldTrash = screen.getByRole('button', { name: 'Remove “Attention is all you need” from the library' })
+    oldTrash.focus()
+    api.listSeenReferences.mockReturnValueOnce(obsolete.promise).mockReturnValueOnce(current.promise)
+
+    fireEvent.change(filter(), { target: { value: '30' } })
+    expect(oldTrash).not.toBeInTheDocument()
+    expect(oldTrash).not.toHaveFocus()
+    expect(screen.queryByText(attention.title)).not.toBeInTheDocument()
+    expect(bar()).not.toBeInTheDocument()
+    fireEvent.change(filter(), { target: { value: '12' } })
+    await act(async () => { current.reject(new Error('offline')) })
+    expect(screen.getByRole('alert')).toHaveTextContent('The library could not be loaded')
+    await act(async () => { obsolete.resolve(ofCheck()) })
+    expect(filter()).toHaveValue('12')
+    expect(screen.queryByText(attention.title)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /from the library/ })).not.toBeInTheDocument()
+    expect(bar()).not.toBeInTheDocument()
+    expect(api.removeSeenReference).not.toHaveBeenCalled()
+
+    api.listSeenReferences.mockResolvedValue(ofCheck({ items: [podcasts] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: 'Remove “' + podcasts.title + '” from the library' })).toBeVisible()
+    expect(screen.queryByText(attention.title)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('removes the references of the check after confirmation and returns to the whole library', async () => {
@@ -380,7 +440,7 @@ describe('Reference library filtered by a check', () => {
     expect(api.removeCheckFromLibrary).not.toHaveBeenCalled()
     fireEvent.click(dialog.getByRole('button', { name: 'Remove from library' }))
     expect(await screen.findByText(/^Removed 12 references of “Seminararbeit Feedback\.docx”/)).toHaveAttribute('role', 'status')
-    expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(31)
+    expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(31, '"plan-31"')
     await waitFor(() => expect(api.listSeenReferences).toHaveBeenLastCalledWith(25, 0, null, null))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(bar()).not.toBeInTheDocument()
@@ -392,7 +452,7 @@ describe('Reference library filtered by a check', () => {
     await choose()
     api.listSeenReferences.mockResolvedValue(ofCheck({ matched: 2, counts: { all: 2, verified: 2, unverified: 0 } }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'podcast' } })
-    expect(await within(bar()).findByText('16 references from “' + FEEDBACK + '”, 2 shown')).toBeInTheDocument()
+    expect(await screen.findByText('16 references from “' + FEEDBACK + '”, 2 shown')).toBeInTheDocument()
     expect(within(bar()).getByRole('button', { name: 'Remove all 16 references' })).toBeInTheDocument()
   })
 
@@ -400,7 +460,7 @@ describe('Reference library filtered by a check', () => {
     const counts = { removed: 12, kept: 4, skipped: 2 }
     api.listSeenReferences.mockImplementation((limit, offset, q, status, checkId) => Promise.resolve(checkId
       ? ofCheck({ check: counts }) : page([attention])))
-    api.previewCheckLibraryRemoval.mockResolvedValue({ data: counts })
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: counts, headers: { etag: '"legacy-plan"' } })
     api.removeCheckFromLibrary.mockResolvedValue({ data: counts })
     const skipped = '2 library entries are left unchanged because older checks cannot be matched with certainty.'
     render(<ReferenceLibrary />)
