@@ -220,6 +220,15 @@ describe('what a verified card claims', () => {
     expect(banner({ matched_database: 'Web Page', agreed_fields: ['title'] })).toEqual(LINK)
   })
 
+  it.each([
+    ['GitHub File', 'title', 'Title doesn’t match the cited source.'],
+    ['Web Page', 'year', 'Year doesn’t match the cited source.'],
+    ['CrossRef', 'title', 'Title doesn’t match the published record.'],
+  ])('names what a finding from %s was compared with', (matched_database, error_type, strong) => {
+    const issue = { error_type, error_details: 'Cited and actual differ.' }
+    expect(banner({ status: 'warning', matched_database, warnings: [issue] }).strong).toBe(strong)
+  })
+
   it('does not credit the databases with every verified reference in the summary', () => {
     const rows = buildDetailRows([reference(1, { matched_database: 'Web Page', verified_via_website: true }), reference(2, { matched_database: 'CrossRef' })])
     expect(checkSummaryLines(rows, countStatuses(rows))[0]).toBe('2 references, 2 verified.')

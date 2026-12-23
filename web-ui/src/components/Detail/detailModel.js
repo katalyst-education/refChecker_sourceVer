@@ -307,7 +307,10 @@ export function bannerFor(row) {
   }
   const issue = displayIssues(ref)[0]
   const strong = HEADLINES[issue?.type] || (status === 'error' ? 'Doesn’t match the published record.' : 'Needs your review.')
-  return { strong, text: issue?.details ? ' ' + issue.details : '' }
+  return {
+    strong: directSourceFinding(ref) ? strong.replace('the published record', 'the cited source') : strong,
+    text: issue?.details ? ' ' + issue.details : '',
+  }
 }
 
 const lastName = name => String(name || '').trim().split(/\s+/).pop()?.replace(/[^\p{L}\p{N}-]/gu, '').toLowerCase()
