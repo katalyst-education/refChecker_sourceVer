@@ -57,9 +57,11 @@ export async function openSettings(page) {
   await page.getByRole('navigation', { name: 'Application' }).getByRole('button', { name: 'Settings' }).click();
 }
 
-/** Contrast between the focus ring of a button and its own surface, on which the ring lies. */
+/** Contrast between the focus ring of a button and its own surface; 0 without a ring of 2px that lies on it. */
 export const focusRingContrast = button => button.evaluate(element => {
-  const { outlineColor, backgroundColor } = getComputedStyle(element);
+  const { outlineColor, outlineOffset, outlineStyle, outlineWidth, backgroundColor } = getComputedStyle(element);
+  const width = parseFloat(outlineWidth);
+  if (outlineStyle !== 'solid' || width < 2 || parseFloat(outlineOffset) > -width) return 0;
   const [darker, lighter] = [outlineColor, backgroundColor].map(color => {
     const [red, green, blue] = color.match(/[\d.]+/g).map(part => {
       const channel = part / 255;
