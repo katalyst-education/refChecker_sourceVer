@@ -8,13 +8,16 @@ from urllib.parse import urlparse, urljoin
 from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
+from refchecker.utils import provider_http
 from refchecker.utils.text_utils import strip_latex_commands
+from refchecker.utils.url_utils import get_public_url, is_pdf_payload
 from refchecker.utils.web_access_errors import (
     http_access_failure, request_access_failure, url_access_failure,
 )
 
 logger = logging.getLogger(__name__)
 
+_MAX_PAGE_READ_SECONDS = 60.0
 
 _AUTH_TITLE_MARKERS = (
     'sign in', 'signin', 'log in', 'login', 'authentication required',
@@ -83,40 +86,38 @@ def is_access_restriction_page(soup: BeautifulSoup) -> bool:
 
 
 def _is_pdf_response(response):
-    content_type = response.headers.get('content-type', '').split(';', 1)[0].strip().lower()
     payload = response.content
-    if isinstance(payload, bytes):
-        if payload.lstrip().startswith(b'%PDF-'):
-            return True
-        if payload.lstrip().startswith(b'<'):
-            return False
-    return content_type == 'application/pdf'
+    return is_pdf_payload(response.headers.get('content-type'), payload if isinstance(payload, bytes) else b'')
 
 class WebPageChecker:
     """
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
     
-    def __init__(self, request_delay: float = 1.0):
+    def __init__(self, request_delay: float = 1.0, *, within_scope: bool = False, any_site: bool = False):
         """
         Initialize web page checker
         
         Args:
             request_delay: Delay between requests to be respectful to servers
+            within_scope: Obey the deadline and cancellation of the enclosing request scope, and
+                obey and open the scan's cooldown of the page
         """
         self.request_delay = request_delay
-        self.session = requests.Session()
-        self.session.headers.update({
+        self.within_scope = within_scope
+        self.any_site = any_site
+        self.request_headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'en-US,en;q=0.5',
             'Accept-Encoding': 'gzip, deflate',
             'Connection': 'keep-alive',
             'Referer': 'https://www.google.com/',
-        })
+        }
         self.last_request_time = 0
     
-    def _reference_url(self, reference: Dict[str, Any]) -> str:
+    @staticmethod
+    def reference_url(reference: Dict[str, Any]) -> str:
         """Return the reference's web URL, accepting either field name.
 
         Extracted references carry the link as ``cited_url``; some callers
@@ -183,7 +184,7 @@ class WebPageChecker:
         its author metadata and incorrectly compares the cited authors with
         the hosting organization.
         """
-        url = self._reference_url(reference)
+        url = self.reference_url(reference)
         if not url:
             return False
         try:
@@ -194,14 +195,14 @@ class WebPageChecker:
             return False
 
         url_lower = url.lower()
-        if 'github.com' in parsed.hostname.lower():
+        if 'github.com' in parsed.hostname.lower() and not self.any_site:
             return False
         if 'api.semanticscholar.org/corpusid:' in url_lower:
             return False
         non_web_extensions = ('.doc', '.docx', '.zip', '.tar.gz', '.exe', '.dmg')
         if any(url_lower.endswith(extension) for extension in non_web_extensions):
             return False
-        return not self.is_scholarly_source_url(url)
+        return self.any_site or not self.is_scholarly_source_url(url)
 
     def is_scholarly_source_url(self, url: str) -> bool:
         """Return whether ``url`` belongs to a scholarly metadata provider.
@@ -274,8 +275,9 @@ class WebPageChecker:
         
         return any(domain in parsed.netloc for domain in doc_domains)
     
-    def _respectful_request(self, url: str, timeout: int = 15) -> Optional[requests.Response]:
+    def _respectful_request(self, url: str, timeout: float = 15) -> Optional[requests.Response]:
         """Make a rate-limited request; preserve transport exceptions for callers."""
+        self._scoped_timeout(url, timeout)  # refused before either route is tried
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -294,12 +296,27 @@ class WebPageChecker:
                 if profile_key:
                     response = get_authenticated_browser_manager().fetch(profile_key, url)
                     logger.debug("Fetched page through authenticated browser profile")
+            except requests.exceptions.RequestException:
+                raise  # The browser refused the address or page; the ordinary request must not retry it.
             except Exception as exc:
                 # The ordinary request still provides a useful access-required
                 # result when the optional browser runtime/session is absent.
                 logger.debug("Authenticated browser fetch unavailable: %s", exc)
             if response is None:
-                response = self.session.get(url, timeout=timeout, allow_redirects=True)
+                try:
+                    read_seconds = self._scoped_timeout(url, _MAX_PAGE_READ_SECONDS)
+                    response = get_public_url(
+                        url, headers=self.request_headers, timeout=min(timeout, read_seconds),
+                        max_read_seconds=read_seconds, pdf_probe_only=True,
+                    )
+                except ValueError as exc:
+                    # Keep policy refusals and resolver errors in the same access-result contract.
+                    raise requests.exceptions.InvalidURL(str(exc)) from exc
+            if self.within_scope:
+                # HTTP 429 closes the site that answered, which may be another one after a
+                # redirect. The cited URL is noted too, as it leads there.
+                for key in (url, provider_http.page_provider(response.url or url)):
+                    provider_http.note_scan_retry_after(key, response)
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
         except requests.exceptions.RequestException as e:
@@ -308,13 +325,25 @@ class WebPageChecker:
         finally:
             self.last_request_time = time.time()
     
+    def _scoped_timeout(self, url: str, timeout: float) -> float:
+        """Seconds the request may take now; raises while the scope or a cooldown of the scan refuses it."""
+        if not self.within_scope:
+            return timeout
+        timeout = provider_http.adapter_request_timeout(provider_http.page_provider(url), timeout)
+        provider_http.check_scan_cooldown(url)
+        return timeout
+
     _url_access_failure = staticmethod(url_access_failure)
 
     def _request_page(self, url):
         """Return request-local diagnostics for every webpage verification route."""
         try:
             response = self._respectful_request(url)
+        except (provider_http.DeadlineReached, provider_http.RateLimited):
+            raise  # refused before sending; that says nothing about the cited URL
         except requests.exceptions.RequestException as exc:
+            if self.within_scope:
+                provider_http.wait_within_scope(0)  # raises if the deadline, not the site, ended the request
             return None, request_access_failure(exc)
         if response is None:
             return None, url_access_failure('Could not fetch the web page: no response was received.',
@@ -372,7 +401,7 @@ class WebPageChecker:
         logger.debug(f"Verifying web page reference: {reference.get('title', 'Untitled')}")
         
         # Extract web URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url or not self.is_explicit_web_reference(reference):
             logger.debug("No verifiable web URL found in reference")
             return None, [], None
@@ -988,7 +1017,7 @@ class WebPageChecker:
         logger.debug(f"Checking unverified URL reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url:
             return "paper not found and URL doesn't reference it"  # No URL to check
         
@@ -1079,7 +1108,7 @@ class WebPageChecker:
         logger.debug(f"Verifying raw URL for unverified reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = self._reference_url(reference)
+        web_url = self.reference_url(reference)
         if not web_url:
             return None, [{"error_type": "unverified", "error_details": "paper not found and URL doesn't reference it"}], None
         

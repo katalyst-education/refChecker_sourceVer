@@ -1,0 +1,104 @@
+// Shared frame of the section pages (Reference library, Settings, Statistics,
+// My folders): area4-spec "Gemeinsamer Rahmen". A centred 1116px column on the
+// page background with a 32/40 title; colours come from styles/sv-tokens.scss.
+// Buttons, links and status squares reuse the classes of Start/StartPage.scss.
+// Unlayered on purpose: index.css has unlayered element rules (button { font: inherit }).
+.sv-page {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 100%;
+  overflow-y: auto;
+  padding: 32px 24px 48px;
+  background: var(--sv-bg);
+  color: var(--sv-text-primary);
+  font-family: var(--sv-font);
+}
+
+.sv-page:focus { outline: none; }
+.sv-page__column { display: flex; flex-direction: column; max-inline-size: 1116px; margin-inline: auto; }
+.sv-page__head { display: flex; align-items: flex-end; gap: 16px; }
+.sv-page__heading { display: flex; flex: 1; flex-direction: column; gap: 6px; min-inline-size: 0; }
+.sv-page__title { margin: 0; font-size: 32px; line-height: 40px; font-weight: 400; color: var(--sv-text-primary); overflow-wrap: anywhere; }
+.sv-page__title:focus { outline: none; }
+.sv-page__title:focus-visible { outline: 2px solid var(--sv-focus); outline-offset: 2px; }
+.sv-page__lead { max-inline-size: 640px; margin: 0; font-size: 14px; line-height: 20px; letter-spacing: 0.16px; color: var(--sv-text-secondary); }
+
+.sv-page :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--sv-focus);
+  outline-offset: -2px;
+}
+
+// Primary action with its icon pinned to the right edge (Carbon button with icon).
+.sv-button.sv-page__action { position: relative; flex-shrink: 0; padding-inline-end: 64px; white-space: nowrap; }
+.sv-button.sv-page__action svg { position: absolute; inset-inline-end: 16px; inset-block-start: 50%; transform: translateY(-50%); }
+
+// Settings and Statistics lie over the section below; this returns to it.
+.sv-page__close {
+  display: inline-flex;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sv-text-primary);
+  cursor: pointer;
+}
+
+.sv-page__close:hover { background: var(--sv-layer-hover-01); }
+
+.sv-page__alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  background: var(--sv-error-banner-bg);
+  border-inline-start: 3px solid var(--sv-error);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--sv-text-primary);
+}
+
+.sv-page__status { margin: 0 0 12px; font-size: 14px; line-height: 20px; color: var(--sv-text-secondary); }
+
+// Dashed empty-state panel (frames 152:11125 and 152:10833).
+.sv-empty-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 44px 24px;
+  background: var(--sv-layer-01);
+  border: 1px dashed var(--sv-border-strong-01);
+  text-align: center;
+}
+
+.sv-empty-panel__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 56px;
+  block-size: 56px;
+  margin-block-end: 2px;
+  border-radius: 28px;
+  background: var(--sv-primary-tint);
+  color: var(--sv-primary);
+}
+
+.sv-empty-panel__title { margin: 0; font-size: 18px; line-height: 25px; font-weight: 400; color: var(--sv-text-primary); }
+.sv-empty-panel__text { max-inline-size: 460px; margin: 0; font-size: 14px; line-height: 20px; color: var(--sv-text-secondary); }
+.sv-empty-panel__action { margin-block-start: 6px; }
+
+@media (max-width: 1023px) {
+  .sv-page { padding: 20px 16px 32px; }
+  .sv-page__title { font-size: 28px; line-height: 36px; }
+}
+
+@media (max-width: 671px) {
+  .sv-page__head:not(.sv-settings__head) { flex-direction: column; align-items: stretch; }
+  .sv-button.sv-page__action { align-self: flex-start; }
+}

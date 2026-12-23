@@ -1,4 +1,5 @@
-import { render, fireEvent, cleanup, screen, within } from '@testing-library/react'
+import { Blob } from 'node:buffer'
+import { act, render, fireEvent, cleanup, screen, within, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // R45 acceptance: a vitest comparing the SHARE video counts to the
@@ -41,7 +42,14 @@ vi.mock('../../utils/logger', () => ({
 vi.mock('../../utils/api', () => ({
   exportCheckFile: vi.fn(),
   exportBatchFile: vi.fn(),
+  getExportCapabilities: vi.fn().mockResolvedValue({ data: { pdf: true } }),
 }))
+
+vi.mock('../../utils/reportDownload', async (importOriginal) => ({
+  ...await importOriginal(),
+  downloadBlob: vi.fn(),
+}))
+import { downloadBlob } from '../../utils/reportDownload'
 
 // --- Store mocks faithful to both surfaces' selector usage -----------------
 // ShareModal calls useCheckStore() with NO selector (whole store) and reads
@@ -78,7 +86,7 @@ vi.mock('../../stores/useStyleStore', () => {
   return { useStyleStore }
 })
 
-import { exportCheckFile, exportBatchFile } from '../../utils/api'
+import { exportCheckFile, exportBatchFile, getExportCapabilities } from '../../utils/api'
 import ShareModal from './ShareModal'
 import StatsSection from '../MainPanel/StatsSection'
 
@@ -206,10 +214,54 @@ describe('ShareModal video counts equal the StatsSection results bar (R45 / Bug-
 })
 
 describe('report downloads', () => {
+  it.each([
+    ['paper.docx', 'paper-SourceVerifier-report.docx'],
+    ['server-title-SourceVerifier-report.docx', 'server-title-SourceVerifier-report.docx'],
+  ])('uses a distinct Word report download name for server header %s', async (filename, expected) => {
+    vi.useFakeTimers()
+    try {
+      const data = new Blob(['mock Word report'])
+      exportCheckFile.mockResolvedValueOnce({ data, headers: { 'content-disposition': `attachment; filename="${filename}"` } })
+      render(<ShareModal checkId={42} title="paper.docx" onClose={() => {}} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Word' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Download Word' }))
+      await act(async () => vi.advanceTimersByTimeAsync(1800))
+      expect(downloadBlob).toHaveBeenCalledWith(data, expected)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the server detail when a PDF download returns a JSON blob with status 501', async () => {
+    const detail = 'PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown.'
+    const body = new Blob([JSON.stringify({ detail })], { type: 'application/json' })
+    exportCheckFile.mockRejectedValueOnce({
+      message: 'Request failed with status code 501',
+      response: { status: 501, data: body },
+    })
+    render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled()
+  })
+
+  it('disables PDF and explains why when the server reports it is unavailable', async () => {
+    const reason = 'PDF engine (PyMuPDF) is too old to render reports — choose HTML or Markdown.'
+    getExportCapabilities.mockResolvedValueOnce({ data: { pdf: false, pdf_reason: reason } })
+    render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
+    const pdf = screen.getByRole('button', { name: 'PDF' })
+    await waitFor(() => expect(pdf).toBeDisabled())
+    expect(pdf).toHaveAccessibleDescription(reason)
+    expect(screen.getByText(reason)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Download HTML' })).toBeEnabled()
+    expect(exportCheckFile).not.toHaveBeenCalled()
+  })
+
   it('defaults to the full reference list and has a single download button', () => {
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
-    const corrections = screen.getByRole('checkbox', { name: /include suggested corrections/i })
-    expect(screen.getByRole('checkbox', { name: 'Full Reference List' })).toBeChecked()
+    const corrections = screen.getByRole('checkbox', { name: 'Suggested corrections' })
+    expect(screen.getByRole('checkbox', { name: 'Full reference list' })).toBeChecked()
     expect(screen.getAllByRole('button', { name: /^Download / })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: /quick link|publish to web|done/i })).toBeNull()
     fireEvent.click(corrections)
@@ -228,7 +280,7 @@ describe('report downloads', () => {
       { id: 'library', name: 'Ask librarian' },
     ]
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
-    const full = screen.getByRole('checkbox', { name: 'Full Reference List' })
+    const full = screen.getByRole('checkbox', { name: 'Full reference list' })
     const review = screen.getByRole('checkbox', { name: 'Review with colleague' })
     const library = screen.getByRole('checkbox', { name: 'Ask librarian' })
     const download = screen.getByRole('button', { name: 'Download HTML' })

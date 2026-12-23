@@ -17,6 +17,9 @@
     "test:e2e:ui": "playwright test --ui"
   },
   "dependencies": {
+    "@carbon/react": "1.122.1",
+    "@ibm/plex-sans": "2.0.0",
+    "@ibm/plex-serif": "2.0.0",
     "@tauri-apps/api": "^2.11.0",
     "animejs": "^3.2.2",
     "axios": "^1.20.0",
@@ -26,6 +29,7 @@
     "zustand": "^5.0.12"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.59.1",
     "@tailwindcss/postcss": "^4.2.4",
@@ -42,6 +46,7 @@
     "globals": "^17.5.0",
     "jsdom": "^29.1.0",
     "postcss": "^8.5.25",
+    "sass": "1.109.0",
     "tailwindcss": "^4.2.4",
     "vite": "^8.0.10",
     "vitest": "^4.1.5"

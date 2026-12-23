@@ -17,7 +17,7 @@ if "%ANTHROPIC_API_KEY%"=="" (
 
 echo Starting Backend Server...
 echo.
-start "SourceVerifier Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+start "SourceVerifier Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000"
 
 echo Waiting for backend to start...
 timeout /t 5 /nobreak > nul

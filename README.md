@@ -61,6 +61,11 @@ cd web-ui
 npm install
 ```
 
+### Docker
+
+For the bundled web app and API, see [Docker setup](docs/docker.md) for the
+GHCR image, Compose, digest pinning, and local builds.
+
 ## Quick start
 
 Start the Web UI:
@@ -69,7 +74,16 @@ Start the Web UI:
 refchecker-webui
 ```
 
-Then open `http://localhost:8000`.
+Then open `http://localhost:8000`. The server listens on this computer only; start it
+with `--host 0.0.0.0` to reach it from other devices, which can then use it without
+signing in unless accounts are set up.
+
+As long as no sign-in is set up, the server answers only under `localhost`, an IP address,
+or the host of `SITE_URL`, and refuses API requests of other websites. To open it under
+another name, list that name in `REFCHECKER_ALLOWED_HOSTS` (comma-separated, no
+wildcards), for example `REFCHECKER_ALLOWED_HOSTS=nas.local,refs.example.org`.
+Behind a reverse proxy, set `SITE_URL` to the address in the browser, or have the
+proxy pass on the original `Host` header including its port; `X-Forwarded-Host` is ignored.
 
 Check one paper from the command line:
 
@@ -99,6 +113,11 @@ read-only, with their readability and snapshot freshness shown separately.
 Verification continues through the usual sources when a health check reports a
 problem. Each saved Web UI run and structured JSON report retains its database
 availability observations alongside the reference results.
+
+Older versions could record a local Semantic Scholar database as complete although
+a connection error had left out part of the download. Such a database is not
+detected, and its missing papers are reported as nonexistent. If a download was
+interrupted that way, delete the database file and refresh to build it again.
 
 ## Configuration
 
@@ -168,6 +187,18 @@ npm run build
 ```
 
 When changing behavior, verify that bulk, CLI, and WebUI paths produce the same underlying reference results for the same configuration.
+
+### Extraction probe
+
+`scripts/extraction_probe.py` shows what the numbered PDF text path reads per bibliography entry, without verification. It reuses PDF text extraction, bibliography detection, parsing, and source grounding against the PDF layout. It does not reproduce GROBID or the full-bibliography parse of a normal check.
+
+```bash
+python scripts/extraction_probe.py paper.pdf --refs 1,7,12 --out probe.json
+```
+
+Each row contains the entry number, PDF page, `source_text` from provenance, parser `raw_text` before layout repair, available `layout_text` and `layout_recovered`, extracted fields, and parser/review/change provenance. The paper title uses the normal title extractor. `bibliography_found` reports whether a bibliography was detected; `missing_refs` lists requested numbers for which no row was produced. With `--refs`, ambiguous text that may include an unrequested entry is not passed to the parser. Unreadable PDFs or PDFs without extractable text fail with a diagnostic on stderr. Without `--out`, stdout contains only the JSON result.
+
+The probe runs offline by default. `--llm` can contact the configured LLM provider; it uses the sole stored web-backend default or an explicit `--llm-config ID`. If multiple defaults exist, select an ID explicitly. The probe disables the parser's arXiv year lookup even with `--llm`.
 
 ## Documentation
 

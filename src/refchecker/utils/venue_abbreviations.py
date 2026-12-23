@@ -32,6 +32,7 @@ medical / anatomy / surgery / radiology cluster the user is testing.
 from __future__ import annotations
 
 from typing import Dict, Optional, Sequence, Set
+import html
 import re
 
 
@@ -504,6 +505,8 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     Returns False when it cannot confidently align the cores (caller then runs
     the standard mismatch check), so it only ever SUPPRESSES false positives.
     """
+    # Crossref can deposit "Banking &amp; Finance".
+    venue1, venue2 = (html.unescape(venue) if isinstance(venue, str) else venue for venue in (venue1, venue2))
     # Identical once punctuation, case and line-wrap hyphens are ignored
     # ("Journal of ap-plied physics" ↔ "Journal of Applied Physics").
     key1, key2 = _alnum_key(venue1), _alnum_key(venue2)
@@ -521,12 +524,55 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     def _strip_connectors(s: str) -> str:
         return ' '.join(t for t in s.split() if t not in _VENUE_CONNECTORS)
 
+    # "Banking and Finance" is "Banking & Finance", but "Business and Economics"
+    # is not "Business Economics", so the word is replaced instead of dropped.
+    if re.sub(r'\b(?:and|und)\b', '&', c1) == re.sub(r'\b(?:and|und)\b', '&', c2):
+        return True
     c1s, c2s = _strip_connectors(c1), _strip_connectors(c2)
     if c1s == c2s:
         return True
     # Token-by-token abbreviation match in EITHER direction (either side may be
     # the abbreviated form). _looks_like_word_abbreviation drops stopwords.
     return _looks_like_word_abbreviation(c1s, c2s) or _looks_like_word_abbreviation(c2s, c1s)
+
+
+# A subtitle that describes the journal, or its acronym, names no other journal.
+_DESCRIPTIVE_SUBTITLE = re.compile(
+    r'\s*[A-Z]{2,}\b(?!\s*\d)|(?i:.*\b(?:journal|official|publication|organ|magazine|zeitschrift|revue|issn)\b)', re.S)
+# 'Proceedings of … (PNAS)', 'Nano letters (Print)'; a place as in 'Biochemistry (Moscow)' names another journal.
+_ACRONYM_OR_MEDIUM = re.compile(r'\s*\((?:[A-Z][A-Za-z&-]*[A-Z][A-Za-z&-]*|(?i:print|online)|\d{4})\)\s*$')
+_SECTION_TAIL = re.compile(r'\s(?:[a-z]|[ivx]+)$', re.I)
+
+
+def venue_place(venue: str) -> str:
+    """The place that tells 'Biochemistry (Moscow)' from 'Biochemistry', or ''."""
+    match = re.search(r'\(([^()]+)\)\s*$', _ACRONYM_OR_MEDIUM.sub('', venue))
+    return match[1].strip().casefold() if match else ''
+
+
+def venues_name_different_titles(venue1: Optional[str], venue2: Optional[str]) -> bool:
+    """Tell apart sister titles that `venues_core_match` lets pass.
+
+    That comparison only suppresses findings, so it tolerates a further word
+    ('Cell Reports' ↔ 'Cell Reports Medicine') and any subtitle ('Radiology' ↔
+    'Radiology: Artificial Intelligence'). Stating agreement needs more.
+    """
+    (head1, _, tail1), (head2, _, tail2) = (html.unescape(venue or '').partition(':') for venue in (venue1, venue2))
+    if (tail1 or tail2) and not venues_core_match(tail1, tail2) and not all(
+        not tail.strip() or _DESCRIPTIVE_SUBTITLE.match(tail) or _SECTION_TAIL.search(head.strip())
+        for head, tail in ((head1, tail1), (head2, tail2))
+    ):
+        return True
+    words1, words2 = (
+        _filter_venue_tokens(re.sub(r'\s*\([^()]*\)\s*$', '', _venue_core(head)), drop_stopwords=True)
+        for head in (head1, head2))
+    # One letter at the end names a section ('Physical Review A'), except in 'Sci. U.S.A.'.
+    if len(words1) > 1 and len(words2) > 1 and words1[-1] != words2[-1] and any(
+            len(words[-1]) == 1 < len(words[-2]) for words in (words1, words2)):
+        return True
+    return len(words1) != len(words2) and all(
+        _token_abbrev_match(left, right) or _token_abbrev_match(right, left)
+        for left, right in zip(words1, words2))
 
 
 def matches_cited_venue(cited: Optional[str], candidates: Sequence[str]) -> bool:

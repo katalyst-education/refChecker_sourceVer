@@ -14,7 +14,11 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Optional
+
+from .docx_text import extract_docx_preview_text
+from .odt_text import extract_odt_text
 
 
 def _clean(text: str) -> str:
@@ -106,62 +110,16 @@ def text_to_pdf(text: str, out_path: str, title: Optional[str] = None) -> str:
 # ---------------------------------------------------------------------------
 # R02 (O3) — non-PDF source → native PDF.
 #
-# So the SAME pdf.js viewer (with highlights + back-links) renders docx/html
-# sources too, we extract their real body text and reuse text_to_pdf. We keep
-# the dependency surface light: python-docx / BeautifulSoup are used when
-# present, but each has a pure-stdlib fallback so conversion still works (and
-# stays honest — only the document's own text is rendered, nothing invented).
+# So the SAME pdf.js viewer (with highlights + back-links) renders office/HTML
+# sources too, we extract their real body text and reuse text_to_pdf.
+# DOCX and ODT use the upload reader's XML budget; HTML uses BeautifulSoup when
+# present and has a stdlib fallback.
 # ---------------------------------------------------------------------------
 
 
 def docx_to_text(path: str) -> str:
-    """Extract the body text of a .docx file as newline-separated paragraphs.
-
-    Uses python-docx when available; otherwise reads the OOXML directly with the
-    stdlib (zipfile + ElementTree). Returns "" when the file has no readable
-    text. Raises only on a genuinely unreadable/corrupt file.
-    """
-    # Preferred: python-docx (handles tables, sections, etc.).
-    try:
-        import docx  # type: ignore
-
-        document = docx.Document(path)
-        paras = [p.text for p in document.paragraphs]
-        # Include table cell text so tabular content isn't silently dropped.
-        for table in getattr(document, "tables", []):
-            for row in table.rows:
-                cells = [c.text.strip() for c in row.cells if c.text.strip()]
-                if cells:
-                    paras.append("\t".join(cells))
-        return "\n".join(p for p in paras if p is not None).strip()
-    except ImportError:
-        pass
-
-    # Fallback: parse word/document.xml directly. Each <w:p> is a paragraph;
-    # text lives in <w:t> runs. Namespace-agnostic localname matching keeps this
-    # resilient to the OOXML namespace prefix.
-    import zipfile
-    import xml.etree.ElementTree as ET
-
-    def _local(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1]
-
-    with zipfile.ZipFile(path) as zf:
-        try:
-            xml_bytes = zf.read("word/document.xml")
-        except KeyError as exc:  # not a Word doc
-            raise ValueError("not a .docx file (no word/document.xml)") from exc
-
-    root = ET.fromstring(xml_bytes)
-    paragraphs = []
-    for para in root.iter():
-        if _local(para.tag) != "p":
-            continue
-        runs = [node.text or "" for node in para.iter() if _local(node.tag) == "t"]
-        text = "".join(runs).strip()
-        if text:
-            paragraphs.append(text)
-    return "\n".join(paragraphs).strip()
+    """Extract preview text without unpacking unrelated members of the DOCX."""
+    return extract_docx_preview_text(Path(path))
 
 
 def html_to_text(html: str) -> str:
@@ -248,7 +206,7 @@ def html_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) -> st
 def convert_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) -> str:
     """Dispatch a non-PDF source file to a native PDF by extension.
 
-    Supports .docx and .html/.htm directly; .txt/.md/.tex/.bib (and unknown
+    Supports .docx, .odt and .html/.htm directly; .txt/.md/.tex/.bib (and unknown
     text-like files) are read and rendered via text_to_pdf. Raises on an
     unsupported binary type or when no text could be extracted, so the caller
     can fall back to the extracted-text view.
@@ -256,6 +214,8 @@ def convert_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) ->
     ext = os.path.splitext(src_path)[1].lower()
     if ext == ".docx":
         return docx_to_pdf(src_path, out_path, title=title)
+    if ext == ".odt":
+        return text_to_pdf(extract_odt_text(Path(src_path)), out_path, title=title)
     if ext in (".html", ".htm"):
         return html_to_pdf(src_path, out_path, title=title)
     if ext in (".txt", ".md", ".tex", ".bib", ".rst", ""):

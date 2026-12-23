@@ -1,7 +1,8 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import StatsSection from './StatsSection'
 import HealthBadge from './HealthBadge'
+import { contrast } from '../../test/themeContrast'
 
 vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -375,5 +376,47 @@ describe('StatsSection does NOT render the walkthrough video inline', () => {
     )
     expect(screen.queryByTestId('stats-video')).toBeNull()
     expect(animationProps.length).toBe(0)
+  })
+})
+
+// B27: the legacy "Check details" counts and the citation-health score are text
+// on the panel / chip surfaces and need WCAG AA (4.5:1) in both themes.
+describe('Check details text contrast', () => {
+  it.each(['light', 'dark'])('keeps every reference count readable on its chip in %s', theme => {
+    const references = [
+      makeRef('verified'),
+      makeRef('error', { errors: [{ error_type: 'year', message: 'wrong year' }] }),
+      makeRef('warning', { warnings: [{ message: 'venue differs' }] }),
+      makeRef('verified', { suggestions: [{ message: 'add a DOI' }] }),
+      makeRef('unverified'),
+    ]
+    render(<StatsSection stats={{ total_refs: 5, processed_refs: 5 }} isComplete={true} references={references} />)
+
+    const chips = within(screen.getByRole('region', { name: 'Reference counts' })).getAllByRole('button')
+      .filter(chip => chip.querySelector('.font-bold'))
+    expect(chips).toHaveLength(5)
+    for (const chip of chips) {
+      const count = chip.querySelector('.font-bold')
+      expect(contrast(theme, count.style.color, 'var(--color-bg-secondary)'), chip.title).toBeGreaterThanOrEqual(4.5)
+      fireEvent.mouseEnter(chip)
+      const hovered = chip.style.backgroundColor
+      if (hovered && hovered !== 'transparent') {
+        expect(contrast(theme, count.style.color, hovered), chip.title + ' (hover)').toBeGreaterThanOrEqual(4.5)
+      }
+      fireEvent.mouseLeave(chip)
+    }
+  })
+
+  // 10 references: all verified 100, 7 verified 79, 4 verified 58, none verified 30, all errors 0.
+  it.each([[10, 0], [7, 0], [4, 0], [0, 0], [0, 10]])('keeps the score readable with %i verified and %i errors', (verified, errors) => {
+    const references = Array.from({ length: 10 }, (_, index) => (index < verified ? makeRef('verified')
+      : index < verified + errors ? makeRef('error', { errors: [{ error_type: 'year', message: 'wrong year' }] })
+        : makeRef('unverified')))
+    render(<HealthBadge references={references} />)
+
+    const score = screen.getByText(/^\d+%$/)
+    for (const theme of ['light', 'dark']) {
+      expect(contrast(theme, score.style.color, 'var(--color-bg-tertiary)'), theme + ' ' + score.textContent).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

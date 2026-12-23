@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock, MagicMock
 
+# The names the test clients use for the server (read when backend.main is imported)
+os.environ["REFCHECKER_ALLOWED_HOSTS"] = "testserver,test"
+
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -68,6 +71,23 @@ def pytest_collection_modifyitems(config, items):
         if "network" in item.keywords and not run_network:
             item.add_marker(skip_network)
 
+
+@pytest.fixture
+def isolated_proxy_environment(monkeypatch):
+    """Use only the proxy settings declared by the test, not the runner's settings."""
+    from urllib.request import getproxies_environment, proxy_bypass_environment
+
+    from requests import utils
+
+    for scheme in ('http', 'https', 'all', 'no'):
+        variable = f'{scheme}_proxy'
+        monkeypatch.delenv(variable, raising=False)
+        monkeypatch.delenv(variable.upper(), raising=False)
+    # Keep Requests' environment matching, without OS proxy fallback on macOS/Windows.
+    monkeypatch.setattr(utils, 'getproxies', getproxies_environment)
+    monkeypatch.setattr(utils, 'proxy_bypass', proxy_bypass_environment)
+
+
 @pytest.fixture(autouse=True)
 def unpaced_semantic_scholar(request):
     """Tests with a faked Semantic Scholar must not wait in the real queue.
@@ -91,7 +111,8 @@ def fresh_provider_queues(monkeypatch):
     from refchecker.checkers.dblp import DBLPReferenceChecker
     from refchecker.checkers.provider_retry import ProviderRetryPolicy
     from refchecker.checkers.springer_nature import SpringerNatureReferenceChecker
-    from refchecker.utils import acl_anthology_index
+    from refchecker.utils import acl_anthology_index, provider_http
+    provider_http.reset()
     monkeypatch.setattr(DBLPReferenceChecker, '_next_request_at', 0.0)
     monkeypatch.setattr(DBLPReferenceChecker, '_retry_policy', ProviderRetryPolicy())
     monkeypatch.setattr(SpringerNatureReferenceChecker, '_retry_policy', ProviderRetryPolicy())

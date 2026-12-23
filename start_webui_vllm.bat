@@ -39,7 +39,7 @@ REM No ANTHROPIC_API_KEY is required when using local vLLM extraction.
 
 echo Starting Backend Server...
 echo.
-start "SourceVerifier Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+start "SourceVerifier Backend" cmd /k ".venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000"
 
 echo Waiting for backend to start...
 timeout /t 5 /nobreak > nul
@@ -58,7 +58,7 @@ echo Frontend: http://localhost:5173
 echo vLLM:     %REFCHECKER_VLLM_SERVER_URL%/v1
 echo.
 echo Open http://localhost:5173 in your browser
-echo For LAN access, use http://YOUR-LAN-IP:5173
+echo For LAN access, first run: set VITE_HOST=0.0.0.0
 echo.
 echo In SourceVerifier Settings, select vLLM for reference extraction
 echo and choose the model name served by your vLLM instance.

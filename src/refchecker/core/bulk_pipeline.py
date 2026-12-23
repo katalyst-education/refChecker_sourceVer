@@ -21,7 +21,9 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from refchecker.core.inline_citation_checker import citation_numbering_summary
 from refchecker.core.retraction import check_retractions, retraction_reference, retraction_summary
+from refchecker.llm.base import incomplete_extraction, incomplete_extraction_summary
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.arxiv_versions import has_unchecked_versions
 from refchecker.utils.verification_cache import build_verification_cache_key
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.text_utils import (
@@ -100,7 +102,7 @@ class BulkVerificationCache:
 
     def put(self, reference: Dict[str, Any], result: Any) -> None:
         key = _normalize_cache_key(reference)
-        if key is None:
+        if key is None or has_unchecked_versions(result[0]):
             return
         with self._lock:
             self._cache[key] = result
@@ -150,6 +152,7 @@ class BulkPaperResult:
     provider_health: List[Dict[str, Any]] = field(default_factory=list)
     citation_order: Optional[Dict[str, Any]] = None
     retractions: Optional[Dict[str, Any]] = None
+    incomplete_extraction: Optional[Dict[str, int]] = None
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -322,6 +325,7 @@ class BulkLLMExtractionBatcher:
         if not extractor:
             return []
         references = extractor.extract_references(payload.bibliography_text)
+        checker.incomplete_extraction = incomplete_extraction(references)
         if not references:
             return []
         return checker._process_llm_extracted_references(references)
@@ -511,6 +515,8 @@ class BulkProgressReporter:
                     f'({elapsed})'
                 )
 
+                if result.incomplete_extraction:
+                    _safe_print(f'   ⚠️  {incomplete_extraction_summary(result.incomplete_extraction)}')
                 if result.citation_order is not None:
                     _safe_print(f'   {citation_numbering_summary(result.citation_order)}')
                 if result.retractions is not None:
@@ -769,7 +775,8 @@ def _process_bulk_paper_job(
             phase_times['extract_bib'] = time.perf_counter() - _t
         else:
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
-            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
+            if not checker.incomplete_extraction:
+                cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
             phase_times['extract_bib'] = time.perf_counter() - _t
         if checker.fatal_error:
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
@@ -871,6 +878,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         provider_health=list(getattr(checker, 'provider_health', []) or []),
         citation_order=checker.citation_order,
         retractions=checker.retractions,
+        incomplete_extraction=checker.incomplete_extraction,
     )
 
 
@@ -878,6 +886,7 @@ def _reset_worker_state(checker: Any) -> None:
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_download_error = None
+    checker.incomplete_extraction = None
     checker.last_paper_text = ''
     checker.citation_order = None
     checker.retractions = None
@@ -1101,6 +1110,14 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
         )
         return []
 
+    split_numbered = getattr(checker, '_split_numbered_reference_entries', None)
+    if (getattr(checker, 'extraction_mode', 'cascade') == 'cascade' and split_numbered
+            and split_numbered(bibliography_text, allow_partial=True)):
+        # A partial deterministic pass would hide which numbered slots need
+        # repair. Keep these provider calls and source alignment in the shared
+        # cascade instead of treating them as one opaque bulk batch item.
+        return checker.parse_references(bibliography_text)
+
     deterministic_references = []
     if (
         getattr(checker, 'extraction_mode', 'cascade') == 'cascade'
@@ -1272,12 +1289,19 @@ def _batch_prefetch_ss_metadata(
 
         try:
             import requests as _requests
-            resp = _requests.post(
-                _SS_BATCH_URL,
-                params={'fields': _SS_BATCH_FIELDS},
-                json={'ids': batch_ids},
-                headers=headers,
-                timeout=30,
+            from refchecker.utils import provider_http
+            # One attempt and no waiting for a cooldown: a refused batch leaves
+            # its references to the ordinary verification.
+            resp = provider_http.request(
+                'semantic_scholar',
+                lambda timeout: _requests.post(
+                    _SS_BATCH_URL,
+                    params={'fields': _SS_BATCH_FIELDS},
+                    json={'ids': batch_ids},
+                    headers=headers,
+                    timeout=timeout,
+                ),
+                timeout=30, attempts=1, max_wait=0.0,
             )
             if resp.status_code != 200:
                 logger.debug('SS batch prefetch failed: HTTP %d', resp.status_code)
@@ -1592,6 +1616,9 @@ def _print_bulk_final_summary(checker: Any) -> None:
     _safe_print(f'ℹ️  Papers with information: {checker.papers_with_info}')
     _safe_print(f'         Total information: {checker.total_info_found}')
     _safe_print(f'❓ Total unverified: {checker.total_unverified_refs}')
+    incomplete_lists = sum(bool(result.incomplete_extraction) for result in checker._bulk_paper_results)
+    if incomplete_lists:
+        _safe_print(f'⚠️  Papers with an incomplete reference list: {incomplete_lists}')
     if checker.used_unreliable_extraction and checker.total_errors_found > 5:
         _safe_print(f'\nResults might be affected by incorrect reference extraction. Consider using LLM extraction.')
     if checker.verification_output_file:

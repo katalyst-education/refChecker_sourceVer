@@ -239,7 +239,7 @@ function PubTypeChip({ children }) {
       className="px-1.5 py-0.5 rounded font-medium"
       style={{
         background: 'var(--color-info-bg)',
-        color: 'var(--color-info)',
+        color: 'var(--sv-primary)',
         border: '1px solid var(--color-border)',
         whiteSpace: 'nowrap',
       }}
@@ -316,10 +316,10 @@ function PillLink({ href, children, icon, title }) {
  */
 function InfoPill({ children, title, variant = 'warning' }) {
   const palette = {
-    warning: { fg: 'var(--color-warning)', bg: 'var(--color-warning-bg)' },
-    success: { fg: 'var(--color-success)', bg: 'var(--color-success-bg)' },
-    suggestion: { fg: 'var(--color-suggestion)', bg: 'var(--color-suggestion-bg)' },
-  }[variant] || { fg: 'var(--color-warning)', bg: 'var(--color-warning-bg)' }
+    warning: { fg: 'var(--sv-tag-yellow)', bg: 'var(--color-warning-bg)' },
+    success: { fg: 'var(--sv-tag-green)', bg: 'var(--color-success-bg)' },
+    suggestion: { fg: 'var(--sv-primary)', bg: 'var(--color-suggestion-bg)' },
+  }[variant] || { fg: 'var(--sv-tag-yellow)', bg: 'var(--color-warning-bg)' }
   return (
     <span
       className="px-2 py-0.5 rounded-full inline-flex items-center gap-1 font-medium"

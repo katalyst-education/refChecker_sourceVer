@@ -5,6 +5,7 @@ text-bearing PDF so the same native pdf.js viewer renders it. Honesty: the
 output must contain exactly the document's own text — nothing invented.
 """
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -58,6 +59,34 @@ def test_docx_to_pdf_produces_real_pdf_with_text(tmp_path):
     rendered = _pdf_text(str(out))
     assert "quick brown fox" in rendered
     assert "My Doc" in rendered  # title rendered as heading
+
+
+def test_docx_preview_keeps_table_text_and_manual_breaks(tmp_path):
+    src = tmp_path / "table.docx"
+    xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Heading</w:t><w:tab/><w:t>Notes</w:t><w:br/>'
+        '<w:t>Second line</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r>'
+        '<w:t>A table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+    )
+    with ZipFile(src, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+
+    assert docx_to_text(str(src)) == 'Heading\tNotes\nSecond line\nA table cell'
+
+
+def test_docx_preview_keeps_nested_textbox_content_once(tmp_path):
+    src = tmp_path / 'textbox.docx'
+    xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Start </w:t><w:drawing><w:txbxContent><w:p><w:r>'
+        '<w:t>Sidebar note</w:t></w:r></w:p></w:txbxContent></w:drawing>'
+        '<w:t>end.</w:t></w:r></w:p></w:body></w:document>'
+    )
+    with ZipFile(src, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+
+    assert docx_to_text(str(src)) == 'Start end.\nSidebar note'
 
 
 def test_html_to_text_strips_markup_and_scripts():

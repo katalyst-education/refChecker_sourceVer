@@ -1,8 +1,13 @@
 import { useRef } from 'react'
 import { formatFileSize } from '../../utils/formatters'
+import { DocumentIcon } from '../Shell/ShellIcons'
+import { UploadIcon } from '../Start/StartIcons'
+
+export const SINGLE_FILE_ACCEPT = '.pdf,.txt,.tex,.latex,.bib,.bbl,.docx,.odt,.rtf,.md,.markdown,.html,.htm'
 
 /**
- * File drop zone component for drag-and-drop file uploads
+ * Upload-file drop zone of the start page (Figma 47:699 §4). Clicking or
+ * pressing Enter/Space opens the file picker; dropped files go to useFileUpload.
  */
 export default function FileDropZone({
   file,
@@ -17,124 +22,45 @@ export default function FileDropZone({
   disabled,
 }) {
   const inputRef = useRef(null)
-
-  const handleClick = () => {
-    if (!disabled && inputRef.current) {
-      inputRef.current.click()
-    }
-  }
+  const choose = () => { if (!disabled) inputRef.current?.click() }
 
   return (
     <div>
       <div
-        onClick={handleClick}
+        className={'sv-dropzone' + (isDragging ? ' sv-dropzone--active' : '') + (error ? ' sv-dropzone--error' : '') + (disabled ? ' sv-dropzone--disabled' : '')}
+        onClick={choose}
         onDragEnter={onDragEnter}
         onDragLeave={onDragLeave}
         onDragOver={onDragOver}
         onDrop={onDrop}
-        className={`
-          relative rounded-lg border-2 border-dashed p-8 text-center transition-all cursor-pointer
-          ${isDragging ? 'active' : ''}
-        `}
-        style={{
-          borderColor: isDragging 
-            ? 'var(--color-accent)' 
-            : error 
-              ? 'var(--color-error)' 
-              : 'var(--color-border)',
-          backgroundColor: isDragging 
-            ? 'var(--color-info-bg)' 
-            : 'var(--color-bg-primary)',
-          opacity: disabled ? 0.6 : 1,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-        }}
       >
-        <input
-          ref={inputRef}
-          type="file"
-          onChange={onFileSelect}
-          accept=".pdf,.txt,.tex,.latex,.bib,.bbl,.docx,.odt,.rtf,.md,.markdown,.html,.htm"
-          className="hidden"
-          disabled={disabled}
-        />
-
+        <input ref={inputRef} type="file" onChange={onFileSelect} accept={SINGLE_FILE_ACCEPT} className="sv-visually-hidden"
+          tabIndex={-1} aria-hidden="true" disabled={disabled} />
         {file ? (
-          <div className="space-y-2">
-            <div className="flex items-center justify-center gap-2">
-              <svg 
-                className="w-8 h-8" 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor"
-                style={{ color: 'var(--color-success)' }}
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span 
-                className="font-medium"
-                style={{ color: 'var(--color-text-primary)' }}
-              >
-                {file.name}
+          <>
+            <DocumentIcon size={28} className="sv-dropzone__icon" />
+            <div className="sv-dropzone__text">
+              <span className="sv-dropzone__title">{file.name}</span>
+              <span className="sv-dropzone__hint">
+                {formatFileSize(file.size)}
+                {!disabled && <>{' · '}<button type="button" className="no-hover-fx sv-link" onClick={(event) => { event.stopPropagation(); onClear() }}>Choose different file</button></>}
               </span>
             </div>
-            <p 
-              className="text-sm"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {formatFileSize(file.size)}
-            </p>
-            {!disabled && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onClear()
-                }}
-                className="text-sm underline transition-colors"
-                style={{ color: 'var(--color-accent)' }}
-              >
-                Choose different file
-              </button>
-            )}
-          </div>
+          </>
         ) : (
-          <div className="space-y-2">
-            <svg 
-              className="w-12 h-12 mx-auto" 
-              fill="none" 
-              viewBox="0 0 24 24" 
-              stroke="currentColor"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-            </svg>
-            <p style={{ color: 'var(--color-text-primary)' }}>
-              <span 
-                className="font-medium"
-                style={{ color: 'var(--color-accent)' }}
-              >
-                Click to upload
+          <>
+            <UploadIcon size={28} className="sv-dropzone__icon" />
+            <div className="sv-dropzone__text">
+              <span className="sv-dropzone__title">Drag files here</span>
+              <span className="sv-dropzone__hint">
+                or <button type="button" className="no-hover-fx sv-link" disabled={disabled} onClick={(event) => { event.stopPropagation(); choose() }}>choose from your computer</button>
+                {' · Supported: PDF, DOCX, LaTeX, BibTeX, TXT'}
               </span>
-              {' '}or drag and drop
-            </p>
-            <p 
-              className="text-sm"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              PDF · DOCX · ODT · RTF · TXT · TEX · LaTeX · BibTeX (.bib / .bbl) · Markdown · HTML (max 200MB)
-            </p>
-          </div>
+            </div>
+          </>
         )}
       </div>
-
-      {/* Error message */}
-      {error && (
-        <p 
-          className="mt-2 text-sm"
-          style={{ color: 'var(--color-error)' }}
-        >
-          {error}
-        </p>
-      )}
+      {error && <p className="sv-input__error" role="alert">{error}</p>}
     </div>
   )
 }

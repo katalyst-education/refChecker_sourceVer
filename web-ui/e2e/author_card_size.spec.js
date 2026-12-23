@@ -115,7 +115,10 @@ async function runCheckWithAuthors(page, emit, sessionId, checkId) {
   };
   await emit(sessionId, { type: 'summary_update', ...counts });
   await emit(sessionId, { type: 'completed', check_id: checkId, ...counts });
-  await expect(page.getByRole('button', { name: 'Share results' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Share results' })).toBeEnabled();
+  await page.getByRole('button', { name: 'More views' }).click();
+  await page.getByRole('menuitem', { name: 'Classic reference list' }).click();
+  await expect(page.getByRole('heading', { name: 'Classic reference list' })).toBeVisible();
 }
 
 async function openCard(page, name) {

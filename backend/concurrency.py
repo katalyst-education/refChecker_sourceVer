@@ -6,22 +6,23 @@ of concurrent reference checks within each paper check session.
 Each session gets its own limiter so sessions don't block each other.
 """
 import asyncio
+from contextvars import ContextVar
 from typing import Optional
 import logging
 
 logger = logging.getLogger(__name__)
 
-# Default max concurrent reference checks per session.
-#
-# v0.7.47: lowered from 6 → 4 after a user's 800-paper bulk batch
-# exposed SQLite write contention — every parallel ref check was
-# upserting to verified_reference_identity and updating check_history
-# at the same time. The DB held up but /history reads
-# stalled behind the writes. Going from 6 to 4 trades ~30 % per-paper
-# wall-time for materially smoother reads during a giant batch. The
-# user can still override via the `max_concurrent_checks` setting if
-# they prefer the older behaviour on lighter workloads.
-DEFAULT_MAX_CONCURRENT = 4
+# Max concurrent reference checks of one document, unless the user chose a
+# number with the `max_concurrent_checks` setting, which then applies to all.
+DEFAULT_MAX_CONCURRENT = 6
+# The documents of a batch run side by side. v0.7.47 went from 6 to 4 after an
+# 800-paper batch exposed SQLite write contention: every parallel check upserts
+# to verified_reference_identity and updates check_history, and /history reads
+# stalled behind the writes.
+BATCH_MAX_CONCURRENT = 4
+
+# Set by the task that checks a document; the tasks it starts inherit it.
+in_batch: ContextVar[bool] = ContextVar('in_batch', default=False)
 
 class SessionConcurrencyLimiter:
     """
@@ -67,31 +68,30 @@ class SessionConcurrencyLimiter:
         return False
 
 
-# Global default limit (configurable via settings)
-_default_max_concurrent: int = DEFAULT_MAX_CONCURRENT
+# The number the user chose via settings, if any
+_chosen_max_concurrent: Optional[int] = None
 
 
 def create_limiter(max_concurrent: Optional[int] = None) -> SessionConcurrencyLimiter:
     """Create a new per-session concurrency limiter."""
-    limit = max_concurrent if max_concurrent is not None else _default_max_concurrent
+    limit = max_concurrent if max_concurrent is not None else get_default_max_concurrent()
     return SessionConcurrencyLimiter(limit)
 
 
-async def set_default_max_concurrent(value: int):
-    """Update the default max concurrent limit for new sessions."""
-    global _default_max_concurrent
-    if value < 1:
-        value = 1
-    if value > 50:
-        value = 50
-    old = _default_max_concurrent
-    _default_max_concurrent = value
-    logger.info(f"Default per-session concurrency limit changed from {old} to {value}")
+async def set_default_max_concurrent(value: Optional[int]):
+    """Set the limit the user chose for new sessions; None returns to the defaults."""
+    global _chosen_max_concurrent
+    if value is not None:
+        value = min(max(value, 1), 50)
+    logger.info(f"Chosen per-session concurrency limit changed from {_chosen_max_concurrent} to {value}")
+    _chosen_max_concurrent = value
 
 
 def get_default_max_concurrent() -> int:
-    """Return the current default max concurrent value."""
-    return _default_max_concurrent
+    """Return the limit for the document being checked."""
+    if _chosen_max_concurrent is not None:
+        return _chosen_max_concurrent
+    return BATCH_MAX_CONCURRENT if in_batch.get() else DEFAULT_MAX_CONCURRENT
 
 
 # Backward-compatible aliases
@@ -103,12 +103,12 @@ def get_limiter() -> SessionConcurrencyLimiter:
     """Get a default limiter instance (for backward compat / settings display)."""
     global _limiter
     if _limiter is None:
-        _limiter = SessionConcurrencyLimiter(_default_max_concurrent)
+        _limiter = create_limiter()
     return _limiter
 
-async def init_limiter(max_concurrent: int = DEFAULT_MAX_CONCURRENT):
-    """Initialize the default concurrency setting."""
+async def init_limiter(max_concurrent: Optional[int] = None):
+    """Initialize the concurrency setting with the number the user chose, if any."""
     await set_default_max_concurrent(max_concurrent)
     global _limiter
-    _limiter = SessionConcurrencyLimiter(max_concurrent)
+    _limiter = create_limiter()
     return _limiter

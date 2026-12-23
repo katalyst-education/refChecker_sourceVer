@@ -30,13 +30,14 @@ import logging
 import re
 import html
 from typing import Dict, List, Tuple, Optional, Any, Union
-from refchecker.utils.doi_utils import extract_doi_from_url, is_valid_doi_format
+from refchecker.utils.doi_utils import doi_request_path, extract_doi_from_url, is_valid_doi_format
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.url_utils import construct_semantic_scholar_url
 from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_best_match, is_name_match, are_venues_substantially_different, calculate_title_similarity, compare_authors, clean_title_for_search, strip_latex_commands, compare_titles_with_latex_cleaning
 from refchecker.utils.error_utils import format_possible_title_alternative, format_title_mismatch
 from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
 from refchecker.utils.semantic_scholar_rate_limiter import SemanticScholarRateLimiter
+from refchecker.utils import provider_http
 from refchecker.utils.venue_utils import get_semantic_scholar_venue, resolve_venue_for_validation
 from refchecker.config.settings import get_config
 
@@ -136,16 +137,19 @@ class NonArxivReferenceChecker:
             logger.info("[S2_TRACE] stage=followup_skipped search=%s reason=settled_by_other_databases", stage)
         return unneeded
 
-    def _paced_get(self, endpoint, **kwargs):
+    def _paced_get(self, endpoint, *, timeout, attempts=provider_http.MAX_ATTEMPTS, **kwargs):
         """GET after waiting for a turn in the shared limiter.
 
         Semantic Scholar allows a key one request per second, counted across
         all endpoints, so every request of the checker waits here: the title
-        match and the arXiv lookup as well as the searches. A rejected request
-        is retried through the same queue; it does not pause other callers.
+        match and the arXiv lookup as well as the searches. HTTP 429 is
+        answered by the handling shared by all Semantic Scholar requests of the
+        process; a request sent again waits for its turn in the queue as well.
         """
-        self._ss_limiter.wait()
-        return self._session.get(endpoint, **kwargs)
+        return provider_http.request(
+            'semantic_scholar', lambda remaining: self._session.get(endpoint, timeout=remaining, **kwargs),
+            timeout=timeout, attempts=attempts, queue=self._ss_limiter.wait,
+        )
 
     def _drop_rejected_api_key(self, response) -> bool:
         """Fall back to anonymous access when S2 rejects our API key.
@@ -258,18 +262,12 @@ class NonArxivReferenceChecker:
         last_error = 'no response'
         for attempt in range(max_retries_for_this_query):
             try:
-                response = self._paced_get(endpoint, params=params, timeout=30)
+                response = self._paced_get(endpoint, params=params, timeout=30,
+                                           attempts=max_retries_for_this_query)
                 
-                # Check for rate limiting
                 # A rejected key 403s forever; retry anonymously rather than
                 # reporting the paper as missing.
                 if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    last_error = 'HTTP 429'
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                    logger.debug(f"Rate limit exceeded. Increasing delay and retrying...")
-                    time.sleep(wait_time)
                     continue
                 
                 # Check for other errors
@@ -279,6 +277,14 @@ class NonArxivReferenceChecker:
                 data = response.json()
                 return data.get('data', [])
                 
+            except provider_http.RateLimited:
+                # HTTP 429 has its own bounded attempts; this loop adds none.
+                last_error = 'HTTP 429'
+                break
+            except provider_http.DeadlineReached:
+                # Nothing was sent and nothing will be: no attempt, no wait.
+                last_error = 'deadline of the check reached'
+                break
             except requests.exceptions.RequestException as e:
                 status = getattr(getattr(e, 'response', None), 'status_code', None)
                 last_error = f'HTTP {status}' if isinstance(status, int) else type(e).__name__
@@ -307,7 +313,10 @@ class NonArxivReferenceChecker:
         return result
 
     def _get_paper_by_doi_uncached(self, doi: str) -> Optional[Dict[str, Any]]:
-        endpoint = f"{self.base_url}/paper/DOI:{doi}"
+        path = doi_request_path(doi)
+        if not path:
+            return None
+        endpoint = f"{self.base_url}/paper/DOI:{path}"
 
         params = {
             "fields": S2_PAPER_FIELDS
@@ -318,15 +327,9 @@ class NonArxivReferenceChecker:
             try:
                 response = self._paced_get(endpoint, params=params, timeout=30)
                 
-                # Check for rate limiting
                 # A rejected key 403s forever; retry anonymously rather than
                 # reporting the paper as missing.
                 if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                    logger.debug(f"Rate limit exceeded. Increasing delay and retrying...")
-                    time.sleep(wait_time)
                     continue
                 
                 # If not found, return None
@@ -340,6 +343,9 @@ class NonArxivReferenceChecker:
                 # Parse the response
                 return response.json()
                 
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
+                # As before, a lookup the provider keeps refusing is a flagged miss.
+                break
             except requests.exceptions.RequestException as e:
                 wait_time = self.request_delay * (self.backoff_factor ** attempt)
                 logger.warning(f"Request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
@@ -370,7 +376,7 @@ class NonArxivReferenceChecker:
 
         for attempt in range(2):  # Only 2 attempts for fast-path
             try:
-                response = self._paced_get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15, attempts=2)
                 if response.status_code == 200:
                     logger.debug(f"Direct ArXiv ID lookup succeeded for {clean_id}")
                     return response.json()
@@ -380,9 +386,8 @@ class NonArxivReferenceChecker:
                 # reporting the paper as missing.
                 if self._drop_rejected_api_key(response):
                     continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
+                return None
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -410,7 +415,7 @@ class NonArxivReferenceChecker:
 
         for attempt in range(2):  # Only 2 attempts for fast-path
             try:
-                response = self._paced_get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15, attempts=2)
                 if response.status_code == 200:
                     data = response.json().get('data', [])
                     if data:
@@ -423,9 +428,8 @@ class NonArxivReferenceChecker:
                 # reporting the paper as missing.
                 if self._drop_rejected_api_key(response):
                     continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
+                return None
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -460,7 +464,7 @@ class NonArxivReferenceChecker:
         params = {"fields": S2_PAPER_FIELDS}
         for attempt in range(2):  # fast-path: this is a display nicety, don't stall
             try:
-                response = self._paced_get(endpoint, params=params, timeout=15)
+                response = self._paced_get(endpoint, params=params, timeout=15, attempts=2)
                 if response.status_code == 200:
                     return response.json()
                 if response.status_code in (404, 400):
@@ -469,9 +473,8 @@ class NonArxivReferenceChecker:
                 # reporting the paper as missing.
                 if self._drop_rejected_api_key(response):
                     continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
+                return None
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
                 return None
             except requests.exceptions.RequestException:
                 if attempt == 0:
@@ -992,11 +995,6 @@ class NonArxivReferenceChecker:
                         # reporting the paper as missing.
                         if self._drop_rejected_api_key(response):
                             continue
-                        if response.status_code == 429:
-                            wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                            logger.debug(f"Rate limit exceeded. Retrying in {wait_time}s...")
-                            time.sleep(wait_time)
-                            continue
                         
                         if response.status_code == 200:
                             paper_data = response.json()
@@ -1010,6 +1008,8 @@ class NonArxivReferenceChecker:
                             logger.warning(f"Unexpected status code {response.status_code} for CorpusID: {corpus_id}")
                             break
                             
+                    except (provider_http.RateLimited, provider_http.DeadlineReached):
+                        break
                     except requests.RequestException as e:
                         logger.warning(f"Request failed for CorpusID {corpus_id}: {e}")
                         if attempt == self.max_retries - 1:
@@ -1195,8 +1195,10 @@ class NonArxivReferenceChecker:
                             logger.debug(f"Author-based search best score {best_score:.2f} below threshold")
         
         # If we still couldn't find the paper, try ArXiv search/API fallbacks
-        # (direct ArXiv ID lookup was already tried above before title match)
-        if not paper_data and arxiv_id:
+        # (direct ArXiv ID lookup was already tried above before title match).
+        # Without any cited text they would only ask for the same ID again.
+        has_cited_text = bool(title or raw_text)
+        if not paper_data and arxiv_id and has_cited_text:
             if arxiv_id:
                 logger.debug(f"Trying ArXiv search fallback for: {arxiv_id}")
                 search_results = self.search_paper(f"arXiv:{arxiv_id}")
@@ -1275,7 +1277,7 @@ class NonArxivReferenceChecker:
                         logger.debug(f"Paper not found in ArXiv API: {arxiv_id}")
         
         # Check for ArXiv ID mismatch before doing raw text search
-        if not paper_data and url and 'arxiv.org/abs/' in url:
+        if not paper_data and url and 'arxiv.org/abs/' in url and has_cited_text:
             # Extract ArXiv ID to check if it would cause a mismatch
             arxiv_match = re.search(r'arxiv\.org/abs/([^\s/?#]+)', url)
             if arxiv_match:
@@ -1611,6 +1613,7 @@ class NonArxivReferenceChecker:
             logger.debug(f"Querying ArXiv API: {arxiv_url}")
             
             response = requests.get(arxiv_url, timeout=30)
+            provider_http.note_scan_retry_after('arxiv_citation', response)
             response.raise_for_status()
             
             # Parse XML response

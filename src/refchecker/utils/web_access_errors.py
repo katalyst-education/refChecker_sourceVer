@@ -6,6 +6,35 @@ from requests import exceptions as request_errors
 from urllib3 import exceptions as transport_errors
 
 
+PAGE_NOT_REQUESTED = 'The cited page was not requested while its website limits requests (HTTP 429).'
+
+
+class PinnedFetchProxyRequired(request_errors.RequestException):
+    """A configured proxy is required for a hop the pinned transport cannot send."""
+
+    description = ('Could not fetch the URL: this destination requires a network proxy, '
+                   'which the address-pinned fetch does not support.')
+
+    def __init__(self):
+        super().__init__(self.description)
+
+
+class ResponseTooLarge(request_errors.RequestException):
+    """The response exceeds the size limit and was not read to its end."""
+
+    description = 'Could not read the URL: the website returned a response that is too large to check.'
+
+    def __init__(self):
+        super().__init__(self.description)
+
+
+class ReachedNonPublicAddress(request_errors.InvalidURL):
+    """A valid address led the browser to one that is not public or no web page."""
+
+    description = ('Could not read the web page: it led to an address that cannot be checked, '
+                   'such as an internal sign-in page.')
+
+
 def url_access_failure(details, status_code=None, failure_type=None):
     finding = {
         'error_type': 'unverified',
@@ -51,6 +80,9 @@ def request_access_failure(error):
     elif contains(request_errors.SSLError, transport_errors.SSLError, ssl.SSLError):
         kind = 'tls_error'
         message = 'Could not establish a secure connection: the encrypted connection failed.'
+    elif contains(PinnedFetchProxyRequired):
+        kind = 'proxy_error'
+        message = PinnedFetchProxyRequired.description
     elif contains(request_errors.ProxyError, transport_errors.ProxyError):
         kind = 'proxy_error'
         message = 'Could not access the web page: the connection through the network proxy failed.'
@@ -65,6 +97,9 @@ def request_access_failure(error):
     elif contains(request_errors.TooManyRedirects):
         kind = 'redirect_error'
         message = 'Could not fetch the web page: the website redirected too many times.'
+    elif contains(ReachedNonPublicAddress):
+        kind = 'redirect_error'
+        message = ReachedNonPublicAddress.description
     elif contains(request_errors.InvalidURL, request_errors.InvalidSchema, request_errors.MissingSchema):
         kind = 'invalid_url'
         message = 'Could not fetch the web page: the cited URL is invalid or uses an unsupported address format.'
@@ -74,6 +109,9 @@ def request_access_failure(error):
     elif contains(request_errors.ChunkedEncodingError, request_errors.ContentDecodingError):
         kind = 'response_error'
         message = 'Could not read the web page: the website returned an incomplete or unreadable response.'
+    elif contains(ResponseTooLarge):
+        kind = 'response_error'
+        message = ResponseTooLarge.description
     elif isinstance(error, request_errors.HTTPError) and error.response is not None:
         return http_access_failure(error.response.status_code)
     else:

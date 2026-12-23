@@ -119,7 +119,11 @@ def test_a_rejected_request_is_retried_through_the_queue(monkeypatch):
 
 def test_rate_limit_answer_does_not_pause_other_callers(clock):
     """Scan 34 (1 Dec 2026): a 5 s pause for all callers after each HTTP 429 let
-    requests wait up to 160 s, past the 120 s limit of a reference."""
+    requests wait up to 160 s, past the 120 s limit of a reference.
+
+    The queue still knows no pause. The cooldown after HTTP 429 is kept by
+    provider_http, where a lookup waits MAX_WAIT_SECONDS at most and then gives
+    up (test_a_lookup_never_waits_longer_than_its_budget)."""
     limiter = SemanticScholarRateLimiter(delay=1.1)
     assert not hasattr(limiter, 'cool_down') and not hasattr(limiter, 'note_response')
     limiter.wait()
@@ -228,8 +232,9 @@ def _verify(monkeypatch, *, others=('crossref', 'openalex'), findings=(), matche
         seen_by_databases.update(reference)
         return {'title': 'T'}, [], 'u', True, 'none', ''
 
-    def once(reference, force_all_databases=False):
+    def once(reference, force_all_databases=False, call_state=None):
         runs.append(force_all_databases)
+        reference = {**reference, **(call_state or {})}  # the working copy of this run
         for name in others:
             checker._try_api(name, object(), reference)
         if s2_takes_part and reference.get(hybrid._WITHOUT_S2_KEY):

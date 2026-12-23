@@ -25,6 +25,10 @@ npm install
 npm run dev
 ```
 
+The development server listens on this computer only and passes API requests on to the
+backend. `VITE_HOST=0.0.0.0` opens both to the network, where other devices
+can use them without signing in unless accounts are set up.
+
 ## Inputs
 
 The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plain text, and supported URLs. Batch mode accepts multiple papers and directories through the relevant runner.
@@ -73,6 +77,15 @@ one request tests recovery. A successful response resets the pause, and another
 failure doubles the delay up to 15 minutes. Rate-limit responses use
 `Retry-After` when the provider supplies it. Search all DBs shows a reason for a
 skipped provider and continues with the other sources.
+
+OpenAlex, Semantic Scholar and Crossref each have one pause shared by all checks
+of the running process, in the WebUI, the CLI and bulk runs alike. After an HTTP
+429 response the provider is not asked again before the time in `Retry-After`
+has passed. Without that header the pause starts at about one second and doubles
+while the provider keeps refusing, up to 30 seconds. A lookup asks again at most
+twice and waits at most 5 seconds for a pause. When the provider asks for more,
+the lookup ends as rate limited and the other sources continue. Other failures
+are retried as before.
 
 ## Configuration
 

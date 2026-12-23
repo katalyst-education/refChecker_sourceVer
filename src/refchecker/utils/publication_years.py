@@ -17,7 +17,7 @@ from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPool
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-import requests
+from refchecker.utils import provider_http
 
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def _get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
         if not acquired:
             return {}
         try:
-            response = requests.get(url, params=params, headers=headers, timeout=_LOOKUP_TIMEOUT_SECONDS)
+            response = provider_http.get(url, params=params, headers=headers, timeout=_LOOKUP_TIMEOUT_SECONDS)
         finally:
             _LOOKUP_SEMAPHORE.release()
         if response.status_code != 200:

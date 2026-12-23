@@ -7,6 +7,7 @@ import re
 import io
 import asyncio
 import logging
+import math
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,42 +28,66 @@ _src_path = str(Path(__file__).parent.parent / "src")
 if _src_path not in sys.path and os.path.exists(_src_path):
     sys.path.insert(0, _src_path)
 
+from backend.check_failures import SourceUnavailableError, UnreadableFileError
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
-from backend.database import get_data_dir
+from backend.database import ensure_reference_uids, get_data_dir
+from backend.docx_text import extract_docx_citation_text
+from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
+from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.url_utils import extract_arxiv_id_from_url
+from refchecker.utils.bibtex_parser import parse_bibtex_entries
 from backend.reference_result import (
+    agreed_reference_fields,
     project_cited_evidence,
     project_verification_result,
     safe_correction_candidate,
 )
 from refchecker.utils.book_editions import is_book_citation
+from refchecker.utils.doi_utils import doi_request_path
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.extraction_quality import ground_pdf_references
 from refchecker.utils.publication_fields import STRUCTURED_CITATION_BASIS, journal_citation_locator
 from refchecker.utils.reference_metadata import attach_bibliography_sources, cited_metadata_changed
 from refchecker.utils.reference_metadata import normalize_reference_fields as _normalize_reference_fields
+from refchecker.utils.web_citations import mark_url_reference
 from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+from refchecker.checkers.webpage_checker import WebPageChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
-from refchecker.core.inline_citation_checker import audit_citation_numbering
+from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
+from refchecker.llm.base import incomplete_extraction
 from refchecker.core.issue_policy import count_raw_errors
+from backend.reference_status import effective_reference_status, is_source_unavailable
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
+from refchecker.utils import provider_http
 from refchecker.utils.cache_utils import (
     cache_bibliography,
     cached_bibliography,
     get_cached_artifact_path,
     llm_cache_identity_from_extractor,
+    openreview_pdf_address,
 )
 from refchecker.utils.grobid import extract_pdf_references_with_grobid_fallback
 import arxiv
 
 logger = logging.getLogger(__name__)
 
+
+
+def _audit_docx_citations(source: Path, references: list) -> dict:
+    # Re-read Word run formatting only for the fresh audit. Keep the converted
+    # plain text unchanged for reference extraction, summary and citation contexts.
+    try:
+        text, styles_may_superscript = extract_docx_citation_text(source)
+    except Exception as exc:  # An unreadable or oversized original must not abort reference checking.
+        logger.debug("Could not read DOCX run formatting: %s", exc)
+        return audit_converted_document_citations("", references)
+    return audit_converted_document_citations(text, references, styles_may_superscript=styles_may_superscript)
 
 
 def download_pdf(url: str, dest_path: str) -> None:
@@ -104,6 +129,12 @@ def _make_cli_checker(llm_provider, extraction_mode='cascade'):
     cli_checker.last_bibliography_extraction_method = None
     return cli_checker
 
+
+# Shared per-reference cap for stored citation contexts. Every context source
+# (numeric, author-year, title-mention and LLM fallback) and the LLM prompt use
+# it, so citation_count (= len(citation_contexts)) is bounded by this value.
+# Checks stored before the cap was raised keep their up-to-3 contexts as-is.
+MAX_CITATION_CONTEXTS = 12
 
 # All-forms numeric citation marker (brackets / parens / superscripts). Used by
 # the author-year detection pass to decide whether a paper's parenthetical
@@ -586,7 +617,200 @@ def _extract_clause_containing_marker(sentence, marker):
     return clause
 
 
-def _title_phrase_contexts(ref, sentences, limit=2):
+NEIGHBOUR_SENTENCES = 2
+# Two neighbours over 450 chars each would add >900 chars on one side alone;
+# keep only the closer sentence in that case. The higher cap is a last-resort
+# guard for unusually long sentences (e.g. extracted text without punctuation).
+LONG_NEIGHBOUR_CHARS = 450
+NEIGHBOUR_CHARS = 1200
+
+
+# Citing-sentence caps: marker/LLM contexts and title-mention contexts.
+CONTEXT_SENTENCE_CHARS = 420
+TITLE_SENTENCE_CHARS = 400
+LEGACY_SENTENCE_CHARS = 240
+
+# PDF line-wrap hyphenation: a letter, "-", whitespace, then the rest of the word
+# ("estab- lished"). The look-ahead captures that word so the join can be vetoed.
+_LINE_BREAK_HYPHEN_RE = re.compile(r"(?<=[^\W\d_])-\s+(?=([^\W\d_]+))")
+# Suspended hyphens ("pre- and post-test", "Vor- und Nachteile") are real text.
+_SUSPENDED_HYPHEN_WORDS = frozenset({"and", "or", "nor", "to", "versus", "vs", "und", "oder", "bis", "sowie"})
+
+
+def _join_line_break_hyphen(match):
+    word = match.group(1)
+    # Same rule as the viewer's matcher (textOccurrence.js LINE_BREAK_HYPHEN):
+    # only a lowercase continuation is a wrapped word; "Hilbert- Schmidt" stays.
+    if not word[0].islower() or word.lower() in _SUSPENDED_HYPHEN_WORDS:
+        return match.group(0)
+    return ""
+
+
+def _normalize_context_text(text):
+    """Display/matching form of every context text (sentence, before, after):
+    whitespace runs become one space, and PDF line-break hyphenation
+    ("estab- lished") is joined. Idempotent."""
+    return _LINE_BREAK_HYPHEN_RE.sub(_join_line_break_hyphen, _normalize_ws(text))
+
+
+def _word_safe_slice(text, start, end):
+    """Trim a normalized window inward to whole whitespace-delimited tokens."""
+    if start >= end:
+        return ""
+    if start > 0 and not text[start - 1].isspace() and not text[start].isspace():
+        space = text.find(" ", start, end)
+        if space == -1:
+            return ""
+        start = space + 1
+    if end < len(text) and not text[end].isspace() and not text[end - 1].isspace():
+        end = text.rfind(" ", start, end)
+        if end == -1:
+            return ""
+    return text[start:end].strip()
+
+
+def _clip_before(text):
+    """Preceding-context snippet: keep its END, which leads into the citing
+    sentence, and mark a cut with a leading ellipsis (whole words only)."""
+    text = _normalize_context_text(text)
+    if len(text) <= NEIGHBOUR_CHARS:
+        return text
+    return "…" + _word_safe_slice(text, len(text) - NEIGHBOUR_CHARS, len(text))
+
+
+def _clip_after(text):
+    """Following-context snippet: keep its START (it follows the citing
+    sentence), and mark a cut with a trailing ellipsis (whole words only)."""
+    text = _normalize_context_text(text)
+    if len(text) <= NEIGHBOUR_CHARS:
+        return text
+    return _word_safe_slice(text, 0, NEIGHBOUR_CHARS) + "…"
+
+
+def _clip_sentence(text, limit, marker="", marker_at=None):
+    """Cap a citing sentence at ``limit`` characters, ellipses included.
+
+    Cuts fall on word boundaries and are marked with "…". When ``marker``
+    occurs in the text, it stays visible: the start is kept if the marker fits
+    there, otherwise a window around the marker. ``text`` should already be
+    normalized (``_normalize_context_text``); only outer whitespace is trimmed
+    here so a caller's marker-preserving form is not changed again."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    at = marker_at if marker_at is not None else (text.find(marker) if marker else -1)
+    if at < 0:
+        return _word_safe_slice(text, 0, limit - 1) + "…"
+
+    # Keep complete tokens containing the marker, including attached punctuation.
+    marker_start = text.rfind(" ", 0, at) + 1
+    marker_end = text.find(" ", at + len(marker))
+    if marker_end == -1:
+        marker_end = len(text)
+    if marker_end <= limit - 1:
+        return _word_safe_slice(text, 0, limit - 1) + "…"
+    marker_width = marker_end - marker_start
+    budget = limit - 2
+    if marker_width > budget:
+        if marker_end == len(text) and marker_width == limit - 1:
+            return "…" + text[marker_start:marker_end]
+        # A marker that cannot fit is left out entirely, not cut mid-marker.
+        return _word_safe_slice(text, 0, min(marker_start, limit - 1)) + "…"
+    end = min(len(text), marker_end + min(80, budget - marker_width))
+    start = end - (limit - 1 if end == len(text) else budget)
+    piece = _word_safe_slice(text, start, end)
+    return ("…" if start > 0 else "") + piece + ("…" if end < len(text) else "")
+
+
+def _context_sentence(text, marker, limit=CONTEXT_SENTENCE_CHARS, clause=False, marker_at=None):
+    """``(sentence, marker)`` for display: normalized, optionally reduced to
+    the marker's clause (bracket papers), clipped to ``limit``.
+
+    The returned marker is a substring of the display sentence (as the
+    UI expects for bolding). If hyphen repair would break the marker, the
+    sentence keeps whitespace-only normalization; if the marker is not found
+    at all it is returned unchanged (previous behaviour). A marker omitted
+    because it does not fit is cleared."""
+    marker = marker or ""
+    sentence = _normalize_context_text(text)
+    shown = _normalize_ws(marker)
+
+    def normalized_offset(form, normalize):
+        if not shown:
+            return -1
+        if marker_at is None:
+            return form.find(shown)
+        prefix = normalize(text[:marker_at])
+        # Prefix normalization strips its trailing space; in the full sentence
+        # that space still separates it from the marker.
+        offset = len(prefix) + int(bool(prefix) and text[marker_at - 1].isspace())
+        return offset if form.startswith(shown, offset) else -1
+
+    at = normalized_offset(sentence, _normalize_context_text)
+    if shown and at < 0:
+        ws_only = _normalize_ws(text)
+        at = normalized_offset(ws_only, _normalize_ws)
+        if at >= 0:
+            sentence = ws_only
+        else:
+            shown = marker
+    if clause:
+        sentence = _extract_clause_containing_marker(sentence, shown)
+        at = sentence.find(shown) if shown else -1
+    clipped = _clip_sentence(sentence, limit, shown, marker_at=at)
+    return clipped, "" if shown in sentence and shown not in clipped else shown
+
+
+def _legacy_citation_context(contexts):
+    """Keep the old two-preview string, using one ellipsis at the join."""
+    previews = [
+        _clip_sentence(c["sentence"], LEGACY_SENTENCE_CHARS, c["marker"])
+        for c in contexts[:2]
+    ]
+    if len(previews) == 1:
+        return previews[0]
+    first, second = previews
+    return " ".join(part for part in (first.removesuffix("…"), "…", second.removeprefix("…")) if part)
+
+
+def _context_window(sentences, i, neighbour_text):
+    """``(before, after)`` for sentence ``i``: up to NEIGHBOUR_SENTENCES
+    whole sentences on each side in reading order. Prefer the closer sentence
+    if both are very long; clip at a word boundary only as a last resort.
+
+    ``neighbour_text(j)`` returns the usable text of sentence j or "" (out of
+    range or page-header / table noise). A noisy or missing neighbour is
+    skipped, never replaced by one further away, so the window stays at most
+    NEIGHBOUR_SENTENCES positions wide and is simply shorter at the document
+    start/end."""
+    def side(direction, clip):
+        # Collect closest first, so dropping the farthest never leaves a gap.
+        neighbours = [
+            _normalize_context_text(neighbour_text(i + direction * offset))
+            for offset in range(1, NEIGHBOUR_SENTENCES + 1)
+        ]
+        neighbours = [text for text in neighbours if text]
+        if not neighbours:
+            return ""
+        if len(neighbours[0]) > NEIGHBOUR_CHARS:
+            # Clipping the nearest sentence makes the farther one non-contiguous.
+            return clip(neighbours[0])
+        if len(neighbours) == 2 and all(len(text) > LONG_NEIGHBOUR_CHARS for text in neighbours):
+            neighbours.pop()
+        # Keep the original reading order, with clipping only on the outer edge.
+        neighbours[-1] = clip(neighbours[-1])
+        if direction < 0:
+            neighbours.reverse()
+        return " ".join(neighbours)
+
+    return side(-1, _clip_before), side(1, _clip_after)
+
+
+def _normalize_ws(text):
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+def _title_phrase_contexts(ref, sentences, limit=MAX_CITATION_CONTEXTS, is_header_noise=None):
     """Fallback context finder for references with no in-text marker.
 
     Matches a reference by a 5-consecutive-word slice of its title appearing
@@ -595,6 +819,8 @@ def _title_phrase_contexts(ref, sentences, limit=2):
     conservative: a single shared keyword can't trigger it, so it adds
     coverage without fabricating contexts. Returns up to ``limit`` contexts in
     the same ``{sentence, marker, before, after}`` shape as the marker passes.
+    ``is_header_noise`` (the caller's running-header check) also drops page
+    headers from the neighbour snippets, as the marker passes do.
     """
     title = (ref.get("title") or "").strip()
     if not title:
@@ -604,25 +830,86 @@ def _title_phrase_contexts(ref, sentences, limit=2):
     if len(words) < 5:
         return []
     grams = {" ".join(words[i:i + 5]) for i in range(0, len(words) - 4)}
+    def neighbour_text(j):
+        if not 0 <= j < len(sentences):
+            return ""
+        text = (sentences[j] or "").strip()
+        if not text or _is_table_noise(text) or (is_header_noise and is_header_noise(text)):
+            return ""
+        return text
+
     out = []
     for i, sent in enumerate(sentences):
         s = (sent or "").strip()
-        # _is_header_noise is local to _attach_citation_contexts; a 5-word
-        # title phrase almost never lands in a running header anyway, so the
-        # module-level table-noise guard plus a length floor is enough here.
+        # Deliberately no header check on the candidate sentence itself: a
+        # 5-word title phrase almost never lands in a running header, and
+        # dropping the whole candidate would lose a real mention merged with
+        # a header line. Table noise plus a length floor is enough here;
+        # ``is_header_noise`` only filters the neighbour snippets.
         if not s or len(s) < 25 or _is_table_noise(s):
             continue
-        sl = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s.lower()))
-        if any(g in sl for g in grams):
+        clean = _normalize_context_text(s)
+        # Match the raw and the de-hyphenated text: "self- reported" must still
+        # match a "Self-reported ..." title, "estab- lished" an "established" one.
+        variants = {s, clean}
+        if any(g in _normalize_ws(re.sub(r"[^a-z0-9 ]+", " ", v.lower())) for v in variants for g in grams):
+            before, after = _context_window(sentences, i, neighbour_text)
             out.append({
-                "sentence": s[:400],
+                "sentence": _clip_sentence(clean, TITLE_SENTENCE_CHARS),
                 "marker": "(title mention)",
-                "before": (sentences[i - 1].strip()[:160] if i > 0 else ""),
-                "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else ""),
+                "before": before,
+                "after": after,
             })
             if len(out) >= limit:
                 break
     return out
+
+
+def _unique_quote_sentence_index(sentences, quote):
+    """Anchor a quote only to an unambiguous full normalized sentence."""
+    index = None
+    for i, sentence in enumerate(sentences):
+        if sentence != quote:
+            continue
+        if index is not None:
+            return None
+        index = i
+    return index
+
+
+def _neighbour_sentences(sentences, i, header_noise_re):
+    """Return the usable neighbours of a located quote."""
+    def neighbour(j):
+        if not 0 <= j < len(sentences):
+            return ""
+        text = sentences[j]
+        if not text or _is_table_noise(text) or (len(text) >= 12 and header_noise_re.search(text)):
+            return ""
+        return text
+
+    return _context_window(sentences, i, neighbour)
+
+
+def _citing_text(text: str) -> str:
+    """Prose that can cite references: BibTeX entries are bibliography, not body text.
+
+    Pure BibTeX (pasted, or fetched from a .bib URL) leaves nothing; a manuscript
+    with a BibTeX appendix keeps its body. Entries come in document order, so
+    one left-to-right pass cuts them out (linear instead of one full-text
+    replace per entry).
+    """
+    text = text or ''
+    pieces, position = [], 0
+    for entry in parse_bibtex_entries(text):
+        raw = entry['raw_text']
+        start = text.find(raw, position) if raw else -1
+        if start < 0:
+            continue
+        pieces.extend((text[position:start], '\n'))
+        position = start + len(raw)
+    pieces.append(text[position:])
+    text = ''.join(pieces)
+    return text if text.strip() else ''
 
 
 def _attach_citation_contexts(references, paper_text):
@@ -640,7 +927,7 @@ def _attach_citation_contexts(references, paper_text):
     - ``citation_contexts`` — list of ``{sentence, marker, before, after}``
       where each entry is one occurrence with its surrounding clause and
       the literal marker text (so the frontend can render it bold). Up to
-      3 occurrences per ref.
+      ``MAX_CITATION_CONTEXTS`` occurrences per ref.
     - ``citation_context`` — legacy single-string field, kept so older UI
       paths that haven't migrated still render something. Joined with " … ".
 
@@ -669,11 +956,7 @@ def _attach_citation_contexts(references, paper_text):
         # journal-name + (year) + volume:page → running header
     )
     def _is_header_noise(text: str) -> bool:
-        if not text:
-            return False
-        if len(text) < 12:
-            return False
-        return bool(_HEADER_NOISE_RE.search(text))
+        return bool(text and _HEADER_NOISE_RE.search(text))
     # v0.7.66 (Issue A1): truncate paper_text at the bibliography heading
     # before running the marker scan. The full input includes the
     # references section, where lines like
@@ -741,7 +1024,44 @@ def _attach_citation_contexts(references, paper_text):
         _marker_pat = _BRACKET_PAT + "|" + _SUPER_PAT
     _numeric_marker_re = re.compile(_marker_pat)
 
-    sentences = _sentence_tokenize(paper_text)
+    # A line-start page counter is a boundary even after a heading without a
+    # full stop. Do not treat other PDF line breaks as sentence breaks.
+    page_counter = r"page[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t\r\n]|$)"
+    page_break = re.compile(rf"(?im)(?=^[ \t]*{page_counter})")
+    page_prefix = re.compile(rf"(?i)^[ \t]*{page_counter}[ \t]*")
+    journal_suffix = re.compile(
+        r"\(\d{4}\)[ \t]*\d+[ \t]*:[ \t]*\d+(?:[-–]\d+)?"
+        rf"(?:[ \t]*(?:{_NUMERIC_MARKER_RE.pattern}))?\.?$"
+    )
+
+    def page_remainder(text):
+        prefix = page_prefix.match(text)
+        return text[prefix.end():].strip() if prefix else None
+
+    def is_page_furniture(remainder):
+        return not remainder or bool(journal_suffix.search(remainder))
+
+    sentences = []
+    for block in page_break.split(paper_text):
+        first_line, _, rest = block.partition("\n")
+        remainder = page_remainder(first_line)
+        if remainder is not None and is_page_furniture(remainder):
+            # Keep the header out of the scan, including when it has no period
+            # separating it from the next line. Leave its slot in the window.
+            sentences.append("")
+            block = rest
+        for sentence in _sentence_tokenize(block):
+            if not sentence.strip():
+                continue
+            # A counter can also share the line with prose. Check its suffix
+            # before stripping it so an unlisted journal cannot become a citation.
+            remainder = page_remainder(sentence)
+            if remainder is not None:
+                if is_page_furniture(remainder) or _is_header_noise(remainder):
+                    sentence = ""
+                elif re.match(r"[A-Z][a-z]+\s", remainder):
+                    sentence = remainder
+            sentences.append(sentence)
 
     def _build_author_year_lookup():
         lookup = {}
@@ -833,6 +1153,21 @@ def _attach_citation_contexts(references, paper_text):
     # entries — one per occurrence, with surrounding sentences trimmed
     # so the UI has a small context window without spilling the whole
     # paragraph.
+    def _neighbour_text(j):
+        """Neighbour sentence j, or "" when it is out of range or page-header /
+        table / figure noise (never the matched sentence) — worst case a
+        slightly shorter context, never a dropped citation."""
+        if not 0 <= j < len(sentences):
+            return ""
+        text = sentences[j].strip()
+        if not text or _is_header_noise(text) or _is_table_noise(text):
+            return ""
+        return text
+
+    def _neighbours(i):
+        """(before, after) snippets, filtered and clipped alike for every pass."""
+        return _context_window(sentences, i, _neighbour_text)
+
     by_index = {}
     for i, sent in enumerate(sentences):
         stripped = sent.strip()
@@ -901,27 +1236,24 @@ def _attach_citation_contexts(references, paper_text):
                 continue
             # Trim the sentence aggressively but keep enough on either
             # side of the marker that the citation reads naturally.
-            sent_clean = re.sub(r"\s+", " ", stripped)[:420]
             # Bracket papers: isolate the clause that actually holds the marker
             # so a context can't bleed into a following table/figure caption.
-            if _style == "bracket":
-                sent_clean = _extract_clause_containing_marker(sent_clean, marker_text)[:420]
-            # Neighbour context: drop a before/after snippet when it's page-header
-            # or table/figure noise (never the matched sentence) — worst case a
-            # slightly shorter context, never a dropped citation.
-            _prev = sentences[i - 1].strip() if i > 0 else ""
-            _next = sentences[i + 1].strip() if i + 1 < len(sentences) else ""
-            before = (_prev[:160] + " ") if (_prev and not _is_header_noise(_prev) and not _is_table_noise(_prev)) else ""
-            after = (" " + _next[:160]) if (_next and not _is_header_noise(_next) and not _is_table_noise(_next)) else ""
+            sent_clean, shown_marker = _context_sentence(
+                stripped, marker_text, clause=_style == "bracket", marker_at=m.start(),
+            )
+            before, after = _neighbours(i)
             for n in expanded:
                 lst = by_index.setdefault(n, [])
-                if len(lst) >= 3:
+                # One context per sentence and reference: "[1] … [1]" or
+                # "[1], [1-3]" in the same sentence must not list it twice.
+                if any(existing["_pos"] == i for existing in lst):
                     continue
                 lst.append({
                     "sentence": sent_clean,
-                    "marker": marker_text,
-                    "before": before.strip(),
-                    "after": after.strip(),
+                    "marker": shown_marker,
+                    "before": before,
+                    "after": after,
+                    "_pos": i,
                 })
 
     # Second pass: author-year markers (APA / Chicago / natbib).
@@ -964,20 +1296,20 @@ def _attach_citation_contexts(references, paper_text):
                     ref_idx = author_year_lookup.get((name, yr))
                     if not ref_idx:
                         continue
-                    sent_clean = re.sub(r"\s+", " ", stripped)[:420]
+                    sent_clean, shown_marker = _context_sentence(stripped, m.group(0))
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= 3:
-                        continue
-                    # Skip if this exact sentence already attributed to
+                    # Skip if this source sentence was already attributed to
                     # this ref via the numeric pass (avoid dupes when a
                     # paper uses both styles).
-                    if any(existing.get("sentence") == sent_clean for existing in lst):
+                    if any(existing["_pos"] == i for existing in lst):
                         continue
+                    before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
-                        "marker": m.group(0),
-                        "before": (sentences[i - 1].strip()[:160] if i > 0 else "").strip(),
-                        "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else "").strip(),
+                        "marker": shown_marker,
+                        "before": before,
+                        "after": after,
+                        "_pos": i,
                     })
 
             # Multi-citation bracket sweep: "[Wang et al., 2022;
@@ -1001,17 +1333,17 @@ def _attach_citation_contexts(references, paper_text):
                     ref_idx = author_year_lookup.get((name, yr))
                     if not ref_idx:
                         continue
-                    sent_clean = re.sub(r"\s+", " ", stripped)[:420]
+                    sent_clean, shown_marker = _context_sentence(stripped, bm.group(0))
                     lst = by_index.setdefault(ref_idx, [])
-                    if len(lst) >= 3:
+                    if any(existing["_pos"] == i for existing in lst):
                         continue
-                    if any(existing.get("sentence") == sent_clean for existing in lst):
-                        continue
+                    before, after = _neighbours(i)
                     lst.append({
                         "sentence": sent_clean,
-                        "marker": bm.group(0),
-                        "before": (sentences[i - 1].strip()[:160] if i > 0 else "").strip(),
-                        "after": (sentences[i + 1].strip()[:160] if i + 1 < len(sentences) else "").strip(),
+                        "marker": shown_marker,
+                        "before": before,
+                        "after": after,
+                        "_pos": i,
                     })
 
     for ref in references:
@@ -1023,13 +1355,21 @@ def _attach_citation_contexts(references, paper_text):
         if idx <= 0:
             continue
         hits = by_index.get(idx)
+        if hits:
+            # The passes (numeric, author-year, bracket) append one after
+            # another; with mixed citation styles that is not reading order.
+            # Sort by sentence position, then cap, so the first contexts shown
+            # are always the earliest in the paper.
+            hits = sorted(hits, key=lambda h: h["_pos"])[:MAX_CITATION_CONTEXTS]
+            for h in hits:
+                h.pop("_pos", None)
         if not hits:
             # Fallback for references that carry no numeric / author-year
             # marker in the body — narrative or title-mention citations
             # ("As demonstrated in <Title>, ..."). Conservative: requires a
             # 5-consecutive-word slice of the reference title to appear in a
             # sentence, so we don't fabricate contexts.
-            hits = _title_phrase_contexts(ref, sentences)
+            hits = _title_phrase_contexts(ref, sentences, is_header_noise=_is_header_noise)
             if not hits:
                 continue
         ref["citation_contexts"] = hits
@@ -1039,7 +1379,7 @@ def _attach_citation_contexts(references, paper_text):
         ref["is_inline_cited"] = True
         # Legacy single-string field — kept so consumers that don't yet
         # know about citation_contexts still see something useful.
-        ref["citation_context"] = " … ".join(h["sentence"][:240] for h in hits[:2])
+        ref["citation_context"] = _legacy_citation_context(hits)
 
 
 def _extract_pdf_text_cli_style(pdf_path: str, llm_provider) -> str:
@@ -1056,12 +1396,101 @@ def _extract_pdf_text_cli_style(pdf_path: str, llm_provider) -> str:
 # Default max concurrent reference checks (similar to CLI default)
 # This value is now managed by the global concurrency limiter
 DEFAULT_MAX_CONCURRENT_CHECKS = 6
+REFERENCE_TIMEOUT_SECONDS = 120.0
+# Before a scan completes, references whose sources did not answer are checked
+# again: in at most this many rounds, all waiting and checking together within
+# this many seconds.
+RECHECK_MAX_ROUNDS = 2
+RECHECK_BUDGET_SECONDS = 600.0
+_RECHECK_CANCEL_POLL_SECONDS = 0.5
+# A row carrying one of these was edited, judged or moved to a list by the user.
+_USER_CHANGE_FIELDS = ('user_verdict', 'review_list', 'review_revision', 'correction_applied', 'manual_edit')
+
+
+async def _recheck_sleep(seconds):
+    await asyncio.sleep(seconds)
+
+
+def _recheck_cooldown_remaining():
+    return max(provider_http.cooldown_remaining().values(), default=0.0)
+
+
+def _scan_cooldown_for_row(row, time_left=math.inf):
+    failed_sources = {provider for issue in row.get('errors') or []
+                      for provider in issue.get('sources_failed') or []}
+    # arXiv is asked during its cooldown too, so one that outlasts the budget
+    # must not cost the row the answer of another source.
+    if len(failed_sources) > 1 and provider_http.scan_retry_after_remaining(('arxiv_citation',)) >= time_left:
+        failed_sources.discard('arxiv_citation')
+    return provider_http.scan_retry_after_remaining(failed_sources)
+
+
+def _page_asked_to_wait(row, cited_url):
+    """Whether the row is open because its cited page answered HTTP 429 and named a pause."""
+    return (any(issue.get('http_status') == 429 for issue in row.get('errors') or [])
+            and provider_http.scan_retry_after_until((cited_url,)) > 0)
+
+
+def _page_pause_until(cited_url):
+    """End of the pause the scan noted for the cited page or its site, over or not; 0 without one."""
+    return provider_http.scan_retry_after_until((cited_url, provider_http.page_provider(cited_url)))
+
+
+def _recheck_wait(row, cited_url, rounds, now, deadline):
+    """Seconds until the row is checked again; never if that is not before the deadline.
+
+    ``rounds`` holds when its earlier rounds started.
+    """
+    wait = max(_recheck_cooldown_remaining(), _scan_cooldown_for_row(row, deadline - now))
+    page_until = _page_pause_until(cited_url)
+    if not page_until:
+        return wait
+    page_wait = max(0.0, page_until - now)
+    if now + wait >= deadline:
+        # The page can still confirm the row. One round is enough unless it asked for another pause.
+        return wait if rounds and page_until <= rounds[-1] else page_wait
+    issues = row.get('errors') or []
+    # A failure that names no source is a cited page that was not requested.
+    only_page_open = _page_asked_to_wait(row, cited_url) or (
+        any(issue.get('verification_reason') == 'provider_failure' for issue in issues)
+        and not any(issue.get('sources_failed') for issue in issues))
+    last_round = len(rounds) == RECHECK_MAX_ROUNDS - 1 and page_until < deadline
+    return max(wait, page_wait) if only_page_open or last_round else wait
+
+
+def _contain_unexpected_error(check, *args):
+    """Run the check of one reference so that its failure stays with that reference.
+
+    An error outside ``Exception`` passes every handler of the scan and would end
+    it for all references. Requests to stop still pass.
+    """
+    try:
+        return check(*args)
+    except (Exception, asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as error:
+        raise RuntimeError(f"Unexpected {type(error).__name__}: {error}") from error
+
+
+async def _run_reference_check(check, *args):
+    """Run the check of one reference in a worker thread, for REFERENCE_TIMEOUT_SECONDS at most.
+
+    The thread of a check that timed out runs on. The deadline travels with
+    the context (to_thread copies it, as it copies the scan recorder), so such
+    a check no longer waits for or sends to providers that honor the scope.
+    """
+    with provider_http.request_scope(deadline=time.monotonic() + REFERENCE_TIMEOUT_SECONDS):
+        return await asyncio.wait_for(
+            asyncio.to_thread(_contain_unexpected_error, check, *args), timeout=REFERENCE_TIMEOUT_SECONDS)
 
 
 class ProgressRefChecker:
     """
     SourceVerifier wrapper with progress callbacks for real-time updates
     """
+
+    # The lost and total LLM blocks of the reference list read last, None if it is complete.
+    _incomplete_extraction = None
 
     def __init__(self,
                  llm_provider: Optional[str] = None,
@@ -1173,7 +1602,9 @@ class ProgressRefChecker:
         ss_api_key = semantic_scholar_api_key
         if ss_api_key:
             logger.info("Semantic Scholar API key configured")
+        self._database_progress = None
         self.checker = EnhancedHybridReferenceChecker(
+            progress_callback=record_scan_database_progress,
             semantic_scholar_api_key=ss_api_key,
             paperclip_api_key=self.paperclip_api_key,
             google_books_api_key=self.google_books_api_key,
@@ -1294,20 +1725,33 @@ class ProgressRefChecker:
                 # row remembers WHERE this ref was last seen. The Seen
                 # References tab uses these to link each row back to
                 # the originating check.
+                # A command line run has no stored check; it counts here instead.
+                if not hasattr(self, "_library_keys_this_run"):
+                    self._library_keys_this_run = set()
+                run_key = _db.reference_identity_key(data)
                 upsert_key = await _db.upsert_verified_reference(
                     data,
                     check_id=getattr(self, "check_id", None),
                     paper_title=getattr(self, "_current_paper_title", None) or getattr(self, "paper_title", None),
+                    already_counted=run_key in self._library_keys_this_run,
                 )
+                self._library_keys_this_run.add(run_key)
                 if upsert_key is not None:
                     if not hasattr(self, "_global_cache_writes"):
                         self._global_cache_writes = 0
                     self._global_cache_writes += 1
             except Exception as _e:
                 logger.warning("Global cache upsert failed in emit_progress: %s", _e)
-        logger.info(f"Emitting progress: {event_type} - {str(data)[:200]}")
+        # Titles may hold the head of a pasted body; keep them out of the log (B12).
+        logged = {**data, "paper_title": "<redacted>"} if isinstance(data, dict) and "paper_title" in data else data
+        logger.info(f"Emitting progress: {event_type} - {str(logged)[:200]}")
         if self.progress_callback:
             await self.progress_callback(event_type, data)
+
+    def discard_database_progress(self):
+        sink = getattr(self, "_database_progress", None)
+        if sink is not None:
+            sink.discard()
 
     async def _check_cancelled(self):
         if self.cancel_event and self.cancel_event.is_set():
@@ -1382,7 +1826,7 @@ class ProgressRefChecker:
             "You are extracting inline citation contexts from an "
             "academic paper. Given the paper body and a list of cited "
             "references (by ref_id, title, first author, year), find "
-            "up to 3 sentences in the paper where each reference is "
+            f"up to {MAX_CITATION_CONTEXTS} sentences in the paper where each reference is "
             "cited. Return STRICT JSON: an array of objects with "
             "{ref_id: string, sentences: [string]}. Skip refs you "
             "can't find. Do not include refs with no matches.\n\n"
@@ -1421,6 +1865,10 @@ class ProgressRefChecker:
         if not isinstance(parsed, list):
             return 0
 
+        # Quote positions and neighbours come from the same excerpt the LLM read.
+        # Normalize the excerpt's sentences once rather than once per quote.
+        paper_sentences = [_normalize_context_text(s) for s in _sentence_tokenize(paper_excerpt)]
+
         # Build a refs-by-index map for fast assignment.
         refs_by_index: Dict[int, Dict[str, Any]] = {}
         for ref in references:
@@ -1445,7 +1893,6 @@ class ProgressRefChecker:
             sentences = item.get("sentences") or []
             if not isinstance(sentences, list):
                 continue
-            contexts = []
             # v0.7.67 (Issue 5): same page-header noise pattern used by
             # the heuristic pass — keep the LLM-attached contexts free
             # of journal furniture too. Cheap to compile here; runs once
@@ -1458,23 +1905,45 @@ class ProgressRefChecker:
                 r"|\b(?:bmc|plos|nature|frontiers|jama|lancet|cell|science|"
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
-            for s in sentences[:3]:
+            seen = set()
+            located, unlocated = [], []
+            for s in sentences:
                 if not isinstance(s, str) or not s.strip():
                     continue
                 clean = s.strip()
                 if len(clean) >= 12 and _hdr_re.search(clean):
                     continue
+                # The LLM may quote one sentence twice; list it once (a repeat
+                # does not use up the cap).
+                key = _normalize_context_text(clean)
+                if key in seen:
+                    continue
+                seen.add(key)
+                sentence_index = _unique_quote_sentence_index(paper_sentences, key)
+                if sentence_index is None:
+                    unlocated.append((key, None))
+                else:
+                    located.append((sentence_index, key))
+
+            # Cap after sorting: keep the earliest located quotes. Retain any
+            # remaining unlocated quotes in response order, without neighbours.
+            ordered = [(quote, i) for i, quote in sorted(located)] + unlocated
+            contexts = []
+            for quote, i in ordered[:MAX_CITATION_CONTEXTS]:
+                before, after = "", ""
+                if i is not None and len(quote) >= 25:
+                    before, after = _neighbour_sentences(paper_sentences, i, _hdr_re)
                 contexts.append({
-                    "sentence": clean[:420],
+                    "sentence": _clip_sentence(quote, CONTEXT_SENTENCE_CHARS),
                     "marker": "",  # LLM doesn't return a literal marker
-                    "before": "",
-                    "after": "",
+                    "before": before,
+                    "after": after,
                 })
             if not contexts:
                 continue
             ref["citation_contexts"] = contexts
             ref["citation_count"] = len(contexts)
-            ref["citation_context"] = " … ".join(c["sentence"][:240] for c in contexts[:2])
+            ref["citation_context"] = _legacy_citation_context(contexts)
             added_refs += 1
 
         return added_refs
@@ -1695,15 +2164,15 @@ class ProgressRefChecker:
                             if semi_idx > 0:
                                 extracted_doi = extracted_doi[:semi_idx]
                     crossref_refs = None
-                    if extracted_doi:
+                    doi_path = doi_request_path(extracted_doi)
+                    if doi_path:
                         try:
                             await self.emit_progress("extracting", {
                                 "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
                             })
-                            import requests as _req_cr
                             cr_resp = await asyncio.to_thread(
-                                _req_cr.get,
-                                f"https://api.crossref.org/works/{extracted_doi}",
+                                provider_http.get,
+                                f"https://api.crossref.org/works/{doi_path}",
                                 **{
                                     "headers": {"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                                     "timeout": 15,
@@ -1782,10 +2251,12 @@ class ProgressRefChecker:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
+                        from refchecker.utils.url_utils import get_public_url
                         try:
+                            # get_public_url validates the URL and every
+                            # redirect target against the SSRF rules.
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public_url,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -1800,13 +2271,12 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
                             html_text = resp.text
                         except Exception as _fetch_err:
-                            raise ValueError(f"Could not fetch URL: {_fetch_err}")
+                            raise SourceUnavailableError(f"Could not fetch URL: {_fetch_err}") from _fetch_err
                         try:
                             from bs4 import BeautifulSoup
                             soup = BeautifulSoup(html_text, "html.parser")
@@ -1878,7 +2348,7 @@ class ProgressRefChecker:
                     
                     paper = await asyncio.to_thread(fetch_arxiv)
                     if not paper:
-                        raise ValueError(f"ArXiv paper not found: {arxiv_id}")
+                        raise SourceUnavailableError(f"ArXiv paper not found: {arxiv_id}")
                     paper_title = paper.title
                     await update_title_if_needed(paper_title)
 
@@ -1985,12 +2455,17 @@ class ProgressRefChecker:
                         logger.info("Processing uploaded .txt file as plain text references")
                         cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
                         refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                        self._incomplete_extraction = cli_checker.incomplete_extraction
                         if refs:
                             arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                             set_extraction_method('text')
                             logger.info(f"Extracted {len(arxiv_source_references)} references from .txt file")
                 else:
-                    raise ValueError(f"Unsupported file type: {paper_source}")
+                    # Office/markup uploads arrive here only when their text
+                    # conversion failed, e.g. a damaged DOCX.
+                    raise UnreadableFileError(
+                        "The file could not be read. It may be damaged or not match its file type."
+                    )
             elif source_type == "text":
                 await self.emit_progress("extracting", {
                     "message": "Preparing pasted text..."
@@ -2001,10 +2476,15 @@ class ProgressRefChecker:
                         with open(paper_source, 'r', encoding='utf-8') as f:
                             return f.read()
                     paper_text = await asyncio.to_thread(read_text_file)
+                    # Stored at check creation already; only tell the UI (B12).
+                    # Derived only from a read paste file, never from a stale path.
+                    paper_title = derive_pasted_text_title(paper_text)
+                    if paper_title != PASTED_TEXT_TITLE:
+                        await self.emit_progress("title_updated", {"paper_title": paper_title})
                 else:
                     # Fallback: paper_source is the actual text (legacy behavior)
                     paper_text = paper_source
-                paper_title = "Pasted Text"
+                    paper_title = PASTED_TEXT_TITLE
                 set_extraction_method('text')
                 
                 # Check if the pasted text is LaTeX thebibliography format (.bbl)
@@ -2043,11 +2523,11 @@ class ProgressRefChecker:
                     logger.info("Plain text input — treating entire text as bibliography")
                     cli_checker = _make_cli_checker(self.llm, self.extraction_mode)
                     refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                    self._incomplete_extraction = cli_checker.incomplete_extraction
                     if refs:
                         arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                         set_extraction_method('text')
                         logger.info(f"Extracted {len(arxiv_source_references)} references from plain text")
-                # Don't update title for pasted text - keep the placeholder
             else:
                 raise ValueError(f"Unsupported source type: {source_type}")
 
@@ -2055,6 +2535,7 @@ class ProgressRefChecker:
             references = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
             _from_cache = references is not None
             if _from_cache:
+                self._incomplete_extraction = None  # only complete lists are cached
                 set_extraction_method('cache')
                 logger.info(f"Cache hit: loaded {len(references)} references for {paper_source}")
             else:
@@ -2088,8 +2569,8 @@ class ProgressRefChecker:
                 # attachment so cached bibliographies stay compact (a
                 # paragraph-of-text per ref bloats the cache and ties
                 # the cache to the specific paper body, defeating its
-                # cross-rerun share).
-                if references:
+                # cross-rerun share). A list with gaps is read again next time.
+                if references and not self._incomplete_extraction:
                     cache_bibliography(self.cache_dir, paper_source, references, bibliography_cache_identity)
 
             # Citation context attachment runs on BOTH cache-hit and
@@ -2116,18 +2597,31 @@ class ProgressRefChecker:
                     # No body text anywhere → citation contexts can't run.
                     # Make it visible instead of silently dropping every context.
                     logger.warning("No body text available for citation contexts (source=%s, refs=%d) — inline 'cited in' contexts will be empty for this article", extraction_method, len(references or []))
-            citation_text = paper_text
-            if (
+            # The converter keeps the original next to its generated text.
+            docx_source = (
+                Path(paper_source).with_suffix("")
+                if source_type == "file" and paper_source.lower().endswith(".docx.txt") else None
+            )
+            if docx_source is not None and docx_source.is_file():
+                citation_order = await asyncio.to_thread(_audit_docx_citations, docx_source, references)
+            elif (
                 source_type == "file" and paper_source.lower().endswith((".bib", ".txt"))
                 or source_type == "text" and bibliography_source_kind in {"bib", "bbl"}
             ):
-                citation_text = ""
-            citation_order = await asyncio.to_thread(audit_citation_numbering, citation_text, references)
-            _attach_citation_contexts(references, paper_text)
+                citation_order = await asyncio.to_thread(audit_citation_numbering, "", references)
+            else:
+                citation_order = await asyncio.to_thread(audit_citation_numbering, paper_text, references)
+            # Standalone BibTeX contains bibliography fields, not a manuscript body.
+            # Keep paper_text for the original document view; URL checks may still have a real PDF body.
+            standalone_bib = source_type == 'file' and paper_source.lower().endswith('.bib')
+            # Both scans grow with text × references: keep them off the event loop.
+            context_text = '' if standalone_bib else (
+                await asyncio.to_thread(_citing_text, paper_text) if source_type in {'text', 'url'} else paper_text)
+            await asyncio.to_thread(_attach_citation_contexts, references, context_text)
             _ctx_attached = sum(1 for r in (references or []) if r.get("citation_context"))
             logger.info(
-                "Citation contexts: %d/%d refs got an inline sentence (paper_text=%d chars, from_cache=%s)",
-                _ctx_attached, len(references or []), len(paper_text or ""), _from_cache,
+                "Citation contexts: %d/%d refs got an inline sentence (context_text=%d chars, from_cache=%s)",
+                _ctx_attached, len(references or []), len(context_text or ""), _from_cache,
             )
 
             # LLM fallback for citation contexts. When the
@@ -2144,10 +2638,10 @@ class ProgressRefChecker:
                     total_refs_for_ctx > 0
                     and _ctx_attached / max(1, total_refs_for_ctx) < 0.3
                     and self.llm
-                    and paper_text and len(paper_text) > 500
+                    and context_text and len(context_text) > 500
                 ):
                     added = await self._attach_citation_contexts_via_llm(
-                        references, paper_text,
+                        references, context_text,
                     )
                     if added:
                         logger.info(
@@ -2221,13 +2715,18 @@ class ProgressRefChecker:
             # is recomputed from len(references) here (after all extraction /
             # de-dup / merge passes have run) so processed can never overshoot
             # an early estimate and push the bar past 100% ("28/23 · 122%").
+            references = [mark_url_reference(ref) for ref in ensure_reference_uids(references)]
             total_refs = len(references)
             await self.emit_progress("references_extracted", {
                 "total_refs": total_refs,
                 "extraction_method": extraction_method,
+                "incomplete_extraction": self._incomplete_extraction,
                 "references": [
                     {
                         "index": idx,
+                        "ref_uid": ref["ref_uid"],
+                        # The printed bibliography label is not the stream index.
+                        "entry_number": ref.get("entry_number"),
                         "title": ref.get("title") or ref.get("cited_url") or ref.get("url") or "Unknown Title",
                         "authors": ref.get("authors", []),
                         "year": ref.get("year"),
@@ -2244,6 +2743,9 @@ class ProgressRefChecker:
                 "message": f"Checking {total_refs} references..."
             })
 
+
+            if getattr(self, "progress_callback", None):
+                self._database_progress = ScanDatabaseProgress(self.emit_progress)
 
             # Process references in parallel.
             # `extraction_method` is the bibliography-extraction stage we
@@ -2288,6 +2790,7 @@ class ProgressRefChecker:
                 "bibliography_source_kind": bibliography_source_kind,
                 "references": results,
                 "citation_order": citation_order,
+                "incomplete_extraction": self._incomplete_extraction,
                 "provider_health": self.provider_health,
                 "summary": {
                     "total_refs": final_total_refs,
@@ -2309,11 +2812,15 @@ class ProgressRefChecker:
             }
 
 
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.close()
             await self.emit_progress("completed", {**final_result["summary"], "check_id": self.check_id, "paper_title": paper_title})
 
             return final_result
 
         except Exception as e:
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.abort()
             logger.error(f"Error checking paper: {e}", exc_info=True)
             await self.emit_progress("error", {
                 "message": str(e),
@@ -2321,6 +2828,9 @@ class ProgressRefChecker:
             })
             raise
         finally:
+            if getattr(self, "_database_progress", None) is not None:
+                await self._database_progress.abort()
+                self._database_progress = None
             if provider_health_task is not None and not provider_health_task.done():
                 provider_health_task.cancel()
                 await asyncio.gather(provider_health_task, return_exceptions=True)
@@ -2333,14 +2843,14 @@ class ProgressRefChecker:
         Never raises.
         """
         try:
-            src = str(url or "").strip()
+            src = openreview_pdf_address(str(url or "").strip())
             if not src.lower().startswith(("http://", "https://")):
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "paper_body.pdf", create_dir=True)
             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
+                from refchecker.utils.url_utils import get_public_url
                 resp = await asyncio.to_thread(
-                    _req.get, src,
+                    get_public_url, src,
                     headers={
                         # Some publishers (Springer/BMC) 403 a bare UA; send a
                         # realistic browser UA while still identifying ourselves.
@@ -2352,7 +2862,6 @@ class ProgressRefChecker:
                         "Accept": "application/pdf,*/*",
                     },
                     timeout=60,
-                    allow_redirects=True,
                 )
                 if resp.status_code != 200:
                     return ""
@@ -2378,12 +2887,15 @@ class ProgressRefChecker:
         Returns an ordered, de-duplicated list of URLs to try. Never raises.
         """
         urls: List[str] = []
+        doi_path = doi_request_path(doi)
+        if not doi_path:
+            return urls
         try:
             import requests as _req
             try:
                 cr = await asyncio.to_thread(
-                    _req.get,
-                    f"https://api.crossref.org/works/{doi}",
+                    provider_http.get,
+                    f"https://api.crossref.org/works/{doi_path}",
                     headers={"User-Agent": "SourceVerifier/0.1.0 (mailto:moniriario@gmail.com)"},
                     timeout=15,
                 )
@@ -2401,7 +2913,7 @@ class ProgressRefChecker:
             try:
                 uw = await asyncio.to_thread(
                     _req.get,
-                    f"https://api.unpaywall.org/v2/{doi}?email=moniriario@gmail.com",
+                    f"https://api.unpaywall.org/v2/{doi_path}?email=moniriario@gmail.com",
                     timeout=20,
                 )
                 if uw.status_code == 200:
@@ -2758,6 +3270,7 @@ class ProgressRefChecker:
                 cli_checker.parse_references, bib_section, progress_callback=_chunk_progress,
             )
             self._last_reference_parser_method = cli_checker.last_reference_parser_method
+            self._incomplete_extraction = cli_checker.incomplete_extraction
             if cli_checker.fatal_error:
                 logger.error("Reference parsing failed (CLI fatal_error)")
                 return []
@@ -2923,6 +3436,7 @@ class ProgressRefChecker:
                     llm_refs = await asyncio.to_thread(cli_checker.llm_extractor.extract_references, bibtex_content)
                     if llm_refs:
                         processed = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
+                        self._incomplete_extraction = incomplete_extraction(llm_refs)
                         return processed, 'llm'
                 except Exception as e:
                     logger.warning(f"llm-only extraction failed: {e}")
@@ -2965,6 +3479,7 @@ class ProgressRefChecker:
                                     logger.info(f"LLM extraction improved quality ({llm_validation['quality_score']:.2f})")
                                     # Normalize field names (journal -> venue)
                                     processed_refs = [_normalize_reference_fields(ref) for ref in processed_refs]
+                                    self._incomplete_extraction = incomplete_extraction(llm_refs)
                                     return (processed_refs, 'llm')
                         except Exception as e:
                             error_msg = str(e)
@@ -2988,6 +3503,7 @@ class ProgressRefChecker:
                 # Parse as BibTeX format
                 logger.info("Detected BibTeX format from .bib file")
                 refs = await asyncio.to_thread(cli_checker.parse_references, bibtex_content)
+                self._incomplete_extraction = cli_checker.incomplete_extraction
                 if cli_checker.fatal_error:
                     logger.error("BibTeX parsing failed")
                     return ([], None)
@@ -3021,20 +3537,14 @@ class ProgressRefChecker:
             except Exception as _e:
                 logger.debug("Global cache lookup skipped: %s", _e)
 
-            # Use the hybrid checker with timeout protection
-            import asyncio
-            loop = asyncio.get_event_loop()
-
-            # Run verification in a thread with timeout
+            # Run verification in a thread with timeout and keep run attribution.
             try:
-                verified_data, errors, url = await asyncio.wait_for(
-                    loop.run_in_executor(None, self._verify_reference, reference),
-                    timeout=120.0  # 120 second timeout per reference
-                )
+                verified_data, errors, url = await _run_reference_check(self._verify_reference, reference)
             except asyncio.TimeoutError:
                 logger.warning(f"Reference {index} verification timed out")
                 verified_data = None
-                errors = [{"error_type": "unverified", "error_details": "Verification timed out"}]
+                errors = [{"error_type": "unverified", "error_details": "Verification timed out",
+                           "verification_reason": "timeout"}]
                 url = None
 
             return self._format_verification_result(reference, index, verified_data, errors, url)
@@ -3080,28 +3590,18 @@ class ProgressRefChecker:
         num_errors, _, _ = count_raw_errors(result.get('errors', []))
         num_warnings = len(result.get('warnings', []))
         num_suggestions = len(result.get('suggestions', []))
-        status = result.get('status', '')
-        has_unverified_error = any(
-            issue.get('error_type') == 'unverified'
-            for issue in result.get('errors', [])
-        )
-        is_unverified = status == 'unverified' or has_unverified_error
-        is_verified = (
-            status in {'verified', 'suggestion'}
-            or (not is_unverified and num_errors == 0 and num_warnings == 0)
-        )
+        status = effective_reference_status(result, is_complete)
+        is_verified = status in {'verified', 'suggestion'}
         return {
             'errors_count': num_errors,
             'warnings_count': num_warnings,
             'suggestions_count': num_suggestions,
-            'unverified_count': int(is_unverified),
+            'unverified_count': int(status == 'unverified'),
             'verified_count': int(is_verified),
             'refs_verified': int(is_verified),
-            'refs_with_errors': int(num_errors > 0),
-            'refs_with_warnings_only': int(num_errors == 0 and num_warnings > 0),
-            'refs_with_suggestions_only': int(
-                num_errors == 0 and num_warnings == 0 and num_suggestions > 0
-            ),
+            'refs_with_errors': int(status == 'error'),
+            'refs_with_warnings_only': int(status == 'warning'),
+            'refs_with_suggestions_only': int(status == 'suggestion'),
         }
 
     @staticmethod
@@ -3153,14 +3653,20 @@ class ProgressRefChecker:
         idx: int,
         total_refs: int,
         loop: asyncio.AbstractEventLoop,
-        limiter=None
-    ) -> Dict[str, Any]:
+        limiter=None,
+        recheck_until: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Check a single reference with per-session concurrency limiting.
         
         First checks the verification cache for a previous result.
         Acquires a slot from the session limiter before starting the check,
         and releases it when done. Stores result in cache on success.
+
+        ``recheck_until`` (a ``time.monotonic()`` value) marks the check of a
+        row that already shows a provisional result: the row is not announced
+        as being checked, and a check whose turn comes after that time is not
+        started and returns None.
         """
         if limiter is None:
             limiter = create_limiter()
@@ -3169,13 +3675,18 @@ class ProgressRefChecker:
         async with limiter:
             # Check for cancellation before starting
             await self._check_cancelled()
-            
-            # Emit that this reference is now being checked
-            await self.emit_progress("checking_reference", {
-                "index": idx + 1,
-                "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
-                "total": total_refs
-            })
+
+            if recheck_until is None:
+                # Emit that this reference is now being checked
+                await self.emit_progress("checking_reference", {
+                    "index": idx + 1,
+                    "ref_uid": reference.get("ref_uid"),
+                    "title": reference.get("title") or reference.get("cited_url") or reference.get("url") or "Unknown Title",
+                    "total": total_refs
+                })
+            elif time.monotonic() + (0 if _page_pause_until(WebPageChecker.reference_url(reference))
+                                     else _recheck_cooldown_remaining()) >= recheck_until:
+                return None
 
             # Global cache short-circuit before kicking off network checks.
             # Two layers: strict identity match first (DOI / arXiv /
@@ -3264,6 +3775,15 @@ class ProgressRefChecker:
                         )
                         cached_result["errors"] = fresh_errors
                         cached_result["warnings"] = fresh_warnings
+                        # The cached year and venue are an earlier citation's own
+                        # values, so they only count where its record agreed.
+                        if "agreed_fields" in cached_result:
+                            agreed = agreed_reference_fields(
+                                reference, verified_truth, [*fresh_errors, *fresh_warnings],
+                            )
+                            cached_result["agreed_fields"] = [
+                                field for field in agreed if field in cached_result["agreed_fields"]
+                            ]
                         from refchecker.utils.author_lists import diff_author_lists
                         cached_result['author_list_diff'] = diff_author_lists(reference, verified_truth)
                         # Status follows the same precedence the
@@ -3312,17 +3832,16 @@ class ProgressRefChecker:
             except Exception as _e:
                 logger.debug("Global cache lookup skipped: %s", _e)
 
+            database_progress = getattr(self, "_database_progress", None)
+            uid = reference.get("ref_uid")
+            verify, args = self._check_reference_sync, (reference, idx + 1)
+            if database_progress is not None and uid:
+                database_progress.start(uid)
+                verify, args = database_progress.run, (uid, verify, *args)
             try:
-                # Run the sync check in a thread
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None,  # Use default executor
-                        self._check_reference_sync,
-                        reference,
-                        idx + 1
-                    ),
-                    timeout=120.0  # 120 second timeout per reference
-                )
+                # to_thread copies the scan recorder context; run adds the row
+                # UID before the checker submits its own provider tasks.
+                result = await _run_reference_check(verify, *args)
             except asyncio.TimeoutError:
                 result = {
                     "index": idx + 1,
@@ -3334,7 +3853,8 @@ class ProgressRefChecker:
                     "status": "unverified",
                     "errors": [{
                         "error_type": "unverified",
-                        "error_details": "Verification timed out"
+                        "error_details": "Verification timed out",
+                        "verification_reason": "timeout",
                     }],
                     "warnings": [],
                     "suggestions": [],
@@ -3367,6 +3887,10 @@ class ProgressRefChecker:
                     "citation_context": reference.get('citation_context'),
                     "citation_count": reference.get('citation_count') or 0,
                 }
+
+            finally:
+                if database_progress is not None and uid:
+                    database_progress.finish(uid)
 
         # ── Cross-check against Seen-Refs cache (v0.7.43) ──────────────
         # For every checked ref, scan the global Seen-Refs cache for
@@ -3432,6 +3956,119 @@ class ProgressRefChecker:
 
         return result
 
+    async def _recheck_unavailable_references(self, references, results, total_refs, summary_fields):
+        """Check once more the references whose sources did not answer; update ``results`` in place.
+
+        Only rows that are unverified because a source failed or the check
+        timed out (is_source_unavailable), or because the cited page asked for
+        a pause, and that the user has not changed. The latter keep their
+        finding about the page unless the new check reaches a result.
+        Each takes the path of the scan itself, so the result is the one a scan
+        with answering sources gives. A row is retried only after the cooldowns
+        that apply to it expire and only within budget. A cooldown for one
+        catalogue must not block an unrelated row. The last round of a row also
+        waits until its cited page may be requested. What is still unanswered
+        stays unverified with its reason and is final. A result replaces its row
+        through the events of the scan: reference_result, then summary_update.
+        """
+        deadline = time.monotonic() + RECHECK_BUDGET_SECONDS
+        loop = asyncio.get_event_loop()
+
+        async def recheck(idx):
+            return await self._check_single_reference_with_limit(
+                references[idx], idx, total_refs, loop, limiter=limiter, recheck_until=deadline)
+
+        rounds = {idx: [] for idx in results}
+        cited_urls = [WebPageChecker.reference_url(reference) for reference in references]
+        while True:
+            now = time.monotonic()
+            open_rows = {}
+            ready_in = []
+            for idx, row in sorted(results.items()):
+                if (len(rounds[idx]) >= RECHECK_MAX_ROUNDS
+                        or not (is_source_unavailable(row) or _page_asked_to_wait(row, cited_urls[idx]))
+                        or any(row.get(field) for field in _USER_CHANGE_FIELDS)):
+                    continue
+                wait = _recheck_wait(row, cited_urls[idx], rounds[idx], now, deadline)
+                if now + wait >= deadline:
+                    continue
+                if wait > 0:
+                    ready_in.append(wait)
+                else:
+                    open_rows[idx] = row
+            if not open_rows and not ready_in:
+                return
+            await self._check_cancelled()
+            if not open_rows:
+                await _recheck_sleep(min(min(ready_in), _RECHECK_CANCEL_POLL_SECONDS))
+                continue
+
+            for idx in open_rows:
+                rounds[idx].append(now)
+            limiter = create_limiter()
+            # Checks still running when the budget ends send nothing more to
+            # the paced providers; the tasks copy this scope.
+            with provider_http.request_scope(deadline=deadline):
+                tasks = {asyncio.create_task(recheck(idx), name=f"ref-recheck-{idx}"): idx for idx in open_rows}
+            try:
+                pending = set(tasks)
+                while pending:
+                    await self._check_cancelled()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    done, pending = await asyncio.wait(
+                        pending, timeout=min(remaining, _RECHECK_CANCEL_POLL_SECONDS),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for finished in sorted(done, key=tasks.__getitem__):
+                        await self._check_cancelled()
+                        if time.monotonic() >= deadline:
+                            return
+                        idx = tasks[finished]
+                        try:
+                            result = finished.result()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as e:
+                            logger.error(f"Unexpected error while rechecking a reference: {e}")
+                            continue
+                        current = results.get(idx)
+                        if (result is None or current is not open_rows[idx]
+                                or any(current.get(field) for field in _USER_CHANGE_FIELDS)):
+                            continue
+                        if _page_asked_to_wait(current, cited_urls[idx]) and (
+                                is_source_unavailable(result)
+                                or any(issue.get('error_type') == 'check_failed' for issue in result.get('errors') or [])):
+                            continue
+                        if references[idx].get("ref_uid"):
+                            result["ref_uid"] = references[idx]["ref_uid"]
+                        if not result.get('year'):
+                            result['year'] = None
+                        results[idx] = result
+                        await self.emit_progress("reference_result", result)
+                        await self.emit_progress("summary_update", {
+                            "total_refs": total_refs,
+                            "processed_refs": len(results),
+                            **summary_fields,
+                            **self._sum_ref_stats(results.values(), is_complete=False),
+                            "progress_percent": round((len(results) / total_refs) * 100, 1),
+                        })
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    @classmethod
+    def _sum_ref_stats(cls, rows, is_complete: bool = True) -> Dict[str, int]:
+        """Add up the counters of settled rows."""
+        totals: Dict[str, int] = {}
+        for row in rows:
+            for name, value in cls._compute_ref_stats(row, is_complete).items():
+                totals[name] = totals.get(name, 0) + value
+        return totals
+
     async def _check_references_parallel(
         self,
         references: List[Dict[str, Any]],
@@ -3486,12 +4123,14 @@ class ProgressRefChecker:
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
         tasks = []
-        for idx, ref in enumerate(references):
-            task = asyncio.create_task(
-                self._check_single_reference_with_limit(ref, idx, total_refs, loop, limiter=session_limiter),
-                name=f"ref-check-{idx}"
-            )
-            tasks.append((idx, task))
+        scan_retry_after = provider_http.ScanRetryAfter()
+        with scan_retry_after.track():
+            for idx, ref in enumerate(references):
+                task = asyncio.create_task(
+                    self._check_single_reference_with_limit(ref, idx, total_refs, loop, limiter=session_limiter),
+                    name=f"ref-check-{idx}"
+                )
+                tasks.append((idx, task))
         
         task_creation_time = time.time()
         debug_log(f"[TIMING] Tasks created in {task_creation_time - start_time:.3f}s")
@@ -3523,7 +4162,7 @@ class ProgressRefChecker:
             wait_time = time.time() - iter_start
             debug_log(f"[TIMING] Iteration {iteration}: wait took {wait_time:.3f}s, {len(done)} done, {len(pending_tasks)} pending")
             
-            for task in done:
+            for task in sorted(done, key=task_to_idx.__getitem__):
                 idx = task_to_idx[task]
                 
                 try:
@@ -3562,7 +4201,9 @@ class ProgressRefChecker:
                         "corrected_reference": None
                     }
                 
-                # Store result
+                # Keep the settled identity even on timeout/cache/error paths.
+                if references[idx].get("ref_uid"):
+                    result["ref_uid"] = references[idx]["ref_uid"]
                 results[idx] = result
 
                 # Sanitize year: never send 0 to the frontend
@@ -3619,13 +4260,13 @@ class ProgressRefChecker:
                 # This prevents stalls when many cache hits complete rapidly
                 await asyncio.sleep(0)
         
+        with scan_retry_after.track():
+            await self._recheck_unavailable_references(
+                references, results, total_refs, {"regex_count": regex_count, "llm_count": llm_count})
+
         total_time = time.time() - start_time
         debug_log(f"[TIMING] Total parallel check completed in {total_time:.3f}s for {total_refs} refs")
         
-        # Small delay to ensure all WebSocket messages are sent before returning
-        # This prevents the 'completed' event from arriving before final progress updates
-        await asyncio.sleep(0.1)
-
         # Build the final ordered reference list.
         # Convert dict to ordered list
         results_list = [results.get(i) for i in range(total_refs)]

@@ -2,6 +2,32 @@ import { create } from 'zustand'
 import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useKeyStore } from './useKeyStore'
+import { appPageFromPath } from '../utils/checkRoute'
+
+const APP_RETURN_PATH = 'refchecker-check-return-path'
+
+function redirectToLogin(provider) {
+  const { pathname, search, hash } = window.location
+  // Keep the address in this tab, not in the provider URL or OAuth state.
+  try {
+    if (pathname !== '/' && appPageFromPath(pathname) !== 'not-found') sessionStorage.setItem(APP_RETURN_PATH, pathname + search + hash)
+    else sessionStorage.removeItem(APP_RETURN_PATH)
+  } catch { /* sign-in still works if browser storage is disabled */ }
+  logger.info('AuthStore', 'Redirecting to OAuth provider', provider)
+  window.location.href = '/api/auth/login/' + provider
+}
+
+function restoreAppReturnPath() {
+  let target
+  try {
+    target = sessionStorage.getItem(APP_RETURN_PATH)
+    sessionStorage.removeItem(APP_RETURN_PATH)
+  } catch { return }
+  // Only a known local app path is valid; never override another explicit URL.
+  if (window.location.pathname === '/' && target && appPageFromPath(target.split(/[?#]/, 1)[0]) !== 'not-found') {
+    window.history.replaceState(window.history.state, '', target)
+  }
+}
 
 /**
  * Store for cookie-based authentication state.
@@ -30,8 +56,9 @@ export const useAuthStore = create((set, get) => {
   return {
     // ------- State -------
     providers: [],    // ['google', 'github', 'microsoft', ...]
-    user: null,       // { id, email, name, avatar_url, provider }
+    user: null,       // { id, email, name, avatar_url, provider, is_admin }
     authRequired: false, // true when OAuth providers are configured
+    localModeConfirmed: false, // true only when the server reports no auth providers
     multiuser: false, // true when server is in multi-user mode
     isLoading: true,  // true while bootstrapping
     error: null,
@@ -40,7 +67,7 @@ export const useAuthStore = create((set, get) => {
 
     init: async () => {
       logger.info('AuthStore', 'Initialising auth...')
-      set({ isLoading: true })
+      set({ isLoading: true, localModeConfirmed: false })
 
       // Check for OAuth error in URL
       const urlParams = new URLSearchParams(window.location.search)
@@ -55,25 +82,33 @@ export const useAuthStore = create((set, get) => {
       if (error) set({ error })
       if (callbackError) {
         logger.warn('AuthStore', `OAuth error: ${callbackError}`)
-        window.history.replaceState({}, '', window.location.pathname)
+        urlParams.delete('auth_error')
+        const search = urlParams.size ? '?' + urlParams.toString() : ''
+        window.history.replaceState(window.history.state, '', window.location.pathname + search + window.location.hash)
+        restoreAppReturnPath()
       }
 
       try {
         const provResp = await api.getAuthProviders()
-        const providers = provResp.data.providers || []
+        const reportedProviders = provResp.data.providers
+        const providers = reportedProviders || []
         const multiuser = provResp.data.multiuser || false
         logger.info('AuthStore', `Providers: ${providers}, multiuser: ${multiuser}`)
 
         // No OAuth providers configured → single-user mode, skip auth
         if (providers.length === 0) {
           logger.info('AuthStore', 'No providers configured — single-user mode')
-          set({ providers: [], authRequired: false, multiuser, user: null, isLoading: false, error })
+          set({
+            providers: [], authRequired: false, localModeConfirmed: Array.isArray(reportedProviders),
+            multiuser, user: null, isLoading: false, error,
+          })
           return
         }
 
         try {
           const meResp = await api.getAuthMe()
           const user = meResp.data.user || null
+          if (user) restoreAppReturnPath()
           set({ providers, authRequired: true, multiuser, user, isLoading: false, error: user ? null : error })
           if (user) logger.info('AuthStore', `Authenticated as ${user.email || user.name}`)
         } catch (_) {
@@ -89,20 +124,9 @@ export const useAuthStore = create((set, get) => {
 
     // ------- OAuth login redirects -------
 
-    loginWithGoogle: () => {
-      logger.info('AuthStore', 'Redirecting to Google OAuth...')
-      window.location.href = '/api/auth/login/google'
-    },
-
-    loginWithGithub: () => {
-      logger.info('AuthStore', 'Redirecting to GitHub OAuth...')
-      window.location.href = '/api/auth/login/github'
-    },
-
-    loginWithMicrosoft: () => {
-      logger.info('AuthStore', 'Redirecting to Microsoft OAuth...')
-      window.location.href = '/api/auth/login/microsoft'
-    },
+    loginWithGoogle: () => redirectToLogin('google'),
+    loginWithGithub: () => redirectToLogin('github'),
+    loginWithMicrosoft: () => redirectToLogin('microsoft'),
 
     // ------- Logout -------
 

@@ -2,10 +2,12 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import pytest
 from fastapi.testclient import TestClient
 
 import backend.pdf_convert as pdf_convert
-from backend import main as backend_main
+from backend import docx_text, main as backend_main
+from backend import odt_text
 from backend.auth import UserInfo, require_user
 
 
@@ -151,5 +153,96 @@ def test_paper_pdf_recovers_from_missing_docx_txt(monkeypatch, tmp_path):
         assert resp.headers.get("content-type", "").startswith("application/pdf")
         assert resp.content.startswith(b"%PDF-1.4")
         assert converted_txt_path.exists()
+    finally:
+        backend_main.app.dependency_overrides.clear()
+
+
+def test_recovery_declines_a_docx_beyond_the_unpacked_xml_budget(monkeypatch, tmp_path):
+    docx_path = tmp_path / "paper.docx"
+    _write_minimal_docx(docx_path, "Reference text. " * 20)
+    converted_txt_path = docx_path.with_suffix(".docx.txt")
+    monkeypatch.setattr(docx_text, "_TEXT_XML_BYTES", 64)
+
+    # History reads treat the refused original like any other unreadable source.
+    assert backend_main._resolve_readable_text_source_path(str(docx_path)) is None
+    assert backend_main._resolve_readable_text_source_path(str(converted_txt_path)) is None
+    assert not converted_txt_path.exists()
+
+    monkeypatch.undo()
+    assert backend_main._resolve_readable_text_source_path(str(docx_path)) == str(converted_txt_path)
+
+
+@pytest.mark.parametrize('format_name', ['DOCX', 'ODT'])
+def test_batch_pdf_preview_enforces_the_unpacked_xml_budget(monkeypatch, tmp_path, format_name):
+    source = tmp_path / f'paper.{format_name.lower()}'
+    if format_name == 'DOCX':
+        _write_minimal_docx(source, 'Ordinary reference text.')
+        member, module, limit = 'word/document.xml', docx_text, '_TEXT_XML_BYTES'
+    else:
+        with zipfile.ZipFile(source, 'w') as archive:
+            archive.writestr('content.xml', '<office><body><p>Ordinary reference text.</p></body></office>')
+        member, module, limit = 'content.xml', odt_text, '_ODT_XML_BYTES'
+    with zipfile.ZipFile(source) as archive:
+        content_size = archive.getinfo(member).file_size
+    cache_dir = tmp_path / 'cache'
+    rendered = []
+
+    def render(text, output_path, title=None):
+        rendered.append(text)
+        Path(output_path).write_bytes(b'%PDF-stub')
+
+    monkeypatch.setattr(pdf_convert, 'text_to_pdf', render)
+    monkeypatch.setattr(module, limit, content_size - 1)
+    client = _client_for(
+        {'source_type': 'file', 'paper_source': str(source), 'batch_id': 'batch'},
+        monkeypatch, cache_dir,
+    )
+    try:
+        response = client.get('/api/paper-pdf/205')
+        assert response.status_code == 413
+        assert f'{format_name} unpacked XML' in response.json()['detail']
+        assert rendered == []
+        assert not list(cache_dir.rglob('*.pdf'))
+        assert source.exists()
+        assert not source.with_suffix(source.suffix + '.txt').exists()
+
+        monkeypatch.setattr(module, limit, content_size)
+        response = client.get('/api/paper-pdf/205')
+        assert response.status_code == 200
+        assert response.content == b'%PDF-stub'
+        assert rendered == ['Ordinary reference text.']
+    finally:
+        backend_main.app.dependency_overrides.clear()
+
+
+def test_failed_pdf_render_does_not_publish_or_leave_partial_cache(monkeypatch, tmp_path):
+    source = tmp_path / 'paper.html'
+    source.write_text('<p>Ordinary reference text.</p>', encoding='utf-8')
+    cache_dir = tmp_path / 'cache'
+    rendered_paths = []
+
+    def render(text, output_path, title=None):
+        output = Path(output_path)
+        rendered_paths.append(output)
+        output.write_bytes(b'%PDF-stub')
+        if len(rendered_paths) == 1:
+            raise ValueError('render stub failed after writing')
+
+    async def no_fallback_text(*_args):
+        return ''
+
+    monkeypatch.setattr(pdf_convert, 'text_to_pdf', render)
+    monkeypatch.setattr(backend_main, '_extract_paper_text_for_check', no_fallback_text)
+    client = _client_for(
+        {'source_type': 'file', 'paper_source': str(source), 'batch_id': 'batch'},
+        monkeypatch, cache_dir,
+    )
+    try:
+        assert client.get('/api/paper-pdf/206').status_code == 404
+        assert not rendered_paths[0].exists()
+        assert not list(cache_dir.rglob('*.pdf'))
+        assert client.get('/api/paper-pdf/206').content == b'%PDF-stub'
+        assert len(rendered_paths) == 2
+        assert list((cache_dir / 'paper_text').iterdir()) == [cache_dir / 'paper_text' / '206.gen.pdf']
     finally:
         backend_main.app.dependency_overrides.clear()

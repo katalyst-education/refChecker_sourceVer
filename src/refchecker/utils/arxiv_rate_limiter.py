@@ -26,9 +26,13 @@ Usage:
 import time
 import threading
 import logging
-from typing import Dict, Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import requests
+
+from refchecker.utils import provider_http
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +77,28 @@ class _ArxivCache:
 
 
 _arxiv_cache = _ArxivCache()
+_tracked_pages: ContextVar[Optional[Dict[str, List[Optional[str]]]]] = ContextVar('arxiv_tracked_pages', default=None)
+
+
+@contextmanager
+def track_arxiv_pages() -> Iterator[Dict[str, List[Optional[str]]]]:
+    """Collect the requests made inside the block: url -> texts in order, None if unanswered.
+
+    A page that does not exist (HTTP 404) is an answer with an empty text. Work
+    handed to a ``ContextThreadPoolExecutor`` is included; other checks are not.
+    """
+    pages: Dict[str, List[Optional[str]]] = {}
+    token = _tracked_pages.set(pages)
+    try:
+        yield pages
+    finally:
+        _tracked_pages.reset(token)
+
+
+def _track(url: str, text: Optional[str]) -> None:
+    pages = _tracked_pages.get()
+    if pages is not None:
+        pages.setdefault(url, []).append(text)
 
 
 def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
@@ -89,20 +115,33 @@ def arxiv_cached_get(url: str, timeout: float = 30.0) -> Optional[str]:
     cached = _arxiv_cache.get(url)
     if cached is not None:
         status, text = cached
+        _track(url, '' if status == 404 else text)
         if status == 404:
             return None
         return text
 
     try:
         resp = requests.get(url, timeout=timeout)
-        _arxiv_cache.put(url, resp.status_code, resp.text)
+        provider_http.note_scan_retry_after('arxiv_citation', resp)
+        # Only answers are kept. A cached 429 or 503 page would later be
+        # returned as the content of the page.
+        if resp.status_code in (200, 404):
+            _arxiv_cache.put(url, resp.status_code, resp.text)
         if resp.status_code == 404:
+            _track(url, '')
             return None
         resp.raise_for_status()
+        _track(url, resp.text)
         return resp.text
     except requests.exceptions.RequestException as exc:
         logger.debug(f"arxiv_cached_get failed for {url}: {exc}")
+        _track(url, None)
         return None
+
+
+def arxiv_page_is_missing(url: str) -> bool:
+    """Whether arXiv answered that the page does not exist (HTTP 404)."""
+    return (_arxiv_cache.get(url) or (None,))[0] == 404
 
 
 def get_arxiv_cache_stats() -> Dict[str, int]:

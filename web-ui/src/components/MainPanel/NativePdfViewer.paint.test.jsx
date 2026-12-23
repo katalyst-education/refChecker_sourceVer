@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
 // Regression cover for half-drawn pages: the viewer repaints when the scale
@@ -77,6 +77,20 @@ beforeEach(() => {
 })
 
 describe('NativePdfViewer page painting', () => {
+  it('fits the PDF to the inner viewport even below 50 percent scale', async () => {
+    const { container } = render(<div style={{ padding: 18 }}><NativePdfViewer checkId={1} /></div>)
+    const host = container.firstElementChild
+    Object.defineProperty(host, 'clientWidth', { configurable: true, value: 120 })
+    await waitFor(() => {
+      const canvas = container.querySelector('canvas')
+      expect(parseFloat(canvas?.style.width)).toBeCloseTo(84)
+    })
+    Object.defineProperty(host, 'clientWidth', { configurable: true, value: 220 })
+    act(() => window.dispatchEvent(new Event('resize')))
+    await waitFor(() => expect(parseFloat(container.querySelector('canvas').style.width)).toBeCloseTo(184))
+    renderTasks.forEach(task => task.finish())
+  })
+
   it('never draws two render tasks onto the same canvas at once', async () => {
     const { rerender, container } = render(
       <NativePdfViewer checkId={1} spans={[]} zoom={1} />,

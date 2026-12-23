@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DocumentViewer from './DocumentViewer'
 import StatusSection, { buildCitationViewerSpans } from './StatusSection'
+import { contrast } from '../../test/themeContrast'
 
 const historyState = vi.hoisted(() => ({
   selectedCheckId: 42,
@@ -76,11 +77,49 @@ describe('StatusSection model display', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shows the paper title as status metadata, not a document heading', () => {
+    historyState.selectedCheck.status = 'completed'
+    render(<StatusSection />)
+
+    expect(screen.getAllByText('Active paper')[0]).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Active paper' })).not.toBeInTheDocument()
+  })
+
+  // B27: white on the legacy accent green was 3.19:1.
+  it.each(['light', 'dark'])('keeps the Share results label readable in %s', theme => {
+    historyState.selectedCheck.status = 'completed'
+    render(<StatusSection />)
+
+    const share = getComputedStyle(screen.getByRole('button', { name: 'Share results' }))
+    expect(contrast(theme, share.color, share.background || share.backgroundColor)).toBeGreaterThanOrEqual(4.5)
+  })
+
   it('shows extraction model metadata', () => {
     render(<StatusSection />)
 
     expect(screen.getByText('Extraction Model:')).toBeInTheDocument()
     expect(screen.getByText('google / gemini-3.1-flash-lite-preview')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['completed DOCX upload', 'file', 'paper.docx', 'text', 'Uploaded file', '/api/file/42'],
+    ['legacy upload without filename', 'file', null, 'text', 'Uploaded file', '/api/file/42'],
+    ['pasted text', 'text', null, 'text', 'Pasted text', '/api/text/42'],
+    ['BibTeX upload', 'file', 'paper.bib', 'bib', 'Uploaded .bib file', '/api/bibliography/42'],
+  ])('links the extraction label for %s to the matching endpoint', (_case, sourceType, filename, kind, label, href) => {
+    historyState.selectedCheck = {
+      ...historyState.selectedCheck,
+      status: 'completed',
+      paper_source: filename ? `uploads/session_${filename}${kind === 'text' ? '.txt' : ''}` : 'fixture.txt',
+      source_type: sourceType,
+      original_filename: filename,
+      bibliography_source_kind: kind,
+    }
+    render(<StatusSection />)
+
+    const link = screen.getByRole('link', { name: label })
+    expect(screen.getByText('Extraction:')).toContainElement(link)
+    expect(link).toHaveAttribute('href', href)
   })
 
   it('retries thumbnail after a check completes', () => {

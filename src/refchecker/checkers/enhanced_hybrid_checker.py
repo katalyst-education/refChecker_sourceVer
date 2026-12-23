@@ -34,10 +34,13 @@ import os
 import random
 import re
 import requests
+import sqlite3
 import threading
 import time
 from concurrent.futures import as_completed
+from copy import copy
 from refchecker.utils.run_context import ContextThreadPoolExecutor as ThreadPoolExecutor
+from refchecker.utils import provider_http
 from importlib import import_module
 from typing import Callable, Dict, List, Tuple, Optional, Any
 
@@ -51,6 +54,9 @@ from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, norm
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
+from refchecker.utils.url_utils import extract_arxiv_id_from_url
+from refchecker.utils.web_access_errors import PAGE_NOT_REQUESTED
+from refchecker.utils.web_citations import is_unread_citation, linked_arxiv_id
 
 logger = logging.getLogger(__name__)
 
@@ -89,14 +95,34 @@ def _venue_text(venue: Any) -> str:
     return str(venue).strip()
 
 
+class _UnreadableLocalDatabase:
+    """Stands in for a local database that could not be opened: a source that never answers."""
+
+    def __init__(self, error: Exception):
+        self._error = str(error)
+
+    def verify_reference(self, _reference):
+        raise sqlite3.OperationalError(self._error)
+
+    def has_complete_coverage(self):
+        return False
+
+    def close(self):
+        """Nothing was opened."""
+
+
 class EnhancedHybridReferenceChecker:
     """
     Enhanced hybrid reference checker with multiple API sources for improved reliability
     """
 
     def _initialize_checker(self, module_name: str, class_name: str, log_name: str,
-                            *args: Any, error_level: str = 'warning', **kwargs: Any) -> Any:
-        """Initialize an optional checker and keep logging behavior consistent."""
+                            *args: Any, error_level: str = 'warning',
+                            unreadable: Optional[Callable[[Exception], Any]] = None, **kwargs: Any) -> Any:
+        """Initialize an optional checker and keep logging behavior consistent.
+
+        ``unreadable`` makes the stand-in for a database that exists but cannot be read.
+        """
         try:
             module = import_module(f'.{module_name}', package=__package__)
             checker_class = getattr(module, class_name)
@@ -109,7 +135,7 @@ class EnhancedHybridReferenceChecker:
                 logger.error(log_message)
             else:
                 logger.warning(log_message)
-            return None
+            return unreadable(exc) if unreadable and isinstance(exc, sqlite3.Error) else None
     
     def __init__(self, semantic_scholar_api_key: Optional[str] = None,
                  db_path: Optional[str] = None,
@@ -198,10 +224,12 @@ class EnhancedHybridReferenceChecker:
                 database_label=checker_label,
                 database_key=checker_key,
                 error_level='error',
+                unreadable=_UnreadableLocalDatabase,
             )
             if checker is None:
-                # Retain the configured path for availability diagnostics and
-                # keep verification running through the online sources.
+                # Not there or not filled yet. Retain the configured path for
+                # availability diagnostics and keep verification running
+                # through the online sources.
                 continue
             self.local_db_checkers.append((checker_key, checker_label, checker))
             if db_name == 's2':
@@ -294,7 +322,8 @@ class EnhancedHybridReferenceChecker:
         
         # Initialize OpenReview checker
         self.openreview = self._initialize_checker(
-            'openreview_checker', 'OpenReviewReferenceChecker', 'OpenReview checker'
+            'openreview_checker', 'OpenReviewReferenceChecker', 'OpenReview checker',
+            wait=self._wait_or_cancel, check_cancelled=self._raise_if_cancelled,
         )
         
         # Initialize DBLP checker (curated CS bibliography, strong for conferences)
@@ -1781,7 +1810,10 @@ class EnhancedHybridReferenceChecker:
                 attempts = reference.get('_arxiv_verification_attempts')
                 if arxiv_id and isinstance(attempts, list) and arxiv_id not in attempts:
                     attempts.append(arxiv_id)
-            verified_data, errors, url = api_instance.verify_reference(reference)
+            # A cancelled check also ends a wait for a provider's rate limit.
+            cancellable = getattr(self, 'cancel_event', None) is not None
+            with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if cancellable else None):
+                verified_data, errors, url = api_instance.verify_reference(reference)
             self._raise_if_cancelled()
             if api_name == 'arxiv_citation' and isinstance(verified_data, dict):
                 from refchecker.utils.url_utils import extract_arxiv_id_from_url
@@ -1943,7 +1975,7 @@ class EnhancedHybridReferenceChecker:
         except requests.exceptions.Timeout as e:
             duration = time.time() - start_time
             self._update_api_stats(api_name, False, duration)
-            failure_type = 'timeout'
+            failure_type = 'deadline' if isinstance(e, provider_http.DeadlineReached) else 'timeout'
             logger.info(
                 "[DATABASE_TRACE] stage=result database=%s status=timeout duration_ms=%d detail=%r",
                 api_name, round(duration * 1000), str(e),
@@ -2507,7 +2539,7 @@ class EnhancedHybridReferenceChecker:
         has_title_error = any(
             e.get('error_type') == 'title' for e in (errors or [])
         )
-        if has_title_error:
+        if has_title_error and reference.get('title', 'unknown'):
             cited_title = reference.get('title', 'unknown')
             actual_title = (verified_data or {}).get('title', 'unknown')
             # Compute similarity to distinguish "completely different paper"
@@ -3478,7 +3510,9 @@ class EnhancedHybridReferenceChecker:
         verified_data, errors = assess_contributors(reference, verified_data, errors)
         return verified_data, errors or [], url
 
-    # Private per-call entries of the reference dict. Databases never see them.
+    # Private entries of one call's working copy of the reference. The caller's
+    # reference never gets them: a check that timed out still runs while the
+    # scan checks the same reference again.
     _CALL_KEY = '_verification_call'            # names this call's reusable answers
     _WITHOUT_S2_KEY = '_without_semantic_scholar'
     _S2_SUPPRESSED = ('', 'semantic_scholar_suppressed')
@@ -3513,7 +3547,6 @@ class EnhancedHybridReferenceChecker:
             force_all_databases
             or not isinstance(reference, dict)
             or not getattr(self, 'semantic_scholar', None)
-            or self._CALL_KEY in reference
         ):
             return self._verify_reference_once(reference, force_all_databases)
         cls = type(self)
@@ -3521,11 +3554,10 @@ class EnhancedHybridReferenceChecker:
             cls._call_counter += 1
             token = f'call-{cls._call_counter}'
             answers = cls._call_answers[token] = {}
-        reference[self._CALL_KEY] = token
-        reference[self._WITHOUT_S2_KEY] = True
         try:
             try:
-                result = self._verify_reference_once(reference)
+                result = self._verify_reference_once(
+                    reference, call_state={self._CALL_KEY: token, self._WITHOUT_S2_KEY: True})
                 if self._S2_SUPPRESSED not in answers:
                     return result  # Semantic Scholar had no part in this reference
                 reason = self._semantic_scholar_needed(result, answers)
@@ -3541,11 +3573,9 @@ class EnhancedHybridReferenceChecker:
                 "[DATABASE_TRACE] stage=semantic_scholar_needed title=%r reason=%s",
                 reference.get('title'), reason,
             )
-            reference.pop(self._WITHOUT_S2_KEY, None)
-            return self._verify_reference_once(reference)
+            return self._verify_reference_once(
+                reference, call_state={self._CALL_KEY: token, self._WITHOUT_S2_KEY: False})
         finally:
-            reference.pop(self._CALL_KEY, None)
-            reference.pop(self._WITHOUT_S2_KEY, None)
             cls._call_answers.pop(token, None)
 
     @classmethod
@@ -3568,15 +3598,48 @@ class EnhancedHybridReferenceChecker:
             return 'fewer_than_two_databases'
         return None
 
+    # These find a work by its title or repeat what the registries hold.
+    _NOT_ASKED_BY_IDENTIFIER = (
+        'open_library', 'econbiz', 'dnb', 'tib', 'zdb', 'dblp', 'acl_anthology',
+        'openreview', 'paperclip', 'springer_nature', 'google_books',
+    )
+
+    @staticmethod
+    def _identifier_lookup(reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Reduce a link the parser read no title for to its DOI or arXiv ID, or return None.
+
+        What the parser left in the fields of an unread entry is not cited
+        metadata: the title is the URL or the whole text, the year may be part
+        of the arXiv ID. verify_reference_standard compares the printed text.
+        """
+        unread = is_unread_citation(reference)
+        cited_url = reference.get('cited_url') or reference.get('url')
+        if not unread and (str(reference.get('title') or '').strip() or not cited_url):
+            return None
+        doi = extract_cited_doi(reference)
+        arxiv_id = linked_arxiv_id(reference)
+        if not doi_request_path(doi) and not arxiv_id:
+            return None
+        if arxiv_id and 'arxiv.org/' in cited_url and not extract_arxiv_id_from_url(cited_url):
+            cited_url = f'https://arxiv.org/abs/{arxiv_id}'  # no database reads math.GT/0309136
+        return {
+            'title': '', 'authors': [] if unread else reference.get('authors'),
+            'year': None if unread else reference.get('year'),
+            'doi': doi, 'url': cited_url, 'cited_url': cited_url,
+            **({'arxiv_id': arxiv_id, 'eprint': f'arXiv:{arxiv_id}'} if arxiv_id else {}),
+        }
+
     def _verify_reference_once(
         self,
         reference: Dict[str, Any],
         force_all_databases: bool = False,
+        call_state: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply post-processing checks.
 
         This is the single entry point used by CLI, WebUI, and bulk paths.
         All verification logic lives here so every mode gets identical results.
+        ``call_state`` holds the private entries of verify_reference.
         """
         self._raise_if_cancelled()
         # Repair field swaps before comparisons. This shared entry point is
@@ -3587,9 +3650,15 @@ class EnhancedHybridReferenceChecker:
         normalize_reference_components(reference)
         from refchecker.utils.citation_structure import assess_citation_structure, validate_citation_structure
         structure = validate_citation_structure(reference)
+        checker = self
+        lookup = None if force_all_databases else EnhancedHybridReferenceChecker._identifier_lookup(reference)
+        if lookup:
+            reference, checker = lookup, copy(self)
+            for name in EnhancedHybridReferenceChecker._NOT_ASKED_BY_IDENTIFIER:
+                setattr(checker, name, None)
         # Per-call attempts stay separate from the stored citation and from
         # concurrent checks using this checker instance.
-        reference = dict(reference, _arxiv_verification_attempts=[])
+        reference = dict(reference, _arxiv_verification_attempts=[], **(call_state or {}))
 
         # Configuration tracing is diagnostic only.  Keep it from preventing
         # the verification entry point from reaching its core logic when a
@@ -3617,7 +3686,12 @@ class EnhancedHybridReferenceChecker:
         else:
             # Keep the default call compatible with lightweight wrappers and
             # tests that implement the original one-argument core contract.
-            verified_data, errors, url = self._verify_reference_core(reference)
+            verified_data, errors, url = checker._verify_reference_core(reference)
+        if lookup:
+            # What the entry leaves out contradicts nothing.
+            left_out = {kind for kind, field in (('title', 'title'), ('author', 'authors'), ('year', 'year'), ('venue', 'venue'))
+                        if not reference.get(field)}
+            errors = [finding for finding in errors or [] if self._finding_kind(finding) not in left_out]
 
         self._raise_if_cancelled()
         # Post-process: ArXiv re-verify, independent ArXiv ID check
@@ -3889,16 +3963,19 @@ class EnhancedHybridReferenceChecker:
         force_all_databases: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Core verification logic — parallel API calls + retries + fallbacks."""
-        # Normal scans skip URL-only references, but an explicit "Search all DBs"
-        # request must still enter the checker pipeline.
+        # Normal scans search no database for a URL without a DOI or arXiv ID; the
+        # caller reads its page. An explicit "Search all DBs" request must still
+        # enter the checker pipeline.
+        by_identifier = not force_all_databases and self._identifier_lookup(reference) is not None
         authors = reference.get('authors', [])
-        if authors and "URL Reference" in authors and not force_all_databases:
+        url_reference = "URL Reference" in authors if authors else reference.get('url_reference')
+        if url_reference and not force_all_databases and not by_identifier:
             logger.debug("Enhanced Hybrid: Skipping verification for URL reference")
             return None, [], reference.get('cited_url') or reference.get('url')
         
         title = self._coerce_text(reference.get('title', '')).strip()
         cited_url = self._coerce_text(reference.get('cited_url') or reference.get('url'))
-        if not title and cited_url and not force_all_databases:
+        if not title and cited_url and not force_all_databases and not by_identifier:
             logger.debug(f"Enhanced Hybrid: Skipping verification for URL-only reference: {cited_url}")
             return None, [], cited_url
         
@@ -4146,6 +4223,8 @@ class EnhancedHybridReferenceChecker:
                 # Add jitter to prevent thundering herd (±25% randomization)
                 jitter = delay * 0.25 * (2 * random.random() - 1)
                 final_delay = max(0.5, delay + jitter)
+                if provider_http.adapter_retry_blocked(api_name, final_delay):
+                    continue
                 
                 logger.debug(f"Enhanced Hybrid: Waiting {final_delay:.1f}s before retrying {api_name} after {failure_type} failure")
                 self._emit_database_event(
@@ -4243,6 +4322,8 @@ class EnhancedHybridReferenceChecker:
             'sources_checked': sources_checked,
             'sources_negative': sources_negative,
         }
+        if active_failures:
+            search_finding['sources_failed'] = sorted(failed_api_names)
         if locator_outcomes:
             outcome = min(locator_outcomes, key=lambda item: {
                 'locator_collision': 0, 'locator_ambiguous': 1, 'locator_no_match': 2,
@@ -4270,11 +4351,17 @@ class EnhancedHybridReferenceChecker:
         # This handles non-academic references (websites, datasets, tools) whose
         # cited URL is valid and contains the reference title.
         web_url = reference.get('cited_url') or reference.get('url', '')
-        if web_url and web_url.startswith('http'):
+        if web_url and web_url.startswith('http') and not by_identifier:
             try:
                 from refchecker.checkers.webpage_checker import WebPageChecker
-                webpage_checker = WebPageChecker()
-                wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
+                # In a scan the page obeys the deadline and cancellation of the check and the cooldown
+                # of its site. A cited OpenReview page is also one more request to that provider.
+                in_scan = provider_http.scan_retry_after_is_tracked()
+                openreview_page = in_scan and provider_http.page_provider(
+                    WebPageChecker.reference_url(reference)) == 'openreview'
+                webpage_checker = WebPageChecker(within_scope=in_scan)
+                with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if in_scan else None):
+                    wp_data, wp_errors, wp_url = webpage_checker.verify_raw_url_for_unverified_reference(reference)
                 if wp_data:
                     from refchecker.utils.url_utils import extract_arxiv_id_from_url
                     final_url = (wp_data.get('web_metadata') or {}).get('final_url')
@@ -4287,6 +4374,19 @@ class EnhancedHybridReferenceChecker:
                 if not wp_errors:
                     return None, [search_finding], wp_url
                 web_finding = wp_errors[0]
+                subreason = web_finding.get('error_details', '')
+                if (in_scan and search_finding['verification_reason'] == 'provider_failure'
+                        and 'URL references paper' not in subreason):
+                    # A source did not answer. The page may confirm the paper, but a page
+                    # that is unreadable or does not match must not replace that failure:
+                    # the row stays unavailable and the scan checks it again. That the page asks
+                    # for a login or blocks access is kept as a hint for the user.
+                    if web_finding.get('requires_authentication'):
+                        return None, [search_finding, web_finding], wp_url
+                    if web_finding.get('access_failure_type') == 'access_blocked':
+                        hint = self._url_failure_message(subreason, web_url, 'access_blocked')
+                        search_finding['error_details'] = f"{failure_reason.rstrip('.')}. {hint}"
+                    return None, [search_finding], wp_url
                 if web_finding.get('requires_authentication'):
                     return None, wp_errors, wp_url
                 if web_finding.get('verification_reason') == 'url_access_failed':
@@ -4300,13 +4400,40 @@ class EnhancedHybridReferenceChecker:
                         **web_finding,
                         'error_details': f'{details}. {failure_reason}',
                     }], wp_url
-                subreason = web_finding.get('error_details', '')
                 return None, [search_finding, {
                     'error_type': 'unverified' if 'URL references paper' in subreason else 'url',
                     'error_details': self._url_failure_message(subreason, web_url),
                 }], wp_url
             except VerificationCancelled:
                 raise
+            except (provider_http.DeadlineReached, provider_http.RateLimited) as exc:
+                # The page was not asked or had no time to answer; that is no finding about it.
+                logger.debug("Enhanced Hybrid: Cited page not available to this check: %s", exc)
+                answered = [name for name in attempted_apis if name not in unresolved_locator_sources]
+                if openreview_page and 'openreview' in answered:
+                    # Its page was still to be asked, so OpenReview is no source without a match.
+                    answered.remove('openreview')
+                searched = self._build_unverified_error_details(answered, active_failures)
+                search_finding.update(
+                    sources_negative=sum(name not in failed_api_names for name in answered),
+                    error_details=search_finding['error_details'].removesuffix(failure_reason) + searched,
+                )
+                if search_finding['verification_reason'] in ('no_match', 'locator_no_match'):
+                    # The page could still have confirmed the paper, so the search is not complete:
+                    # the row stays unavailable and the scan checks it again.
+                    if isinstance(exc, provider_http.DeadlineReached):
+                        reason, cause = 'timeout', 'Verification timed out before the cited page answered.'
+                    else:
+                        reason, cause = 'provider_failure', (
+                            'The cited page was not requested while OpenReview limits requests (HTTP 429).'
+                            if openreview_page else PAGE_NOT_REQUESTED)
+                    search_finding.update(
+                        verification_reason=reason,
+                        error_details=f"{cause} {search_finding['error_details']}",
+                    )
+                    if openreview_page:
+                        # The recheck waits for the cooldowns of the sources named here.
+                        search_finding.setdefault('sources_failed', ['openreview'])
             except Exception as exc:
                 logger.debug(f"Enhanced Hybrid: Web page verification failed: {exc}")
 
@@ -4350,10 +4477,12 @@ class EnhancedHybridReferenceChecker:
                 logger.debug(f"Enhanced Hybrid: OpenReview search found no results in {duration:.2f}s")
                 return None, [], None, False, 'not_found', ''
                 
+        except VerificationCancelled:
+            raise
         except requests.exceptions.Timeout as e:
             duration = time.time() - start_time
             self._update_api_stats('openreview', False, duration)
-            failure_type = 'timeout'
+            failure_type = 'deadline' if isinstance(e, provider_http.DeadlineReached) else 'timeout'
             logger.debug(f"Enhanced Hybrid: OpenReview search timed out in {duration:.2f}s: {e}")
             return None, [], None, False, failure_type, self._format_failure_detail(
                 'openreview',

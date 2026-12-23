@@ -54,9 +54,8 @@ def checker(monkeypatch):
 @pytest.mark.parametrize('entry_point', ['verify_reference', 'verify_raw_url_for_unverified_reference'])
 def test_transport_failure_messages(checker, monkeypatch, error, kind, message, entry_point):
     def fail(*args, **kwargs):
-        assert kwargs.get('verify', True) is True
         raise error
-    monkeypatch.setattr(checker.session, 'get', fail)
+    monkeypatch.setattr('refchecker.checkers.webpage_checker.get_public_url', fail)
     data, findings, url = getattr(checker, entry_point)(REFERENCE)
     assert data is None
     assert url == URL
@@ -65,7 +64,6 @@ def test_transport_failure_messages(checker, monkeypatch, error, kind, message, 
     assert message in findings[0]['error_details']
     assert 'credentials-secret' not in findings[0]['error_details']
     assert checker.check_unverified_url_reference(REFERENCE) == findings[0]['error_details']
-    assert checker.session.verify is True
 
 
 @pytest.mark.parametrize(('status', 'kind', 'message'), [
@@ -83,7 +81,7 @@ def test_http_failure_messages(checker, monkeypatch, status, kind, message, entr
     response.status_code = status
     response._content = b''
     response.url = URL
-    monkeypatch.setattr(checker.session, 'get', lambda *args, **kwargs: response)
+    monkeypatch.setattr('refchecker.checkers.webpage_checker.get_public_url', lambda *args, **kwargs: response)
     data, findings, _ = getattr(checker, entry_point)(REFERENCE)
     assert data is None
     assert findings[0]['http_status'] == status
@@ -99,6 +97,24 @@ def test_exception_chain_handles_cycles():
     assert request_access_failure(error)['access_failure_type'] == 'connection_error'
 
 
+@pytest.mark.usefixtures('isolated_proxy_environment')
+def test_required_proxy_diagnostic_explains_why_page_access_was_refused(checker, monkeypatch):
+    monkeypatch.setenv('https_proxy', 'http://user:fixture-token@proxy.example:8080')
+
+    def unexpected_use(*args, **kwargs):
+        pytest.fail('A proxy-required hop must not resolve or open a connection')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', unexpected_use)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', unexpected_use)
+
+    data, findings, _ = checker.verify_reference(REFERENCE)
+    assert data is None
+    assert findings[0]['verification_reason'] == 'url_access_failed'
+    assert findings[0]['access_failure_type'] == 'proxy_error'
+    assert 'requires a network proxy' in findings[0]['error_details']
+    assert 'fixture-token' not in findings[0]['error_details']
+
+
 def test_success_after_failure_has_no_stale_diagnostic(checker, monkeypatch):
     response = requests.Response()
     response.status_code = 200
@@ -112,7 +128,7 @@ def test_success_after_failure_has_no_stale_diagnostic(checker, monkeypatch):
             raise reply
         return reply
 
-    monkeypatch.setattr(checker.session, 'get', fetch)
+    monkeypatch.setattr('refchecker.checkers.webpage_checker.get_public_url', fetch)
     assert checker.verify_reference(REFERENCE)[1][0]['access_failure_type'] == 'certificate_error'
     data, findings, _ = checker.verify_reference(REFERENCE)
     assert data is not None
@@ -124,7 +140,7 @@ def test_shared_checker_keeps_parallel_failure_reasons_separate(checker, monkeyp
         if url.endswith('/certificate'):
             raise requests.exceptions.SSLError('CERTIFICATE_VERIFY_FAILED')
         raise requests.exceptions.ReadTimeout('timeout')
-    monkeypatch.setattr(checker.session, 'get', fail)
+    monkeypatch.setattr('refchecker.checkers.webpage_checker.get_public_url', fail)
     refs = [dict(REFERENCE, cited_url=URL + '/' + suffix) for suffix in ['certificate', 'timeout'] * 5]
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(checker.verify_reference, refs))
@@ -147,7 +163,7 @@ def test_cli_bulk_and_webui_preserve_same_diagnostics(monkeypatch, failure):
         response.url = URL
         response._content = b''
         return response
-    monkeypatch.setattr(requests.Session, 'get', fetch)
+    monkeypatch.setattr('refchecker.checkers.webpage_checker.get_public_url', fetch)
     core = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
     # CLI and bulk both enter verify_reference_standard; WebUI delegates there.
     findings, url, data = core.verify_reference_standard(None, dict(REFERENCE))

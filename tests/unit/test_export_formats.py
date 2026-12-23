@@ -45,6 +45,36 @@ def test_html_and_markdown_render_verification_results():
     assert "An unresolved reference" in markdown
 
 
+@pytest.mark.parametrize("separate_snapshot", [True, False])
+@pytest.mark.parametrize("with_summary", [True, False])
+def test_partial_check_reports_unchecked_rows_and_uses_the_full_denominator(separate_snapshot, with_summary):
+    checked = {"index": 1, "title": "Checked reference", "status": "verified"}
+    unchecked = {"index": 2, "title": "Unchecked reference", "status": "pending" if separate_snapshot else "unchecked"}
+    check = _check(status="cancelled", total_refs=2, processed_refs=1, results=[checked])
+    if separate_snapshot:
+        check["unchecked_references"] = [unchecked]
+    else:
+        check["results"].append(unchecked)
+    summary = {"totalRefs": 1, "references": {"verified": 1}} if with_summary else None
+
+    model = export._model(check, corrections=False, summary=summary)
+    assert model["headline"] == "1 of 2 references checked; 1 still unchecked."
+    assert model["stats"]["total"] == 2
+    assert model["stats"]["unchecked"] == 1
+    assert model["stats"]["verified"] == 1
+    assert [row["status"] for row in model["rows"]] == ["verified", "unchecked"]
+    assert model["health"]["score"] == 65
+    markdown = export.serialize_check_to_markdown(check, summary=summary)
+    assert model["headline"] in markdown
+    assert '`unchecked`' in markdown
+
+
+def test_partial_report_score_cannot_round_up_to_100():
+    results = [{"index": i, "title": f"Reference {i}", "status": "verified"} for i in range(1, 200)]
+    check = _check(results=results, unchecked_references=[{"index": 200, "status": "pending"}])
+    assert export._model(check, corrections=False)["health"]["score"] == 99
+
+
 def test_pdf_and_docx_are_real_documents():
     pdf = export.render_check_to_pdf(_check())
     docx = export.render_check_to_docx(_check())

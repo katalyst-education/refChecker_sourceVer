@@ -43,12 +43,42 @@ import os
 import time
 import re
 from io import BytesIO
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v12'
+# Re-extract cached rows for the venue, locator/date and wrapped-hyphen fixes. v15 also drops
+# rows cached under v14 while the thesis/report typing and the print variants still changed.
+# v16 drops lists cached although LLM blocks of them were lost.
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v16'
+
+
+# The cache is shared, so the entry of a paper may only be filled with that paper.
+# These are its usual addresses in full: one that names a second paper, leads
+# elsewhere or merely resembles them gets an entry of its own. So does one that the
+# command line would take for a link to a PDF although it leads to a page.
+_OPENREVIEW_PDF = re.compile(
+    r'(?:https?://)?(?:www\.)?openreview\.net/pdf/?\?id=([\w-]{1,100})(?:&referrer=(?!\S*arxiv)[\w%.~()+-]*)?(?:#[\w-]*)?',
+    re.IGNORECASE | re.ASCII)
+_ARXIV_PAPER = re.compile(
+    r'https?://(?:(?:www\.|export\.)?arxiv\.org/(?:abs|html|(pdf))/|(?:dx\.|www\.)?doi\.org/10\.48550/arxiv\.(?=\d))'
+    r'(\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d{1,3})?(?(1)(?:\.pdf)?)/?'
+    r'(?!\S*(?:pdf|bitstreams))(?:\?(?:context=[\w.-]+|download=1))?(?:#[\w.-]*)?',
+    re.IGNORECASE | re.ASCII)
+
+
+def openreview_pdf_address(address: str) -> str:
+    """Turn an OpenReview forum address into the PDF of its paper; leave any other as it is.
+
+    The same rule as in every download of a check. Whatever is stored in the cache must
+    be loaded from the address this returns, as the entry is named after it.
+    """
+    if 'openreview.net/forum' in address.lower():
+        forum_id = parse_qs(urlparse(address).query).get('id', [None])[0]
+        if forum_id:
+            return f"https://openreview.net/pdf?id={forum_id}".strip()
+    return address
 
 
 def cache_key_for_spec(input_spec: str) -> str:
@@ -57,22 +87,16 @@ def cache_key_for_spec(input_spec: str) -> str:
     Handles arXiv IDs/URLs, OpenReview forum URLs, other HTTP URLs,
     and local file paths.
     """
-    spec = input_spec.strip()
+    spec = openreview_pdf_address(input_spec.strip())
 
-    # OpenReview forum URL → openreview_{id}
-    if 'openreview.net/forum' in spec or 'openreview.net/pdf' in spec:
-        parsed = urlparse(spec)
-        params = parse_qs(parsed.query)
-        forum_id = params.get('id', [None])[0]
-        if forum_id:
-            return f"openreview_{forum_id}"
+    openreview_paper = _OPENREVIEW_PDF.fullmatch(spec)
+    if openreview_paper:
+        return f"openreview_{openreview_paper.group(1)}"
 
-    # arXiv URL → arxiv_{id}
     if spec.startswith('http'):
-        from refchecker.utils.url_utils import extract_arxiv_id_from_url
-        arxiv_id = extract_arxiv_id_from_url(spec)
-        if arxiv_id:
-            return f"arxiv_{arxiv_id}"
+        arxiv_paper = _ARXIV_PAPER.fullmatch(spec)
+        if arxiv_paper:
+            return f"arxiv_{arxiv_paper.group(2)}"
         # Generic URL — use sha256 prefix
         url_hash = hashlib.sha256(spec.encode()).hexdigest()[:16]
         return f"url_{url_hash}"
@@ -108,6 +132,60 @@ def get_cached_artifact_path(
     if create_dir:
         os.makedirs(entry_dir, exist_ok=True)
     return os.path.join(entry_dir, filename)
+
+
+# Everything the app writes into the cache folder, as name patterns: a dict is a
+# folder, None a file. Saving the setting and clearing the cache both rely on it,
+# so a new kind of cache file must be added here. Includes names of earlier
+# versions and temporary files left by an interrupted write.
+_CACHE_ENTRY = {
+    r'(paper|paper_body|ai_body)\.pdf': None,
+    r'bibliography(_([\w.-]{1,48}_)?[0-9a-f]{16})?\.json': None,
+    r'(thumbnail|preview|page_\d{4,})\.png': None,
+    r'tmp[a-z0-9_]{8}(\.pdf\.tmp|\.png)': None,
+}
+_HASHED_JSON = {r'[0-9a-f]{64}\.json': None}
+_CACHE_LAYOUT = {
+    r'arxiv_\d{4}\.\d{4,5}(v\d+)?': _CACHE_ENTRY,
+    r'arxiv_[A-Za-z-]+': {r'\d{7}': _CACHE_ENTRY},
+    r'openreview_[\w-]+': _CACHE_ENTRY,
+    r'(url|spec|file_[\w.-]{0,60})_[0-9a-f]{16}': _CACHE_ENTRY,
+    r'llm_responses': _HASHED_JSON,
+    r'api_cache': {r'[a-z_]+': _HASHED_JSON},
+    r'paper_text': {
+        r'\d+(\.txt|\.txt\.tmp|\.gen\.pdf)': None,
+        r'tmp[a-z0-9_]{8}': {r'preview\.pdf': None},
+    },
+    r'annotated': {r'\d+-(corrections|highlighted)\.pdf': None},
+    r'provider_state\.sqlite3(-journal|-wal|-shm)?': None,
+}
+# Put into any folder by the system or a NAS; neither ours nor a sign of other use.
+_SYSTEM_ENTRIES = {'.DS_Store', 'Thumbs.db', 'desktop.ini', 'lost+found', '@eaDir'}
+
+
+def scan_cache_dir(cache_dir: str, layout: Optional[Dict[str, Any]] = None) -> Tuple[List[str], List[str], bool]:
+    """Return our cache files, our folders (innermost first) and whether anything else is there."""
+    files: List[str] = []
+    folders: List[str] = []
+    has_other = False
+    with os.scandir(os.path.realpath(cache_dir)) as entries:
+        for entry in entries:
+            children = next((value for pattern, value in (layout or _CACHE_LAYOUT).items()
+                             if re.fullmatch(pattern, entry.name)), False)
+            try:
+                if children is None and entry.is_file(follow_symlinks=False):
+                    files.append(entry.path)
+                # realpath differs for symlinks and Windows junctions: never enter those.
+                elif children and entry.is_dir() and os.path.realpath(entry.path) == entry.path:
+                    inner_files, inner_folders, inner_other = scan_cache_dir(entry.path, children)
+                    files += inner_files
+                    folders += [*inner_folders, entry.path]
+                    has_other = has_other or inner_other
+                elif entry.name not in _SYSTEM_ENTRIES:
+                    has_other = True
+            except OSError:  # unreadable, or a link that leads nowhere
+                has_other = True
+    return files, folders, has_other
 
 
 def llm_cache_identity_from_extractor(llm_extractor: Any, extraction_mode: Optional[str] = None) -> str:

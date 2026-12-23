@@ -32,11 +32,12 @@ import logging
 import re
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
-from refchecker.utils.doi_utils import extract_doi_from_url
+from refchecker.utils.doi_utils import doi_request_path, extract_doi_from_url
 from refchecker.utils.text_utils import normalize_author_name, normalize_text, clean_title_basic, find_best_match, is_name_match, compare_authors, clean_title_for_search
 from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch
 from refchecker.config.settings import get_config
 from refchecker.utils.provider_diagnostics import note_exception, note_response
+from refchecker.utils import provider_http
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -72,11 +73,21 @@ class OpenAlexReferenceChecker:
         if email:
             self.headers["User-Agent"] += f" mailto:{email}"
         
-        # Rate limiting parameters - OpenAlex allows 10 requests per second
-        self.request_delay = 0.1  # 100ms between requests (10 req/sec)
+        # Minimum spacing between request starts, kept across all OpenAlex
+        # checkers and threads by provider_http.
+        self.request_delay = provider_http.MIN_INTERVAL_SECONDS['openalex']
         self.max_retries = 3
         self.backoff_factor = 2  # Exponential backoff factor
     
+    def _get(self, endpoint: str, params: Dict[str, Any], stage: str) -> requests.Response:
+        """GET through the pacing and HTTP 429 handling shared by all OpenAlex requests."""
+        def send(timeout):
+            response = requests.get(endpoint, headers=self.headers, params=params, timeout=timeout)
+            note_response('openalex', stage, response)
+            return response
+
+        return provider_http.request('openalex', send, timeout=30, min_interval=self.request_delay)
+
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response, trace_provider_search
         cache_q = f"{query}|{year}|{limit}"
@@ -111,20 +122,7 @@ class OpenAlexReferenceChecker:
         last_error = 'no response'
         for attempt in range(self.max_retries):
             try:            
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                note_response('openalex', 'title_search', response)
-                
-                # Check for rate limiting (OpenAlex returns 429 for rate limits)
-                if response.status_code == 429:
-                    last_error = 'HTTP 429'
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                    try:
-                        wait_time = min(int(response.headers.get('Retry-After')) + 1, 30)
-                    except (TypeError, ValueError, AttributeError):
-                        pass
-                    logger.debug(f"OpenAlex rate limit exceeded. Retrying in {wait_time:.2f} seconds...")
-                    time.sleep(wait_time)
-                    continue
+                response = self._get(endpoint, params, 'title_search')
                 
                 # Check for other errors
                 response.raise_for_status()
@@ -136,6 +134,10 @@ class OpenAlexReferenceChecker:
                 logger.debug(f"OpenAlex search returned {len(results)} results for query: {query[:50]}...")
                 return results
                 
+            except (provider_http.RateLimited, provider_http.DeadlineReached):
+                # HTTP 429 has its own bounded attempts, and past the deadline of the
+                # check nothing is sent: this loop adds no attempt and no wait.
+                raise
             except requests.exceptions.RequestException as e:
                 note_exception('openalex', 'title_search', e)
                 status = getattr(getattr(e, 'response', None), 'status_code', None)
@@ -153,16 +155,17 @@ class OpenAlexReferenceChecker:
             f"(rate limit or connection error; last error: {last_error})"
         )
     
-    def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
+    def get_work_by_doi(self, doi: str, *, raise_failure: bool = False) -> Optional[Dict[str, Any]]:
+        """Return the work or None. No search follows a lookup without a title, so that one raises its failure."""
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'openalex', 'get_by_doi', doi)
         if hit is not None:
             return hit
-        result = self._get_work_by_doi_uncached(doi)
+        result = self._get_work_by_doi_uncached(doi, **({'raise_failure': True} if raise_failure else {}))
         cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'get_by_doi', doi, result)
         return result
 
-    def _get_work_by_doi_uncached(self, doi: str) -> Optional[Dict[str, Any]]:
+    def _get_work_by_doi_uncached(self, doi: str, *, raise_failure: bool = False) -> Optional[Dict[str, Any]]:
         # Clean DOI - remove any prefixes
         clean_doi = doi
         if doi.startswith('doi:'):
@@ -172,27 +175,20 @@ class OpenAlexReferenceChecker:
         if doi.startswith('http://doi.org/'):
             clean_doi = doi[15:]
         
-        endpoint = f"{self.base_url}/works/doi:{clean_doi}"
+        path = doi_request_path(clean_doi)
+        if not path:
+            return None
+        endpoint = f"{self.base_url}/works/doi:{path}"
         
         params = {
             "select": OPENALEX_WORK_FIELDS,
         }
+        failure = None
         
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
             try:
-                # Add delay to respect rate limits
-                time.sleep(self.request_delay)
-                
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
-                note_response('openalex', 'doi_lookup', response)
-                
-                # Check for rate limiting
-                if response.status_code == 429:
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
-                    logger.debug(f"OpenAlex rate limit exceeded. Retrying in {wait_time:.2f} seconds...")
-                    time.sleep(wait_time)
-                    continue
+                response = self._get(endpoint, params, 'doi_lookup')
                 
                 # If not found, return None
                 if response.status_code == 404:
@@ -207,7 +203,12 @@ class OpenAlexReferenceChecker:
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")
                 return work_data
                 
+            except (provider_http.RateLimited, provider_http.DeadlineReached) as e:
+                # As before, a lookup the provider keeps refusing finds nothing.
+                failure = e
+                break
             except requests.exceptions.RequestException as e:
+                failure = e
                 note_exception('openalex', 'doi_lookup', e)
                 wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
                 logger.debug(f"OpenAlex request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
@@ -215,6 +216,8 @@ class OpenAlexReferenceChecker:
         
         # If we get here, all retries failed
         logger.error(f"Failed to get work by DOI from OpenAlex after {self.max_retries} attempts")
+        if raise_failure and failure is not None:
+            raise failure
         return None
     
     def compare_authors(self, cited_authors: List[str], openalex_authors: List[Dict[str, Any]]) -> Tuple[bool, str]:
@@ -371,7 +374,8 @@ class OpenAlexReferenceChecker:
         
         if doi:
             # Try to get the work by DOI
-            work_data = self.get_work_by_doi(doi)
+            only_identifier = not (title or raw_text)
+            work_data = self.get_work_by_doi(doi, **({'raise_failure': True} if only_identifier else {}))
             
             if work_data:
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")

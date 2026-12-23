@@ -1,19 +1,22 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import { useShallow } from 'zustand/react/shallow'
 import * as api from '../../utils/api'
-import { logger } from '../../utils/logger'
 import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import Button from '../common/Button'
+import DetailButton from '../Detail/DetailButton'
+import { ShareIcon } from '../Detail/DetailIcons'
 import ShareModal from '../Modals/ShareModal'
 import ActionPanelGrid from './ActionPanelGrid'
 import ArticleAssistant from './ArticleAssistant'
 import ReferenceReextractionButton from './ReferenceReextractionButton'
+import useCancelCheck from '../../hooks/useCancelCheck'
 import DocumentViewer from './DocumentViewer'
+import { buildCitationViewerSpans } from '../../utils/citationViewer'
 
 // API base URL for thumbnails - use empty string to use relative URLs via Vite proxy
 const API_BASE = ''
@@ -38,29 +41,6 @@ const extractionValueStyle = { color: 'var(--color-text-secondary)', fontWeight:
 //     flashes that entry INSIDE the same PDF (hyperlinking to the reference list
 //     in-document) rather than switching a React tab.
 // Returns [] for no target so callers can render nothing without branching.
-function buildCitationViewerSpans(citationTarget) {
-  if (!citationTarget?.text) return []
-  const hasRefTitle = !!citationTarget.refTitle
-  const spans = [{
-    quote: citationTarget.text,
-    status: citationTarget.status,
-    refId: citationTarget.refId,
-    refTitle: citationTarget.refTitle,
-    label: citationTarget.label,
-    refEntryIndex: hasRefTitle ? 1 : undefined,
-  }]
-  if (hasRefTitle) {
-    spans.push({
-      quote: citationTarget.refTitle,
-      refId: citationTarget.refId,
-      refTitle: citationTarget.refTitle,
-      label: 'Reference-list entry',
-      kind: 'ref-entry',
-    })
-  }
-  return spans
-}
-
 // Raster page-image overlay for preview and search.
 function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount, onClose, onPreviewError }) {
   // Seeded from the parent's prefetched probe when available so the overlay
@@ -620,7 +600,8 @@ function renderSourceMethodLine({
     )
   }
 
-  if (lowerKind === 'text' && checkId) {
+  // Converted uploads have a text bibliography, but use the uploaded-file link below.
+  if (lowerKind === 'text' && sourceType !== 'file' && checkId) {
     return (
       <p 
         className="text-sm"
@@ -669,8 +650,6 @@ export default function StatusSection({ reextraction }) {
     currentCheckId,
     sessionId,
     stats: checkStoreStats,
-    cancelCheck: storeCancelCheck,
-    setError,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     statusMessage: s.statusMessage,
@@ -681,10 +660,9 @@ export default function StatusSection({ reextraction }) {
     currentCheckId: s.currentCheckId,
     sessionId: s.sessionId,
     stats: s.stats,
-    cancelCheck: s.cancelCheck,
-    setError: s.setError,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, updateHistoryProgress, history } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, history } = useHistoryStore()
+  const { cancel: cancelViewedCheck } = useCancelCheck()
 
   // Get the history item for the current check (may have the correct title from addToHistory)
   const historyItem = history.find(h => h.id === selectedCheckId)
@@ -828,7 +806,7 @@ export default function StatusSection({ reextraction }) {
   }, [citationRequest?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The locatable spans handed to DocumentViewer for the citation view.
-  const citationSpans = buildCitationViewerSpans(citationTarget)
+  const citationSpans = useMemo(() => buildCitationViewerSpans(citationTarget), [citationTarget])
   const closeCitationViewer = () => { setCitationTarget(null); clearCitationRequest() }
 
   // Close thumbnail overlay on Escape key
@@ -1320,7 +1298,7 @@ export default function StatusSection({ reextraction }) {
           {renderThumbnail()}
           <div className="flex-1 min-w-0">
             {displayTitle && (
-              <h3
+              <p
                 className="font-medium"
                 style={{
                   color: 'var(--color-text-primary)',
@@ -1329,7 +1307,7 @@ export default function StatusSection({ reextraction }) {
                 }}
               >
                 {displayTitle}
-              </h3>
+              </p>
             )}
             {/* Hide source info for pasted text since it shows the file path or text content */}
             {sourceInfo && thumbnailInfo?.type !== 'text' && (
@@ -1459,50 +1437,17 @@ export default function StatusSection({ reextraction }) {
               size="pill"
               variant="outline"
               style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}
-              onClick={async () => {
-                if (!viewedCheckSessionId) return
-                try {
-                  logger.info('StatusSection', `Cancelling check ${viewedCheckSessionId}`)
-                  await api.cancelCheck(viewedCheckSessionId)
-                  // Update history item status
-                  if (selectedCheckId) {
-                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                  }
-                  // Only update checkStore if cancelling the current session
-                  if (viewedCheckSessionId === sessionId) {
-                    storeCancelCheck()
-                  }
-                } catch (error) {
-                  logger.error('StatusSection', 'Failed to cancel', error)
-                  // Still mark as cancelled since the check may have already finished
-                  if (selectedCheckId) {
-                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                  }
-                  if (viewedCheckSessionId === sessionId) {
-                    storeCancelCheck()
-                  }
-                  setError(error.response?.data?.detail || error.message || 'Failed to cancel')
-                }
-              }}
+              onClick={cancelViewedCheck}
             >
               Cancel
             </Button>
           )}
         </div>
         {isCompleted && (
-          <button
-            type="button"
-            onClick={() => setShowShare(true)}
-            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-            title="Download these results as HTML, PDF, Markdown, or Word"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-            </svg>
+          <DetailButton kind="primary" icon={ShareIcon} className="ml-auto" onClick={() => setShowShare(true)}
+            title="Download these results as HTML, PDF, Markdown, or Word">
             Share results
-          </button>
+          </DetailButton>
         )}
         {feedback && (
           <div className="w-full min-w-0 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>

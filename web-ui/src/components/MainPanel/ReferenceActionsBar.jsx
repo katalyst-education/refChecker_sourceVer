@@ -810,7 +810,7 @@ export function ReferenceRowActions({
           <button
               type="button"
               onClick={openEditor}
-              disabled={disableFor(reverifyBusy)}
+              disabled={disableFor(reverifyBusy) || !onEditMetadata}
               className="px-2.5 py-1 rounded-md font-medium"
               style={styleFor(reverifyBusy)}
               title="Edit the extracted title, authors, year, venue, and identifiers, then verify the changes"
@@ -841,12 +841,12 @@ export function ReferenceRowActions({
           </button>
           <button
               type="button"
-              onClick={() => onRemove(reference, displayIndex)}
-              disabled={disableFor(removeBusy)}
+              onClick={() => onRemove?.(reference, displayIndex)}
+              disabled={disableFor(removeBusy) || !onRemove}
               className="px-2.5 py-1 rounded-md font-medium"
               style={{
                 ...styleFor(removeBusy),
-                color: 'var(--color-error, #ef4444)',
+                color: 'var(--sv-tag-red)',
                 borderColor: 'var(--color-error, #ef4444)55',
               }}
               title="Remove this reference from the check"

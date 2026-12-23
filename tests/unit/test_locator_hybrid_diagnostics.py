@@ -9,6 +9,7 @@ from backend.reference_result import project_verification_result
 from refchecker.checkers.crossref import CrossRefReferenceChecker
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.bulk_pipeline import BulkVerificationCache
+from refchecker.utils import provider_http
 
 
 TITLE = 'Duzsebeig bogwuobg for cchlsebnule silicon segoh cells'
@@ -51,6 +52,23 @@ def test_unresolved_coordinate_outcomes_survive_hybrid_and_projection(monkeypatc
     assert projected['status'] == row_status
     assert projected['locator_recovery']['status'] == status
     assert projected['errors'][0]['locator_recovery']['status'] == status
+
+
+@pytest.mark.parametrize('records,status,reason', [
+    ([], 'no_match', 'provider_failure'),
+    ([{**WORK, 'title': ['Mechanical properties of sfaap']}], 'locator_collision', 'locator_collision'),
+    ([WORK, {**WORK, 'DOI': '10.1234/second'}], 'ambiguous', 'locator_ambiguous'),
+])
+def test_only_a_missing_coordinate_match_stays_open_when_the_cited_page_was_not_asked(monkeypatch, records, status, reason):
+    """In a scan the cooldown of OpenReview refuses the page; records found at the coordinates remain the result."""
+    checker = hybrid(monkeypatch, records)
+    scan = provider_http.ScanRetryAfter()
+    scan.note('openreview', 3600)
+    with scan.track():
+        _, findings, _ = checker.verify_reference({**CITED, 'cited_url': 'https://openreview.net/forum?id=fixture'})
+    assert findings[0]['verification_reason'] == reason
+    assert findings[0]['locator_recovery']['status'] == status
+    assert ('sources_failed' in findings[0]) is (reason == 'provider_failure')
 
 
 @pytest.mark.parametrize('force_all', [False, True])

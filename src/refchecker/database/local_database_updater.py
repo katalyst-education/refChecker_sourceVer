@@ -769,6 +769,15 @@ def update_dblp_database(db_path: str, source_file: Optional[str] = None) -> Dat
         temp_db_path = os.path.join(tmp_dir, 'dblp.db')
         inserted = build_dblp_database_from_xml_gz(temp_db_path, xml_gz_path)
 
+        # An empty dump must not replace the records on disk; the stored ETag
+        # stays as well, so the next run asks for the dump again.
+        if inserted == 0:
+            return DatabaseUpdateOutcome(
+                updated=False,
+                skipped=False,
+                message='DBLP build produced no paper records',
+            )
+
         conn = _connect_sqlite(temp_db_path)
         try:
             _write_metadata(
@@ -1080,7 +1089,8 @@ def update_openalex_database(
     try:
         _ensure_common_schema(conn)
         inserted = 0
-        newest_date = since or ''
+        newest_date = since
+        failed_partition = None
 
         for partition_date, prefix in partitions:
             files = list_openalex_partition_files(session, prefix)
@@ -1102,9 +1112,15 @@ def update_openalex_database(
                                 min_year=min_year,
                             )
                 except Exception as exc:
-                    logger.warning('Skipping OpenAlex file %s: %s', key, exc)
+                    logger.error('OpenAlex file %s failed: %s', key, exc)
+                    failed_partition = partition_date
+                    break
                 finally:
                     response.close()
+            if failed_partition:
+                # The sync date is the only record of what is imported, so stop
+                # here: the next run resumes with this partition.
+                break
             newest_date = partition_date
             _write_openalex_progress_metadata(conn, newest_date, min_year)
 
@@ -1122,6 +1138,13 @@ def update_openalex_database(
         )
     finally:
         conn.close()
+
+    if failed_partition:
+        return DatabaseUpdateOutcome(
+            updated=False,
+            skipped=False,
+            message=f'OpenAlex update incomplete: partition {failed_partition} failed; the next run resumes there',
+        )
 
     if inserted == 0:
         return DatabaseUpdateOutcome(
@@ -1288,6 +1311,14 @@ def update_crossref_database(
         temp_db_path = os.path.join(tmp_dir, 'crossref.db')
         publication_count = build_crossref_database_from_local_sources(temp_db_path, source_paths)
 
+        # An empty seed must not replace the records on disk.
+        if publication_count == 0:
+            return DatabaseUpdateOutcome(
+                updated=False,
+                skipped=True,
+                message='CrossRef seed sources contained no DOI-bearing records',
+            )
+
         conn = _connect_sqlite(temp_db_path)
         try:
             _write_metadata(
@@ -1306,13 +1337,6 @@ def update_crossref_database(
             conn.close()
 
         os.replace(temp_db_path, db_path)
-
-    if publication_count == 0:
-        return DatabaseUpdateOutcome(
-            updated=False,
-            skipped=True,
-            message='CrossRef seed sources contained no DOI-bearing records',
-        )
 
     return DatabaseUpdateOutcome(
         updated=True,

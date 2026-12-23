@@ -21,17 +21,47 @@ def bibliography():
     return '\n'.join(entries)
 
 
-def test_valid_selected_entry_uses_shared_parser_despite_other_invalid_entries():
+@pytest.mark.parametrize('failure', ['empty', 'exception'])
+def test_valid_selected_entry_falls_back_to_shared_regex_parser(failure):
     checker = _make_cli_checker(None)
     checker.llm_extractor = Mock()
+    if failure == 'exception':
+        checker.llm_extractor.extract_references.side_effect = RuntimeError('synthetic provider failure')
+    else:
+        checker.llm_extractor.extract_references.return_value = []
 
     selected = checker.parse_reference_entry(bibliography(), 49)
 
     assert selected['entry_number'] == 49
     assert selected['authors'] == ['A. Author']
     assert selected['title'] == 'A cited article numbered 49'
-    checker.llm_extractor.extract_references.assert_not_called()
+    # Selected re-extraction is LLM-first like the full parse: one request
+    # for the selected source entry only.
+    checker.llm_extractor.extract_references.assert_called_once_with(
+        '[49] A. Author, “A cited article numbered 49,” Journal, 2020.')
     assert checker.last_reference_parser_method == 'regex'
+
+
+def test_selected_entry_with_collapsed_regex_byline_is_extracted_by_llm():
+    names = ['Micah D. Dorn', 'Ada Quill', 'Bo Vemble', 'Cy Zorn', 'Di Pell',
+             'Eve Tarrow', 'Fay Lune', 'Gus Moss', 'Hal Fenn']
+    entries = [
+        '[1] A. Author, Methods for observations, 2024.',
+        '[2] B. Author, Methods for comparison, 2023.',
+        f'[25] {", ".join(names)}, Synthetic lunar retrieval benchmarks (2023).',
+    ]
+    checker = _make_cli_checker(None)
+    assert checker.parse_reference_entry('\n'.join(entries), 25)['authors'] == ['Micah D']  # offline limit
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = [
+        f'{"*".join(names)}#Synthetic lunar retrieval benchmarks#Synthetic Venue#2023#',
+    ]
+
+    selected = checker.parse_reference_entry('\n'.join(entries), 25)
+
+    assert (selected['entry_number'], selected['authors'], selected['title'], selected['year']) == (
+        25, names, 'Synthetic lunar retrieval benchmarks', 2023)
+    assert selected['extraction_provenance']['parser'] == 'llm'
 
 
 def test_selected_entry_preserves_repeated_author_context():

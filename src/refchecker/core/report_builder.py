@@ -85,6 +85,7 @@ class ReportBuilder:
                     paper_provider_health=payload.get("paper_provider_health"),
                     citation_order=payload.get("citation_order"),
                     paper_citation_order=payload.get("paper_citation_order"),
+                    paper_incomplete_extraction=payload.get("paper_incomplete_extraction"),
                     retractions=payload.get("retractions"),
                     paper_retractions=payload.get("paper_retractions"),
                 )
@@ -101,6 +102,7 @@ class ReportBuilder:
         paper_provider_health: Optional[List[Dict[str, Any]]] = None,
         citation_order: Optional[Dict[str, Any]] = None,
         paper_citation_order: Optional[List[Dict[str, Any]]] = None,
+        paper_incomplete_extraction: Optional[List[Dict[str, Any]]] = None,
         retractions: Optional[Dict[str, Any]] = None,
         paper_retractions: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
@@ -124,6 +126,8 @@ class ReportBuilder:
                 document['citation_order'] = citation_order
             if paper_citation_order is not None:
                 document['paper_citation_order'] = paper_citation_order
+            if paper_incomplete_extraction:
+                document['paper_incomplete_extraction'] = paper_incomplete_extraction
             if retractions is not None:
                 document['retractions'] = retractions
             if paper_retractions is not None:

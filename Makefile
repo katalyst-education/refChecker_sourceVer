@@ -90,7 +90,7 @@ docker-build:
 # Run Docker container
 docker-run:
 	docker run -it --rm \
-		-p 8000:8000 \
+		-p 127.0.0.1:8000:8000 \
 		-v refchecker-data:/app/data \
 		--env-file .env \
 		$(DOCKER_IMAGE):latest
@@ -98,7 +98,7 @@ docker-run:
 # Build and test Docker image (for CI)
 docker-test:
 	docker build -t $(DOCKER_IMAGE):test .
-	docker run --rm -d --name refchecker-test -p 8001:8000 $(DOCKER_IMAGE):test
+	docker run --rm -d --name refchecker-test -p 127.0.0.1:8001:8000 $(DOCKER_IMAGE):test
 	@echo "Waiting for container to start..."
 	@sleep 5
 	@curl -sf http://localhost:8001/api/health && echo "Health check passed!" || (docker logs refchecker-test && docker stop refchecker-test && exit 1)

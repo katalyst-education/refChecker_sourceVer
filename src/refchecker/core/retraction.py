@@ -16,9 +16,8 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-import requests
-
 from refchecker.utils.doi_utils import extract_cited_doi
+from refchecker.utils import provider_http
 
 _OPENALEX = "https://api.openalex.org/works"
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"'<>]+", re.IGNORECASE)
@@ -53,7 +52,7 @@ def _default_fetch(dois: List[str]) -> Dict[str, Dict[str, Any]]:
             "per_page": 50,
         }
         try:
-            r = requests.get(_OPENALEX, params=params, headers=headers, timeout=20.0)
+            r = provider_http.get(_OPENALEX, params=params, headers=headers, timeout=20.0)
             if r.status_code != 200:
                 continue
             for w in (r.json().get("results") or []):
@@ -61,6 +60,8 @@ def _default_fetch(dois: List[str]) -> Dict[str, Dict[str, Any]]:
                 if d and isinstance(w.get("is_retracted"), bool):
                     out[d] = {"is_retracted": w["is_retracted"],
                               "title": w.get("display_name")}
+        except provider_http.RateLimited:
+            break  # the remaining DOIs would be refused as well
         except Exception:
             continue
     return out

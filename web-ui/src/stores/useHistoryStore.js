@@ -3,15 +3,67 @@ import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
 import { referenceMatchesIdentity } from '../utils/referenceIdentity'
+import { mergeScanReferences, withFirstReferenceCheck } from '../utils/scanReferences'
 import { getCorrectionCandidate } from '../utils/formatters'
 import { previewCorrection, revertCorrectionPreview } from '../utils/correctionFields'
+import { computeReferenceStats } from '../utils/referenceStatus'
 
 const DETAIL_CACHE_TTL_MS = 30 * 1000
 let checkSelectionVersion = 0
 let batchSelectionVersion = 0
+// Batch data requests in the order they were sent, and the newest one shown.
+// A load and a refresh of the same batch can overlap in either direction.
+let batchRequestVersion = 0
+let batchShownVersion = 0
 const terminalRefreshVersions = new Map()
+// Counts server-confirmed reference changes per check. A detail response that
+// was requested before such a change may still describe the earlier state.
+const referenceMutationVersions = new Map()
+const referenceMutationVersion = checkId => referenceMutationVersions.get(String(checkId)) || 0
 const ACTIVE_CHECK_STATUSES = ['in_progress', 'checking']
 const TERMINAL_CHECK_STATUSES = ['completed', 'cancelled', 'error']
+const needsUncheckedDetails = check => check?.status === 'cancelled' && !Array.isArray(check.unchecked_references)
+
+const referenceCountFields = {
+  errors_count: 'errorsCount', warnings_count: 'warningsCount', suggestions_count: 'suggestionsCount',
+  unverified_count: 'withUnverified', refs_with_errors: 'withErrors', refs_with_warnings_only: 'withWarnings',
+  refs_with_suggestions_only: 'withSuggestions', refs_verified: 'verified', verified_count: 'verified',
+}
+const referenceStateFields = ['results', 'unchecked_references', 'reference_lists', 'total_refs', 'processed_refs', ...Object.keys(referenceCountFields)]
+const withReferenceCounts = (item, results) => {
+  const next = computeReferenceStats(results)
+  const partial = item.total_refs > results.length
+  const previous = partial ? computeReferenceStats(item.results) : null
+  const counts = Object.fromEntries(Object.entries(referenceCountFields).map(([field, count]) => [field,
+    partial && Number.isFinite(item[field])
+      ? Math.max(0, item[field] + (next?.[count] ?? 0) - (previous?.[count] ?? 0))
+      : next?.[count] ?? 0,
+  ]))
+  return { ...item, ...counts, results }
+}
+// A history list requested before a confirmed reference change may still hold
+// the earlier rows. Its metadata is current; the newer rows and their counters
+// stay together, even if the list entry carries no results.
+const keepNewerReferenceState = (fetched, requestedVersions, { history, selectedCheck }) => {
+  if ((requestedVersions.get(String(fetched.id)) || 0) === referenceMutationVersion(fetched.id)) return fetched
+  const existing = history.find(item => item.id === fetched.id)
+  const current = Array.isArray(existing?.results) ? existing : selectedCheck?.id === fetched.id ? selectedCheck : existing
+  if (!current) return fetched
+  const fields = referenceStateFields.filter(field => Object.hasOwn(current, field))
+  return { ...fetched, ...Object.fromEntries(fields.map(field => [field, current[field]])) }
+}
+
+/**
+ * Processed count for a history row reconciled with its detail. Prefers the
+ * backend value; older API responses omit it, and then a completed check has
+ * processed all of its references (as buildReferenceSummary assumes), while a
+ * running one counts the results that already have a status.
+ */
+export function reconciledProcessedRefs(detail, results = []) {
+  if (detail?.processed_refs != null) return detail.processed_refs
+  if (detail?.status === 'completed' && !results.length) return detail.total_refs || 0
+  return results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+}
 
 /**
  * Store for check history management
@@ -29,20 +81,23 @@ export const useHistoryStore = create((set, get) => ({
   // "← Back to batch" link.
   selectedBatchId: null,
   selectedBatch: null, // { batch_id, batch_label?, total, checks: [...] }
+  detailBatchCandidate: null, // { checkId, batchId }; routing only, until detail confirms membership
   isLoadingBatch: false,
   batchError: null, // set when selectBatch fails/times out so the view can offer Retry
   isLoading: false,
   isLoadingDetail: false,
+  detailError: false,
+  detailErrorStatus: null,
   detailCache: {}, // checkId -> { check, fetchedAt }
   error: null,
   placeholderAdded: false, // tracks whether we've already injected the placeholder automatically
-  scrollTrigger: 0, // incremented to trigger scroll-to-top in HistoryList
 
   // Actions
   fetchHistory: async (limit = 50) => {
     logger.info('HistoryStore', 'fetchHistory called')
     set({ isLoading: true, error: null })
     try {
+      const requestedVersions = new Map(referenceMutationVersions)
       const response = await api.getHistory(limit)
       const fetched = response.data
       let historyWorking = Array.isArray(fetched) ? [...fetched] : []
@@ -55,11 +110,17 @@ export const useHistoryStore = create((set, get) => ({
       if (currentItem && hasActiveCheck && currentItem.status !== 'in_progress') {
         logger.info('HistoryStore', 'Detected completed/non-in-progress state for current check, hydrating detail', { id: currentItem.id, status: currentItem.status })
         try {
+          const mutationVersion = referenceMutationVersion(currentItem.id)
           const detail = (await api.getCheckDetail(currentItem.id)).data
+          const live = useCheckStore.getState()
+          const stillCurrent = live.status === 'checking' && live.currentCheckId === currentItem.id
+            && live.sessionId === checkState.sessionId && detail?.id === currentItem.id
+            && (!detail.session_id || detail.session_id === live.sessionId)
+            && mutationVersion === referenceMutationVersion(currentItem.id)
 
           const verifiedCount = Math.max((detail.total_refs || 0) - (detail.errors_count || 0) - (detail.warnings_count || 0) - (detail.suggestions_count || 0) - (detail.unverified_count || 0), 0)
 
-          useCheckStore.setState({
+          if (stillCurrent) useCheckStore.setState({
             status: detail.status || 'completed',
             statusMessage: detail.status === 'completed' ? 'Check completed' : `Status: ${detail.status || ''}`,
             currentCheckId: detail.id,
@@ -107,7 +168,7 @@ export const useHistoryStore = create((set, get) => ({
           // Prefer backend progress; processed count is pipeline progress, not a
           // status bucket. The fallback is only for older API responses.
           const results = Array.isArray(detail.results) ? detail.results : []
-          const processedRefs = detail.processed_refs ?? results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+          const processedRefs = reconciledProcessedRefs(detail, results)
 
           // Update the item with full progress info
           historyWorking = historyWorking.map(h => h.id === item.id
@@ -174,11 +235,13 @@ export const useHistoryStore = create((set, get) => ({
       // Merge fetched history with in-memory state, preserving WebSocket-provided updates
       // that are "more complete" (e.g., completed > in_progress)
       const statusPriority = { 'completed': 3, 'error': 2, 'cancelled': 2, 'in_progress': 1, 'idle': 0 }
-      const currentHistory = get().history
+      const currentState = get()
+      const currentHistory = currentState.history
 
       // First, merge fetched items with existing in-memory state
-      const mergedHistory = historyWithActive.map(fetched => {
-        const existing = currentHistory.find(h => h.id === fetched.id)
+      const mergedHistory = historyWithActive.map(listed => {
+        const existing = currentHistory.find(h => h.id === listed.id)
+        const fetched = keepNewerReferenceState(listed, requestedVersions, currentState)
         if (!existing) return fetched
 
         // If in-memory status is "more complete" than fetched, preserve in-memory data
@@ -220,18 +283,21 @@ export const useHistoryStore = create((set, get) => ({
       logger.info('HistoryStore', `Set ${mergedHistory.length} history items (merged)`)
 
       // Keep selected check detail in sync with updated history status
-      const { selectedCheckId, selectedCheck } = get()
+      const { selectedCheckId, selectedCheck, isLoadingDetail, detailError } = get()
       const selectedFromList = historyWithActive.find(h => h.id === selectedCheckId)
       const statusChanged = selectedFromList && selectedCheck && selectedFromList.status !== selectedCheck.status
-      const needsDetailRefresh = selectedCheckId !== null && selectedCheckId !== -1 && (statusChanged || !selectedCheck)
+      const needsDetailRefresh = !isLoadingDetail && !detailError && selectedCheckId > 0 && (statusChanged || !selectedCheck)
 
       if (needsDetailRefresh) {
         const selectionVersion = checkSelectionVersion
         logger.info('HistoryStore', `Refreshing selected check ${selectedCheckId} after history fetch`)
         try {
-          const detailResp = await api.getCheckDetail(selectedCheckId)
-          const check = detailResp.data
-          if (get().selectedCheckId !== selectedCheckId || selectionVersion !== checkSelectionVersion) return
+          let check, mutationVersion
+          do {
+            mutationVersion = referenceMutationVersion(selectedCheckId)
+            check = (await api.getCheckDetail(selectedCheckId)).data
+            if (get().selectedCheckId !== selectedCheckId || selectionVersion !== checkSelectionVersion) return
+          } while (mutationVersion !== referenceMutationVersion(selectedCheckId))
 
           // Only adopt session if this is a reconnection (not the session we just started)
           // Don't adopt if we're already checking (means we just started a new check)
@@ -280,6 +346,7 @@ export const useHistoryStore = create((set, get) => ({
             setTimeout(() => reject(new Error('Connection timeout')), 10000)
         )
 
+        const requestedVersions = new Map(referenceMutationVersions)
         const response = await Promise.race([
           api.getHistory(limit),
           timeoutPromise
@@ -301,7 +368,7 @@ export const useHistoryStore = create((set, get) => ({
             // Prefer backend progress; processed count is pipeline progress, not
             // a status bucket. The fallback is only for older API responses.
             const results = Array.isArray(detail.results) ? detail.results : []
-            const processedRefs = detail.processed_refs ?? results.filter(r => r && r.status && r.status !== 'pending' && r.status !== 'checking').length
+            const processedRefs = reconciledProcessedRefs(detail, results)
 
             // Update the item with full progress info
             historyWorking = historyWorking.map(h => h.id === item.id
@@ -358,13 +425,14 @@ export const useHistoryStore = create((set, get) => ({
           placeholder: true,
         }
 
-        set({
-          history: [placeholder, ...historyWorking],
+        set(state => ({
+          // A check opened by its link may already carry a confirmed change.
+          history: [placeholder, ...historyWorking.map(item => keepNewerReferenceState(item, requestedVersions, state))],
           isLoading: false,
           error: null,
-          selectedCheckId: -1,
-          selectedCheck: null,
-        })
+          // Bootstrap populates the list, but a check may already be open.
+          ...(state.selectedCheckId == null && state.selectedBatchId == null ? { selectedCheckId: -1 } : {}),
+        }))
         logger.info('HistoryStore', `Initialized with placeholder and ${historyWorking.length} history items`)
         return // Success - exit the function
 
@@ -402,13 +470,12 @@ export const useHistoryStore = create((set, get) => ({
       placeholder: true,
     }
 
-    set({
+    set(state => ({
       history: [placeholder],
       error: `Failed to connect to server after ${maxRetries} attempts. History will load when server is available.`,
       isLoading: false,
-      selectedCheckId: -1,
-      selectedCheck: null,
-    })
+      ...(state.selectedCheckId == null && state.selectedBatchId == null ? { selectedCheckId: -1 } : {}),
+    }))
 
     // Schedule a background retry to fetch history once server is up
     setTimeout(() => {
@@ -420,11 +487,12 @@ export const useHistoryStore = create((set, get) => ({
   selectCheck: async (id, opts) => {
     const selectionVersion = ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ isLoadingBatch: false })
-    const force = !!(opts && opts.force)
+    set({ isLoadingBatch: false, detailError: false, detailErrorStatus: null })
+    const verifyAccess = opts?.verifyAccess
+    const force = opts?.force || verifyAccess
     // Special placeholder for starting a new check without hitting the API
     if (id === -1) {
-      set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null,
+      set({ selectedCheckId: -1, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null,
         isLoadingDetail: false, batchError: null, error: null })
       return
     }
@@ -434,42 +502,39 @@ export const useHistoryStore = create((set, get) => ({
     const cachedDetail = stateSnapshot.detailCache[id]
     const cacheIsFresh = !!(cachedDetail && (Date.now() - cachedDetail.fetchedAt) < DETAIL_CACHE_TTL_MS)
 
-    // v0.7.54 (per full-stack review): clear selectedBatchId if the
-    // newly-selected check doesn't belong to the same batch. Without
-    // this the "← Back to batch" link from MainPanel leaked onto
-    // unrelated checks after the user navigated away from a batch
-    // child via the sidebar.
-    const stale = stateSnapshot.selectedBatchId
-    if (stale && !opts?.preserveBatch) {
-      // v0.7.56 (per full-stack review round 3): only clear when we
-      // KNOW the target's batch_id differs. If existingHistoryItem is
-      // undefined (cold-load, history still hydrating), don't clear —
-      // a fast click on a batch child during boot was wrongly nulling
-      // the batch context.
-      if (existingHistoryItem) {
-        const targetBatchId = existingHistoryItem.batch_id || null
-        if (targetBatchId !== stale) {
-          set({ selectedBatchId: null, selectedBatch: null })
-        }
-      }
-    }
+    // Publish the check and its batch context together so routing never
+    // replaces the outgoing child's history entry with a cleared batch.
+    // Explicit batch opens keep their context even before history loads.
+    const sameCheck = stateSnapshot.selectedCheckId === id
+    const localCheck = existingHistoryItem ?? cachedDetail?.check ?? (sameCheck ? stateSnapshot.selectedCheck : null)
+    const currentBatchId = stateSnapshot.selectedBatchId
+    const clearBatch = verifyAccess || (currentBatchId != null && !opts?.preserveBatch &&
+      (localCheck ? localCheck.batch_id !== currentBatchId : !sameCheck))
+    const batchPatch = { detailBatchCandidate: null, ...(clearBatch ? { selectedBatchId: null, selectedBatch: null } : {}) }
+    // Checks outside recent history may still belong to the current batch.
+    const pendingBatch = stateSnapshot.detailBatchCandidate?.checkId === id ? stateSnapshot.detailBatchCandidate.batchId : null
+    const batchToVerify = verifyAccess ? opts.batchId : pendingBatch ?? (clearBatch && !localCheck ? currentBatchId : null)
+    const allowLocalDetail = !verifyAccess && !batchToVerify
 
     // If user re-selects the currently shown check, avoid unnecessary work —
     // unless caller forces a refetch (e.g. after Apply Fix / Re-verify, where
     // the live results must update the badge + summary tiles).
-    if (!force && stateSnapshot.selectedCheckId === id && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail) {
+    if (allowLocalDetail && !force && sameCheck && stateSnapshot.selectedCheck && !stateSnapshot.isLoadingDetail &&
+        !needsUncheckedDetails(stateSnapshot.selectedCheck)) {
+      if (clearBatch) set(batchPatch)
       return
     }
 
     // Fast-path for recently loaded completed/cancelled/error checks.
-    if (!force && cacheIsFresh && cachedDetail?.check?.status !== 'in_progress') {
-      set({ selectedCheckId: id, selectedCheck: cachedDetail.check, isLoadingDetail: false, error: null })
+    if (allowLocalDetail && !force && cacheIsFresh && cachedDetail?.check?.status !== 'in_progress') {
+      set({ ...batchPatch, selectedCheckId: id, selectedCheck: cachedDetail.check, isLoadingDetail: false, error: null })
       return
     }
 
     // If we have an in-progress check with results in memory, use that directly without API call
-    if (existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
+    if (allowLocalDetail && existingHistoryItem?.status === 'in_progress' && existingHistoryItem?.results?.length > 0) {
       set({
+        ...batchPatch,
         selectedCheckId: id,
         selectedCheck: existingHistoryItem,
         isLoadingDetail: false,
@@ -479,9 +544,10 @@ export const useHistoryStore = create((set, get) => ({
     }
 
     // Show whatever local data we have immediately to reduce perceived selection latency.
-    if (existingHistoryItem) {
+    if (allowLocalDetail && existingHistoryItem) {
       const hasLocalResults = Array.isArray(existingHistoryItem.results) && existingHistoryItem.results.length > 0
       set({
+        ...batchPatch,
         selectedCheckId: id,
         selectedCheck: existingHistoryItem,
         isLoadingDetail: !hasLocalResults,
@@ -494,20 +560,32 @@ export const useHistoryStore = create((set, get) => ({
       // to land so the HealthBadge and Summary counters track the
       // mutation; without this short-circuit bypass, the optimistic UI
       // update gets reverted by stale local data on the next reload.
-      if (!force && hasLocalResults && existingHistoryItem.status !== 'in_progress') {
+      if (!force && hasLocalResults && existingHistoryItem.status !== 'in_progress' && !needsUncheckedDetails(existingHistoryItem)) {
         return
       }
     }
 
-    // Set selectedCheckId immediately so UI can react
-    set({ selectedCheckId: id, isLoadingDetail: true, error: null })
+    // URL access and unconfirmed batch membership must be checked on the server.
+    set(state => ({
+      selectedCheckId: id,
+      selectedCheck: allowLocalDetail && state.selectedCheck?.id === id ? state.selectedCheck : null,
+      ...batchPatch,
+      detailBatchCandidate: batchToVerify ? { checkId: id, batchId: batchToVerify } : null,
+      isLoadingDetail: true,
+      error: null,
+    }))
     try {
       logger.info('HistoryStore', `Loading check details for ${id}`)
-      const response = await api.getCheckDetail(id)
-      const check = response.data
-      // A slower response must respect a newer selection, including a return
-      // to the same check while its earlier request is still pending.
-      if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
+      let check
+      let mutationVersion
+      do {
+        mutationVersion = referenceMutationVersion(id)
+        check = (await api.getCheckDetail(id)).data
+        // A slower response must respect a newer selection, including a return
+        // to the same check while its earlier request is still pending.
+        if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
+        // A verdict confirmed meanwhile is newer than this response: load again.
+      } while (mutationVersion !== referenceMutationVersion(id))
 
       // Only adopt session if this is a reconnection (not the session we just started)
       // Don't adopt if we're already checking (means we just started a new check)
@@ -540,6 +618,7 @@ export const useHistoryStore = create((set, get) => ({
         // For completed/error/cancelled, the API has the authoritative final results.
         const existingResults = existingItem?.results || []
         const fetchedResults = check.results || []
+        const uncheckedDetails = check.status === 'cancelled' ? { unchecked_references: check.unchecked_references ?? [] } : {}
         const isInProgress = existingItem?.status === 'in_progress' || check.status === 'in_progress'
         const useExistingResults = isInProgress && existingResults.length > 0 &&
             (fetchedResults.length === 0 || existingResults.length >= fetchedResults.length)
@@ -558,6 +637,7 @@ export const useHistoryStore = create((set, get) => ({
             }
             : {
               ...check,
+              ...uncheckedDetails,
               // Even if not keeping existing status, preserve results if in-memory has more
               results: useExistingResults ? existingResults : fetchedResults,
             }
@@ -566,6 +646,11 @@ export const useHistoryStore = create((set, get) => ({
           selectedCheck: mergedSelectedCheck,
           isLoadingDetail: false,
           selectedCheckId: id,
+          detailBatchCandidate: null,
+          // A direct URL has no trusted batch hint. Use the accessible detail
+          // response, not browser history, to restore its parent.
+          ...(verifyAccess ? { selectedBatchId: check.batch_id ?? null }
+            : batchToVerify && check.batch_id === batchToVerify ? { selectedBatchId: batchToVerify } : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },
@@ -583,6 +668,7 @@ export const useHistoryStore = create((set, get) => ({
                       }
                       : {
                         ...h,
+                        ...uncheckedDetails,
                         status: check.status,
                         total_refs: check.total_refs,
                         processed_refs: check.processed_refs,
@@ -608,14 +694,29 @@ export const useHistoryStore = create((set, get) => ({
     } catch (error) {
       if (get().selectedCheckId !== id || selectionVersion !== checkSelectionVersion) return
       logger.error('HistoryStore', 'Failed to load check details', error)
-      set({ error: error.message, isLoadingDetail: false })
+      const status = error.response?.status
+      const inaccessible = [401, 403, 404].includes(status)
+      const temporaryFailure = status == null || status === 408 || status === 429 || status >= 500
+      set(state => {
+        const detailCache = { ...state.detailCache }
+        if (inaccessible) delete detailCache[id]
+        return {
+          error: error.message,
+          detailError: inaccessible || !state.selectedCheck,
+          detailErrorStatus: status ?? null,
+          isLoadingDetail: false,
+          ...(!temporaryFailure ? { detailBatchCandidate: null } : {}),
+          selectedCheck: inaccessible ? null : state.selectedCheck,
+          ...(inaccessible ? { detailCache, history: state.history.filter(item => item.id !== id) } : {}),
+        }
+      })
     }
   },
 
   clearSelection: () => {
     ++checkSelectionVersion
     ++batchSelectionVersion
-    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, isLoadingDetail: false, isLoadingBatch: false })
+    set({ selectedCheckId: null, selectedCheck: null, selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null, isLoadingBatch: false })
   },
 
   // Select a batch — opens the BatchSummaryView in MainPanel. Also
@@ -623,12 +724,13 @@ export const useHistoryStore = create((set, get) => ({
   selectBatch: async (batchId) => {
     const selectionVersion = ++batchSelectionVersion
     if (!batchId) {
-      set({ selectedBatchId: null, selectedBatch: null, batchError: null, isLoadingBatch: false })
+      set({ selectedBatchId: null, selectedBatch: null, detailBatchCandidate: null, batchError: null, isLoadingBatch: false })
       return
     }
     ++checkSelectionVersion
-    set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null,
-      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, isLoadingBatch: true, batchError: null }))
+    set(state => ({ selectedBatchId: batchId, selectedBatch: state.selectedBatch?.batch_id === batchId ? state.selectedBatch : null, detailBatchCandidate: null,
+      selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null, isLoadingBatch: true, batchError: null }))
+    const requestVersion = ++batchRequestVersion
     let timeoutId
     try {
       // Hard ceiling so a slow/hung backend can never strand the panel on
@@ -646,7 +748,10 @@ export const useHistoryStore = create((set, get) => ({
       // even after `selectCheck` had nulled `selectedBatchId`,
       // leaving an orphan data object that the UI never showed.
       if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion) {
-        set({ selectedBatch: resp.data, isLoadingBatch: false, batchError: null })
+        // A refresh sent after this load may already show newer data.
+        const newest = requestVersion > batchShownVersion
+        if (newest) batchShownVersion = requestVersion
+        set({ ...(newest ? { selectedBatch: resp.data } : {}), isLoadingBatch: false, batchError: null })
       }
     } catch (e) {
       logger.error('HistoryStore', 'selectBatch failed', e)
@@ -662,6 +767,24 @@ export const useHistoryStore = create((set, get) => ({
       }
     } finally {
       clearTimeout(timeoutId)
+    }
+  },
+
+  // Reload the data of the shown batch without selecting anything. The late
+  // answer to a batch action must not bring the reader back to the overview.
+  refreshBatch: async (batchId) => {
+    if (!batchId || get().selectedBatchId !== batchId) return
+    const selectionVersion = batchSelectionVersion
+    const requestVersion = ++batchRequestVersion
+    try {
+      const resp = await api.getBatch(batchId)
+      // Answers may arrive out of order: never go back behind a newer request.
+      if (get().selectedBatchId === batchId && selectionVersion === batchSelectionVersion && requestVersion > batchShownVersion) {
+        batchShownVersion = requestVersion
+        set({ selectedBatch: resp.data })
+      }
+    } catch (e) {
+      logger.warn('HistoryStore', 'Could not refresh batch', { batchId, error: e?.message })
     }
   },
 
@@ -851,6 +974,17 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  mergeHistoryScanReferences: (id, packets) => {
+    if (!id) return
+    const merge = item => item?.id === id && ACTIVE_CHECK_STATUSES.includes(item.status)
+      ? { ...item, results: mergeScanReferences(item.results, packets) } : item
+    set(state => {
+      const detailCache = { ...state.detailCache }
+      delete detailCache[id]
+      return { history: state.history.map(merge), selectedCheck: merge(state.selectedCheck), detailCache }
+    })
+  },
+
   // Update a single reference result within a history item (for concurrent session updates)
   updateHistoryReference: (checkId, refIndex, refData, { replace = false } = {}) => {
     if (!checkId || refIndex < 0) {
@@ -860,7 +994,10 @@ export const useHistoryStore = create((set, get) => ({
 
     const upsertReference = (item) => {
       if (!item) return item
-      const size = Math.max(item.results?.length || 0, item.total_refs || 0, refIndex + 1)
+      // Only a live scan uses the announced total to reserve pending slots.
+      // A saved check may have fewer actual results than its reported total.
+      const liveTotal = ACTIVE_CHECK_STATUSES.includes(item.status) ? item.total_refs || 0 : 0
+      const size = Math.max(item.results?.length || 0, liveTotal, refIndex + 1)
       const newResults = Array.from({ length: size }, (_, index) => item.results?.[index] || { index, status: 'pending' })
       const existingIndex = newResults[refIndex]?.index
       newResults[refIndex] = {
@@ -901,14 +1038,21 @@ export const useHistoryStore = create((set, get) => ({
 
   replaceHistoryReference: (checkId, reference, findPosition) => {
     const replace = item => {
-      if (item?.id !== checkId || !Array.isArray(item.results)) return item
+      if (String(item?.id) !== String(checkId) || !Array.isArray(item.results)) return item
       const position = findPosition(item.results)
-      if (position < 0) return item
+      if (position < 0) {
+        // The first result of a reference the cancelled check never checked.
+        const moved = withFirstReferenceCheck(item, reference)
+        return moved ? withReferenceCounts({
+          ...item, unchecked_references: moved.unchecked_references, processed_refs: moved.results.length,
+        }, moved.results) : item
+      }
       const results = item.results.slice()
-      results[position] = reference
-      return { ...item, results }
+      results[position] = typeof reference === 'function' ? reference(results[position]) : reference
+      return withReferenceCounts(item, results)
     }
 
+    referenceMutationVersions.set(String(checkId), referenceMutationVersion(checkId) + 1)
     set(state => {
       const detailCache = { ...state.detailCache }
       delete detailCache[checkId]
@@ -916,6 +1060,20 @@ export const useHistoryStore = create((set, get) => ({
         history: state.history.map(replace),
         selectedCheck: replace(state.selectedCheck),
         detailCache,
+      }
+    })
+  },
+
+  updateCheckCitationOrder: (checkId, report) => {
+    const update = item => item?.id === checkId ? { ...item, citation_order: report } : item
+    set(state => {
+      const cached = state.detailCache[checkId]
+      return {
+        history: state.history.map(update),
+        selectedCheck: update(state.selectedCheck),
+        detailCache: cached
+          ? { ...state.detailCache, [checkId]: { ...cached, check: update(cached.check) } }
+          : state.detailCache,
       }
     })
   },
@@ -954,7 +1112,9 @@ export const useHistoryStore = create((set, get) => ({
         let newSelectedCheckId = wasSelected ? null : state.selectedCheckId
         let newSelectedCheck = wasSelected ? null : state.selectedCheck
 
-        if (wasSelected && newHistory.length > 0) {
+        // A check opened from its batch can lie outside the recent rows. It
+        // has no neighbour there: the selection is cleared, not moved.
+        if (wasSelected && deletedIndex >= 0 && newHistory.length > 0) {
           const hasPlaceholder = newHistory.some(h => h.id === -1)
           if (!hasPlaceholder) {
             // Select the item at the same position (next oldest), or last if at end
@@ -966,11 +1126,15 @@ export const useHistoryStore = create((set, get) => ({
           }
         }
 
+        const batch = state.selectedBatch
         return {
           history: newHistory,
           detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => key !== String(id))),
           selectedCheckId: newSelectedCheckId,
-          selectedCheck: newSelectedCheck
+          selectedCheck: newSelectedCheck,
+          // The shown batch must not offer the deleted document any longer.
+          ...(batch?.checks?.some(member => member.id === id)
+            ? { selectedBatch: { ...batch, checks: batch.checks.filter(member => member.id !== id) } } : {}),
         }
       })
 
@@ -986,6 +1150,25 @@ export const useHistoryStore = create((set, get) => ({
     }
   },
 
+  // Forget checks that a batch action has deleted on the server: their rows,
+  // cached details and batch membership, and an open check that is gone. A
+  // check that could not be deleted keeps its place and stays open.
+  discardChecks: (ids) => {
+    const gone = new Set(ids)
+    if (!gone.size) return
+    if (gone.has(get().selectedCheckId)) ++checkSelectionVersion
+    set(state => {
+      const batch = state.selectedBatch
+      return {
+        history: state.history.filter(item => !gone.has(item.id)),
+        detailCache: Object.fromEntries(Object.entries(state.detailCache).filter(([key]) => !gone.has(Number(key)))),
+        ...(batch?.checks ? { selectedBatch: { ...batch, checks: batch.checks.filter(member => !gone.has(member.id)) } } : {}),
+        ...(gone.has(state.selectedCheckId)
+          ? { selectedCheckId: null, selectedCheck: null, isLoadingDetail: false, detailError: false, detailErrorStatus: null } : {}),
+      }
+    })
+  },
+
   addToHistory: (check) => {
     logger.info('HistoryStore', 'Adding check to history', { id: check.id })
     set(state => ({
@@ -998,7 +1181,7 @@ export const useHistoryStore = create((set, get) => ({
   ensureNewRefcheckItem: () => {
     set(state => {
       const exists = state.history.some(h => h.id === -1)
-      if (exists) return { ...state, placeholderAdded: true, scrollTrigger: state.scrollTrigger + 1 }
+      if (exists) return { ...state, placeholderAdded: true }
       const placeholder = {
         id: -1,
         paper_title: 'New SourceVerify',
@@ -1016,7 +1199,7 @@ export const useHistoryStore = create((set, get) => ({
         source_type: 'url',
         placeholder: true,
       }
-      return { history: [placeholder, ...state.history], placeholderAdded: true, scrollTrigger: state.scrollTrigger + 1 }
+      return { history: [placeholder, ...state.history], placeholderAdded: true }
     })
   },
 

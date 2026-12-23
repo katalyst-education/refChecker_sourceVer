@@ -11,8 +11,10 @@ import {
   copyToClipboard,
   displayReferenceValue,
   countLabel,
+  citedDocumentKindData,
+  formatDocumentKindDetail,
 } from '../../utils/formatters'
-import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { getEffectiveReferenceStatus, isSourceUnavailableReference, SOURCE_UNAVAILABLE_MESSAGE } from '../../utils/referenceStatus'
 import { findingComparisonValues, formatFindingValue } from '../../utils/findingValues'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { fetchAuthorProfile, findAuthorProfile, getVenueProfile } from '../../utils/api'
@@ -29,6 +31,8 @@ import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
 import ReferenceLinksList from './ReferenceLinksList'
 import ReferenceSourceDetails from './ReferenceSourceDetails'
+import { referenceLabel } from '../../utils/correctionFields'
+import { isTypedReferenceRowIdentity, referenceRowIdentity } from '../../utils/referenceIdentity'
 import { collectReferenceLinks } from '../../utils/referenceLinks'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
@@ -265,10 +269,14 @@ function CollapsibleText({ text }) {
 /**
  * Individual reference card matching CLI output format
  */
-const ReferenceCard = memo(function ReferenceCard({ reference, index, displayIndex, totalRefs: _totalRefs, isCheckComplete = false }) {
+const ReferenceCard = memo(function ReferenceCard({ reference, index, displayIndex, labelPosition, totalRefs: _totalRefs, isCheckComplete = false }) {
   // Always use the original index for consistent numbering, even when filtered
   const numberToShow = typeof index === 'number' ? index : (typeof displayIndex === 'number' ? displayIndex : 0)
   const status = getEffectiveReferenceStatus(reference, isCheckComplete)
+
+  const label = referenceLabel(reference, labelPosition ?? numberToShow)
+  const citationRefId = referenceRowIdentity(reference, labelPosition ?? displayIndex ?? numberToShow)
+  const legacyRefId = String(reference.id ?? numberToShow)
 
   // Subscribe to the shared citation-style store so the card re-renders
   // when the user changes the style picker on the References tab.
@@ -298,10 +306,13 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     const text = [ctx?.before, sentence, ctx?.after].filter(Boolean).join(' ').trim() || sentence
     requestCitation({
       text,
+      citationContext: { sentence, before: ctx?.before, after: ctx?.after },
       label: ctx?.marker || `Excerpt ${i + 1}`,
       status,
-      refId: String(reference.id ?? numberToShow),
+      refId: citationRefId,
       refTitle: reference.title || '',
+      // The check this card is shown in; its document viewer answers the request.
+      checkId: selectedCheckId,
     })
   }
 
@@ -309,9 +320,10 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // (the "hyperlink the highlighted text back to the reference" flow).
   const cardRef = useRef(null)
   useEffect(() => {
-    const myId = String(reference.id ?? numberToShow)
     const onFocus = (e) => {
-      if (String(e?.detail?.refId) !== myId) return
+      if (e.detail?.refId == null) return
+      const identity = String(e.detail.refId)
+      if (identity !== citationRefId && (isTypedReferenceRowIdentity(identity) || identity !== legacyRefId)) return
       const el = cardRef.current
       if (!el) return
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -320,7 +332,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [reference.id, numberToShow])
+  }, [citationRefId, legacyRefId])
 
   // Export menu state
   const [showExportMenu, setShowExportMenu] = useState(false)
@@ -501,7 +513,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
         <span className="flex-shrink-0 inline-block" title="Not checked (check cancelled or timed out)">
           <svg className={commonSize} viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-            <path d="M8 12h8" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+            <path d="M8 12h8" stroke="var(--color-symbol-on-muted)" strokeWidth="2" strokeLinecap="round" />
           </svg>
         </span>
       )
@@ -512,8 +524,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       <span className="flex-shrink-0 inline-block" title="Unverified">
         <svg className={commonSize} viewBox="0 0 24 24" fill="none">
           <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-          <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
-          <circle cx="12" cy="16" r="1" fill="#fff" />
+          <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="var(--color-symbol-on-muted)" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="12" cy="16" r="1" fill="var(--color-symbol-on-muted)" />
         </svg>
       </span>
     )
@@ -595,6 +607,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       }, activeFormat)
     })
   const displayVenue = displayReferenceValue(reference.venue)
+  // Typed theses, reports and patents name their issuing body instead of a venue.
+  const hasVenue = Boolean(displayVenue) && displayVenue !== '0'
+  const documentKindDetail = hasVenue ? '' : formatDocumentKindDetail(citedDocumentKindData(reference))
   const displayYear = displayReferenceValue(reference.year)
 
   return (
@@ -615,7 +630,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           className="flex-shrink-0 w-8 text-right"
           style={{ color: 'var(--color-text-secondary)' }}
         >
-          {(numberToShow ?? 0) + 1}.
+          <span title={label.fallbackHint}>{label.entry}</span>
         </span>
 
         {/* Reference content */}
@@ -691,7 +706,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 <span
                   title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium"
-                  style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)' }}
+                  style={{ color: 'var(--sv-primary)', background: 'var(--sv-primary-tint)' }}
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
@@ -782,6 +797,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   activeStyle={activeFormat}
                 />
               )}
+              {documentKindDetail && (
+                <div style={{ color: 'var(--color-text-secondary)' }}>{documentKindDetail}</div>
+              )}
 
               {/* Year — with accessed date if it differs from the
                   published year (web-style references like "Accessed
@@ -863,7 +881,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {/* Citation context — the actual passage(s) in the paper body
               where this reference is cited. v0.7.67: collapsed by
               default behind a `▶ Context (N×)` toggle, then renders one
-              SEPARATE box per occurrence (up to 3) with the citation
+              SEPARATE box per stored occurrence (the backend caps them at 12) with the citation
               marker highlighted so the user can spot misattributions at
               a glance. Falls back to the legacy single-string
               `citation_context` field when the backend hasn't populated
@@ -915,7 +933,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 {contextOpen && (
                   reference.citation_contexts?.length > 0 ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
+                      {/* All stored contexts (capped at 12 by the backend), matching the Context (N×) count. */}
+                      {reference.citation_contexts.map((ctx, i) => {
                         // Split sentence at marker for inline bold
                         // without dangerouslySetInnerHTML.
                         const marker = ctx.marker || ''
@@ -1063,12 +1082,14 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 </svg>
               </span>
               <div>
-                <div>Could not verify: {reference.title || 'Unknown'}</div>
-                {reference.errors?.find(e => e.error_type === 'unverified') && (
-                  <div>
-                    Subreason: {renderTextWithLinks(reference.errors.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')}
-                  </div>
-                )}
+                {isSourceUnavailableReference(reference) ? <div>{SOURCE_UNAVAILABLE_MESSAGE}</div> : <>
+                  <div>Could not verify: {reference.title || 'Unknown'}</div>
+                  {reference.errors?.find(e => e.error_type === 'unverified') && (
+                    <div>
+                      Subreason: {renderTextWithLinks(reference.errors.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')}
+                    </div>
+                  )}
+                </>}
               </div>
             </div>
           )}
@@ -1079,7 +1100,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {reference.infos?.map((info, i) => {
             const sourceYears = Array.isArray(info.source_years) ? info.source_years : []
             return (
-              <div key={`info-${i}`} style={{ color: 'var(--color-accent)', wordBreak: 'break-word' }}>
+              <div key={`info-${i}`} style={{ color: 'var(--sv-primary)', wordBreak: 'break-word' }}>
                 <div className="flex items-start gap-2">
                   <span aria-hidden="true">ℹ️</span>
                   <span className="font-bold">{info.info_details || 'Metadata discrepancy'}</span>
@@ -1108,7 +1129,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             // "Unknown mismatch" that hides its real text. Normalize both.
             const wType = warning.error_type || warning.warning_type
             if (wType === 'cache_inconsistency') return (
-              <div key={`warning-${i}`} style={{ color: 'var(--color-warning)' }}>
+              <div key={`warning-${i}`} style={{ color: 'var(--sv-tag-yellow)' }}>
                 <strong>Warning</strong> This citation differs from an earlier check. Choose the correct version, or accept both. Your choice is remembered for future reference checks.
               </div>
             )
@@ -1134,7 +1155,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 : (baseText || '')
 
             return (
-                <div key={`warning-${i}`} style={{ color: 'var(--color-warning)', wordBreak: 'break-word' }}>
+                <div key={`warning-${i}`} style={{ color: 'var(--sv-tag-yellow)', wordBreak: 'break-word' }}>
                   <div className="flex items-start gap-2">
                     <span>⚠️</span>
                     <span><span className="font-bold">Warning</span>{' '}{warningText}</span>
@@ -1190,7 +1211,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             return (
               <div
                 key={`error-${i}`}
-                style={{ color: 'var(--color-error)', wordBreak: 'break-word' }}
+                style={{ color: 'var(--sv-tag-red)', wordBreak: 'break-word' }}
               >
                 <div className="flex items-start gap-2">
                   <span className="pt-0.5 inline-block flex-shrink-0">
@@ -1198,6 +1219,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                       className="w-4 h-4"
                       viewBox="0 0 24 24"
                       fill="currentColor"
+                      style={{ color: 'var(--color-error)' }}
                     >
                       <circle cx="12" cy="12" r="10" />
                       <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
@@ -1229,7 +1251,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {reference.suggestions?.map((suggestion, i) => (
             <div
               key={`suggestion-${i}`}
-              style={{ color: 'var(--color-suggestion)', wordBreak: 'break-word' }}
+              style={{ color: 'var(--sv-primary)', wordBreak: 'break-word' }}
             >
               <div className="flex items-start gap-2">
                 <span className="pt-0.5 inline-block flex-shrink-0">
@@ -1237,6 +1259,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                     className="w-4 h-4"
                     viewBox="0 0 24 24"
                     fill="currentColor"
+                    style={{ color: 'var(--color-suggestion)' }}
                   >
                     <circle cx="12" cy="12" r="10" />
                     <path d="M12 7v4m0 0l-2-2m2 2l2-2" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -1255,18 +1278,25 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // Custom comparator: skip re-render if reference data hasn't changed
   if (prevProps.index !== nextProps.index) return false
   if (prevProps.displayIndex !== nextProps.displayIndex) return false
+  if (prevProps.labelPosition !== nextProps.labelPosition) return false
   if (prevProps.totalRefs !== nextProps.totalRefs) return false
   if (prevProps.isCheckComplete !== nextProps.isCheckComplete) return false
   const prev = prevProps.reference
   const next = nextProps.reference
   if (prev === next) return true
   if (!prev || !next) return false
+  const prevKind = citedDocumentKindData(prev)
+  const nextKind = citedDocumentKindData(next)
   return (
+    prev.id === next.id &&
+    prev.ref_uid === next.ref_uid &&
+    prev.index === next.index &&
     prev.status === next.status &&
     prev.title === next.title &&
     prev.authors === next.authors &&
     prev.year === next.year &&
     prev.venue === next.venue &&
+    Object.keys(prevKind).every(field => prevKind[field] === nextKind[field]) &&
     prev.errors === next.errors &&
     prev.warnings === next.warnings &&
     prev.infos === next.infos &&
@@ -1501,14 +1531,14 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
           beyond two rows (measured above) — short lists never get a button. */}
       {needsExpand && !expanded && (
         <button type="button" onClick={() => setExpanded(true)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
           title="Show the rest of this author list">
           {' '}show more
         </button>
       )}
       {needsExpand && expanded && (
         <button type="button" onClick={() => setExpanded(false)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}>show less</button>
       )}
       {/* Opt-in swap to the matched record's full author list. Kept explicit
           (and labelled) so the card never silently shows corrected data in
@@ -1522,7 +1552,7 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
             <button type="button"
               onClick={() => { setShowResolved(false); setExpanded(false) }}
               className="ml-1 underline hover:opacity-70 transition-opacity"
-              style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+              style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
               title="Show the authors exactly as they were cited in the paper">
               show as cited
             </button>
@@ -1532,7 +1562,7 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
         <button type="button"
           onClick={() => { setShowResolved(true); setExpanded(false) }}
           className="ml-1 underline hover:opacity-70 transition-opacity"
-          style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          style={{ color: 'var(--sv-primary)', fontSize: '0.85em' }}
           title="Show the full author list resolved from the matched record">
           {canExpandEnriched
             ? `show all ${enrichedNames.length} author${enrichedNames.length === 1 ? '' : 's'}`

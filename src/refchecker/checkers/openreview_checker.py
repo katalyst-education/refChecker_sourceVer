@@ -24,6 +24,7 @@ Usage:
     verified_data, errors, url = checker.verify_reference(reference)
 """
 
+import math
 import requests
 import time
 import logging
@@ -32,7 +33,8 @@ import json
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import urlparse, parse_qs
 from bs4 import BeautifulSoup
-from refchecker.checkers.provider_retry import ProviderUnavailable
+from refchecker.checkers.provider_retry import ProviderRetryPolicy, ProviderUnavailable, retry_after_seconds
+from refchecker.utils import provider_http
 from refchecker.utils.text_utils import (
     normalize_text, clean_title_basic, is_name_match, 
     calculate_title_similarity, compare_authors, 
@@ -92,13 +94,21 @@ class OpenReviewReferenceChecker:
     A class to verify references using OpenReview
     """
     
-    def __init__(self, request_delay: float = 1.0):
+    # A longer Retry-After is not waited for; the lookup ends as rate limited.
+    MAX_RETRY_DELAY = ProviderRetryPolicy.MAX_RETRY_DELAY
+
+    def __init__(self, request_delay: float = 1.0, *, wait=None, check_cancelled=None):
         """
         Initialize the OpenReview client
         
         Args:
             request_delay: Delay between requests to be respectful to OpenReview servers
+            wait: Called with the seconds to wait before a request or a retry.
+                A caller passes a cancellable wait; the default sleeps.
+            check_cancelled: Raise if the lookup has been cancelled, even when no wait is needed.
         """
+        self._wait = wait
+        self._check_cancelled = check_cancelled
         self.base_url = "https://openreview.net"
         self.api_url = "https://api.openreview.net"
         self.api_v2_url = "https://api2.openreview.net"
@@ -262,6 +272,22 @@ class OpenReviewReferenceChecker:
         
         return None
     
+    def _pause(self, seconds: float) -> None:
+        # time.sleep is looked up here so that the default stays replaceable.
+        provider_http.wait_within_scope(seconds, wait=self._wait or time.sleep)
+
+    @staticmethod
+    def _retry_after(response: requests.Response) -> float:
+        return retry_after_seconds(response, 0.0)
+
+    def _raise_if_long_pause_requested(self, response: Optional[requests.Response]) -> None:
+        if response is None or response.status_code != 429:
+            return
+        pause = self._retry_after(response)
+        if pause > self.MAX_RETRY_DELAY:
+            raise ProviderUnavailable(
+                f'OpenReview rate limited requests. Retry after {math.ceil(pause)}s', http_status=429)
+
     def _respectful_request(self, url: str, **kwargs) -> Optional[requests.Response]:
         """Make a respectful HTTP request with rate limiting"""
         max_attempts = kwargs.pop('max_attempts', 4)
@@ -273,33 +299,40 @@ class OpenReviewReferenceChecker:
             time_since_last = current_time - self.last_request_time
 
             if time_since_last < self.request_delay:
-                time.sleep(self.request_delay - time_since_last)
+                provider_http.adapter_request_timeout('openreview', timeout)
+                if self._check_cancelled is not None:
+                    self._check_cancelled()
+                self._pause(self.request_delay - time_since_last)
 
+            logger.debug(f"Making request to: {url}")
+            if self._check_cancelled is not None:
+                self._check_cancelled()
+            request_timeout = provider_http.adapter_request_timeout('openreview', timeout)
             try:
-                logger.debug(f"Making request to: {url}")
-                response = getattr(self.session, method)(url, timeout=timeout, **kwargs)
-                self.last_request_time = time.time()
-                logger.debug(f"Request successful: {response.status_code}")
-
-                if self.requires_browser_verification(response) or response.status_code not in (429, 403):
-                    return response
-
-                if attempt == max_attempts - 1:
-                    return response
-
-                retry_after_header = response.headers.get('Retry-After')
-                try:
-                    retry_after = float(retry_after_header) if retry_after_header else 0.0
-                except ValueError:
-                    retry_after = 0.0
-                backoff = max(retry_after, max(1.0, self.request_delay) * (2 ** attempt))
-                logger.debug(f"OpenReview rate limited request to {url}; retrying in {backoff:.1f}s")
-                time.sleep(backoff)
+                response = getattr(self.session, method)(url, timeout=request_timeout, **kwargs)
             except requests.exceptions.RequestException as e:
                 logger.debug(f"Request failed for {url}: {type(e).__name__}: {e}")
                 if attempt == max_attempts - 1:
                     return None
-                time.sleep(max(1.0, self.request_delay) * (attempt + 1))
+                self._pause(max(1.0, self.request_delay) * (attempt + 1))
+                continue
+
+            self.last_request_time = time.time()
+            logger.debug(f"Request successful: {response.status_code}")
+            provider_http.note_scan_retry_after('openreview', response)
+            if self.requires_browser_verification(response) or response.status_code not in (429, 403):
+                return response
+            if attempt == max_attempts - 1:
+                return response
+
+            retry_after = self._retry_after(response)
+            if retry_after > self.MAX_RETRY_DELAY:
+                # Not waited for: the caller gets the 429 at once.
+                logger.debug(f"OpenReview asked to retry after {retry_after:.0f}s; giving up on {url}")
+                return response
+            backoff = max(retry_after, max(1.0, self.request_delay) * (2 ** attempt))
+            logger.debug(f"OpenReview rate limited request to {url}; retrying in {backoff:.1f}s")
+            self._pause(backoff)
 
         return None
 
@@ -517,35 +550,29 @@ class OpenReviewReferenceChecker:
         # It also reads records whose /notes GET route requires a challenge.
         url, payload = self.metadata_request(paper_id)
         response = self._respectful_request(url, method='post', json=payload, allow_redirects=False)
+        self._raise_if_long_pause_requested(response)
         responses = [response] if response is not None else []
-        if response is not None and response.status_code == 200:
-            try:
-                notes = self.parse_notes_response(response)
-            except ValueError:
-                notes = []
-            for note in notes:
-                if note.get('id') == paper_id:
-                    return self._parse_api_response(note)
+        answered, metadata = self._read_id_response(response, paper_id)
+        if metadata is not None:
+            return metadata
 
         # Try API endpoints (v2 first, then v1)
         for api_base in (self.api_v2_url, self.api_url):
             api_url = f"{api_base}/notes?id={paper_id}"
             response = self._respectful_request(api_url, allow_redirects=False)
+            self._raise_if_long_pause_requested(response)
             if response is not None:
                 responses.append(response)
-            
-            if response and response.status_code == 200:
-                try:
-                    data = response.json()
-                    for note in data.get('notes', []):
-                        if isinstance(note, dict) and note.get('id') == paper_id:
-                            return self._parse_api_response(note)
-                except (json.JSONDecodeError, KeyError) as e:
-                    logger.debug(f"Failed to parse API response from {api_base}: {e}")
-        
+
+            endpoint_answered, metadata = self._read_id_response(response, paper_id)
+            if metadata is not None:
+                return metadata
+            answered = answered or endpoint_answered
+
         # Fall back to web scraping
         forum_url = f"{self.base_url}/forum?id={paper_id}"
         response = self._respectful_request(forum_url, allow_redirects=False)
+        self._raise_if_long_pause_requested(response)
         if response is not None:
             responses.append(response)
 
@@ -555,8 +582,52 @@ class OpenReviewReferenceChecker:
                 return metadata
 
         if any(self.requires_browser_verification(item) for item in responses):
-            raise ProviderUnavailable('OpenReview requires browser verification for this connection.', http_status=403)
-        return None
+            raise self._lookup_failure(responses)
+        # A 200 only answers the ID lookup if we could read the notes.
+        if answered or any(item.status_code == 404 for item in responses):
+            return None
+        raise self._lookup_failure(responses)
+
+    def _read_id_response(
+        self, response: Optional[requests.Response], paper_id: str,
+    ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Return whether the notes answered the query, and any matching metadata."""
+        if response is None or response.status_code != 200:
+            return False, None
+        try:
+            notes = self.parse_notes_response(response)
+        except ValueError:
+            return False, None
+
+        answered = True
+        for note in notes:
+            note_id = note.get('id')
+            if not isinstance(note_id, str) or not note_id.strip():
+                answered = False
+            elif note_id == paper_id:
+                try:
+                    metadata = self._parse_api_response(note)
+                except (ValueError, AttributeError, TypeError):
+                    answered = False
+                    continue
+                if metadata['title']:
+                    return True, metadata
+                answered = False
+        return answered, None
+
+    def _lookup_failure(self, responses: List[requests.Response]) -> ProviderUnavailable:
+        if any(self.requires_browser_verification(item) for item in responses):
+            return ProviderUnavailable('OpenReview requires browser verification for this connection.', http_status=403)
+        statuses = [item.status_code for item in responses]
+        if 429 in statuses:
+            return ProviderUnavailable('OpenReview rate limited requests (HTTP 429).', http_status=429)
+        failed_statuses = [status for status in statuses if status != 200]
+        if failed_statuses:
+            status = failed_statuses[-1]
+            return ProviderUnavailable(f'OpenReview request failed (HTTP {status}).', http_status=status)
+        if statuses:
+            return ProviderUnavailable('OpenReview returned an unreadable response (HTTP 200).', http_status=200)
+        return ProviderUnavailable('OpenReview did not answer (timeout or connection failure).')
 
     def metadata_request(self, paper_id: str) -> Tuple[str, Dict[str, Any]]:
         """Shared exact-ID request used by the regular and health lookups."""
@@ -681,16 +752,16 @@ class OpenReviewReferenceChecker:
             'source': 'openreview_web'
         }
         
-        # Extract title
-        title_elem = soup.find('h2', {'class': 'citation_title'}) or soup.find('h1')
-        if title_elem:
-            metadata['title'] = title_elem.get_text().strip()
-        
-        # Try to find title in meta tags
+        # A generic page heading can be an error page served with HTTP 200.
+        citation_title = soup.find('meta', {'name': 'citation_title'})
+        if citation_title:
+            metadata['title'] = citation_title.get('content', '').strip()
         if not metadata['title']:
-            meta_title = soup.find('meta', {'property': 'og:title'}) or soup.find('meta', {'name': 'title'})
-            if meta_title and meta_title.get('content'):
-                metadata['title'] = meta_title['content'].strip()
+            title_elem = soup.find('h2', class_='citation_title')
+            if title_elem:
+                metadata['title'] = title_elem.get_text().strip()
+        if not metadata['title']:
+            return metadata
         
         # Extract authors from meta tags (most reliable for OpenReview)
         author_metas = soup.find_all('meta', {'name': 'citation_author'})
@@ -808,17 +879,22 @@ class OpenReviewReferenceChecker:
         if not openreview_url:
             logger.debug("No OpenReview URL found in reference")
             return None, [], None
-        
+
+        try:
+            return self._verify_paper_by_url(reference, openreview_url)
+        except ProviderUnavailable as error:
+            return None, [error.finding()], openreview_url
+
+    def _verify_paper_by_url(
+        self, reference: Dict[str, Any], openreview_url: str,
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         # Extract paper ID
         paper_id = self.extract_paper_id(openreview_url)
         if not paper_id:
             return None, [{"error_type": "unverified", "error_details": "Could not extract paper ID from OpenReview URL"}], openreview_url
         
         # Get paper metadata
-        try:
-            paper_data = self.get_paper_metadata(paper_id)
-        except ProviderUnavailable as error:
-            return None, [error.finding()], openreview_url
+        paper_data = self.get_paper_metadata(paper_id)
         if not paper_data:
             return None, [{"error_type": "unverified", "error_details": "Paper not found on OpenReview"}], openreview_url
         
@@ -1092,7 +1168,15 @@ class OpenReviewReferenceChecker:
         search_title = clean_title_for_search(title)
         
         # Try API search first
-        results = self._search_via_api(search_title, authors, year)
+        try:
+            results = self._search_via_api(search_title, authors, year)
+        except ProviderUnavailable as error:
+            if error.http_status == 429:
+                raise
+            results = self._search_via_web(search_title, authors, year)
+            if not results:
+                raise
+            return results
         if results:
             return results
         
@@ -1146,7 +1230,7 @@ class OpenReviewReferenceChecker:
             
             logger.debug(f"OpenReview web search found {len(results)} matches")
             return results
-            
+
         except Exception as e:
             logger.debug(f"OpenReview web search error: {e}")
             return []
@@ -1208,37 +1292,45 @@ class OpenReviewReferenceChecker:
             
         Returns:
             List of paper data dictionaries
+
+        Raises:
+            ProviderUnavailable: The title lookup could not be answered.
         """
-        try:
-            # Use OpenReview's search API with term parameter (this works!)
-            params = {
-                'term': title,
-                'limit': max_results
-            }
-            
-            params['content'] = 'title'
-            response = self._respectful_request(f"{self.api_v2_url}/notes/search", params=params)
-            if not response or response.status_code != 200:
-                logger.debug(f"OpenReview search API failed with status {response.status_code if response else 'None'}")
-                return []
-            
-            data = response.json()
-            papers = []
-            
-            for note in data.get('notes', []):
-                # Filter to exact or close title matches
-                note_title = self._extract_content_value(note.get('content', {}).get('title'), '')
-                if self._is_title_match(title, note_title):
-                    paper_data = self._parse_api_response(note)
-                    if paper_data:
-                        papers.append(paper_data)
-            
-            logger.debug(f"OpenReview search found {len(papers)} matching papers for '{title}'")
-            return papers
-            
-        except Exception as e:
-            logger.error(f"Error searching OpenReview by title '{title}': {e}")
+        params = {'term': title, 'limit': max_results, 'content': 'title'}
+        response = self._respectful_request(f"{self.api_v2_url}/notes/search", params=params, allow_redirects=False)
+        if response is None:
+            raise self._lookup_failure([])
+        if response.status_code == 404:
             return []
+        if response.status_code != 200:
+            raise self._lookup_failure([response])
+
+        try:
+            notes = self.parse_notes_response(response)
+        except ValueError:
+            raise self._lookup_failure([response]) from None
+
+        papers = []
+        unreadable_note = False
+        for note in notes:
+            note_id = note.get('id')
+            if not isinstance(note_id, str) or not note_id.strip():
+                unreadable_note = True
+                continue
+            try:
+                paper_data = self._parse_api_response(note)
+            except (ValueError, AttributeError, TypeError):
+                unreadable_note = True
+                continue
+            if not paper_data['title']:
+                unreadable_note = True
+            elif self._is_title_match(title, paper_data['title']):
+                papers.append(paper_data)
+        if unreadable_note and not papers:
+            raise self._lookup_failure([response])
+
+        logger.debug(f"OpenReview search found {len(papers)} matching papers for '{title}'")
+        return papers
 
     def _is_title_match(self, search_title: str, found_title: str, threshold: float = 0.8) -> bool:
         """
@@ -1294,6 +1386,9 @@ class OpenReviewReferenceChecker:
             
         Returns:
             Tuple of (verified_data, errors_and_warnings, debug_info)
+
+        Raises:
+            ProviderUnavailable: The title search or the selected record lookup failed.
         """
         title = reference.get('title', '').strip()
         if not title:
@@ -1305,17 +1400,10 @@ class OpenReviewReferenceChecker:
         if not search_results:
             return None, [], f"No papers found on OpenReview for title: {title}"
         
-        # Take the best match (first result, as search is already filtered)
-        best_match = search_results[0]
-        
-        # Use the existing verify_reference method with the found URL
-        forum_url = best_match.get('forum_url')
-        if forum_url:
-            # Create a reference with the OpenReview URL for verification
-            reference_with_url = reference.copy()
-            reference_with_url['url'] = forum_url
-            
-            return self.verify_reference(reference_with_url)
-        
-        # If no URL, return the metadata as verification
-        return best_match, [], f"Found on OpenReview: {best_match.get('title')}"
+        for candidate in search_results:
+            # The hybrid treats findings as evidence of a match. Let outages
+            # propagate and skip stale candidates with a valid negative reply.
+            data, findings, url = self._verify_paper_by_url(reference, candidate['forum_url'])
+            if data is not None:
+                return data, findings, url
+        return None, [], None
