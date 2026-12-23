@@ -1114,6 +1114,9 @@ class Database:
         # Cleanup, backfill and marker belong together: a failed backfill undoes
         # all of them, so the next start repeats it without counting refs twice.
         await db.execute("SAVEPOINT seen_refs_migration")
+        # After a failed attempt there are sightings already, but of the rows replaced here.
+        # _create_library_sightings adds the table again.
+        await db.execute("DROP TABLE IF EXISTS verified_reference_sighting")
 
         # Rows whose status was a real verification but whose result has none of
         # the new keys are pre-split. Matched in SQL: parsing the JSON per row

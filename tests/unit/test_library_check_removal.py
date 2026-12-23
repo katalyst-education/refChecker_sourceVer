@@ -291,6 +291,19 @@ class TestRowsFromBeforeTheSightings:
         asyncio.run(library.init_db())  # The repair runs once and does not cover checks made since.
         assert _remove(library, new) == {"removed": 0, "kept": 1}
 
+    def test_a_repeated_rebuild_of_the_library_does_not_keep_sightings_of_the_old_rows(self, library):
+        """The rebuild of very old libraries failed at the first start, after which sightings were recorded."""
+        first, second = _check(library, [SHARED]), _check(library, [SHARED])
+        _set(library, "UPDATE check_history SET results_json = '[]' WHERE id = ?", first)  # so only the second is read again
+        _set(library, "DELETE FROM verified_reference_sighting WHERE check_id = ?", second)
+        _set(library, "UPDATE verified_reference_identity SET times_seen = 1, last_seen_check_id = ?", first)
+        _set(library, "UPDATE schema_meta SET value = '2' WHERE key = 'seen_refs_v'")
+        asyncio.run(library.init_db())
+        assert _seen(library) == {"shared": 1} and _row(library, "shared")["last_seen_check_id"] == second
+        assert _remove(library, first)["removed"] == 0
+        assert _seen(library) == {"shared": 1}
+        assert _remove(library, second) == {"removed": 1, "kept": 0}
+
     def test_starting_again_changes_nothing(self, library):
         _check(library, [SHARED, ONLY])
         _as_written_by_an_older_version(library, 2)
