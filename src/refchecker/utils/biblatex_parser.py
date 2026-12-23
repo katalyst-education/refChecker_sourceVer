@@ -665,10 +665,10 @@ def parse_biblatex_entry_content(
         if not trailing_venue and not has_locators and (quoted or quoted_parts.author_names):
             trailing_venue = _journal_before_volume(tail)
             # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
-            # "Title, revisited" does not, and no abbreviated journal goes on with "The" or, after a word, "Nature".
-            last_word = None if quoted else re.search(r',\s*(\w+)$', quoted_parts.title.text)
-            if last_word and not last_word[1].islower() and (
-                    len(last_word[1]) == 1 or not re.match(r'(?:The|Nature)\b', trailing_venue)):
+            # "Title, revisited" does not, and neither does "Wuhan, China. The Lancet": no journal goes on with "The".
+            last_word = None if quoted else re.search(r',\s*([^\W\d]\w*)$', quoted_parts.title.text)
+            if last_word and (len(last_word[1]) == 1 or not (
+                    last_word[1].islower() or trailing_venue.startswith('The '))):
                 trailing_venue = ''
         if trailing_venue:
             publication['venue'] = trailing_venue
