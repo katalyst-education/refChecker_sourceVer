@@ -151,6 +151,8 @@
 .sv-more__menu { position: absolute; inset-inline-end: 0; inset-block-start: 44px; z-index: 30; min-inline-size: 220px; padding: 4px 0 !important; background: var(--sv-layer-01); border: 1px solid var(--sv-border-strong-01); box-shadow: var(--sv-shadow-popover); }
 .sv-more__item { display: block; inline-size: 100%; padding: 11px 16px; border: 0; background: none; color: var(--sv-text-primary); font: inherit; font-size: 14px; line-height: 18px; text-align: start; cursor: pointer; }
 .sv-more__item:hover, .sv-more__item:focus-visible { background: var(--sv-layer-hover-01); }
+.sv-more__item--danger { color: var(--sv-tag-red); }
+.sv-more__divider { block-size: 1px; margin: 4px 0; background: var(--sv-border-subtle-00); }
 
 .sv-detail__notices { display: flex; flex-direction: column; gap: 8px; padding: 0 24px; background: var(--sv-layer-01); }
 .sv-detail__notices:not(:empty) { padding-block: 12px; border-block-end: 1px solid var(--sv-border-subtle-00); }

@@ -63,6 +63,13 @@ describe('Reference library', () => {
     expect(screen.getByRole('button', { name: 'Clear library' })).toBeInTheDocument()
   })
 
+  it('shows Clear library as a danger button next to the page title', async () => {
+    render(<ReferenceLibrary />)
+    const clear = await screen.findByRole('button', { name: 'Clear library' })
+    expect(clear).toHaveClass('sv-button', 'sv-button--danger')
+    expect(clear.closest('.sv-page__head')).toContainElement(screen.getByRole('heading', { level: 1, name: 'Reference library' }))
+  })
+
   it('lists references with status, source, count and the pager', async () => {
     render(<ReferenceLibrary />)
     expect(screen.getByText(/merges references it recognizes as the same work, so a work usually appears once even when several checks cite it/i)).toBeVisible()

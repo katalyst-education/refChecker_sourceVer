@@ -404,6 +404,14 @@ export const removeSeenReference = (reference) => {
   return api.post('/references/seen/remove', { reference: ref })
 }
 
+// Take the references of one check out of the library: rows only this check
+// contained are deleted, rows other checks have seen stay. The preview changes
+// nothing. Both return { removed, kept }.
+export const previewCheckLibraryRemoval = (checkId) =>
+  api.get(`/check/${checkId}/library-references`, { timeout: 120000 })
+export const removeCheckFromLibrary = (checkId) =>
+  api.delete(`/check/${checkId}/library-references`, { timeout: 120000 })
+
 // Manually re-run the Seen-Refs backfill from check_history. Returns
 // diagnostic counters (walked / inserted / updated / skipped) so the
 // FE can show the user whether their checks ARE producing new identity

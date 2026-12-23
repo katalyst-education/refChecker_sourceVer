@@ -1,6 +1,8 @@
 // Pure helpers for the Reference library.
 import { formatAuthors as formatAuthorList, hasEtAlSentinel, normalizeAuthors } from '../../utils/formatters'
 
+const number = (value) => Number(value || 0).toLocaleString('en-US')
+
 export const PAGE_SIZE = 25
 export const STATUS_FILTERS = [
   { id: 'all', label: 'All' },
@@ -11,6 +13,22 @@ export const STATUS_FILTERS = [
 // Presentation only: the API authorizes each deletion against the shared cache.
 export const canDeleteLibraryReferences = ({ isLoading, authRequired, localModeConfirmed, user }) => (
   !isLoading && (authRequired ? user?.is_admin === true : localModeConfirmed === true)
+)
+
+const references = (count) => number(count) + (count === 1 ? ' reference' : ' references')
+const staying = (kept) => number(kept) + (kept === 1 ? ' stays because it was' : ' stay because they were') + ' also seen in other checks'
+
+/** What removing one check from the library is going to do: rows only it contained go, the others count one check less. */
+export function checkRemovalPreview({ removed, kept }) {
+  if (!removed && !kept) return 'The library has no references from this check.'
+  const going = (removed ? references(removed) : 'No reference') + ' will be removed. '
+  if (!kept) return going + (removed === 1 ? 'It was not seen in another check.' : 'None of them was seen in another check.')
+  return going + staying(kept) + '; ' + (kept === 1 ? 'its' : 'their') + ' “Seen” count goes down.'
+}
+
+/** The same after the fact, with the numbers the server reports. */
+export const checkRemovalNotice = ({ removed, kept }, title) => (
+  'Removed ' + references(removed) + ' of “' + title + '” from the reference library.' + (kept ? ' ' + staying(kept) + '.' : '')
 )
 
 /** The library knows two states: the stored verdict is "verified", or it is not. */
@@ -58,8 +76,6 @@ export function externalUrl(item) {
 
 /** Fallback for rows without an identifier: a title search, labelled as a search in the UI. */
 export const searchUrl = (item) => item.title ? 'https://www.semanticscholar.org/search?q=' + encodeURIComponent(item.title) : null
-
-const number = (value) => Number(value || 0).toLocaleString('en-US')
 
 /**
  * "1–25 of 1,284 references" and "Page 1 of 52" for the pager. Without matches

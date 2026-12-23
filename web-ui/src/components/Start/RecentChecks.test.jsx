@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RecentChecks from './RecentChecks'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useAuthStore } from '../../stores/useAuthStore'
 import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 
 const api = vi.hoisted(() => ({
   getFolders: vi.fn(), moveFolderChecks: vi.fn(), createFolder: vi.fn(), recheck: vi.fn(), recheckBatch: vi.fn(),
   cancelBatch: vi.fn(), cancelCheck: vi.fn(), updateBatchLabel: vi.fn(), getBatch: vi.fn(),
+  previewCheckLibraryRemoval: vi.fn(), removeCheckFromLibrary: vi.fn(),
 }))
 vi.mock('../../utils/api', async load => ({ ...await load(), ...api }))
 
@@ -402,5 +404,35 @@ describe('Recent checks overflow menu', () => {
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Final thesis' } })
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' })))
     expect(actions.updateLabel).toHaveBeenCalledWith(8, 'Final thesis')
+  })
+})
+
+describe('Remove references from library', () => {
+  const name = 'Remove references from library'
+  beforeEach(() => useAuthStore.setState({ isLoading: false, authRequired: false, localModeConfirmed: true }))
+  afterEach(() => useAuthStore.setState(useAuthStore.getInitialState()))
+
+  it('is offered for finished single checks to whoever may delete from the library', () => {
+    render(<RecentChecks />)
+    expect(within(openMenu('Fixture paper')).getByRole('menuitem', { name })).toBeVisible()
+    expect(within(openMenu('Pasted text')).queryByRole('menuitem', { name })).not.toBeInTheDocument()
+    expect(within(openMenu('Semester theses')).queryByRole('menuitem', { name })).not.toBeInTheDocument()
+    act(() => useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 18, is_admin: false } }))
+    expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name })).not.toBeInTheDocument()
+  })
+
+  it('confirms, removes and keeps the check in the list', async () => {
+    api.previewCheckLibraryRemoval.mockResolvedValue({ data: { removed: 3, kept: 1 } })
+    api.removeCheckFromLibrary.mockResolvedValue({ data: { removed: 3, kept: 1 } })
+    render(<RecentChecks />)
+    fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name }))
+    const submit = within(screen.getByRole('dialog', { name })).getByRole('button', { name: 'Remove from library' })
+    await waitFor(() => expect(submit).toBeEnabled())
+    fireEvent.click(submit)
+    expect(await screen.findByText(/^Removed 3 references of “Fixture paper” from the reference library/)).toHaveAttribute('role', 'status')
+    expect(api.removeCheckFromLibrary).toHaveBeenCalledExactlyOnceWith(8)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(row('Fixture paper')).toBeVisible()
+    expect(actions.deleteCheck).not.toHaveBeenCalled()
   })
 })

@@ -117,7 +117,7 @@ test('Corrections overview asks for the same Keep original verdict and supports 
 
   await page.goto('/check/40');
   const main = page.getByRole('main', { name: 'SourceVerifier check workspace', exact: true });
-  await main.getByRole('button', { name: 'More views', exact: true }).click();
+  await main.getByRole('button', { name: /^More views/ }).click();
   await page.getByRole('menuitem', { name: 'Corrections overview', exact: true }).click();
   const overview = main.getByRole('region', { name: 'Corrections overview', exact: true });
   const keep = overview.getByRole('button', { name: 'Keep original', exact: true });

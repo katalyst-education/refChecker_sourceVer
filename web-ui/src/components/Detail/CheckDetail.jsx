@@ -32,6 +32,7 @@ import useDetailActions from './useDetailActions'
 import useReferenceEditor from './useReferenceEditor'
 import { ArrowLeftIcon } from './DetailIcons'
 import LegacyReferenceDetails from './LegacyReferenceDetails'
+import RemoveCheckReferencesDialog from '../Library/RemoveCheckReferencesDialog'
 import './Detail.scss'
 
 const NARROW = '(width < 1100px)'
@@ -108,6 +109,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const [toast, setToast] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [libraryRemoval, setLibraryRemoval] = useState({ open: false, notice: '' })
   const [altView, setAltView] = useState(null)
   const [expandAll, setExpandAll] = useState(false)
   const [listAction, setListAction] = useState(null)
@@ -418,6 +420,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const moreViews = Object.entries(ALT_VIEWS)
     .filter(([key]) => (key !== 'document' || canReviewDocument) && legacy[key])
     .map(([key, label]) => ({ key, label }))
+  // A running check or recheck would add its references again.
+  const canRemoveFromLibrary = canDeleteFromLibrary && checkId > 0 && !inProgress && !reextraction.active && !reextraction.starting
+  const checkActions = canRemoveFromLibrary
+    ? [{ key: 'library', label: 'Remove references from library', onSelect: () => setLibraryRemoval({ open: true, notice: '' }) }] : []
 
   return (
     <div className="sv-detail">
@@ -432,7 +438,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
         }}
         recheck={recheck} canCancel={canCancel} onCancelCheck={() => setConfirmCancel(true)} canShare={checkId > 0 && isComplete}
         onShare={() => setShareOpen(true)}
-        more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}
+        more={moreViews.length + checkActions.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} actions={checkActions} button={moreButtonRef} />}
         tabs={<CheckTabs tab={altView ? null : tab} lists={checkId > 0 ? lists : []}
           countFor={id => rows.filter(row => row.listId === id).length}
           onTab={key => {
@@ -443,6 +449,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           onListCreated={list => { if (list) { editor.clear(); setTab('list:' + list.id) } }} />} />
       <div className="sv-detail__notices">
         {cancelFailed && <p role="alert">Could not confirm cancellation of this check. Check its current status before trying again.</p>}
+        {libraryRemoval.notice && <p role="status">{libraryRemoval.notice}</p>}
         {notices}
         {checkId > 0 && <ReextractionFeedback state={reextraction} />}
       </div>
@@ -468,6 +475,10 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           onClose={() => setConfirmCancel(false)} onSubmit={() => { setConfirmCancel(false); cancel() }}>
           <p>{'Results checked so far are kept. ' + counts['not-checked'] + (counts['not-checked'] === 1 ? ' reference' : ' references') + ' not checked yet will stay unchecked.'}</p>
         </StartDialog>
+      )}
+      {libraryRemoval.open && (
+        <RemoveCheckReferencesDialog checkId={checkId} title={fileName} onClose={() => setLibraryRemoval({ open: false, notice: '' })}
+          onRemoved={notice => setLibraryRemoval({ open: false, notice })} />
       )}
       {shareOpen && <ShareModal checkId={checkId} title={fileName} detailSummary={{ total: rows.length, counts }} onClose={() => setShareOpen(false)} />}
       {altView !== 'details' && <CitationViewerHost checkId={checkId} sourceType={sourceType} paperSource={paperSource} />}

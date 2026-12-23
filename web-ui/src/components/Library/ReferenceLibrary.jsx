@@ -165,6 +165,10 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <h1 className="sv-page__title" tabIndex={-1} ref={title}>Reference library</h1>
             <p className="sv-page__lead">The library merges references it recognizes as the same work, so a work usually appears once even when several checks cite it. “Seen” shows how often a work was recorded.</p>
           </div>
+          {canDelete && data && !isEmptyLibrary && (
+            <button type="button" className="no-hover-fx sv-button sv-button--danger sv-page__action" onClick={() => setDialog({ type: 'clear' })}>
+              Clear library<TrashCanIcon size={16} /></button>
+          )}
         </div>
 
         {error && (
@@ -243,7 +247,6 @@ export default function ReferenceLibrary({ onOpenCheck, onStartCheck }) {
             <button type="button" className="no-hover-fx sv-link" disabled={scanning}
               title="Scans all completed checks again and adds their references. Duplicates are merged."
               onClick={backfill}>Add references from earlier checks</button>
-            {canDelete && !isEmptyLibrary && <button type="button" className="no-hover-fx sv-link sv-library__danger" onClick={() => setDialog({ type: 'clear' })}>Clear library</button>}
             {data.dbPath && <span className="sv-library__file" title={data.dbPath}>Library file: {data.dbPath.split(/[\\/]/).slice(-2).join('/')}</span>}
           </div>
         )}

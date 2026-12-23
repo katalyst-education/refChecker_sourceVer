@@ -154,7 +154,6 @@ a.sv-library__action:any-link {
 
 .sv-library__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin-block-start: 12px; font-size: 12.5px; line-height: 18px; }
 .sv-library__tools .sv-link { min-block-size: 24px; }
-.sv-library__tools .sv-library__danger:not(:disabled) { color: var(--sv-tag-red); }
 .sv-library__file { margin-inline-start: auto; color: var(--sv-text-helper); overflow-wrap: anywhere; }
 .sv-library__notice { margin-block: 8px 0; }
 

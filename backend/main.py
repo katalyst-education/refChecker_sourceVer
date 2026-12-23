@@ -64,7 +64,7 @@ if (
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 import aiosqlite
-from . import admin_insights, check_folders
+from . import admin_insights, check_folders, library_check_removal
 from .database import (
     CheckRunningError,
     ReferenceSearchLimitReached,
@@ -10939,6 +10939,28 @@ async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest):
     ident = stored["identity_key"]
     removed = await db.delete_verified_reference(ident)
     return {"removed": removed, "identity_key": ident}
+
+
+async def _require_finished_check(check_id: int, current_user: UserInfo) -> None:
+    check = await _get_accessible_check_or_404(check_id, current_user)
+    try:
+        db._require_terminal_bibliography(check)
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def preview_check_library_removal(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """How many library rows the removal below would delete, and how many would stay."""
+    await _require_finished_check(check_id, current_user)
+    return await library_check_removal.preview(db, check_id)
+
+
+@app.delete("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def remove_check_from_library(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """Take the references of one check out of the shared library; the check stays as it is."""
+    await _require_finished_check(check_id, current_user)
+    return await library_check_removal.remove(db, check_id)
 
 
 class _VenueProfileRequest(BaseModel):

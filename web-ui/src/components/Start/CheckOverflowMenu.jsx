@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import * as api from '../../utils/api'
-import { AddIcon } from '../Shell/ShellIcons'
+import { AddIcon, BookIcon } from '../Shell/ShellIcons'
 import { ArrowRightIcon, ChevronRightIcon, EditIcon, FolderIcon, OverflowMenuHorizontalIcon, RenewIcon, ShareIcon, StopOutlineIcon, TrashCanIcon } from './StartIcons'
 
 const items = (root) => [...(root?.querySelectorAll(':scope > [role="menuitem"]:not([aria-disabled="true"])') || [])]
@@ -29,7 +29,8 @@ function MenuItem({ icon, children, danger, disabled, title, onSelect, ...rest }
 
 /**
  * Overflow menu of one Recent-checks row (Figma 151:7326): open, move to
- * folder (submenu with the private folders), share, check again, delete.
+ * folder (submenu with the private folders), share, check again, remove its
+ * references from the library, delete.
  */
 export default function CheckOverflowMenu({ title, open, onOpenChange, actions }) {
   const [submenu, setSubmenu] = useState(false)
@@ -108,6 +109,7 @@ export default function CheckOverflowMenu({ title, open, onOpenChange, actions }
           {actions.rename && <MenuItem icon={<EditIcon />} onSelect={run(actions.rename)}>Rename</MenuItem>}
           {actions.cancel && <MenuItem icon={<StopOutlineIcon />} onSelect={run(actions.cancel)}>Cancel check</MenuItem>}
           <div className="sv-menu__divider" role="separator" />
+          {actions.removeFromLibrary && <MenuItem icon={<BookIcon />} danger onSelect={run(actions.removeFromLibrary)}>Remove references from library</MenuItem>}
           <MenuItem icon={<TrashCanIcon />} danger onSelect={run(actions.delete)}>Delete check</MenuItem>
         </div>
       )}
