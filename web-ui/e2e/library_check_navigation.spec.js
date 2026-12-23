@@ -95,18 +95,19 @@ test('Manage library removes references from exactly one selected scan, not the 
       ...(id ? { check: { removed: 1, kept: 0 } } : {}),
     } });
   });
-  const previews = [];
+  const previews = []; // StrictMode may read a preview twice.
   const deletions = [];
+  let planChanged = false;
   page.on('request', request => {
     if (request.method() === 'DELETE') deletions.push([new URL(request.url()).pathname, request.headers()['if-match']]);
   });
   await page.route('**/api/check/*/library-references', route => {
     if (route.request().method() === 'GET') {
       previews.push(new URL(route.request().url()).pathname);
-      const current = previews.length > 1;
-      return route.fulfill({ json: { removed: 1, kept: current ? 1 : 0 }, headers: { etag: current ? '"new-plan"' : '"old-plan"' } });
+      return route.fulfill({ json: { removed: 1, kept: planChanged ? 1 : 0 }, headers: { etag: planChanged ? '"new-plan"' : '"old-plan"' } });
     }
     if (route.request().headers()['if-match'] === '"old-plan"') {
+      planChanged = true;
       return route.fulfill({ status: 412, json: { detail: 'Removal plan changed' } });
     }
     return route.fulfill({ json: { removed: 1, kept: 1 } });
@@ -132,14 +133,14 @@ test('Manage library removes references from exactly one selected scan, not the 
   const dialog = page.getByRole('dialog', { name: 'Remove references from library' });
   await expect(dialog.getByText(/Same document\.pdf .*#2/)).toBeVisible();
   await expect(dialog.getByText(/1 reference will be removed/)).toBeVisible();
-  expect(previews).toEqual(['/api/check/2/library-references']);
+  expect(new Set(previews)).toEqual(new Set(['/api/check/2/library-references']));
   expect(deletions).toEqual([]);
 
   const confirm = dialog.getByRole('button', { name: 'Remove from library' });
   await confirm.click();
   await expect(dialog.getByRole('alert')).toHaveText(/library changed/i);
   await expect(dialog.getByText(/1 reference will be removed. 1 stays/)).toBeVisible();
-  expect(previews).toEqual(['/api/check/2/library-references', '/api/check/2/library-references']);
+  expect(new Set(previews)).toEqual(new Set(['/api/check/2/library-references']));
   expect(deletions).toEqual([['/api/check/2/library-references', '"old-plan"']]);
 
   await confirm.click();
