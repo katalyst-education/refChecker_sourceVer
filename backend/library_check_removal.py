@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 # A mark that covers no check. It remains to say that the counter is from an older version.
 _OLD_COUNTER = 0
+_UNCHECKED = {"pending", "checking", "in_progress", "queued", "processing", "started", "unchecked"}
 
 # identity key -> saved checks that contain the row
 _SavedChecks = Dict[str, Set[int]]
@@ -296,7 +297,11 @@ async def _saved_references(database, db, check_id: int) -> tuple[list, bool]:
     for ref in references:
         edit = ref.get("manual_edit") if isinstance(ref, dict) else None
         if not isinstance(edit, dict):
-            original_refs.append(ref)
+            # Add-reference and incomplete scans can save citations without
+            # verifying or storing them in the library. Real sightings still count.
+            status = ref.get("status") if isinstance(ref, dict) else None
+            if not isinstance(status, str) or status not in _UNCHECKED:
+                original_refs.append(ref)
             continue
         original = edit.get("original")
         key = edit.get("original_library_key")

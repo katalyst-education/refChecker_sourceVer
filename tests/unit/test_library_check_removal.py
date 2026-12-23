@@ -286,6 +286,19 @@ class TestRowsFromBeforeTheSightings:
         assert _remove(library, first) == {"removed": 0, "kept": 1}
         assert _seen(library) == {"shared": 3}
 
+    @pytest.mark.parametrize("remove_pending_first", [False, True])
+    def test_an_unchecked_saved_citation_is_not_a_legacy_sighting(self, library, remove_pending_first):
+        checked, pending = _check(library, [ONLY]), _check(library, [OTHER])
+        refs = asyncio.run(library.get_check_references(pending))
+        assert asyncio.run(library.replace_check_references(pending, [*refs, {**ONLY, "status": "pending"}]))
+        _as_written_by_an_older_version(library)
+        order = (pending, checked) if remove_pending_first else (checked, pending)
+        for selected in order:
+            assert _preview(library, selected) == _remove(library, selected) == {"removed": 1, "kept": 0}
+            if selected == order[0]:
+                assert _seen(library) == ({"only": 1} if remove_pending_first else {"other": 1})
+        assert _seen(library) == {}
+
     def test_a_locally_edited_doi_is_not_evidence_of_a_library_sighting(self, library):
         first, edited_check = _check(library, [ONLY]), _check(library, [OTHER])
         refs = asyncio.run(library.get_check_references(edited_check))
