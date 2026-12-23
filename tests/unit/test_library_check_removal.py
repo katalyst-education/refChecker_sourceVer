@@ -195,6 +195,27 @@ class TestRowsFromBeforeTheSightings:
             assert _preview(library, check) == _remove(library, check) == {"removed": 0, "kept": 0, "skipped": 1}
         assert _dump(library) == before
 
+    @pytest.mark.parametrize("before_first_migration", [True, False])
+    def test_upgrading_cannot_turn_an_unscoped_or_missing_old_sighting_into_an_exclusive_one(self, library, before_first_migration):
+        check = _check(library, [OTHER])
+        asyncio.run(library.upsert_verified_reference(SHARED))
+        _as_written_by_an_older_version(library)
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("ALTER TABLE verified_reference_identity DROP COLUMN seen_without_check")
+            columns = {row[1] for row in con.execute("PRAGMA table_info(verified_reference_identity)")}
+            if "legacy_provenance_unknown" in columns:
+                con.execute("ALTER TABLE verified_reference_identity DROP COLUMN legacy_provenance_unknown")
+            if before_first_migration:
+                con.execute("DROP TABLE verified_reference_sighting")
+            else:
+                # The earlier migration had only put down a marker, and rechecking already overwrote Last seen.
+                con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ? WHERE doi = ?", (check, SHARED["doi"]))
+        asyncio.run(library.init_db())
+        assert asyncio.run(library.replace_check_references(check, [SHARED]))
+        asyncio.run(library.upsert_verified_reference(SHARED, check_id=check))
+        assert _preview(library, check) == _remove(library, check) == {"removed": 1, "kept": 0, "skipped": 1}
+        assert _seen(library) == {"shared": 1}
+
     def test_an_old_row_seen_again_by_a_new_check_stays(self, library):
         old = _check(library, [SHARED])
         _as_written_by_an_older_version(library)
@@ -287,10 +308,15 @@ class TestRowsFromBeforeTheSightings:
         assert _seen(library) == {"shared": 3}
 
     @pytest.mark.parametrize("remove_pending_first", [False, True])
-    def test_an_unchecked_saved_citation_is_not_a_legacy_sighting(self, library, remove_pending_first):
+    @pytest.mark.parametrize("edit_pending", [False, True])
+    def test_an_unchecked_saved_citation_is_not_a_legacy_sighting(self, library, remove_pending_first, edit_pending):
         checked, pending = _check(library, [ONLY]), _check(library, [OTHER])
         refs = asyncio.run(library.get_check_references(pending))
-        assert asyncio.run(library.replace_check_references(pending, [*refs, {**ONLY, "status": "pending"}]))
+        added = {**ONLY, "id": "manual-123", "status": "pending"}
+        if edit_pending:
+            apply_manual_reference_edit(added, {"title": "An edited title"}, original_library_key=library.reference_identity_key(added))
+            added["status"] = "verified"  # Local edit may be verified without caching it in the library.
+        assert asyncio.run(library.replace_check_references(pending, [*refs, added]))
         _as_written_by_an_older_version(library)
         order = (pending, checked) if remove_pending_first else (checked, pending)
         for selected in order:
@@ -298,6 +324,34 @@ class TestRowsFromBeforeTheSightings:
             if selected == order[0]:
                 assert _seen(library) == ({"only": 1} if remove_pending_first else {"other": 1})
         assert _seen(library) == {}
+
+    def test_a_legacy_edit_of_a_manually_added_reference_is_not_a_proof(self, library):
+        first, edited_check = _check(library, [ONLY]), _check(library, [OTHER])
+        refs = asyncio.run(library.get_check_references(edited_check))
+        added = {**ONLY, "id": "manual-123", "status": "pending"}
+        apply_manual_reference_edit(added, {"title": "Local edit not proven in library"})
+        added["status"] = "verified"
+        added["manual_edit"].pop("original_was_unchecked", None)  # Older build did not store this flag.
+        assert asyncio.run(library.replace_check_references(edited_check, [*refs, added]))
+        _as_written_by_an_older_version(library)
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE verified_reference_identity SET times_seen = 2 WHERE doi = ?", (ONLY["doi"],))
+        before = _dump(library)
+        assert _preview(library, first) == _remove(library, first) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
+
+    def test_a_failed_old_check_might_have_stored_a_reference_before_its_results_were_saved(self, library):
+        first = _check(library, [ONLY])
+        failed = _check(library, [ONLY], status="in_progress")
+        assert asyncio.run(library.update_check_status(failed, "error"))
+        # A total old counter of two does not say whether both belonged to the
+        # older/failed checks, or older was written twice. Do not guess its origin.
+        with sqlite3.connect(library.db_path) as con:
+            con.execute("UPDATE verified_reference_identity SET last_seen_check_id = ? WHERE doi = ?", (first, ONLY["doi"]))
+        _as_written_by_an_older_version(library)
+        before = _dump(library)
+        assert _preview(library, failed) == _remove(library, failed) == {"removed": 0, "kept": 0, "skipped": 1}
+        assert _dump(library) == before
 
     def test_a_locally_edited_doi_is_not_evidence_of_a_library_sighting(self, library):
         first, edited_check = _check(library, [ONLY]), _check(library, [OTHER])

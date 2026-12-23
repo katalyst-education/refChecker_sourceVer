@@ -12,11 +12,12 @@ from typing import Dict, List, NamedTuple, Optional, Set
 
 import aiosqlite
 
+from .reference_editing import UNCHECKED_REFERENCE_STATUSES
+
 logger = logging.getLogger(__name__)
 
 # A mark that covers no check. It remains to say that the counter is from an older version.
 _OLD_COUNTER = 0
-_UNCHECKED = {"pending", "checking", "in_progress", "queued", "processing", "started", "unchecked"}
 
 # identity key -> saved checks that contain the row
 _SavedChecks = Dict[str, Set[int]]
@@ -140,7 +141,7 @@ async def _plan(database, db, check_id: int) -> _Plan:
     cursor = await db.execute(
         """
         SELECT library.identity_key, library.times_seen, library.last_seen_check_id, library.first_seen,
-               library.seen_without_check, sighting.check_id
+               library.seen_without_check, library.legacy_provenance_unknown, sighting.check_id
         FROM verified_reference_identity AS library
         JOIN verified_reference_sighting AS sighting ON sighting.identity_key = library.identity_key
         WHERE library.identity_key IN (
@@ -149,14 +150,14 @@ async def _plan(database, db, check_id: int) -> _Plan:
         (check_id, -check_id),
     )
     rows, sightings = {}, defaultdict(set)
-    for key, times_seen, last_check, first_seen, unscoped, sighted in await cursor.fetchall():
-        rows[key] = (times_seen or 0, last_check, first_seen, bool(unscoped))
+    for key, times_seen, last_check, first_seen, unscoped, lost_provenance, sighted in await cursor.fetchall():
+        rows[key] = (times_seen or 0, last_check, first_seen, bool(unscoped), lost_provenance)
         sightings[key].add(sighted)
     cursor = await db.execute("SELECT id, timestamp FROM check_history WHERE timestamp IS NOT NULL")
     started = dict(await cursor.fetchall())
 
     plan = _Plan([], [], [])
-    for key, (times_seen, last_check, first_seen, unscoped) in rows.items():
+    for key, (times_seen, last_check, first_seen, unscoped, lost_provenance) in rows.items():
         checks = {sighted for sighted in sightings[key] if sighted > 0}
         # A negative number marks a row counted before the table existed (see LIBRARY_SIGHTING_DDL).
         mark = -min(sightings[key]) if min(sightings[key]) <= 0 else None
@@ -169,7 +170,7 @@ async def _plan(database, db, check_id: int) -> _Plan:
         unknown_checks = {check for check in uncertain.get(key, ()) if mark is not None and check <= mark} - known_checks
         if check_id not in known_checks | unknown_checks:
             continue
-        if unknown_checks or (mark is not None and times_seen < len(known_checks) + unscoped):
+        if lost_provenance or unknown_checks or (mark is not None and times_seen < len(known_checks) + unscoped):
             # Neither change the count nor turn any guess into a permanent sighting.
             plan.skipped.append(key)
             continue
@@ -233,7 +234,8 @@ async def _saved_checks(database, db, check_id: int) -> tuple[_SavedChecks, _Sav
     series: dict[_ReportFamily, set[str]] = defaultdict(set)
     report_matches: list[tuple[int, _ReportFamily, set[str]]] = []
     cursor = await db.execute(
-        "SELECT id FROM check_history WHERE id <= ? AND results_json IS NOT NULL AND results_json != ''", (-mark,))
+        "SELECT id FROM check_history WHERE id <= ? AND ((results_json IS NOT NULL AND results_json != '') "
+        "OR status IN ('error', 'cancelled'))", (-mark,))
     for (saved_id,) in await cursor.fetchall():
         references, unresolved = await _saved_references(database, db, saved_id)
         if unresolved:
@@ -285,26 +287,33 @@ def _report_evidence(database, ref) -> Optional[tuple[_ReportFamily, str, str]]:
 async def _saved_references(database, db, check_id: int) -> tuple[list, bool]:
     """Saved citations before any local edits, and whether some identities are missing."""
     try:
-        saved = await database._read_saved_results(db, check_id, "CAST(removed_references_json AS BLOB)")
+        saved = await database._read_saved_results(db, check_id, "status, CAST(removed_references_json AS BLOB)")
         if saved is None:
             return [], True
-        removed, results = saved
+        status, removed, results = saved
         references = results + [item["reference"] for item in json.loads(removed or "[]")]
     except (KeyError, TypeError, ValueError):
         return [], True
     original_refs = []
-    unresolved = False
+    unresolved = status in ("error", "cancelled")
     for ref in references:
         edit = ref.get("manual_edit") if isinstance(ref, dict) else None
         if not isinstance(edit, dict):
             # Add-reference and incomplete scans can save citations without
             # verifying or storing them in the library. Real sightings still count.
             status = ref.get("status") if isinstance(ref, dict) else None
-            if not isinstance(status, str) or status not in _UNCHECKED:
+            if not isinstance(status, str) or status not in UNCHECKED_REFERENCE_STATUSES:
                 original_refs.append(ref)
+            continue
+        if edit.get("original_was_unchecked") is True:
             continue
         original = edit.get("original")
         key = edit.get("original_library_key")
+        if not key and str(ref.get("id", "")).startswith("manual-"):
+            # Older builds did not say whether the added citation was verified
+            # before its local edit. Do not treat the edited result as proof.
+            unresolved = True
+            continue
         scheme, _, ident = key.partition(":") if isinstance(key, str) else (None, None, None)
         if scheme in ("doi", "arxiv") and ident:
             original_refs.append({"doi" if scheme == "doi" else "arxiv_id": ident})

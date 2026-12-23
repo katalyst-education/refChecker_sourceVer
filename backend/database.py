@@ -642,6 +642,7 @@ class Database:
                     last_seen_check_id INTEGER,
                     last_seen_paper_title TEXT,
                     seen_without_check INTEGER NOT NULL DEFAULT 0,
+                    legacy_provenance_unknown INTEGER NOT NULL DEFAULT 0,
                     logic_version INTEGER
                 )
             """)
@@ -806,6 +807,22 @@ class Database:
             library_columns = {row[1] async for row in cursor}
         if "seen_without_check" not in library_columns:
             await db.execute("ALTER TABLE verified_reference_identity ADD COLUMN seen_without_check INTEGER NOT NULL DEFAULT 0")
+        if "legacy_provenance_unknown" not in library_columns:
+            await db.execute("ALTER TABLE verified_reference_identity ADD COLUMN legacy_provenance_unknown INTEGER NOT NULL DEFAULT 0")
+            cursor = await db.execute("SELECT 1 FROM sqlite_master WHERE name = 'verified_reference_sighting' AND type = 'table'")
+            if await cursor.fetchone():
+                # The earlier marker-only implementation could overwrite the only
+                # historical check (or a NULL from a CLI run). A post-upgrade
+                # sighting does not reconstruct that original provenance.
+                await db.execute("""
+                    UPDATE verified_reference_identity AS r SET legacy_provenance_unknown = 1
+                    WHERE EXISTS (SELECT 1 FROM verified_reference_sighting s
+                                  WHERE s.identity_key = r.identity_key AND s.check_id <= 0)
+                      AND NOT EXISTS (SELECT 1 FROM verified_reference_sighting s
+                                      WHERE s.identity_key = r.identity_key AND s.check_id > 0
+                                        AND s.check_id <= -(SELECT MIN(m.check_id) FROM verified_reference_sighting m
+                                                           WHERE m.identity_key = r.identity_key))
+                """)
         async with db.execute("PRAGMA table_info(check_history)") as cursor:
             columns = {row[1] async for row in cursor}
         if "folder_id" not in columns:
@@ -1046,6 +1063,11 @@ class Database:
             "SELECT r.identity_key, r.last_seen_check_id FROM verified_reference_identity r "
             "WHERE r.last_seen_check_id > 0 AND EXISTS (SELECT 1 FROM verified_reference_sighting s "
             "WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
+        )
+        await db.execute(
+            "UPDATE verified_reference_identity AS r SET seen_without_check = 1 "
+            "WHERE r.last_seen_check_id IS NULL AND r.seen_without_check = 0 AND EXISTS ("
+            "SELECT 1 FROM verified_reference_sighting s WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):

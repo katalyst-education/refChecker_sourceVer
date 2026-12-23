@@ -37,6 +37,7 @@ TABLE = "verified_reference_identity"
 ALIASES = "verified_reference_identity_alias"
 JOURNAL = "verified_reference_identity_dedupe_journal"
 SIGHTINGS = "verified_reference_sighting"
+_PROVENANCE_FLAGS = ("seen_without_check", "legacy_provenance_unknown")
 _JOURNAL_DDL = f"""
     CREATE TABLE IF NOT EXISTS {JOURNAL} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -284,8 +285,9 @@ def _merge_group(conn: sqlite3.Connection, migration_id: str, kind: str, target:
         times_seen=sum(row["times_seen"] or 0 for row in rows) - _merge_sightings(conn, target, keys),
         first_seen=min((row["first_seen"] for row in rows if row["first_seen"]), default=None),
     )
-    if "seen_without_check" in merged:
-        merged["seen_without_check"] = max(row["seen_without_check"] for row in rows)
+    for flag in _PROVENANCE_FLAGS:
+        if flag in merged:
+            merged[flag] = max(row[flag] for row in rows)
     conn.executemany(f"DELETE FROM {TABLE} WHERE identity_key = ?", [(key,) for key in keys])
     _insert(conn, merged)
     conn.executemany(
@@ -386,9 +388,10 @@ def rollback(db_path: str, migration_id: Optional[str] = None, apply: bool = Fal
             current, expected = _select(conn, target), state["after"]
             # Old journals have no flag. A schema upgrade adds only the
             # default, while a later actual CLI sighting still conflicts.
-            if expected is not None and "seen_without_check" not in expected and current is not None:
-                if current.get("seen_without_check") == 0:
-                    current.pop("seen_without_check")
+            if expected is not None and current is not None:
+                for flag in _PROVENANCE_FLAGS:
+                    if flag not in expected and current.get(flag) == 0:
+                        current.pop(flag)
             conflicts += (
                 current != expected
                 or any(_select(conn, key) is not None for key in replaced)
