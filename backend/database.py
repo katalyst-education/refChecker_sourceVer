@@ -1037,12 +1037,38 @@ class Database:
                 "ELSE -(SELECT COALESCE(MAX(id), 0) FROM check_history) END "
                 "FROM verified_reference_identity WHERE identity_key IS NOT NULL"
             )
+        async with db.execute("SELECT 1 FROM schema_meta WHERE key = 'library_sightings_v'") as cursor:
+            repaired = await cursor.fetchone()
+        if not repaired:
+            if exists:
+                await Database._mark_inferred_sightings(db)
+            await db.execute("INSERT INTO schema_meta(key, value) VALUES('library_sightings_v', '1')")
         # A later check overwrites "last seen in", the only check an old row names.
         await db.execute(
             "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
             "SELECT r.identity_key, r.last_seen_check_id FROM verified_reference_identity r "
             "WHERE r.last_seen_check_id > 0 AND EXISTS (SELECT 1 FROM verified_reference_sighting s "
             "WHERE s.identity_key = r.identity_key AND s.check_id <= 0)"
+        )
+
+    @staticmethod
+    async def _mark_inferred_sightings(db: aiosqlite.Connection):
+        """Mark rows whose sightings an earlier version did not record but infer.
+
+        Removing a check replaced the mark of an old row by zero and by the checks whose
+        saved results cite it. Undoing a merge left the united sightings to its rows.
+        """
+        suspects = "SELECT identity_key FROM verified_reference_sighting WHERE check_id = 0"
+        async with db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_reference_identity_dedupe_journal'"
+        ) as cursor:
+            if await cursor.fetchone():
+                undone = "FROM verified_reference_identity_dedupe_journal WHERE rolled_back_at IS NOT NULL"
+                suspects += f" UNION SELECT identity_key {undone} UNION SELECT target_key {undone}"
+        await db.execute(
+            "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) "
+            "SELECT identity_key, -(SELECT COALESCE(MAX(id), 0) FROM check_history) "
+            f"FROM verified_reference_identity WHERE identity_key IN ({suspects})"
         )
 
     async def _migrate_stale_verified_identity(self, db: aiosqlite.Connection):
@@ -3645,6 +3671,12 @@ class Database:
             if report_identity[0]:
                 # Preserve identity evidence, not citation metadata, across a bare re-citation.
                 result[_LIBRARY_REPORT_IDENTITY] = report_identity
+            # A new row must not inherit the sightings of a former one with the same key.
+            await db.execute(
+                "DELETE FROM verified_reference_sighting WHERE identity_key = ? AND NOT EXISTS "
+                "(SELECT 1 FROM verified_reference_identity WHERE identity_key = ?)",
+                (ident, ident),
+            )
             if check_id is not None:
                 already_counted = not await self._record_sighting(db, ident, check_id)
             await db.execute(
@@ -3698,12 +3730,6 @@ class Database:
     @staticmethod
     async def _record_sighting(db, ident: str, check_id: int) -> bool:
         """Note that a check contains a row; False if the row counted that check before."""
-        # Sightings of a removed row must not reduce the count of its successor.
-        await db.execute(
-            "DELETE FROM verified_reference_sighting WHERE identity_key = ? AND NOT EXISTS "
-            "(SELECT 1 FROM verified_reference_identity WHERE identity_key = ?)",
-            (ident, ident),
-        )
         cursor = await db.execute(
             "INSERT OR IGNORE INTO verified_reference_sighting (identity_key, check_id) SELECT ?, ? "
             "WHERE NOT EXISTS (SELECT 1 FROM verified_reference_sighting WHERE identity_key = ? AND check_id <= ?)",

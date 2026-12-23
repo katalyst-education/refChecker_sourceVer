@@ -279,6 +279,18 @@ class TestRowsFromBeforeTheSightings:
         asyncio.run(library.init_db())
         self._assert_unclear(library, check_id)
 
+    def test_sightings_the_previous_version_inferred_are_not_evidence(self, library):
+        """Its removal replaced the mark by zero and by every check whose saved results cite the row."""
+        cited_an_earlier_row, second, removed = (_check(library, [SHARED]) for _ in range(3))
+        _set(library, "DELETE FROM verified_reference_sighting WHERE check_id = ?", removed)
+        _set(library, "INSERT INTO verified_reference_sighting VALUES (?, 0)", "doi:" + SHARED["doi"])
+        _set(library, "DELETE FROM schema_meta WHERE key = 'library_sightings_v'")
+        asyncio.run(library.init_db())
+        self._assert_unclear(library, cited_an_earlier_row, second)
+        new = _check(library, [SHARED])
+        asyncio.run(library.init_db())  # The repair runs once and does not cover checks made since.
+        assert _remove(library, new) == {"removed": 0, "kept": 1}
+
     def test_starting_again_changes_nothing(self, library):
         _check(library, [SHARED, ONLY])
         _as_written_by_an_older_version(library, 2)
@@ -293,6 +305,14 @@ class TestRowsFromBeforeTheSightings:
         asyncio.run(library.backfill_seen_references())
         assert _remove(library, first) == {"removed": 1, "kept": 1}
         assert _remove(library, second) == {"removed": 1, "kept": 0}
+
+
+def test_a_row_stored_without_a_check_does_not_inherit_sightings(library):
+    check_id = _check(library, [ONLY])
+    _set(library, "DELETE FROM verified_reference_identity")  # for example, a merge that was rolled back
+    asyncio.run(library.upsert_verified_reference(ONLY))
+    assert _remove(library, check_id) == {"removed": 0, "kept": 0}
+    assert _seen(library) == {"only": 1}
 
 
 def test_a_counter_below_the_recorded_sightings_is_not_trusted(library):

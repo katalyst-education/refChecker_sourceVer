@@ -367,6 +367,38 @@ def test_rows_restored_by_a_rollback_are_not_attributed_to_a_check(db_path, merg
     assert marked == {row["identity_key"] for row in before}
 
 
+def _sightings(path):
+    with sqlite3.connect(path) as con:
+        return con.execute("SELECT identity_key, check_id FROM verified_reference_sighting ORDER BY 1, 2").fetchall()
+
+
+def test_a_rollback_by_the_previous_version_is_marked_once(db_path):
+    """It restored the rows but left them the united sightings of the merge."""
+    _pair(db_path)
+    library = Database(db_path)
+    asyncio.run(library.create_pending_check("Synthetic paper", "synthetic.txt", "file"))
+    dedupe = _dedupe()
+    dedupe.rollback(db_path, dedupe.run(db_path, apply=True)["migration_id"], apply=True)
+    with sqlite3.connect(db_path) as con:
+        con.execute("DELETE FROM verified_reference_sighting WHERE check_id <= 0")
+        con.execute("DELETE FROM schema_meta WHERE key = 'library_sightings_v'")
+    asyncio.run(library.init_db())
+    assert {entry for entry in _sightings(db_path) if entry[1] <= 0} == {(row["identity_key"], -1) for row in _rows(db_path)}
+    repaired = _sightings(db_path)
+    asyncio.run(library.create_pending_check("Another paper", "synthetic.txt", "file"))
+    asyncio.run(library.init_db())
+    assert _sightings(db_path) == repaired
+
+
+def test_a_merge_does_not_inherit_sightings_of_a_row_that_is_gone(db_path):
+    for key in (OLD_KEY, "doi:doi:" + DOI):
+        _row(db_path, key)
+    with sqlite3.connect(db_path) as con:
+        con.execute("INSERT INTO verified_reference_sighting VALUES (?, 7)", (KEY,))
+    assert _dedupe().run(db_path, apply=True)["merged_groups"] == 1
+    assert (KEY, 7) not in _sightings(db_path)
+
+
 def test_rollback_aborts_when_a_merged_row_changed_afterwards(db_path):
     _pair(db_path)
     dedupe = _dedupe()

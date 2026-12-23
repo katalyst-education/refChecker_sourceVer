@@ -266,6 +266,8 @@ def _merge_sightings(conn: sqlite3.Connection, target: str, keys: List[str]) -> 
         f"SELECT COUNT(*) - COUNT(DISTINCT check_id) FROM {SIGHTINGS} WHERE identity_key IN ({marks}) AND check_id > 0",
         keys,
     ).fetchone()[0]
+    if target not in keys:  # sightings of a former row with this key
+        conn.execute(f"DELETE FROM {SIGHTINGS} WHERE identity_key = ?", (target,))
     # The replaced keys keep theirs for the rollback.
     conn.execute(
         f"INSERT OR IGNORE INTO {SIGHTINGS} (identity_key, check_id)"
