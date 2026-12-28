@@ -7,23 +7,22 @@ from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont, TTFError
-
 DIRECTORY = Path(__file__).with_name("report_fonts")
 REGULAR = "SourceVerifierDejaVuSans"
 BOLD = "SourceVerifierDejaVuSans-Bold"
 FALLBACK = "SourceVerifierDroidSansFallback"
 FILES = {REGULAR: "DejaVuSans.ttf", BOLD: "DejaVuSans-Bold.ttf", FALLBACK: "DroidSansFallback.ttf"}
-# ReportLab raises struct.error for a truncated font file.
-ERRORS = (OSError, TTFError, ValueError, struct.error)
 # Variation selectors and bidi controls have no ink; without a glyph they are dropped.
 _INVISIBLE = {0x061C, *range(0x2066, 0x206A), *range(0xE0100, 0xE01F0)}
 _LOCK = threading.Lock()
 
 
+class FontError(Exception):
+    """The primary fonts could not be read."""
+
+
 def register():
-    """Register the fonts with ReportLab, once. One of ERRORS if DejaVu Sans is missing.
+    """Register the fonts with ReportLab, once. Raise FontError if DejaVu Sans is unusable.
 
     Returns the characters of DejaVu Sans, and those that only the fallback font has.
     """
@@ -33,14 +32,21 @@ def register():
 
 @lru_cache(maxsize=1)
 def _register(directory):
-    regular, bold = (TTFont(name, str(directory / FILES[name])) for name in (REGULAR, BOLD))
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont, TTFError
+
+    errors = (OSError, TTFError, ValueError, struct.error)  # struct.error for a truncated font file.
+    try:
+        regular, bold = (TTFont(name, str(directory / FILES[name])) for name in (REGULAR, BOLD))
+    except errors as exc:
+        raise FontError(str(exc)) from exc
     pdfmetrics.registerFont(regular)
     pdfmetrics.registerFont(bold)
     pdfmetrics.registerFontFamily(REGULAR, normal=REGULAR, bold=BOLD)
     primary = regular.face.charToGlyph.keys() & bold.face.charToGlyph.keys()
     try:
         fallback = TTFont(FALLBACK, str(directory / FILES[FALLBACK]))
-    except ERRORS:
+    except errors:
         return primary, set()
     pdfmetrics.registerFont(fallback)
     # Use the same fallback face in regular and bold text.

@@ -2,6 +2,8 @@
 
 import builtins
 import io
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -50,6 +52,30 @@ def test_export_capabilities_agree_with_pdf_export(monkeypatch, tmp_path, missin
         assert response.status_code == 501
         assert response.json() == {"detail": reason}
         assert "Paper" in client.get("/api/export/1/file?fmt=md").text
+
+
+def test_backend_and_markdown_export_work_without_reportlab():
+    script = """
+import sys
+
+class WithoutReportLab:
+    def find_spec(self, name, *args):
+        if name == 'reportlab':
+            raise ModuleNotFoundError(name)
+
+sys.meta_path.insert(0, WithoutReportLab())
+from backend import main, export
+
+check = {'paper_title': 'Paper', 'results': []}
+assert 'Paper' in export.render_export(check, 'md')[0]
+try:
+    export.render_export(check, 'pdf')
+except export.PdfEngineUnavailableError as error:
+    assert str(error) == 'PDF engine (ReportLab) is unavailable — choose HTML or Markdown.'
+else:
+    raise AssertionError('Expected a PDF engine error')
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=30)
 
 
 def test_pdf_renderer_accepts_exactly_the_page_limit(monkeypatch):
