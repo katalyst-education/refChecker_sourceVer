@@ -7,6 +7,7 @@ import pytest
 from backend.refchecker_wrapper import _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
 from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.llm.base import PartialReferences
 from refchecker.utils.text_utils import numbered_author_collapse_issues, validate_parsed_references
 
 
@@ -478,3 +479,31 @@ def test_matched_llm_bylines_are_primary_and_unmatched_ones_keep_the_regex_row()
     ]
     assert [ref['extraction_provenance']['parser'] for ref in references[:4]] == ['llm', 'regex', 'regex', 'llm']
     assert len(references) == len(COLLAPSE_ENTRIES)
+
+
+@pytest.mark.parametrize('answers, missing, mark', [
+    ([PartialReferences([_llm_row(1)], 1, 3), []], True, {'failed_chunks': 1, 'total_chunks': 3}),
+    ([PartialReferences([_llm_row(1)], 1, 3), PartialReferences([], 1, 1)], True, {'failed_chunks': 1, 'total_chunks': 3}),
+    ([PartialReferences([], 1, 1), []], True, {'failed_chunks': 1, 'total_chunks': 1}),  # Nothing but reasoning.
+    ([[_llm_row(1)], PartialReferences([], 1, 1)], True, {'failed_chunks': 1, 'total_chunks': 1}),
+    ([PartialReferences([_llm_row(1)], 1, 3), [_llm_row(index) for index in SUSPECT]], False, None),
+    ([[_llm_row(1)], []], True, None),  # No answer was cut off.
+])
+def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, missing, mark):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.side_effect = answers
+
+    references = checker.parse_references('\n'.join(ENTRIES))
+
+    _assert_rows(references, TRUSTWORTHY if missing else range(len(ENTRIES)))
+    assert checker.incomplete_extraction == mark
+
+
+def test_the_offline_parser_completes_a_partial_answer():
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker.llm_extractor = Mock()
+    checker.llm_extractor.extract_references.return_value = PartialReferences([_llm_row(1)], 1, 2)
+
+    assert len(checker.parse_references('\n'.join(ENTRIES[index] for index in TRUSTWORTHY))) == len(TRUSTWORTHY)
+    assert checker.incomplete_extraction is None

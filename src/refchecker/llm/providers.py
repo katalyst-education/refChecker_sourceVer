@@ -1147,8 +1147,8 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             return content
         try:
             again, finish_reason = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
-            if len(self._parse_llm_response(again)) >= len(self._parse_llm_response(content)):
-                if again and finish_reason == "stop":
+            if len(set(self._parse_llm_response(again))) >= len(set(self._parse_llm_response(content))):
+                if finish_reason == "stop" and (again or not content):
                     return again
                 content = again or content
         except Exception as e:  # For example more than the context of the model allows.

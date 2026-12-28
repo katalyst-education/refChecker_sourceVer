@@ -96,7 +96,7 @@ from refchecker.database.local_database_updater import update_local_database
 # Import version
 from refchecker.__version__ import __version__
 from refchecker.llm.base import (
-    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, ReferenceExtractor,
+    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
 )
 
 _COMPACT_AUTHOR_YEAR = re.compile(
@@ -5158,13 +5158,15 @@ class ArxivReferenceChecker:
     def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
         """Request LLM rows for 'text' and assign them to pending 'positions'."""
         try:
-            extracted = list(self.llm_extractor.extract_references(text, **kwargs) or [])
+            extracted = self.llm_extractor.extract_references(text, **kwargs)
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
+        if isinstance(extracted, PartialReferences) and not self.incomplete_extraction:
+            self.incomplete_extraction = {'failed_chunks': extracted.failed_chunks, 'total_chunks': extracted.total_chunks}
         sources = self._numbered_sources(slots.entries, positions)
         consumed = set()
-        for raw_ref in extracted:
+        for raw_ref in extracted or []:
             # Process each occurrence separately: the usual LLM postprocessing
             # deduplicates titles, but two printed occurrences can be real.
             candidates = self._process_llm_extracted_references([raw_ref])
@@ -5339,12 +5341,15 @@ class ArxivReferenceChecker:
         self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback, repair_positions)
         if len(slots.pending) == len(entries):
             logger.warning('LLM returned no assignable numbered references; using deterministic extraction')
-            return self._parse_numbered_regex(deterministic, entries)
-
-        for index in slots.pending:
-            slots.rows[index] = fallback[index]
-        hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
-        return self._finish_numbered_rows(slots.rows, entries, hinted)
+            references = self._parse_numbered_regex(deterministic, entries)
+        else:
+            for index in slots.pending:
+                slots.rows[index] = fallback[index]
+            hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
+            references = self._finish_numbered_rows(slots.rows, entries, hinted)
+        if len(references) == len(entries):
+            self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
+        return references
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """

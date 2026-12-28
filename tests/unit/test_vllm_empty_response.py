@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from refchecker.llm.base import PartialReferences
+from refchecker.llm.base import CutAnswer, PartialReferences
 from refchecker.llm.providers import vLLMProvider
 
 
@@ -128,6 +128,7 @@ OTHER = 'B. Writer#Another article#Journal#2021#'
 @pytest.mark.parametrize('again, kept, complete', [
     (answer(f'{ENTRY}\n{OTHER}', 'stop'), 2, True),
     (answer(ENTRY, 'stop'), 2, False),  # Fewer than before: something is missing now.
+    (answer(f'{ENTRY}\n{ENTRY}\n{ENTRY}', 'stop'), 2, False),  # A repeated entry is not another one.
     (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'length'), 3, False),
     (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'content_filter'), 3, False),
 ])
@@ -149,3 +150,15 @@ def test_the_fuller_answer_is_kept_and_an_incomplete_list_is_marked(tmp_path, mo
 
     assert len(references) == kept
     assert isinstance(references, PartialReferences) is not complete
+
+
+@pytest.mark.parametrize('second, complete', [(answer('', 'stop'), True), (answer('', 'length'), False)])
+def test_a_part_without_references_is_complete_when_the_direct_answer_is_empty(second, complete):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = [answer('', 'length'), second]
+
+    text = provider._call_llm('Extract')
+
+    assert text == ''
+    assert isinstance(text, CutAnswer) is not complete
