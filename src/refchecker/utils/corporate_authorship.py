@@ -83,6 +83,8 @@ def supported_institutional_citation(reference, record):
 
 
 def _frontmatter(url):
+    from refchecker.utils import pdfium
+
     now = time.monotonic()
     with _LOCK:
         cached = _CACHE.get(url)
@@ -91,9 +93,10 @@ def _frontmatter(url):
     text = None
     try:
         from refchecker.utils.url_utils import download_pdf_bytes
-        from refchecker.utils import pdfium
         data = download_pdf_bytes(url, timeout=8, max_retry_seconds=0)
         text = pdfium.extract_text(data, stop=4)[:32000]
+    except pdfium.PdfiumUnavailable:
+        return None  # The worker may be available on the next try.
     except Exception:
         pass
     with _LOCK:

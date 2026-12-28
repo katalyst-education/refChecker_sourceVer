@@ -162,3 +162,17 @@ def test_institutional_authorship_has_cli_bulk_webui_parity(monkeypatch):
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(CITED)], False, BulkVerificationCache())
     assert recorder.call_args.kwargs['verified_data'] == data
     assert recorder.call_args.args[3] == findings
+def test_frontmatter_is_retried_after_pdfium_is_busy(monkeypatch):
+    from refchecker.utils import corporate_authorship, pdfium, url_utils
+
+    url = "https://example.test/temporary-pdfium-error.pdf"
+    monkeypatch.setattr(corporate_authorship, "_CACHE", {})
+    monkeypatch.setattr(url_utils, "download_pdf_bytes", lambda *a, **k: b"pdf")
+
+    def busy(*a, **k):
+        raise pdfium.PdfiumUnavailable("PDFium is busy")
+
+    monkeypatch.setattr(pdfium, "extract_text", busy)
+    assert corporate_authorship._frontmatter(url) is None
+    monkeypatch.setattr(pdfium, "extract_text", lambda *a, **k: "Institutional author")
+    assert corporate_authorship._frontmatter(url) == "Institutional author"
