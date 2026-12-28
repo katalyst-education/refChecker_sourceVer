@@ -78,7 +78,7 @@ from .database import (
 from .request_origin import RequestOriginMiddleware
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .document_xml import DocumentXmlBudgetExceeded
+from .document_xml import DocumentXmlBudgetExceeded, unpacks_in_steps
 from .docx_text import extract_docx_text
 from .odt_text import extract_odt_text
 from .check_failures import classify_failure
@@ -1389,6 +1389,8 @@ def _extract_zip_batch_files(
                 if member.file_size == 0:
                     skipped_files.append({"filename": filename, "reason": "The file is empty."})
                     continue
+                if not unpacks_in_steps(member):
+                    raise HTTPException(status_code=400, detail=f"Archive entry '{filename}' is compressed in a way that is not supported")
                 if member.file_size > MAX_UPLOAD_FILE_BYTES:
                     raise HTTPException(
                         status_code=413,

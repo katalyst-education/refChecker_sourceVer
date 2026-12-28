@@ -110,3 +110,15 @@ def test_start_batch_check_files_rejects_oversized_total_payload(api_main, tmp_p
 
     assert exc.value.status_code == 413
     assert list(tmp_path.glob("*.pdf")) == []
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_extract_zip_batch_files_refuses_a_compression_that_unpacks_without_a_limit(api_main, tmp_path, compression):
+    zip_path = tmp_path / "batch.zip"
+    with zipfile.ZipFile(zip_path, "w", compression) as zf:
+        zf.writestr("paper.txt", "Synthetic paper")
+
+    with pytest.raises(HTTPException) as refused:
+        api_main._extract_zip_batch_files(zip_path, tmp_path, "batch", 50)
+
+    assert refused.value.status_code == 400 and "paper.txt" in refused.value.detail
+    assert list(tmp_path.iterdir()) == [zip_path]

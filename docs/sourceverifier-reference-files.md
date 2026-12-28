@@ -42,8 +42,8 @@ Die Regeln sind an einem Teil dieser Dateien entwickelt; etwa 1.000 Artikel mit 
 
 - Ausgaben mit gleichem Titel und Autor und einem Jahr Abstand, oder spätere Auflagen, die ihr Jahr nicht neben dem Titel nennen
 - Untertitel auf eigener Zeile ohne Doppelpunkt
-- einzelne Kapitel ohne das Wort „Chapter“ oder „Kapitel“ am Buchtitel und ohne ISBN
-- Buchseiten von Verlagen, die keine ISBN nennen
+- einzelne Kapitel, an denen weder „Chapter“ oder „Kapitel“ noch die ISBN mit einem Inhaltsverzeichnis oder einer kurzen Titelseite steht
+- Buchseiten von Verlagen, die sich weder in den Metadaten noch durch eine ISBN am Anfang als Buch ausweisen, und deren PDF-Ausdrucke
 
 Umgekehrt bleiben manche richtigen Dateien unsicher, etwa bei gestörter Textreihenfolge im PDF, alten Texten ohne Jahr und Verlag oder einem Artikeltyp in der Titelzeile („Comment: …“).
 
@@ -65,7 +65,7 @@ Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vor
 | `MAX_REFERENCE_UPLOAD_TOTAL_BYTES` | 0 | je Upload, ZIPs entpackt gezählt |
 | `MAX_REFERENCE_ARCHIVE_BYTES` | 0 | Größe eines ZIPs |
 
-0 bedeutet: keine Grenze. Drei Regeln schützen den Server trotzdem: Auf dem Datenträger bleibt mindestens 1 GB frei, ein ZIP darf ab 200 MB Inhalt höchstens das 200-Fache seiner Größe ergeben, und sein Inhaltsverzeichnis darf höchstens 2 MB groß sein (rund 20.000 Einträge). Ein einzelner Aufruf nimmt höchstens 1.000 lose Dateien an; mehr gehen in einem ZIP oder nacheinander. Verschachtelte ZIPs, passwortgeschützte Einträge und Pfade außerhalb des Archivs werden abgelehnt. Hat der Betreiber Grenzen gesetzt, kennt die Startseite sie nicht; es entscheidet der Server.
+0 bedeutet: keine Grenze. Drei Regeln schützen den Server trotzdem: Auf dem Datenträger bleibt mindestens 1 GB frei, ein ZIP darf ab 200 MB Inhalt höchstens das 200-Fache seiner Größe ergeben, und sein Inhaltsverzeichnis darf höchstens 2 MB groß sein (rund 20.000 Einträge). Ein einzelner Aufruf nimmt höchstens 1.000 lose Dateien an; mehr gehen in einem ZIP oder nacheinander. Verschachtelte ZIPs, passwortgeschützte oder mit BZIP2 oder LZMA gepackte Einträge (sie ließen sich nur ohne Speichergrenze entpacken) und Pfade außerhalb des Archivs werden abgelehnt. Hat der Betreiber Grenzen gesetzt, kennt die Startseite sie nicht; es entscheidet der Server.
 
 ## Schnittstelle
 
