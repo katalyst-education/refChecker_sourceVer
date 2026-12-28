@@ -99,6 +99,7 @@ DOI_LINE = "https://doi.org/10.5555/widgets.21"
     ["Editorial expression of concern", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Discussion of", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Letter to the Editor", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Review of:", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Review of", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Compte rendu", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Synthetic widgets in everyday practice", "By Ada Example. 2021. Example Press.", "Reviewed by Someone Else"],
@@ -127,6 +128,7 @@ def test_an_outdated_title_in_the_metadata_does_not_count(tmp_path, content):
 
 
 @pytest.mark.parametrize("other", [
+    {"title": "Synthetic widgets in everyday practice (2022)"}, {"title": "Synthetic widgets in everyday practice, 4"},
     {"doi": "10.5555/conference.20"}, {"year": 1999}, {"year": 1999, "authors": []}, {"title": "Synthetic widgts in everyday practice"},
     {"title": "A. Example (2020). Synthetic widgets in everyday practice. Proceedings", "authors": []},
 ])

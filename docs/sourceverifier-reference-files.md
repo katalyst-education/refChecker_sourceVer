@@ -24,7 +24,7 @@ Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Tit
 
 - Ausgaben mit gleichem Titel und Autor und einem Jahr Abstand, oder spätere Auflagen, die ihr Jahr nicht neben dem Titel nennen
 - Untertitel auf eigener Zeile ohne Doppelpunkt
-- einzelne Kapitel ohne das Wort „Chapter“ oder „Kapitel“ unter dem Buchtitel
+- einzelne Kapitel ohne das Wort „Chapter“ oder „Kapitel“ unter dem Buchtitel, oder wenn davor ein Inhaltsverzeichnis steht
 
 Umgekehrt bleiben manche richtigen Dateien unsicher, etwa bei gestörter Textreihenfolge im PDF.
 

@@ -38,7 +38,7 @@ _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
 _ABOUT_ANOTHER_WORK = re.compile(
     r"^\W*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|correction|retraction|expression of concern"
     r"|supplement(?:ary|al)? (?:materials?|information|data)|comments? (?:on|to)|commentary|reply|response to|rejoinder|book reviews?|letters? to the editor"
-    r"|(?:reviews?|discussion) of\W*$"  # Followed by more, it is a journal: "Review of Scientific Instruments".
+    r"|(?:reviews?|discussion) of(?=\W*$)"  # Followed by more, it is a journal: "Review of Scientific Instruments".
     r"|berichtigung|rezension|buchbesprechung|kommentar|erwiderung|fe de erratas|resena|compte rendu|recensione)\b", re.IGNORECASE | re.MULTILINE)
 _REVIEWED_BY = re.compile(r"\breviewed by\b", re.IGNORECASE)
 _EDITED_BY = re.compile(r"\bedited by\b", re.IGNORECASE)
@@ -458,7 +458,13 @@ def _versions(uid: str, references: List[_Reference]) -> List[str]:
         if chosen.surnames and other.surnames and not chosen.surnames & other.surnames:
             return False
         whole_citation = not other.surnames
-        return any((same_title(one, two) and _numbers(words) == _numbers(other_words))
+
+        def same_number(words: List[str], other_words: List[str]) -> bool:
+            # A number in only one of them can be a year or volume left over from the citation.
+            ours, theirs = _numbers(words), _numbers(other_words)
+            return not ours or not theirs or ours == theirs
+
+        return any((same_title(one, two) and same_number(words, other_words))
                    or (whole_citation and len(one) >= _SHORT_TITLE and one in two and len(two) > len(one) + 10 and _YEAR.search(raw))
                    for one, words in chosen.titles for (two, other_words), raw in zip(other.titles, other.raw_titles))
 
