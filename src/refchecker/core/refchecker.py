@@ -1798,10 +1798,6 @@ class ArxivReferenceChecker:
             logger.warning("No text provided to find_bibliography_section")
             return None
         
-        german = german_bibliography(text)
-        if german:
-            return german
-
         # Log a sample of the text for debugging
         text_sample = text[:500] + "..." if len(text) > 500 else text
         logger.debug(f"Text sample: {text_sample}")
@@ -1942,7 +1938,11 @@ class ArxivReferenceChecker:
             for match in matches:
                 all_matches.append((pattern, match))
         all_matches.sort(key=lambda item: item[1].start())
-        
+
+        german = german_bibliography(text, [match.end() for _, match in all_matches])
+        if german:
+            return german
+
         if all_matches:
             # Find the match that has [1] following it (indicating start of references)
             best_match = None

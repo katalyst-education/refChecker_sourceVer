@@ -186,13 +186,14 @@ GERMAN_TITLES = """[1] M. Autor, Die Verwaltung und das Recht der Städte in der
 """
 
 
-@pytest.mark.parametrize("english", ["References\n", "Sources\n", "Literature cited\n", "References "])
+@pytest.mark.parametrize("english", ["References\n", "Sources\n", "Literature cited\n", "References ", "9 References.\n", "References287\n", "Reference List\n", "R E F E R E N C E S\n"])
 @pytest.mark.parametrize("line", ["Literaturverzeichnis", "Quellen"])
-def test_an_english_bibliography_with_german_titles_is_read_as_before(english, line):
+def test_an_english_bibliography_with_german_titles_is_read_as_before(checker, monkeypatch, english, line):
     wrapped = f"{ENGLISH[:300]}\n{english}{GERMAN_TITLES * 3}[9] A. Autor (2020).\n{line}\nMünchen: Beck, 2020.\n[10] D. Autor, Letztes Werk. Berlin, 2019.\n"
     pasted = f"{english}{GERMAN_TITLES}{line}\n{GERMAN_TITLES}"
-    assert german_bibliography(wrapped) is None
-    assert german_bibliography(pasted) is None
+    found = [checker.find_bibliography_section(text) for text in (wrapped, pasted)]
+    monkeypatch.setattr("refchecker.core.refchecker.german_bibliography", lambda *_: None)
+    assert found == [checker.find_bibliography_section(text) for text in (wrapped, pasted)]
 
 
 def test_a_german_summary_does_not_make_an_english_text_german(checker):
@@ -240,3 +241,68 @@ def test_a_running_heading_on_every_page_does_not_take_long():
     started = time.perf_counter()
     german_bibliography(page * 3000 + BODY * 3 + "Quellen\n" + ENTRIES)
     assert time.perf_counter() - started < 3
+
+
+PROSE = "Das Rad ist rund und wird im Alltag benutzt (Muster 2019, S. 5). Es hat sich bewährt und kann auch schwere Lasten tragen (Beispiel 2020).\n" * 30
+
+
+@pytest.mark.parametrize("rest", ["6. Anhangsverzeichnis\nAnhang\nEidesstattliche Erklärung\n28\n29\n", "Eidesstattliche Erklärung\n\n28\n29\n", ""])
+def test_a_table_of_contents_without_page_numbers_is_not_the_bibliography(checker, rest):
+    contents = f"Inhaltsverzeichnis\n1. Einleitung\n5. Literaturverzeichnis\n{rest}1. Einleitung\n"
+    assert section(checker, "5. Literaturverzeichnis", before=contents + PROSE).strip() == ENTRIES.strip()
+
+
+def test_a_list_can_begin_with_many_entries_without_a_year(checker):
+    entries = "".join(f"Beispiel, Ada/Muster, Bernd:\nLerneinheit Nummer {i} zur Bedienung von Zahnrädern.\nStandorte:\nLerneinheit_{i}.pdf\n" for i in range(12))
+    web = "Muster, Bernd:\nHebel.\nhttps://example.org/hebel\nMuster, Bernd:\nRad.\nhttps://example.org/rad\n"
+    found = checker.find_bibliography_section(f"{PROSE}\nLiteraturverzeichnis\n{entries}Internetquellen\n{web}")
+    assert "Nummer 0 " in found and "example.org/rad" in found
+
+
+@pytest.mark.parametrize("bullet", ["-", "–", "•"])
+def test_entries_can_have_bullets(checker, bullet):
+    entries = f"{bullet} Beispielton. Glocke. Tonarchiv. Abgerufen am 29.06.2021, von\nhttps://example.org/glocke\n{bullet} Muster. Hebel. Abgerufen am 29.06.2021, von https://example.org/hebel"
+    assert checker.find_bibliography_section(f"{PROSE}\n7 Quellen\n{entries}").strip() == entries
+
+
+def test_a_chapter_with_many_citations_is_not_the_bibliography(checker):
+    assert not checker.find_bibliography_section(f"{PROSE}\n2 Literatur\nMuster (2019) hat das Rad untersucht.\n{PROSE}")
+
+
+@pytest.mark.parametrize("after", ["7. Anhangsverzeichnis", "12 ERKLÄRUNGEN", "Selbstständigkeitserklärung & Ermächtigung  67", "Anhang 67", "Eidesstattliche Erklärung 67"])
+def test_more_sections_end_the_bibliography(checker, after):
+    assert section(checker, "Literaturverzeichnis", after=f"{after}\nHiermit steht hier Text.\n").strip() == ENTRIES.strip()
+
+
+def test_the_letterhead_of_a_declaration_is_no_entry(checker):
+    after = "17\nUniversität Musterstadt\nFakultät für Beispiele\n\nEidesstattliche Erklärung\nHiermit erkläre ich.\n"
+    assert section(checker, "Literaturverzeichnis", after=after).strip() == ENTRIES.strip()
+
+
+def test_a_long_appendix_with_its_own_sources_does_not_replace_the_list(checker):
+    after = f"Anhang\n{PROSE[:2000]}\nQuellen\n[1] A. Zusatz, Anderes Werk. Bonn, 2020.\n[2] B. Zusatz, Noch ein Werk. Bonn, 2021.\n"
+    assert section(checker, "Literatur", after=after).strip() == ENTRIES.strip()
+
+
+def test_an_appendix_can_begin_with_an_address(checker):
+    assert section(checker, "Literatur", after="Anhang\nhttps://example.org/daten\nMesswerte\n").strip() == ENTRIES.strip()
+
+
+@pytest.mark.parametrize("kind", ["Monografien", "Bücher:", "Zeitschriftenartikel", "Primärquellen"])
+def test_a_kind_of_source_can_come_below_a_weak_heading(checker, kind):
+    assert "[Bei21]" in section(checker, f"Literatur\n{kind}")
+
+
+def test_a_title_and_a_page_on_their_own_lines_are_kept(checker):
+    entries = "[1] A. Beispiel (2021). Rad. Verlag.\n[2] Muster, Anna (2020).\nGlossar\nDe Gruyter.\n[3] C. Probe (2019). Hebel. In: Zeitschrift 11, S.\n453\n[4] D. Muster (2018). Seil."
+    assert checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}").strip() == entries
+
+
+def test_a_short_chapter_is_not_the_bibliography(checker):
+    assert not checker.find_bibliography_section(f"{BODY}\nLiteratur\nMüller (2019) beschreibt Zahnräder und Hebel.\nDaran knüpft die Arbeit an.\n")
+
+
+def test_a_chapter_with_a_strong_heading_does_not_hide_the_references(checker):
+    entries = "[1] A. Smith, The problem of runoff. Journal of Hydrology, 2019.\n[2] T. Jones, An overview of methods. Water Research, 2020."
+    found = checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\nDie Angaben folgen dem Stand von 2020.\n{BODY}\nReferences\n{entries}")
+    assert found.strip() == entries
