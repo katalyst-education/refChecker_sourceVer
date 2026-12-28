@@ -14,25 +14,25 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 
 | Ergebnis | Wann |
 |---|---|
-| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; kein Jahr neben dem Titel widerspricht (±1 Jahr). Ohne passende Kennung muss die Datei außerdem wie eine Veröffentlichung aussehen: Jahr der Referenz, Abstract, Einleitung, Verlag, ISBN oder Ähnliches. Ohne Autoren in der Referenz: Titel und Jahr |
+| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; kein Jahr neben dem Titel widerspricht (±1 Jahr). Ohne passende Kennung muss die Datei außerdem wie eine Veröffentlichung aussehen: Jahr der Referenz, Abstract, Einleitung, Verlag, ISBN oder Ähnliches. Ohne Autoren in der Referenz: Titel und Jahr. Oder der Dateiname nennt Autor, Jahr und Titel (`Kurzweil_Peter_Chemie_2015.pdf`, Untertitel darf fehlen), der Titel steht auch im Text und nichts darin spricht dagegen |
 | „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Supplement, Gutachten, Korrektur, Retraktion, Kommentar, Rezension oder einzelnem Kapitel aus |
 | nicht zugeordnet | keine Referenz passt, mehrere passen, die Datei hat keinen lesbaren Text oder ist beschädigt; der Grund steht an der Datei |
 
 **Eine Datei wird nur zugeordnet, wenn sie die zitierte Arbeit selbst ist.** Supplemente, Gutachten, Korrekturen, Buchrezensionen und Inhaltsverzeichnisse tragen denselben Titel und oft dieselben Autoren. Erkannt werden sie an Zeilen über dem Titel und im Titelblock („Supporting Information“, „Peer Review File“, „Correction“, auch deutsch, französisch und spanisch), an Preis und Seitenzahl unter dem Titel (Rezension), an Sätzen wie „In the originally published version …“, an Metadaten und an den Dateinamen der Verlage (`…MOESM1_ESM`, `mmc1`, `….sapp`, `…_si_001`, `…-s001`, `DataSheet1`). Steht das Wort im Titel der Referenz selbst, zählt es nicht.
 
-Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Passt die DOI oder arXiv-ID, darf der Titel irgendwo auf der ersten Seite stehen, denn der Text eines PDFs beginnt oft mit Lizenz und Randspalte. Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert. Nennen die Metadaten der Datei eine andere eigene DOI, bleibt sie unsicher.
+Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Passt die DOI oder arXiv-ID, darf der Titel irgendwo auf der ersten Seite stehen, denn der Text eines PDFs beginnt oft mit Lizenz und Randspalte. Bei Büchern gehören Umschlag und Titelseiten zusammen, und die DOI auf der Seite mit der ISBN gilt als die des Buchs. Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert. Nennen die Metadaten der Datei eine andere eigene DOI, bleibt sie unsicher.
 
 **Messung mit echten Verlagsdateien** (28.12.2026, Open-Access-Archiv von PMC, Referenz aus den Metadaten des Artikels):
 
 | Dateien | Anzahl | automatisch zugeordnet |
 |---|---|---|
-| Artikel, Referenz mit DOI | 1.685 | 1.539 (91 %), keine an eine falsche Referenz |
-| Artikel, Referenz ohne DOI | 1.685 | 1.365 (81 %), keine an eine falsche Referenz |
+| Artikel, Referenz mit DOI | 1.685 | 1.540 (91 %), keine an eine falsche Referenz |
+| Artikel, Referenz ohne DOI | 1.685 | 1.366 (81 %), keine an eine falsche Referenz |
 | Supplemente und Gutachten | 1.293 | 0 |
 | Korrekturen und Retraktionen | 325 | 0 (eine Referenz zitierte den Hinweis selbst und bekam ihn) |
 | Buchrezensionen und Inhaltsverzeichnisse von Büchern | 142 | 0 |
 
-Die Regeln sind an einem Teil dieser Dateien entwickelt; etwa 1.000 Artikel mit ihren Zusatzdateien kamen erst danach dazu. Tragen die Zusatzdateien keinen sprechenden Namen mehr, werden rund 1,5 % zugeordnet, meist Kopien des Artikels selbst.
+Die Regeln sind an einem Teil dieser Dateien entwickelt; etwa 1.000 Artikel mit ihren Zusatzdateien kamen erst danach dazu. Tragen die Zusatzdateien keinen sprechenden Namen mehr, werden rund 1,5 % zugeordnet, und rund 2 %, wenn jemand sie mit Autor, Jahr und Titel des Artikels benennt; meist sind es Kopien des Artikels selbst.
 
 **Bekannte Grenzen:** Fehlt die richtige Referenz in der Liste, kann der Abgleich eine Datei in diesen Fällen einer ähnlichen zuordnen:
 
