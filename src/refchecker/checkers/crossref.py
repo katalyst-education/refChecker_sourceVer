@@ -124,7 +124,10 @@ def _without_notices(works: List[Dict[str, Any]], reference: Dict[str, Any]) -> 
         return normalize_text(work['title']) or work['title'].casefold()
 
     def fits(work: Dict[str, Any]) -> int:
-        return len(cited & _place_in_journal(*(work.get(key) for key in ('volume', 'issue', 'page', 'article-number'))))
+        place = _place_in_journal(*(work.get(key) for key in ('volume', 'issue', 'page', 'article-number')))
+        agree = cited & place
+        contradicted = {field for field, _ in cited} & {field for field, _ in place} - {field for field, _ in agree}
+        return len(agree) - len(contradicted)
 
     dropped = [
         article if fits(notice) > fits(article) else notice

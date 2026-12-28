@@ -65,6 +65,12 @@ def test_issue_and_page_tell_whether_the_notice_is_cited(monkeypatch, cited, exp
             assert found and found["DOI"] == expected
 
 
+def test_a_place_that_contradicts_the_notice_counts_against_it(monkeypatch):
+    bare = {key: value for key, value in PLACED_ARTICLE.items() if key not in {"volume", "issue", "page", "article-number"}}
+    reference = {**REFERENCE, "volume": "28", "issue": "11"}
+    assert verified_doi(monkeypatch, [PLACED_NOTICE, bare], reference) == "10.5555/article"
+
+
 def test_titles_in_other_scripts_are_compared(monkeypatch):
     article, notice = work("10.5555/article", title="合成酵素"), work("10.5555/notice", title="别的标题", updates="10.5555/article")
     assert verified_doi(monkeypatch, [article, notice], {**REFERENCE, "title": "别的标题"}) == "10.5555/notice"
