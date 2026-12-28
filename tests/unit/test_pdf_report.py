@@ -123,14 +123,14 @@ def test_pdf_embeds_only_used_fallback_subsets():
 
 @pytest.mark.parametrize("truncated", [False, True])
 def test_pdf_export_stays_available_without_usable_cjk_font(monkeypatch, tmp_path, truncated):
-    from backend import pdf_report
+    from backend import fonts, pdf_report
 
     for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
-        shutil.copyfile(pdf_report._FONT_DIR / name, tmp_path / name)
+        shutil.copyfile(fonts.DIRECTORY / name, tmp_path / name)
     if truncated:
-        font = (pdf_report._FONT_DIR / "DroidSansFallback.ttf").read_bytes()
+        font = (fonts.DIRECTORY / "DroidSansFallback.ttf").read_bytes()
         (tmp_path / "DroidSansFallback.ttf").write_bytes(font[:len(font) // 2])
-    monkeypatch.setattr(pdf_report, "_FONT_DIR", tmp_path)
+    monkeypatch.setattr(fonts, "DIRECTORY", tmp_path)
 
     pdf_report.check_fonts()
     pdf = export.render_check_to_pdf({"paper_title": "A mixed title 日本"})

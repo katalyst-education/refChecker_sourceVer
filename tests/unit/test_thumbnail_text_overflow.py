@@ -3,6 +3,7 @@
 The former ``insert_textbox`` wrote nothing when the text did not fit, so a
 DOCX (long paragraphs) or a large .bib produced a blank card (QA B11).
 """
+import os
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -96,16 +97,42 @@ def test_text_thumbnail_short_text_and_placeholder_still_render(tmp_path):
         assert min(image.getdata()) < 200
 
 
-def test_long_words_and_umlauts_are_drawn_inside_the_card(tmp_path):
-    pytest.importorskip("reportlab")
-    paths = [get_text_preview(number, text, cache_dir=str(tmp_path / "cache"))
-             for number, text in enumerate(["a" * 3000, "ü" * 3000, "Ł" * 3000])]
-    images = [Image.open(path).convert("L") for path in paths]
+@pytest.mark.parametrize("text", ["a" * 3000, "ü" * 3000, "漢" * 3000, "a漢" * 1500])
+def test_long_words_are_drawn_inside_the_card(tmp_path, text):
+    image = Image.open(get_text_preview(1, text, cache_dir=str(tmp_path / "cache"))).convert("L")
 
-    for image in images[:2]:
-        left, top, right, bottom = image.point(lambda value: 255 * (value < 120)).getbbox()
-        assert left >= 40 and top >= 40 and right <= image.width - 40 and bottom > 100
-    assert images[1].tobytes() != images[2].tobytes(), "umlauts must not look like missing characters"
+    left, top, right, bottom = image.point(lambda value: 255 * (value < 120)).getbbox()
+    assert left >= 40 and top >= 40 and right <= image.width - 40 and bottom > 100
+
+
+def test_every_character_has_its_own_look(tmp_path):
+    def card(text):
+        return Path(get_text_preview(1, text, source_identifier=text, cache_dir=str(tmp_path / "cache"))).read_bytes()
+
+    letters = "aäöüßéł€„–ΩЖ中한か\ufffd"
+    assert len({card(letter) for letter in letters}) == len(letters)
+    assert card("\U0001f680") == card("\ufffd"), "a character without a glyph is marked as such"
+    assert card("\U0001d465") == card("x")
+
+
+def test_preview_drawn_with_an_older_font_is_drawn_again(tmp_path):
+    text_file = tmp_path / "paper.txt"
+    text_file.write_text("„Größe“ – Ελληνικά", encoding="utf-8")
+
+    def preview():
+        return Path(get_text_preview(1, "", str(text_file), source_identifier="paper", cache_dir=str(tmp_path / "cache")))
+
+    current = preview().read_bytes()
+    Image.new("RGB", (1600, 2240), "white").save(preview())
+    assert preview().read_bytes() == current
+
+    os.utime(preview(), (1_600_000_000, 1_600_000_000))
+    assert preview().stat().st_mtime == 1_600_000_000, "a current card is not drawn again"
+
+    text_file.unlink()
+    Image.new("RGB", (1600, 2240), "white").save(preview())
+    old = preview().read_bytes()
+    assert preview().read_bytes() == old, "without the text the old card is better than none"
 
 
 def test_thumbnail_endpoint_shows_docx_text(monkeypatch, tmp_path):

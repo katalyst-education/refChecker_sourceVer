@@ -6,7 +6,7 @@ Thumbnails are cached on disk to avoid regeneration.
 """
 import os
 import logging
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import tempfile
 import time
 from pathlib import Path
@@ -14,7 +14,9 @@ from typing import Optional
 import asyncio
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL.PngImagePlugin import PngInfo
 
+from backend import fonts
 from backend.pdf_text import PdfPages
 from refchecker.utils import pdfium
 from refchecker.utils.cache_utils import get_cached_artifact_path
@@ -508,30 +510,65 @@ def _draw_card(width, background, frame, frame_width):
     return image, draw
 
 
-def _font(size):
-    try:  # Pillow's own font has no umlauts.
-        import reportlab
-        return ImageFont.truetype(str(Path(reportlab.__file__).with_name("fonts") / "Vera.ttf"), size)
-    except (ImportError, OSError):
-        return ImageFont.load_default(size)
+class _CardFont:
+    """The bundled fonts in one size."""
+
+    def __init__(self, size):
+        regular, self._fallback_only = fonts.register()
+        self.glyphs = regular | self._fallback_only
+        self._size = size
+        self._regular = self._load(fonts.REGULAR)
+
+    @cached_property
+    def _fallback(self):
+        return self._load(fonts.FALLBACK)
+
+    def _load(self, name):
+        return ImageFont.truetype(str(fonts.DIRECTORY / fonts.FILES[name]), self._size)
+
+    def _runs(self, text):
+        for use_fallback, chars in fonts.runs(text, self._fallback_only):
+            yield "".join(chars), self._fallback if use_fallback else self._regular
+
+    def getlength(self, text):
+        return sum(font.getlength(run) for run, font in self._runs(text))
+
+    def draw(self, draw, x, y, text, fill):
+        baseline = y + self._regular.getmetrics()[0]
+        for run, font in self._runs(text):
+            draw.text((x, baseline), run, font=font, fill=fill, anchor="ls")
+            x += font.getlength(run)
+
+
+def _is_current_card(path):
+    """Whether a text card was drawn with today's font. Older cards show "?" or boxes for many characters."""
+    with Image.open(path) as image:
+        return image.info.get("Font") == fonts.REGULAR
+
+
+def _save_card(image, path):
+    info = PngInfo()
+    info.add_text("Font", fonts.REGULAR)
+    image.save(path, "PNG", pnginfo=info)
 
 
 def _draw_text(image, draw, text, font_size, margin, fill):
     """Write as much of the text as fits, wrapped at spaces; "..." marks the rest."""
-    font = _font(font_size)
+    font = _CardFont(font_size)
     line_height = font_size * 1.374
     room = int((image.height - 2 * margin) // line_height)
+    text = "\n".join(fonts.printable(line, font.glyphs) for line in text.expandtabs(4).split("\n"))
     lines = _wrapped(text, font, image.width - 2 * margin, room + 1)
     if len(lines) > room:
         lines[room - 1:] = ["..."]
     for number, line in enumerate(lines):
-        draw.text((margin, margin + number * line_height), line, font=font, fill=fill)
+        font.draw(draw, margin, margin + number * line_height, line, fill)
 
 
 def _wrapped(text, font, width, max_lines):
     char_width = lru_cache(maxsize=None)(font.getlength)
     lines = []
-    for paragraph in text.expandtabs(4).split("\n"):
+    for paragraph in text.split("\n"):
         line, used, last_space = "", 0, -1
         for char in paragraph:
             if char == " ":
@@ -607,7 +644,7 @@ def get_text_thumbnail(
             _draw_text(image, draw, text_content[:4000], 6, margin, (51, 51, 51))
         else:
             # Fallback: a "T" icon above placeholder lines
-            draw.text((margin, margin), "T", font=_font(20), fill=(102, 102, 153))
+            _CardFont(20).draw(draw, margin, margin, "T", (102, 102, 153))
             line_width = THUMBNAIL_WIDTH - 2 * margin
             for i in range(10):
                 y = margin + 30 + 12 * i
@@ -651,11 +688,14 @@ def get_text_preview(
     Returns:
         Path to the generated preview, or None if generation failed
     """
+    fallback_path = None
     try:
         output_path = get_preview_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
         if os.path.exists(output_path):
-            return output_path
+            fallback_path = output_path
+            if not os.path.exists(text_file_path) or _is_current_card(output_path):
+                return output_path
         
         # Try to read text content from file
         text_content = text_preview
@@ -680,20 +720,20 @@ def get_text_preview(
             _draw_text(image, draw, text_content[:32000], 14, margin, (38, 38, 38))
         else:
             # Fallback: a heading above placeholder lines
-            draw.text((margin, margin), "Pasted Text", font=_font(36), fill=(76, 76, 128))
+            _CardFont(36).draw(draw, margin, margin, "Pasted Text", (76, 76, 128))
             line_width = PREVIEW_WIDTH - 2 * margin
             for i in range(20):
                 y = margin + 100 + 24 * i
                 draw.line((margin, y, margin + line_width * (0.7 if i % 3 == 2 else 1), y), fill=(178, 178, 178), width=3)
         
-        image.save(output_path, "PNG")
+        _save_card(image, output_path)
         
         logger.info(f"Created text preview: {output_path}")
         return output_path
         
     except Exception as e:
         logger.error(f"Error generating text preview: {e}")
-        return None
+        return fallback_path
 
 
 async def get_text_preview_async(

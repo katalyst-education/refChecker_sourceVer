@@ -17,7 +17,7 @@ from backend import export
     (None, None),
 ])
 def test_export_capabilities_agree_with_pdf_export(monkeypatch, tmp_path, missing, reason):
-    from backend import main, pdf_report
+    from backend import fonts, main
 
     if missing == "engine":
         real_import = builtins.__import__
@@ -29,7 +29,7 @@ def test_export_capabilities_agree_with_pdf_export(monkeypatch, tmp_path, missin
 
         monkeypatch.setattr(builtins, "__import__", without_pdf_engine)
     elif missing == "fonts":
-        monkeypatch.setattr(pdf_report, "_FONT_DIR", tmp_path)
+        monkeypatch.setattr(fonts, "DIRECTORY", tmp_path)
 
     user = SimpleNamespace(id=1)
     monkeypatch.setitem(main.app.dependency_overrides, main.require_user, lambda: user)
