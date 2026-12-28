@@ -24,7 +24,7 @@ _RUNNING_HEADING = re.compile(
     rf'(?:{_PAGE}[ \t]+(?:{_STRONG}|{_WEAK})|(?:{_STRONG}|{_WEAK})[ \t]*:?[ \t]*{_PAGE}|{_NUMBER}{_STRONG}:?|\d[\d.]*[ \t]+{_WEAK}:?)', re.IGNORECASE)
 # An umlaut can be two or three characters in the text of a PDF.
 _END = re.compile(
-    rf'^[ \t]*{_NUMBER}(?:(?:Anh(?:ang|.{{1,3}}nge)|Appendix)(?:[ \t]+(?:[A-Z]|[IVX]+|\d{{1,2}})\b[^\n]{{0,80}}|[ \t]*[:.–-][^\n]{{0,80}})?'
+    rf'^[ \t]*{_NUMBER}(?:(?:Anh(?:ang|.{{1,3}}nge)|Anlagen?|Appendix)(?:[ \t]+(?:[A-Z]|[IVX]+|\d{{1,2}})\b[^\n]{{0,80}}|[ \t]*[:.–-][^\n]{{0,80}})?'
     r'|(?:Anhangs?|Abbildungs|Tabellen|Abk.{1,4}rzungs|Stichwort|Symbol|Formel|Anlagen|Sach|Personen)-?(?:verzeichnis|register)|Glossar|Danksagung|Lebenslauf'
     r'|(?:Eidesstattliche|Ehrenw.{1,4}rtliche)[ \t]+(?:Erkl.{1,4}rung|Versicherung)|(?:Selbst(?:st)?.{1,4}ndigkeitserkl.{1,4}rung[^\n]{0,30}|Erkl.{1,4}rung(?:en)?)'
     r'|Interessenkonflikte?|Korrespondenzadresse)(?:[ \t]+\d{1,4})?[ \t]*$', re.IGNORECASE | re.MULTILINE)
@@ -44,7 +44,7 @@ _ENGLISH = re.compile(r'\b(?:the|and|of|is|are|was|were|this|that|with|for|from|
 # Verbs and pronouns: real texts have 5 to 15 of them per 1,000 characters, lists of sources up to 4.
 _PROSE = re.compile(
     r'\b(?:ist|sind|war|wird|werden|wurden?|nicht|auch|sich|dass|kann|können|hat|haben|is|are|was|were|be|been|that|this|which|we|it|have|has)\b', re.IGNORECASE)
-_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n[^\n]*(?:Universit|Hochschule)[^\n]*\n(?:[^\n]*\n){{0,8}}\Z')
+_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n(?:[ \t]*\n)*[^\n]*(?:Universit|Hochschule)[^\n]*\n(?:[^\n]*\n){{0,8}}\Z')
 _BEGIN = 800  # Characters below a heading in which a source must appear.
 _SECTION = 2000  # Enough to tell a list from a text.
 _PER_SOURCE = 400
@@ -120,7 +120,8 @@ def _section(text: str, position: int) -> str:
 
 
 def _is_prose(text: str) -> bool:
-    return len(_PROSE.findall(text)) > max(3, len(text) / 200)
+    """Titles can contain such words as well, about one or two for each source."""
+    return len(_PROSE.findall(text)) > max(3, len(text) / 200, 2 * len(_SOURCE.findall(text)))
 
 
 def _lines(text: str) -> list[str]:

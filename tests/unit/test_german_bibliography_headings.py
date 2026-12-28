@@ -306,3 +306,23 @@ def test_a_chapter_with_a_strong_heading_does_not_hide_the_references(checker):
     entries = "[1] A. Smith, The problem of runoff. Journal of Hydrology, 2019.\n[2] T. Jones, An overview of methods. Water Research, 2020."
     found = checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\nDie Angaben folgen dem Stand von 2020.\n{BODY}\nReferences\n{entries}")
     assert found.strip() == entries
+
+
+@pytest.mark.parametrize("titles", [
+    ["Handbuch IT-Management", "IT-Sicherheit im Betrieb", "Grundlagen der IT", "IT-Recht", "IT-Projekte leiten", "IT-Kosten senken"],
+    ["Was ist ein Rad?", "Was ist ein Hebel?", "What is it like to be a wheel?", "Wie rund ist das Rad?", "Ist das Rad rund?"],
+])
+@pytest.mark.parametrize("heading", ["Literaturverzeichnis", "Literatur"])
+def test_titles_with_short_words_are_no_prose(checker, heading, titles):
+    entries = "\n".join(f"Muster, Bernd ({2000 + number}): {title}. Bonn: Musterverlag." for number, title in enumerate(titles))
+    assert checker.find_bibliography_section(f"{PROSE}\n{heading}\n{entries}").strip() == entries
+
+
+def test_a_letterhead_can_follow_an_empty_line(checker):
+    after = "17\n \nUniversität Musterstadt\nFakultät für Beispiele\n\nEidesstattliche Erklärung\nHiermit erkläre ich.\n"
+    assert section(checker, "Literaturverzeichnis", after=after).strip() == ENTRIES.strip()
+
+
+@pytest.mark.parametrize("after", ["Anlagen", "Anlage A", "Anlage 1: Fragebogen"])
+def test_enclosures_end_the_bibliography(checker, after):
+    assert section(checker, "Literaturverzeichnis", after=f"{after}\nHiermit folgt Text.\n").strip() == ENTRIES.strip()
