@@ -18,7 +18,7 @@ from typing import NamedTuple, Tuple
 
 TIMEOUT_SECONDS = 10  # The slowest of 330 real pages took 1.5.
 _QUEUE_SECONDS = 60
-MAX_PIXELS = 40_000_000
+MAX_PIXELS = 12_000_000  # 1600 x 7500, the largest preview of a page up to 4.7 times as tall as wide.
 
 # A call stopped twice is not tried again for a while, nor is a file with several stops.
 # The first stop may be due to a slow moment of the computer.
