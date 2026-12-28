@@ -163,9 +163,9 @@ def test_a_wrapped_title_does_not_end_the_list(checker):
 
 
 def test_long_texts_do_not_take_long():
-    for filler in ("\n" * 200_000, "Literatur\n" * 20_000, "Anhang:\n" * 20_000, ("wort " * 20 + "\n") * 6_000):
+    for filler in ("\n" * 200_000, "Literatur\n" * 20_000, "Anhang:\n" * 20_000, ("wort " * 20 + "\n") * 6_000, "a" + " " * 200_000 + "x\n", "a" * 200_000 + "\n", "-" * 200_000 + "\n"):
         started = time.perf_counter()
-        german_bibliography(filler + "Literaturverzeichnis\n" + ENTRIES + filler)
+        german_bibliography(filler + "Literaturverzeichnis\n" + ENTRIES + filler + "Literaturverzeichnis\n" + ENTRIES)
         assert time.perf_counter() - started < 3
 
 
@@ -326,3 +326,28 @@ def test_a_letterhead_can_follow_an_empty_line(checker):
 @pytest.mark.parametrize("after", ["Anlagen", "Anlage A", "Anlage 1: Fragebogen"])
 def test_enclosures_end_the_bibliography(checker, after):
     assert section(checker, "Literaturverzeichnis", after=f"{after}\nHiermit folgt Text.\n").strip() == ENTRIES.strip()
+
+
+CITING = "Die Zahl der Räder hat zugenommen (Maier, 2017; Koch, 2018; Wolf, 2020; Bauer, 2022). Sie wird auch in Städten erfasst, ist aber nicht vollständig (Kuhn, 2016; Beck, 2023).\n"
+
+
+@pytest.mark.parametrize("heading", ["Literaturverzeichnis", "References"])
+def test_an_introduction_with_many_citations_is_not_the_bibliography(checker, heading):
+    contents = f"Inhaltsverzeichnis\n1 Einleitung\n2 Methode\n3 Literaturverzeichnis\n1 Einleitung\n{CITING * 2}{PROSE}"
+    assert checker.find_bibliography_section(f"{contents}\n{heading}\n{ENTRIES}").strip() == ENTRIES.strip()
+
+
+def test_a_chapter_that_cites_in_every_sentence_is_not_the_bibliography(checker):
+    assert not checker.find_bibliography_section(f"{BODY}\nLiteratur\nForschungsstand: Vier Arbeiten liegen vor.\n{CITING * 8}")
+
+
+@pytest.mark.parametrize("last", ["Dresden:\n87\n\nUniversitätsverlag Dresden.", "Unveröffentlichte Dissertation.\n87\n\nTechnische Universität Dresden."])
+def test_a_university_on_the_next_page_belongs_to_the_entry(checker, last):
+    entry = f"Muster, Bernd (2023): Räder des Barock. {last}"
+    found = section(checker, "Literaturverzeichnis", after=f"{entry}\nEidesstattliche Erklärung\nHiermit erkläre ich.\n")
+    assert found.strip().endswith("Dresden.") and "Hiermit" not in found
+
+
+def test_a_title_below_its_author_and_year_does_not_end_the_list(checker):
+    entries = "Ministerium für Beispiele. (2022).\nAnlage 1: Vorgaben zum Rad\nauf Straßen. Amtsblatt 7, S. 18.\nMuster, Bernd (2021). Bericht zu Hebeln. Bonn: Musterverlag."
+    assert checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}").strip() == entries

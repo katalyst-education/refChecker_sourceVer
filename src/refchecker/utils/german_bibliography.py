@@ -37,14 +37,14 @@ _SOURCE = re.compile(rf'(?<!\d){_YEAR}(?!\d)|\bo\.[ \t]*[JD]\.|https?://|\bISBN\
 _SENTENCE = re.compile(rf'[^\n]{{0,60}}\({_YEAR}[a-z]?(?:,[^)\n]*)?\)[ \t]+(?!in\b)[a-zäöü]{{2}}')  # Müller (2019) beschreibt ...
 _KIND = re.compile(r'\w*(?:literatur|quellen|artikel|monogra(?:f|ph)ien|bücher|aufsätze|beiträge|zeitschriften|sammelbände|gesetze)[ \t]*:?', re.IGNORECASE)
 _PAGE_FOLLOWS = re.compile(r'(?:\b(?:S|pp?|Nr|Bd|Vol)\.|\d[ \t]*[–-])$')
-_CONTINUES = re.compile(r'[:,;–-][ \t]*$')  # The next line belongs to the same entry.
+_CONTINUES = re.compile(rf'(?:[:,;–-]|^[^\W\d][^\n\d.:,(]*(?:\.[ \t]*)?(?<=[ \t])\({_YEAR}[a-z]?\)\.?)[ \t]*$')  # The next line belongs to the same entry.
 _IMPRINT = re.compile(r'(?:[^\n]{0,60}\b(?:\w*verlag|press|springer|beck|hrsg|gruyter|suhrkamp|reclam|nomos|beltz|hanser)\b[^\n]{0,60}|[^\n]{0,80}(?:ISBN|doi:)[^\n]*|[^\n]{3,80}https?://[^\n]*|[^\n]{3,60},[ \t]*(?:19|20)\d{2}\.?)[ \t]*$', re.IGNORECASE)
 _GERMAN = re.compile(r'\b(?:der|die|das|und|ist|nicht|werden|wird|eine|mit|für|von|dem|den|auf|auch|sich)\b', re.IGNORECASE)
 _ENGLISH = re.compile(r'\b(?:the|and|of|is|are|was|were|this|that|with|for|from|which|not|be|on|by)\b', re.IGNORECASE)
 # Verbs and pronouns: real texts have 5 to 15 of them per 1,000 characters, lists of sources up to 4.
 _PROSE = re.compile(
     r'\b(?:ist|sind|war|wird|werden|wurden?|nicht|auch|sich|dass|kann|können|hat|haben|is|are|was|were|be|been|that|this|which|we|it|have|has)\b', re.IGNORECASE)
-_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n(?:[ \t]*\n)*[^\n]*(?:Universit|Hochschule)[^\n]*\n(?:[^\n]*\n){{0,8}}\Z')
+_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n(?:[ \t]*\n)*[^\n]*\b(?:Universität|Hochschule)\b(?:[^\n]*[^\n.])?\n(?:[^\n]*\n){{0,8}}\Z')
 _BEGIN = 800  # Characters below a heading in which a source must appear.
 _SECTION = 2000  # Enough to tell a list from a text.
 _PER_SOURCE = 400
@@ -120,8 +120,9 @@ def _section(text: str, position: int) -> str:
 
 
 def _is_prose(text: str) -> bool:
-    """Titles can contain such words as well, about one or two for each source."""
-    return len(_PROSE.findall(text)) > max(3, len(text) / 200, 2 * len(_SOURCE.findall(text)))
+    """Titles can contain such words as well, one or two in each entry."""
+    words = len(_PROSE.findall(text))
+    return words > max(3, len(text) / 200) and words > 2 * sum(bool(_SOURCE.search(line)) and _begins_with_entry([line]) for line in _lines(text))
 
 
 def _lines(text: str) -> list[str]:
