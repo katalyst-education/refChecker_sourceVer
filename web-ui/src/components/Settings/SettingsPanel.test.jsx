@@ -225,6 +225,9 @@ describe('SettingsPanel Semantic Scholar key storage', () => {
     expect(screen.getByTestId('llm-selector-extraction')).toBeInTheDocument()
     expect(screen.getByTestId('llm-selector-chat')).toBeInTheDocument()
     expect(screen.getByTestId('llm-selector-summarize')).toBeInTheDocument()
+    expect(screen.getByText('Reference texts LLM')).toBeInTheDocument()
+    expect(screen.getByTestId('llm-selector-references')).toBeInTheDocument()
+    expect(screen.getByText(/Not used yet/)).toBeInTheDocument()
     expect(screen.queryByText('Hallucination LLM')).not.toBeInTheDocument()
   })
 

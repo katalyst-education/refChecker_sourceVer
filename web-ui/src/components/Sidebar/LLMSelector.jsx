@@ -9,7 +9,7 @@ import { logger } from '../../utils/logger'
 /**
  * LLM configuration selector with dropdown
  * @param {Object} props
- * @param {string} props.mode - extraction | chat | summarize
+ * @param {string} props.mode - extraction | chat | summarize | references
  */
 export default function LLMSelector({ mode = 'extraction' }) {
   const {
@@ -18,10 +18,12 @@ export default function LLMSelector({ mode = 'extraction' }) {
     selectedExtractionConfigId,
     selectedChatConfigId,
     selectedSummaryConfigId,
+    selectedReferencesConfigId,
     selectConfig,
     selectExtractionConfig,
     selectChatConfig,
     selectSummaryConfig,
+    selectReferencesConfig,
     deleteConfig,
     isLoading,
   } = useConfigStore()
@@ -33,13 +35,14 @@ export default function LLMSelector({ mode = 'extraction' }) {
   const hasKeyInBrowser = (id) => Boolean(browserKeys[id])
   const isChatMode = mode === 'chat'
   const isSummaryMode = mode === 'summarize'
+  const isReferencesMode = mode === 'references'
   const visibleConfigs = configs
   const activeSelectedId = isChatMode
       ? (selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)
-      // Summarize falls back through the chat selection, then extraction/default,
-      // mirroring getSelectedSummaryConfig (R34).
-      : isSummaryMode
-        ? (selectedSummaryConfigId || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)
+      // Summarize and reference texts fall back through the chat selection, then
+      // extraction/default, mirroring getSelectedSummaryConfig (R34).
+      : isSummaryMode || isReferencesMode
+        ? ((isSummaryMode ? selectedSummaryConfigId : selectedReferencesConfigId) || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)
         : (selectedExtractionConfigId || selectedConfigId)
 
   // A config is "valid" (selectable) if it has a key:
@@ -135,6 +138,8 @@ export default function LLMSelector({ mode = 'extraction' }) {
       selectChatConfig(config.id)
     } else if (isSummaryMode) {
       selectSummaryConfig(config.id)
+    } else if (isReferencesMode) {
+      selectReferencesConfig(config.id)
     } else if (selectExtractionConfig) {
       selectExtractionConfig(config.id)
     } else {
@@ -253,7 +258,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
                       {config.provider}{config.model ? ` / ${config.model}` : ''}
                       {config.key_source === 'environment' ? ' / server env key' : ''}
                       {!selectable ? ' / key needed' : ''}
-                      {['vllm', 'lmstudio'].includes(config.provider) ? ' / extraction only' : ''}
+                      {['vllm', 'lmstudio'].includes(config.provider) ? ' / local' : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-1">

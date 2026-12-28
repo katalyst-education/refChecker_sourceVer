@@ -162,4 +162,55 @@ describe('useConfigStore', () => {
     expect(result.current.selectedChatConfigId).toBe(1)
   })
 
+  describe('model for the reference texts', () => {
+    const KEY = 'refchecker_selected_references_llm'
+    const configs = [1, 2, 3].map(id => ({ id, provider: 'vllm', model: `model-${id}`, is_default: id === 1 }))
+
+    async function load() {
+      const api = await import('../utils/api')
+      api.getLLMConfigs.mockResolvedValue({ data: configs })
+      const { useConfigStore } = await import('./useConfigStore')
+      await act(async () => { await useConfigStore.getState().fetchConfigs() })
+      return useConfigStore
+    }
+
+    it('has its own selection that survives a reload', async () => {
+      const store = await load()
+      act(() => { store.getState().selectReferencesConfig(3) })
+      expect(store.getState().getSelectedReferencesConfig().id).toBe(3)
+      expect(store.getState().getSelectedChatConfig().id).toBe(1)
+      expect(store.getState().getSelectedSummaryConfig().id).toBe(1)
+      expect(store.getState().getSelectedExtractionConfig().id).toBe(1)
+      expect(localStorage.setItem).toHaveBeenCalledWith(KEY, '3')
+    })
+
+    it('follows the chat model until one is chosen', async () => {
+      const store = await load()
+      expect(store.getState().selectedReferencesConfigId).toBeNull()
+      act(() => { store.getState().selectChatConfig(2) })
+      expect(store.getState().getSelectedReferencesConfig().id).toBe(2)
+      expect(localStorage.setItem).not.toHaveBeenCalledWith(KEY, expect.anything())
+    })
+
+    it('restores a stored choice and forgets one that no longer exists', async () => {
+      localStorage.getItem.mockImplementation(key => (key === KEY ? '3' : null))
+      expect((await load()).getState().getSelectedReferencesConfig().id).toBe(3)
+      vi.resetModules()
+      localStorage.getItem.mockImplementation(key => (key === KEY ? '9' : null))
+      const store = await load()
+      expect(store.getState().selectedReferencesConfigId).toBeNull()
+      expect(store.getState().getSelectedReferencesConfig().id).toBe(1)
+      localStorage.getItem.mockReset()
+    })
+
+    it('falls back again when the chosen configuration is deleted', async () => {
+      const store = await load()
+      act(() => { store.getState().selectReferencesConfig(3) })
+      await act(async () => { await store.getState().deleteConfig(3) })
+      expect(store.getState().selectedReferencesConfigId).toBeNull()
+      expect(store.getState().getSelectedReferencesConfig().id).toBe(1)
+      expect(localStorage.removeItem).toHaveBeenCalledWith(KEY)
+    })
+  })
+
 })

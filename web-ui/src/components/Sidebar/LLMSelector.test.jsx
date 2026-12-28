@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +26,7 @@ describe('LLMSelector', () => {
       selectedExtractionConfigId: 42,
       selectedChatConfigId: null,
       selectedSummaryConfigId: null,
+      selectedReferencesConfigId: null,
       isLoading: false,
     })
   })
@@ -45,5 +46,22 @@ describe('LLMSelector', () => {
     // unrelated re-render to pick up the change.
     expect(screen.queryByText('No LLM configured')).toBeNull()
     expect(screen.getByText('claude-sonnet-4-6')).toBeTruthy()
+  })
+
+  it('chooses the model for the reference texts without changing the other tasks', () => {
+    useAuthStore.setState({ multiuser: false })
+    useConfigStore.setState({
+      configs: [{ id: 1, provider: 'vllm', model: 'model-one' }, { id: 2, provider: 'vllm', model: 'model-two' }],
+      selectedConfigId: 1, selectedExtractionConfigId: 1, selectedChatConfigId: 1, selectedSummaryConfigId: 1,
+    })
+    render(<LLMSelector mode="references" />)
+    fireEvent.click(screen.getByRole('button', { name: 'model-one' }))
+    expect(screen.getByText('vllm / model-two / local')).toBeTruthy()
+    fireEvent.click(screen.getByText('model-two'))
+
+    expect(screen.getByRole('button', { name: 'model-two' })).toBeTruthy()
+    const state = useConfigStore.getState()
+    expect(state.selectedReferencesConfigId).toBe(2)
+    expect([state.selectedConfigId, state.selectedExtractionConfigId, state.selectedChatConfigId, state.selectedSummaryConfigId]).toEqual([1, 1, 1, 1])
   })
 })

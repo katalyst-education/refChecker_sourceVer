@@ -1390,7 +1390,7 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
           Configured LLMs
         </div>
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-          Both selectors use the same configured LLM list. Add, edit, and remove configurations from either selector.
+          All selectors use the same configured LLM list. Add, edit, and remove configurations from any selector.
         </div>
       </div>
 
@@ -1428,6 +1428,18 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
         </div>
         <div className="mt-3 max-w-sm">
           <LLMSelector mode="summarize" />
+        </div>
+      </div>
+
+      <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+          Reference texts LLM
+        </div>
+        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+          Will read the texts of attached reference files. Not used yet: a check does not read these files so far, but you can already choose the model. Defaults to the Chat-with-PDF model until you pick one.
+        </div>
+        <div className="mt-3 max-w-sm">
+          <LLMSelector mode="references" />
         </div>
       </div>
 

@@ -64,3 +64,11 @@ def test_vllm_final_answer_is_preserved():
     )
 
     assert provider._call_llm('Extract a citation') == 'A. Author#A solar cell article#Journal#2020#'
+
+
+@pytest.mark.parametrize('endpoint', ['http://gpu:8001', 'http://gpu:8001/', 'http://gpu:8001/v1', 'http://gpu:8001/v1/'])
+def test_the_endpoint_can_be_given_with_or_without_v1(endpoint):
+    pytest.importorskip('openai')
+    provider = vLLMProvider({'model': 'ds41', 'endpoint': endpoint})
+    assert provider.server_url == 'http://gpu:8001'
+    assert str(provider.client.base_url).rstrip('/') == 'http://gpu:8001/v1'

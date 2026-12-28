@@ -687,6 +687,8 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
         self.model_name = config.get("model") or "microsoft/DialoGPT-medium"
         # endpoint (from CLI --llm-endpoint) takes priority over server_url (from config)
         self.server_url = config.get("endpoint") or config.get("server_url") or os.getenv("REFCHECKER_VLLM_SERVER_URL") or "http://localhost:8000"
+        # "/v1" is added to each request, but the address is often given with it.
+        self.server_url = self.server_url.rstrip("/").removesuffix("/v1").rstrip("/")
         # If user explicitly provided an endpoint via CLI or env var, don't
         # auto-start a server — assume the user manages it themselves.
         explicit_endpoint = bool(config.get("endpoint") or os.getenv("REFCHECKER_VLLM_SERVER_URL"))

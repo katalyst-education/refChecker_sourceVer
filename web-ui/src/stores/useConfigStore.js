@@ -7,6 +7,8 @@ const CHAT_SELECTION_KEY = 'refchecker_selected_chat_llm'
 // R34 — Chat-with-PDF and Summarize each get their own model selection.
 // Summarize falls back to the chat → extraction/default chain when unset.
 const SUMMARY_SELECTION_KEY = 'refchecker_selected_summary_llm'
+// Stays unset until the user picks one, so that it follows the chat model.
+const REFERENCES_SELECTION_KEY = 'refchecker_selected_references_llm'
 
 function getStoredSelection(key) {
   try {
@@ -38,6 +40,7 @@ export const useConfigStore = create((set, get) => ({
   selectedExtractionConfigId: getStoredSelection(EXTRACTION_SELECTION_KEY),
   selectedChatConfigId: getStoredSelection(CHAT_SELECTION_KEY),
   selectedSummaryConfigId: getStoredSelection(SUMMARY_SELECTION_KEY),
+  selectedReferencesConfigId: getStoredSelection(REFERENCES_SELECTION_KEY),
   isLoading: false,
   error: null,
 
@@ -88,6 +91,9 @@ export const useConfigStore = create((set, get) => ({
           selectedExtractionConfigId: extractionConfigId,
           selectedChatConfigId: chatConfigId,
           selectedSummaryConfigId: summaryConfigId,
+          selectedReferencesConfigId: configs.some(c => c.id === get().selectedReferencesConfigId)
+            ? get().selectedReferencesConfigId
+            : null,
           isLoading: false,
           error: null
         })
@@ -193,13 +199,16 @@ export const useConfigStore = create((set, get) => ({
           : state.selectedSummaryConfigId
         setStoredSelection(EXTRACTION_SELECTION_KEY, newExtractionId)
         setStoredSelection(CHAT_SELECTION_KEY, newChatId)
+        const newReferencesId = state.selectedReferencesConfigId === id ? null : state.selectedReferencesConfigId
         setStoredSelection(SUMMARY_SELECTION_KEY, newSummaryId)
+        setStoredSelection(REFERENCES_SELECTION_KEY, newReferencesId)
         return {
           configs: newConfigs,
           selectedConfigId: newSelectedId,
           selectedExtractionConfigId: newExtractionId,
           selectedChatConfigId: newChatId,
           selectedSummaryConfigId: newSummaryId,
+          selectedReferencesConfigId: newReferencesId,
           isLoading: false
         }
       })
@@ -246,6 +255,12 @@ export const useConfigStore = create((set, get) => ({
     set({ selectedSummaryConfigId: id })
   },
 
+  selectReferencesConfig: (id) => {
+    logger.info('ConfigStore', `Selecting reference texts config ${id}`)
+    setStoredSelection(REFERENCES_SELECTION_KEY, id)
+    set({ selectedReferencesConfigId: id })
+  },
+
   getSelectedConfig: () => {
     const { configs, selectedConfigId } = get()
     return configs.find(c => c.id === selectedConfigId) || null
@@ -270,6 +285,12 @@ export const useConfigStore = create((set, get) => ({
   getSelectedSummaryConfig: () => {
     const { configs, selectedSummaryConfigId, selectedChatConfigId, selectedExtractionConfigId, selectedConfigId } = get()
     return configs.find(c => c.id === (selectedSummaryConfigId || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)) || null
+  },
+
+  // For the texts of attached reference files. Falls back like Summarize.
+  getSelectedReferencesConfig: () => {
+    const { configs, selectedReferencesConfigId, selectedChatConfigId, selectedExtractionConfigId, selectedConfigId } = get()
+    return configs.find(c => c.id === (selectedReferencesConfigId || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)) || null
   },
 }))
 
