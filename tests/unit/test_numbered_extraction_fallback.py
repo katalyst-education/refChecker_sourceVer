@@ -7,7 +7,7 @@ import pytest
 from backend.refchecker_wrapper import _make_cli_checker
 from refchecker.core.bulk_pipeline import parse_references_bulk
 from refchecker.core.refchecker import ArxivReferenceChecker
-from refchecker.llm.base import PartialReferences
+from refchecker.llm.base import PartialReferences, ReferenceExtractor
 from refchecker.utils.text_utils import numbered_author_collapse_issues, validate_parsed_references
 
 
@@ -491,8 +491,9 @@ def test_matched_llm_bylines_are_primary_and_unmatched_ones_keep_the_regex_row()
 ])
 def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, missing, mark):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    checker.llm_extractor = Mock()
-    checker.llm_extractor.extract_references.side_effect = answers
+    provider = Mock(model='synthetic')
+    provider.extract_references.side_effect = answers
+    checker.llm_extractor = ReferenceExtractor(provider)
 
     references = checker.parse_references('\n'.join(ENTRIES))
 

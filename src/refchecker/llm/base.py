@@ -525,6 +525,9 @@ class ReferenceExtractor:
                 references = self.llm_provider.extract_references(bibliography_text)
                 if references:
                     return references
+                # An empty partial answer still says that output was cut off.
+                if isinstance(references, PartialReferences) and not (self.fallback_enabled and fallback_func):
+                    return references
                 else:
                     self.logger.warning("LLM returned no references")
             except Exception as e:
