@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   updateConfig: vi.fn(),
   selectConfig: vi.fn(),
   selectReferencesConfig: vi.fn(),
+  selectChatConfig: vi.fn(),
+  selectSummaryConfig: vi.fn(),
   multiuser: false,
   validateLLMConfig: vi.fn(),
   listLLMModels: vi.fn(),
@@ -21,6 +23,8 @@ vi.mock('../../stores/useConfigStore', () => ({
     configs: mocks.configs,
     selectConfig: mocks.selectConfig,
     selectReferencesConfig: mocks.selectReferencesConfig,
+    selectChatConfig: mocks.selectChatConfig,
+    selectSummaryConfig: mocks.selectSummaryConfig,
   }),
 }))
 
@@ -59,14 +63,16 @@ describe('LLMConfigModal', () => {
     mocks.addConfig.mockResolvedValue({ id: 9, provider: 'anthropic', model: 'claude-sonnet-4-6' })
   })
 
-  it('chooses a model added for the reference texts only for them', async () => {
+  it.each([['chat', 'selectChatConfig'], ['summarize', 'selectSummaryConfig'], ['references', 'selectReferencesConfig']])('chooses an added model only for its own task (%s)', async (mode, select) => {
     const onClose = vi.fn()
-    render(<LLMConfigModal isOpen onClose={onClose} selectionMode="references" />)
+    render(<LLMConfigModal isOpen onClose={onClose} selectionMode={mode} />)
     fireEvent.change(screen.getByPlaceholderText('Enter API key'), { target: { value: 'test-key' } })
     fireEvent.submit(document.querySelector('form'))
 
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(mocks.selectReferencesConfig).toHaveBeenCalledExactlyOnceWith(9)
+    expect(mocks[select]).toHaveBeenCalledExactlyOnceWith(9)
+    const others = ['selectConfig', 'selectChatConfig', 'selectSummaryConfig', 'selectReferencesConfig'].filter(name => name !== select)
+    others.forEach(name => expect(mocks[name]).not.toHaveBeenCalled())
     expect(mocks.selectConfig).not.toHaveBeenCalled()
   })
 
