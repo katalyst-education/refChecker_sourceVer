@@ -59,6 +59,19 @@ def test_original_bytes_stay_untouched(tmp_path):
     assert _marked(tmp_path, data)[1].read_bytes().startswith(data)
 
 
+@pytest.mark.parametrize("damage", [
+    lambda data: data[:-40],
+    lambda data: data[:data.rfind(b"xref\n0 ")] + data[data.rfind(b"trailer"):],
+    lambda data: data[:data.rfind(b"xref\n0 ")],
+    lambda data: data.replace(b"startxref\n", b"startxref\n9"),
+])
+def test_file_without_a_usable_table_of_objects(tmp_path, damage):
+    target = _marked(tmp_path, damage(pdf(text_at(150, 600, "Needle"), text_at(72, 700, "Second"))))[1]
+
+    assert len(annotations(target)) == 2
+    assert pdfium.extract_text(target) == "Needle\nSecond"
+
+
 def test_file_without_password_but_with_restrictions(tmp_path):
     writer, out = PdfWriter(io.BytesIO(pdf(text_at(150, 600, "Needle")))), io.BytesIO()
     writer.encrypt("", "owner", algorithm="RC4-128")

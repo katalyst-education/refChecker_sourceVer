@@ -1,7 +1,9 @@
 """Correction marks as real PDF annotations: struck-out text and notes."""
 
+import io
 from functools import cached_property
 from math import dist
+from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
@@ -22,12 +24,16 @@ class CorrectionMarks:
 
     @cached_property
     def _writer(self):
-        reader = PdfReader(self._path)
-        if reader.is_encrypted:
+        try:
+            reader = PdfReader(self._path)
+            if not reader.is_encrypted:
+                # Appends to the original file, so damage elsewhere in it does not matter.
+                return PdfWriter(self._path, incremental=True)
             reader.decrypt("")
-            return PdfWriter(clone_from=reader)
-        # Appends to the original file, so damage elsewhere in it does not matter.
-        return PdfWriter(self._path, incremental=True)
+        except Exception:  # noqa: BLE001 - The table of objects is missing or wrong; pypdf then fails in many ways.
+            data = pdfium.with_new_end(self._path) or Path(self._path).read_bytes()
+            reader = PdfReader(io.BytesIO(data))
+        return PdfWriter(clone_from=reader)
 
     def strike_out(self, page, rect):
         x0, y0, x1, y1 = rect

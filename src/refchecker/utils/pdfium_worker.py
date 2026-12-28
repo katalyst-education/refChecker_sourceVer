@@ -36,18 +36,18 @@ def _open(source):
     try:
         return pypdfium2.PdfDocument(source)
     except pypdfium2.PdfiumError:
-        data = source if isinstance(source, bytes) else Path(source).read_bytes()
-        completed = _with_new_end(data)
+        completed = with_new_end(source)
         if not completed:
             raise
         return pypdfium2.PdfDocument(completed)
 
 
-def _with_new_end(data):
-    """The file with a new trailer, so that PDFium looks for the objects itself; None if that cannot help.
+def with_new_end(source):
+    """The file with a new trailer, so that a reader looks for the objects itself; None if that cannot help.
 
     For files that were cut off: they lack the table of objects or the reference to it.
     """
+    data = source if isinstance(source, bytes) else Path(source).read_bytes()
     roots = re.findall(rb"/Root\s+(\d+\s+\d+)\s+R", data)
     if not roots:
         catalog = data.rfind(b"/Catalog")
@@ -55,7 +55,7 @@ def _with_new_end(data):
     if not roots or re.search(rb"/Encrypt\b|/Filter\s*/Standard\b", data):  # Its text would be garbage.
         return None
     end = data.rfind(b"endobj") + len(b"endobj")
-    return data[:end] + b"\ntrailer\n<</Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
+    return data[:end] + b"\ntrailer\n<</Size 1/Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
 
 
 @contextmanager
@@ -180,7 +180,8 @@ def main():
     os.dup2(2, 1)  # Nothing else may write between the replies.
     call = {}
     threading.Thread(target=_watch, args=(call,), daemon=True).start()
-    operations = {function.__name__: function for function in (page_count, page_view, render_page, read_pages)}
+    operations = {function.__name__: function for function in (
+        page_count, page_view, render_page, read_pages, with_new_end)}
     while True:
         try:
             name, arguments = pickle.load(sys.stdin.buffer)

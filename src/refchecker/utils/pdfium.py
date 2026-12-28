@@ -88,6 +88,11 @@ def extract_text(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize):
     return "\n".join(text.strip() for text, _boxes in pages).strip()
 
 
+def with_new_end(source):
+    """Bytes of a damaged file with a new trailer, for readers that then find its objects; None if that cannot help."""
+    return _call("with_new_end", source)
+
+
 def _call(name, source, *arguments):
     file, call = _identity(source), (name, *arguments)
     if not _LOCK.acquire(timeout=_QUEUE_SECONDS):
