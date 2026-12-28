@@ -191,13 +191,43 @@ async def test_limits_for_size_number_and_unpacked_total(api, monkeypatch):
     assert {item["reason"] for item in response.json()["rejected"]} == {"A check can have at most 3 reference files."}
     assert len(await api.files(check_id)) == 3
 
-    monkeypatch.setattr(check_attachments, "MAX_FILES", 100)
+    monkeypatch.setattr(check_attachments, "MAX_FILES", 0)
     monkeypatch.setattr(check_attachments, "MAX_TOTAL_BYTES", len(WIDGETS_PDF) + 10)
     for upload in ([("sources.zip", archive({"a.pdf": WIDGETS_PDF, "b.pdf": WIDGETS_PDF}))], [("a.pdf", WIDGETS_PDF), ("b.pdf", WIDGETS_PDF)]):
         response = await api.add(check_id, *upload)
         assert response.json()["added"] == 1
         assert "in one upload" in response.json()["rejected"][0]["reason"]
     assert len(api.stored()) == 5
+
+
+async def test_by_default_there_are_no_limits(api):
+    check_id = await api.check()
+    assert (await api.request("GET", f"/api/check/{check_id}/attachments")).json()["limits"] == {"files": None, "file_bytes": None, "total_bytes": None}
+    large = WIDGETS_PDF + b" " * (30 * 1024 * 1024)
+    response = await api.add(check_id, ("large.pdf", large), ("sources.zip", archive({f"{number}.pdf": WIDGETS_PDF for number in range(2100)})))
+    assert response.json() == {"added": 2101, "rejected": []}
+
+
+async def test_an_archive_that_unpacks_to_far_more_than_its_size_is_refused(api, monkeypatch):
+    from backend import check_attachments
+
+    monkeypatch.setattr(check_attachments, "EXPANSION_FROM_BYTES", 1_000_000)
+    bomb = archive({f"{number}.html": b"<p>" + b" " * 900_000 for number in range(4)})
+    response = await api.add(await api.check(), ("bomb.zip", bomb))
+    assert response.json()["added"] == 1
+    assert {item["reason"] for item in response.json()["rejected"]} == {"The ZIP archive unpacks to far more than its size."}
+    assert len(api.stored()) == 1
+
+
+@pytest.mark.parametrize("name, content", [("a.pdf", WIDGETS_PDF), ("a.zip", archive({"b.pdf": WIDGETS_PDF}))])
+async def test_the_last_free_space_is_not_used(api, monkeypatch, name, content):
+    from backend import check_attachments
+
+    check_id = await api.check()
+    monkeypatch.setattr(check_attachments, "MIN_FREE_BYTES", 2 ** 60)
+    response = await api.add(check_id, (name, content))
+    assert response.json()["added"] == 0 and response.json()["rejected"][0]["reason"] == "There is not enough space left on the server."
+    assert api.stored() == []
 
 
 async def test_a_zip_header_that_lies_about_the_size_does_not_help(api, monkeypatch):
@@ -214,12 +244,8 @@ async def test_a_zip_header_that_lies_about_the_size_does_not_help(api, monkeypa
 
 @pytest.mark.parametrize("content, reason", [
     (b"no archive", "The ZIP archive could not be read."), (archive({}), "The ZIP archive has no files."),
-    (archive({f"{number}.txt": b"" for number in range(30)}), "The ZIP archive has more than 20 entries."),
 ])
-async def test_an_unusable_archive_is_reported_as_a_whole(api, monkeypatch, content, reason):
-    from backend import check_attachments
-
-    monkeypatch.setattr(check_attachments, "MAX_ARCHIVE_ENTRIES", 20)
+async def test_an_unusable_archive_is_reported_as_a_whole(api, content, reason):
     response = await api.add(await api.check(), ("sources.zip", content))
     assert response.json() == {"added": 0, "rejected": [{"name": "sources.zip", "archive": None, "reason": reason}]}
     assert api.stored() == []

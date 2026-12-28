@@ -12,8 +12,10 @@ user's own choice is stored, and it always wins.
 import asyncio
 import json
 import logging
+import math
 import os
 import re
+import shutil
 import time
 import uuid
 import zipfile
@@ -30,12 +32,16 @@ from .reference_file_matching import EVIDENCE_VERSION, comparable, file_evidence
 logger = logging.getLogger(__name__)
 
 _MB = 1024 * 1024
-MAX_FILE_BYTES = int(os.environ.get("MAX_REFERENCE_FILE_BYTES", str(25 * _MB)))
-MAX_FILES = int(os.environ.get("MAX_REFERENCE_FILES_PER_CHECK", "100"))
-MAX_TOTAL_BYTES = int(os.environ.get("MAX_REFERENCE_UPLOAD_TOTAL_BYTES", str(500 * _MB)))
-MAX_ARCHIVE_BYTES = int(os.environ.get("MAX_REFERENCE_ARCHIVE_BYTES", str(250 * _MB)))
-MAX_ARCHIVE_ENTRIES = 2000
+# Limits that an operator can set; 0 means none.
+MAX_FILE_BYTES = int(os.environ.get("MAX_REFERENCE_FILE_BYTES", "0"))
+MAX_FILES = int(os.environ.get("MAX_REFERENCE_FILES_PER_CHECK", "0"))
+MAX_TOTAL_BYTES = int(os.environ.get("MAX_REFERENCE_UPLOAD_TOTAL_BYTES", "0"))
+MAX_ARCHIVE_BYTES = int(os.environ.get("MAX_REFERENCE_ARCHIVE_BYTES", "0"))
+# These protect the server and are far from what real files need.
 MAX_DIRECTORY_BYTES = 2 * _MB
+MIN_FREE_BYTES = 1024 * _MB
+MAX_EXPANSION = 200  # Times the size of the ZIP, once it unpacks to more than this:
+EXPANSION_FROM_BYTES = 200 * _MB
 KINDS = {".pdf": "pdf", ".docx": "docx", ".html": "html", ".htm": "html"}
 
 _CHUNK = _MB
@@ -110,7 +116,7 @@ class Received:
     """Files written to disk that belong to no check yet, and those that were refused."""
 
     folder: Path
-    room: int
+    room: float
     staged: List[_Staged] = field(default_factory=list)
     rejected: List[Dict[str, Optional[str]]] = field(default_factory=list)
     total: int = 0
@@ -132,10 +138,14 @@ class Received:
             raise _Refused(_too_many())
 
     def require_size(self, size: int) -> None:
-        if size > MAX_FILE_BYTES:
+        if MAX_FILE_BYTES and size > MAX_FILE_BYTES:
             raise _Refused(f"The file is larger than {MAX_FILE_BYTES // _MB} MB.")
-        if self.total + size > MAX_TOTAL_BYTES:
+        if MAX_TOTAL_BYTES and self.total + size > MAX_TOTAL_BYTES:
             raise _Refused(f"More than {MAX_TOTAL_BYTES // _MB} MB in one upload are not possible.")
+
+    def require_space(self, more: int) -> None:
+        if shutil.disk_usage(self.folder).free - more < MIN_FREE_BYTES:
+            raise _Refused("There is not enough space left on the server.")
 
     def discard(self) -> None:
         """Delete what was not attached. Attached files have been renamed and stay."""
@@ -195,7 +205,7 @@ def _require_valid(path: Path, kind: str) -> None:
         raise _Refused(f"The file is not a valid {kind.upper()} file.")
 
 
-async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: int) -> Received:
+async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: float) -> Received:
     """Write the uploaded files to disk. The caller attaches them or discards them."""
     received = Received(folder, room)
     path = None
@@ -206,7 +216,7 @@ async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: 
             try:
                 if name.lower().endswith(".zip"):
                     path = received.new_path()
-                    await _write(upload, path, lambda size: _require_archive_size(size))
+                    await _write(upload, path, received, _require_archive_size)
                     await asyncio.to_thread(_unpack, received, path, name, skip.get(number, set()))
                     path.unlink()
                     continue
@@ -215,7 +225,7 @@ async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: 
                     raise _Refused(_UNSUPPORTED)
                 received.require_room()
                 path = received.new_path()
-                size = await _write(upload, path, received.require_size)
+                size = await _write(upload, path, received, received.require_size)
                 await asyncio.to_thread(received.keep, path, name, kind, size, None)
             except _Refused as exc:
                 if path:
@@ -230,16 +240,17 @@ async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: 
 
 
 def _require_archive_size(size: int) -> None:
-    if size > MAX_ARCHIVE_BYTES:
+    if MAX_ARCHIVE_BYTES and size > MAX_ARCHIVE_BYTES:
         raise _Refused(f"The ZIP archive is larger than {MAX_ARCHIVE_BYTES // _MB} MB.")
 
 
-async def _write(upload: Any, path: Path, require_size) -> int:
+async def _write(upload: Any, path: Path, received: Received, require_size) -> int:
     size = 0
     with open(path, "wb") as target:
         while chunk := await upload.read(_CHUNK):
             size += len(chunk)
             require_size(size)
+            received.require_space(len(chunk))
             target.write(chunk)
     return size
 
@@ -250,13 +261,14 @@ def _unpack(received: Received, path: Path, archive: str, skip: set) -> None:
             raise _Refused("The ZIP archive has too many entries.")
         with zipfile.ZipFile(path) as source:
             members = source.infolist()
-            if len(members) > MAX_ARCHIVE_ENTRIES:
-                raise _Refused(f"The ZIP archive has more than {MAX_ARCHIVE_ENTRIES} entries.")
+            most = received.total + max(EXPANSION_FROM_BYTES, MAX_EXPANSION * path.stat().st_size)
             wanted = [member for index, member in enumerate(members) if index not in skip and not _is_clutter(member)]
             if not wanted and not skip:
                 raise _Refused("The ZIP archive has no files.")
             for member in wanted:
                 try:
+                    if received.total + member.file_size > most:
+                        raise _Refused("The ZIP archive unpacks to far more than its size.")
                     _unpack_member(received, source, member, archive)
                 except _Refused as exc:
                     received.refuse(_display_name(_member_name(member)), str(exc), archive)
@@ -294,6 +306,7 @@ def _unpack_member(received: Received, source: zipfile.ZipFile, member: zipfile.
     received.require_room()
     received.require_size(member.file_size)
     path = received.new_path()
+    received.require_space(member.file_size)
     size = 0
     try:
         with source.open(member) as content, open(path, "wb") as target:
@@ -313,7 +326,9 @@ def _unpack_member(received: Received, source: zipfile.ZipFile, member: zipfile.
 # ---- storing -----------------------------------------------------------
 
 
-async def room_for(db_path: str, check_id: int) -> int:
+async def room_for(db_path: str, check_id: int) -> float:
+    if not MAX_FILES:
+        return math.inf
     async with _connection(db_path) as db:
         [row] = await _fetch(db, "SELECT COUNT(*) FROM check_attachment WHERE check_id = ?", check_id)
     return max(0, MAX_FILES - row[0])
@@ -328,7 +343,7 @@ async def attach(db_path: str, check_id: int, received: Received) -> Dict[str, A
                 raise LookupError("Check not found")
             [row] = await _fetch(db, "SELECT COUNT(*) FROM check_attachment WHERE check_id = ?", check_id)
             for staged in received.staged:
-                if row[0] + added >= MAX_FILES:  # Another upload was faster.
+                if MAX_FILES and row[0] + added >= MAX_FILES:  # Another upload was faster.
                     received.refuse(staged.filename, _too_many(), staged.archive)
                     continue
                 stored = staged.path.with_suffix("")

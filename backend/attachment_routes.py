@@ -22,8 +22,9 @@ class Assignment(BaseModel):
 
 
 def limits() -> dict:
-    return {"files": check_attachments.MAX_FILES, "file_bytes": check_attachments.MAX_FILE_BYTES,
-            "total_bytes": check_attachments.MAX_TOTAL_BYTES}
+    """What the page tells the user; null means no limit."""
+    return {"files": check_attachments.MAX_FILES or None, "file_bytes": check_attachments.MAX_FILE_BYTES or None,
+            "total_bytes": check_attachments.MAX_TOTAL_BYTES or None}
 
 
 def attachment_router(get_database, get_folder):

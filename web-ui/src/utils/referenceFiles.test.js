@@ -41,7 +41,15 @@ describe('reference files before the start', () => {
     const second = await draftReferenceFiles([file('b.pdf', 60), file('c.pdf', 60), file('d.pdf', 1), file('e.pdf', 1)], first.added, limits)
     expect(second.added.map(item => item.name)).toEqual(['b.pdf', 'd.pdf'])
     expect(second.rejected.map(item => item.reason)).toEqual([expect.stringContaining('in one upload'), 'A check can have at most 3 reference files.'])
-    expect(limitsText(DEFAULT_LIMITS)).toBe('Up to 25 MB per file and 100 files per check.')
+    expect(limitsText({ files: 100, file_bytes: 25 * 1024 * 1024 })).toBe('Up to 25 MB per file and 100 files per check.')
+    expect(limitsText({ files: 100, file_bytes: null })).toBe('Up to 100 files per check.')
+  })
+
+  it('has no limits unless the server sets some', async () => {
+    const large = Object.defineProperty(file('large.pdf', 1), 'size', { value: 900 * 1024 * 1024 })
+    const { added, rejected } = await draftReferenceFiles([large, ...Array.from({ length: 150 }, (_, index) => file(index + '.pdf', 1))])
+    expect([added.length, rejected]).toEqual([151, []])
+    expect(limitsText(DEFAULT_LIMITS)).toBe('')
   })
 
   it.each([['no archive at all', 'The ZIP archive could not be read.'], ['PK\x05\x06' + '\0'.repeat(18), 'The ZIP archive has no files.']])(
