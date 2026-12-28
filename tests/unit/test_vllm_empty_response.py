@@ -49,7 +49,8 @@ def test_empty_vllm_response_is_not_cached_or_replaced_with_reasoning(tmp_path):
     for _ in range(2):
         assert provider.extract_references('[1] A. Author, "A solar cell article," Journal, 2020.') == []
 
-    assert provider.client.chat.completions.create.call_count == 2
+    # Asked again each time, and once more with a higher limit.
+    assert provider.client.chat.completions.create.call_count == 4
 
 
 def test_vllm_final_answer_is_preserved():
@@ -72,3 +73,27 @@ def test_the_endpoint_can_be_given_with_or_without_v1(endpoint):
     provider = vLLMProvider({'model': 'ds41', 'endpoint': endpoint})
     assert provider.server_url == 'http://gpu:8001'
     assert str(provider.client.base_url).rstrip('/') == 'http://gpu:8001/v1'
+
+
+def answer(content, finish_reason):
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)], usage=None)
+
+
+@pytest.mark.parametrize('cut', ['', 'A#First'])
+def test_an_answer_cut_off_at_the_limit_is_asked_for_again_with_more_room(cut):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = [answer(cut, 'length'), answer('A#First\nB#Second', 'stop')]
+
+    assert provider._call_llm('Extract') == 'A#First\nB#Second'
+    assert [call.kwargs['max_tokens'] for call in provider.client.chat.completions.create.call_args_list] == [4000, 16000]
+
+
+@pytest.mark.parametrize('second', [answer('', 'length'), RuntimeError('context length exceeded')])
+def test_the_first_answer_stays_if_more_room_does_not_help(second):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = [answer('A#First', 'length'), second]
+
+    assert provider._call_llm('Extract') == 'A#First'
+    assert provider.client.chat.completions.create.call_count == 2

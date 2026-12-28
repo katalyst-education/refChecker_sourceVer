@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import threading
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 import logging
 
 from .base import LLMProvider
@@ -1128,41 +1128,52 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
     def extract_references(self, bibliography_text: str) -> List[str]:
         return self.extract_references_with_chunking(bibliography_text)
     
+    # A model that reasons first can use up the limit before it answers, and
+    # then references would be missing without a word. Ask once more with room.
+    _MORE_ROOM = 4
+
     def _call_llm(self, prompt: str) -> str:
         """Make the actual vLLM API call and return the response text"""
         try:
-            logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
-            
-            # Use chat completions API - vLLM will automatically apply chat templates
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": self._get_system_prompt()},
-                    {"role": "user", "content": prompt}
-                ],
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                stop=None  # Let the model use its default stop tokens
-            )
-
-
-            choice = response.choices[0]
-            content = choice.message.content or ""
-            if not content:
-                logger.warning(
-                    "vLLM returned no final answer text (finish_reason=%s, max_tokens=%s)",
-                    choice.finish_reason, self.max_tokens,
-                )
-            logger.debug(
-                "vLLM response: content_chars=%d, finish_reason=%s",
-                len(content), choice.finish_reason,
-            )
-            
-            return content or ""
-            
+            content, was_cut = self._complete(prompt, self.max_tokens)
         except Exception as e:
             logger.error(f"vLLM server API call failed: {e}")
             raise
+        if was_cut:
+            try:
+                longer, _ = self._complete(prompt, self.max_tokens * self._MORE_ROOM)
+                return longer or content
+            except Exception as e:  # For example more than the context of the model allows.
+                logger.warning("vLLM did not answer with a higher output limit: %s", e)
+        return content
+
+    def _complete(self, prompt: str, max_tokens: int) -> Tuple[str, bool]:
+        """The answer and whether it was cut off at the limit."""
+        logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
+
+        # Use chat completions API - vLLM will automatically apply chat templates
+        response = self.client.chat.completions.create(
+            model=self.model_name,
+            messages=[
+                {"role": "system", "content": self._get_system_prompt()},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=max_tokens,
+            temperature=self.temperature,
+            stop=None  # Let the model use its default stop tokens
+        )
+        choice = response.choices[0]
+        content = choice.message.content or ""
+        if not content:
+            logger.warning(
+                "vLLM returned no final answer text (finish_reason=%s, max_tokens=%s)",
+                choice.finish_reason, max_tokens,
+            )
+        logger.debug(
+            "vLLM response: content_chars=%d, finish_reason=%s",
+            len(content), choice.finish_reason,
+        )
+        return content, choice.finish_reason == "length"
 
     def test_server_response(self):
         """Test method to verify server is responding correctly"""
