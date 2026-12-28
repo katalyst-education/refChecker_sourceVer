@@ -163,7 +163,7 @@ def test_a_wrapped_title_does_not_end_the_list(checker):
 
 
 def test_long_texts_do_not_take_long():
-    for filler in ("\n" * 200_000, "Literatur\n" * 20_000, "Anhang:\n" * 20_000, ("wort " * 20 + "\n") * 6_000, "a" + " " * 200_000 + "x\n", "a" * 200_000 + "\n", "-" * 200_000 + "\n"):
+    for filler in ("\n" * 200_000, "Literatur\n" * 20_000, "Anhang:\n" * 20_000, ("wort " * 20 + "\n") * 6_000, "a" + " " * 200_000 + "x\n", "a" * 200_000 + "\n", "-" * 200_000 + "\n", "Literaturverzeichnis" + " " * 200_000 + "x\n", "Literatur" + "\t" * 200_000 + "x\n"):
         started = time.perf_counter()
         german_bibliography(filler + "Literaturverzeichnis\n" + ENTRIES + filler + "Literaturverzeichnis\n" + ENTRIES)
         assert time.perf_counter() - started < 3

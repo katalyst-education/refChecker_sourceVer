@@ -18,10 +18,10 @@ _STRONG = (
 )
 _WEAK = r'(?:(?:Prim.{1,3}r|Sekund.{1,3}r)?Literatur|Quellen|Referenz(?:en)?|(?:Internet|Online-?|Web)quellen)'
 _PAGE = r'(?:\d{1,4}|[ivxl]{1,6})'
-_STRONG_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_STRONG}[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
-_WEAK_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_WEAK}[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
+_STRONG_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_STRONG}[ \t]*(?::[ \t]*)?$', re.IGNORECASE | re.MULTILINE)
+_WEAK_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_WEAK}[ \t]*(?::[ \t]*)?$', re.IGNORECASE | re.MULTILINE)
 _RUNNING_HEADING = re.compile(
-    rf'(?:{_PAGE}[ \t]+(?:{_STRONG}|{_WEAK})|(?:{_STRONG}|{_WEAK})[ \t]*:?[ \t]*{_PAGE}|{_NUMBER}{_STRONG}:?|\d[\d.]*[ \t]+{_WEAK}:?)', re.IGNORECASE)
+    rf'(?:{_PAGE}[ \t]+(?:{_STRONG}|{_WEAK})|(?:{_STRONG}|{_WEAK})[ \t]*(?::[ \t]*)?{_PAGE}|{_NUMBER}{_STRONG}:?|\d[\d.]*[ \t]+{_WEAK}:?)', re.IGNORECASE)
 # An umlaut can be two or three characters in the text of a PDF.
 _END = re.compile(
     rf'^[ \t]*{_NUMBER}(?:(?:Anh(?:ang|.{{1,3}}nge)|Anlagen?|Appendix)(?:[ \t]+(?:[A-Z]|[IVX]+|\d{{1,2}})\b[^\n]{{0,80}}|[ \t]*[:.–-][^\n]{{0,80}})?'
