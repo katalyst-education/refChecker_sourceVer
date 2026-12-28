@@ -35,6 +35,8 @@ const responses = {
     id: index + 1, name: 'fixture-' + state + '.pdf', type: 'PDF', size: 2048, archive: null, reference: own,
     match: { state, reason, candidates: ['assigned', 'uncertain'].includes(state) ? [reference.ref_uid] : [] },
   })) },
+  '/api/check/401/retractions': { clean: 0, no_doi: 0, unknown: 0, pending: 0, results: [
+    { index: 1, status: 'retracted', title: 'Fixture reference', doi: '10.5555/retracted' }] },
   '/api/llm-configs': [],
   '/api/references/seen/checks': { checks: [{ id: check.id, title: check.paper_title, timestamp: '2026-01-01 12:00:00' }] },
   '/api/references/seen': { total: 1, check: { removed: 0, kept: 1 }, items: [{

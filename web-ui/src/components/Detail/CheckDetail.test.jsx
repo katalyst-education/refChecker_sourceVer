@@ -768,6 +768,27 @@ describe('CheckDetail: reference files', () => {
     }
   })
 
+  it('asks only after a removed or restored reference is stored', async () => {
+    const asked = load()
+    const props = { checkId: 40, stats: { total_refs: 36, processed_refs: 36 }, isComplete: true, inProgress: false, lists: [], fileName: 'paper.pdf',
+      sourceType: 'file', paperSource: null, canReviewDocument: false, notices: null, legacy: {} }
+    setup()
+    cleanup()
+    const references = detailReferences()
+    const view = render(<CheckDetail {...props} references={references} />)
+    await act(async () => {})
+    asked.mockClear()
+    // The row goes away at once, the server knows about it later.
+    actions.current = { ...actions.current, refs: { ...actions.current.refs, changingList: true } }
+    view.rerender(<CheckDetail {...props} references={references.slice(1)} />)
+    await act(async () => {})
+    expect(asked).not.toHaveBeenCalled()
+    actions.current = { ...actions.current, refs: { ...actions.current.refs, changingList: false } }
+    view.rerender(<CheckDetail {...props} references={references.slice(1)} />)
+    await act(async () => {})
+    expect(asked).toHaveBeenCalledTimes(1)
+  })
+
   it('puts them below the card on a narrow page, which has no sidebar next to it', async () => {
     window.matchMedia = query => ({ matches: query.includes('1100px'), addEventListener() {}, removeEventListener() {} })
     await setupWithFiles()

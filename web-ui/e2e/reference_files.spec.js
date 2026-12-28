@@ -2,26 +2,38 @@ import { test, expect } from '@playwright/test';
 import { zipFile } from '../src/test/zipFile.js';
 import { detailCheck, detailReferences } from '../src/spikes/detail-fixture.mjs';
 
-const check = { ...detailCheck(detailReferences()), processed_refs: 36 };
+const ordinary = { ...detailCheck(detailReferences()), processed_refs: 36 };
 const LIMITS = { files: 100, file_bytes: 25 * 1024 * 1024, total_bytes: 500 * 1024 * 1024 };
 const match = (state, reason, ...candidates) => ({ state, reason, candidates });
 const file = (id, name, type, reference, found) => ({ id, name, type, size: 900 * id, archive: null, added_at: '2026-12-28 08:00:00', reference, match: found });
 
-/** A server that stores assignments, with one file per kind of match. */
-async function mockCheck(page) {
-  const files = [
-    file(1, 'Kitchenham_2007_Guidelines_for_literature_reviews.pdf', 'PDF', 'r17', match('assigned', 'Title and author match.', 'r17')),
-    file(2, 'Liu_2024_Lost_in_the_middle.html', 'HTML', null, match('uncertain', 'The title matches, but the year does not.', 'r19')),
-    file(3, 'Notes.docx', 'DOCX', null, match('none', 'No reference with this title or identifier was found.')),
-  ];
+const threeFiles = () => [
+  file(1, 'Kitchenham_2007_Guidelines_for_literature_reviews.pdf', 'PDF', 'r17', match('assigned', 'Title and author match.', 'r17')),
+  file(2, 'Liu_2024_Lost_in_the_middle.html', 'HTML', null, match('uncertain', 'The title matches, but the year does not.', 'r19')),
+  file(3, 'Notes.docx', 'DOCX', null, match('none', 'No reference with this title or identifier was found.')),
+];
+
+/** A server that stores assignments, by default with one file per kind of match. */
+async function mockCheck(page, { check = ordinary, files = threeFiles() } = {}) {
+  let removed = null;
   await page.route('**/api/**', route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === '/api/auth/providers') return route.fulfill({ json: { providers: [] } });
     if (path === '/api/history') return route.fulfill({ json: [check] });
-    if (path === '/api/history/40') return route.fulfill({ json: check });
+    if (path === '/api/history/40') {
+      return route.fulfill({ json: removed ? { ...check, results: check.results.filter(item => item !== removed), removed_references: [{ reference: removed, position: 16 }] } : check });
+    }
     if (path === '/api/history/40/reextract-errors') return route.fulfill({ json: { operations: [] } });
     if (path === '/api/check/40/attachments') return route.fulfill({ json: { files, limits: LIMITS } });
+    if (path.startsWith('/api/history/40/references/') && request.method() === 'DELETE') {
+      // Slow enough for the page to ask for the files too early.
+      return new Promise(resolve => setTimeout(resolve, 400)).then(() => {
+        removed = check.results.find(item => item.ref_uid === 'r17');
+        Object.assign(files[0], { reference: null, match: match('none', 'Its reference is no longer in the list.') });
+        return route.fulfill({ json: { removed: true, total_refs: 35, removed_reference: { reference: removed, position: 16 } } });
+      });
+    }
     const assigned = path.match(/^\/api\/check\/40\/attachments\/(\d+)\/reference$/);
     if (assigned && request.method() === 'PUT') {
       const target = files.find(item => item.id === Number(assigned[1]));
@@ -41,7 +53,7 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await mockCheck(page);
     await page.goto('/');
-    await page.getByRole('button', { name: check.paper_title, exact: true }).click();
+    await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
     const open = page.getByRole('button', { name: 'Reference files (3)' });
     await expect(open).toBeVisible();
     await expect(block(page)).toHaveCount(0); // [1] is selected and has no file.
@@ -68,6 +80,45 @@ for (const width of [1440, 390]) {
     await expect(block(page)).toContainText('HTML');
     await expect(block(page).getByRole('link', { name: /^Open/ })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 'no sideways scrolling').toBeLessThanOrEqual(0);
+  });
+}
+
+test('the dialog is up to date after a reference was removed', async ({ page }) => {
+  await mockCheck(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
+  await square(page, 17).click();
+  await page.locator('.sv-entry.is-selected .sv-entry__tool--danger').click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(square(page, 17)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reference files (3)' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Reference files' });
+  await expect(dialog.getByText('Its reference is no longer in the list.')).toBeVisible();
+  await expect(dialog.getByText('0 assigned to a reference', { exact: false })).toBeVisible();
+});
+
+for (const [width, height, count] of [[1440, 900, 1], [1366, 768, 1], [1366, 768, 7]]) {
+  test('the files stay in view next to a long list (' + width + '×' + height + ', ' + count + ' files)', async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const [first] = detailReferences();
+    const results = Array.from({ length: 120 }, (_, index) => ({ ...first, ref_uid: 'r' + (index + 1), id: index + 1, index, entry_number: index + 1 }));
+    const files = Array.from({ length: count }, (_, index) => file(index + 1, 'Source_' + (index + 1) + '.pdf', 'PDF', 'r110', match('assigned', 'Title and author match.', 'r110')));
+    await mockCheck(page, { check: { ...detailCheck(results), total_refs: 120, processed_refs: 120 }, files });
+    await page.goto('/');
+    await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
+    await square(page, 110).click();
+    const link = block(page).getByRole('link', { name: 'Open Source_1.pdf' });
+    const scroller = page.locator('main').filter({ has: page.locator('.sv-side') });
+    for (const share of [0, 0.5, 1]) {
+      await scroller.evaluate((node, part) => { node.scrollTop = part * (node.scrollHeight - node.clientHeight); }, share);
+      await expect(link, 'scrolled to ' + share).toBeInViewport({ ratio: 1 });
+      const box = await block(page).boundingBox();
+      expect(box.y + box.height, 'the block ends in the window at ' + share).toBeLessThanOrEqual(height);
+    }
+    // In the middle of the page everything in the sidebar can be reached.
+    await scroller.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+    await expect(page.getByRole('list', { name: 'Filter references by status' })).toBeInViewport({ ratio: 1 });
+    await expect(square(page, 110), 'the selected square is not scrolled away').toBeInViewport();
   });
 }
 

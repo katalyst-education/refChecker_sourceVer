@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { sortReferenceCells } from '../../utils/correctionFields'
 import { STATUS_LABEL, STATUS_ORDER } from './detailModel'
 
@@ -26,6 +26,17 @@ function ReferenceGrid({ squares, selectedId, dimmed, onSelect, squareRefs, onEs
   const focusable = square => !!square && !square.removed && !dimmed(square.row)
   const tabKey = [activeKey, selectedId].find(key => focusable(sorted.find(square => square.key === key)))
     ?? sorted.find(focusable)?.key
+
+  // A long grid scrolls by itself; scrollIntoView would also move the page.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const square = buttons.current[selectedId]
+    if (!square || list.scrollHeight <= list.clientHeight) return
+    const frame = list.getBoundingClientRect()
+    const { top, bottom } = square.getBoundingClientRect()
+    if (top < frame.top) list.scrollTop -= frame.top - top
+    else if (bottom > frame.bottom) list.scrollTop += bottom - frame.bottom
+  }, [selectedId])
 
   const move = (event, from) => {
     let target = null

@@ -6,7 +6,8 @@ const READING_DELAY = 1000
 
 /**
  * Reference files of a check with the reference each belongs to. `revision`
- * changes with the reference list, on which the assignments depend. `files`
+ * changes with the reference list, on which the assignments depend, and is null
+ * while the server does not know the shown list yet. `files`
  * stays null for a reader who may not see them.
  */
 export default function useCheckAttachments(checkId, revision) {
@@ -35,7 +36,7 @@ export default function useCheckAttachments(checkId, revision) {
   }, [checkId])
 
   useEffect(() => {
-    if (!(checkId > 0)) return undefined
+    if (!(checkId > 0) || revision === null) return undefined
     load()
     return () => { latest.current += 1 }
   }, [checkId, revision, load])

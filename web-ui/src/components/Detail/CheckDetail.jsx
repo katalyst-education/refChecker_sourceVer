@@ -91,8 +91,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const counts = useMemo(() => countStatuses(rows), [rows])
   const narrow = useNarrow()
   // Which file belongs to which reference depends on the list, and is open until the check has finished.
-  const attachments = useCheckAttachments(checkId, useMemo(() => (inProgress ? 'running'
-    : JSON.stringify([isComplete, rows.map(({ raw, ref }) => [raw.ref_uid, ref.title, ref.authors, ref.year, ref.doi, ref.cited_url])])), [inProgress, isComplete, rows]))
+  const attachments = useCheckAttachments(checkId, useMemo(() => (refs.changingList ? null : inProgress ? 'running'
+    : JSON.stringify([isComplete, rows.map(({ raw, ref }) => [raw.ref_uid, ref.title, ref.authors, ref.year, ref.doi, ref.cited_url])])), [refs.changingList, inProgress, isComplete, rows]))
   const [tab, setTab] = useState('references')
   const [filter, setFilter] = useState(null)
   const [selectedId, setSelectedId] = useState(null)

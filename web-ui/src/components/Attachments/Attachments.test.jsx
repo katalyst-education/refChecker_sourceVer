@@ -71,6 +71,30 @@ describe('Reference files of a check', () => {
     expect(itemOf(dialog, 'file_6.pdf').getByRole('combobox')).toBeDisabled()
   })
 
+  it('puts the focus on a button that can be seen, not on the hidden file field', async () => {
+    serve([entry(1, 'assigned')])
+    render(<Check />)
+    const dialog = await openDialog()
+    expect(dialog.getByRole('button', { name: 'choose from your computer' })).toHaveFocus()
+  })
+
+  it('waits while the reference list changes and then asks once', async () => {
+    serve([entry(1, 'assigned')])
+    const { rerender } = render(<Check />)
+    await screen.findByRole('button', { name: /^Reference files \(/ })
+    api.getCheckAttachments.mockClear()
+    serve([entry(1, 'none')])
+    rerender(<Check revision={null} />)
+    await act(async () => {})
+    expect(api.getCheckAttachments).not.toHaveBeenCalled()
+    rerender(<Check revision="done, one less" />)
+    const dialog = await openDialog()
+    await act(async () => {})
+    expect(api.getCheckAttachments).toHaveBeenCalledTimes(1)
+    expect(dialog.getByText('Because of none.')).toBeInTheDocument()
+    expect(dialog.getByText('0 assigned to a reference', { exact: false })).toBeInTheDocument()
+  })
+
   it('applies an uncertain match only when the user confirms it', async () => {
     serve([entry(2, 'uncertain')])
     render(<Check />)

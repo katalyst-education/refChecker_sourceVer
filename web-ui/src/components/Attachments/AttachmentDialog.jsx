@@ -84,6 +84,7 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
   useEffect(() => {
     const node = dialog.current
     if (!node.open) node.showModal()
+    choose.current.focus() // Otherwise the hidden file field has it.
     return () => {
       node.close()
       if (!document.activeElement || document.activeElement === document.body) opener.current?.focus()
