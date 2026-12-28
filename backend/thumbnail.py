@@ -694,7 +694,8 @@ def get_text_preview(
 
         if os.path.exists(output_path):
             fallback_path = output_path
-            if not os.path.exists(text_file_path) or _is_current_card(output_path):
+            has_text = text_preview or text_file_path and os.path.exists(text_file_path)
+            if not has_text or _is_current_card(output_path):
                 return output_path
         
         # Try to read text content from file

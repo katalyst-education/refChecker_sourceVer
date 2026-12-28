@@ -129,6 +129,10 @@ def test_preview_drawn_with_an_older_font_is_drawn_again(tmp_path):
     os.utime(preview(), (1_600_000_000, 1_600_000_000))
     assert preview().stat().st_mtime == 1_600_000_000, "a current card is not drawn again"
 
+    Image.new("RGB", (1600, 2240), "white").save(preview())
+    pasted = get_text_preview(1, text_file.read_text(encoding="utf-8"), source_identifier="paper", cache_dir=str(tmp_path / "cache"))
+    assert Path(pasted).read_bytes() == current
+
     text_file.unlink()
     Image.new("RGB", (1600, 2240), "white").save(preview())
     old = preview().read_bytes()
