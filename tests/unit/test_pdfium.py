@@ -8,7 +8,7 @@ import time
 
 import pytest
 from pypdf import PdfWriter
-from tests.unit.pdf_page_samples import filled_form, nested_forms, pdf, text_at
+from tests.unit.pdf_page_samples import filled_form, in_form, nested_forms, pdf, text_at
 
 from refchecker.utils import pdfium
 
@@ -152,6 +152,34 @@ def test_text_keeps_line_breaks_and_hyphens_and_skips_hidden_margins():
     page = text_at(72, 700, "First bench-", "mark line", "last") + text_at(72, 20, "Printer mark")
 
     assert pdfium.extract_text(pdf(page, cropbox=(0, 100, 612, 792))) == "First bench-\nmark line\nlast"
+
+
+_TWO_LINES = text_at(72, 700, "Shown") + text_at(72, 300, "Cut off")
+
+
+@pytest.mark.parametrize("data", [
+    pdf(f"q 0 600 612 192 re W n {_TWO_LINES} Q"),
+    pdf(f"q 2 0 0 2 0 0 cm 0 300 306 96 re W n 0.5 0 0 0.5 0 0 cm {_TWO_LINES} Q"),
+    in_form(_TWO_LINES, (0, 600, 612, 792)),
+    in_form(text_at(144, 1400, "Shown", size=22) + text_at(144, 600, "Cut off", size=22), (0, 1200, 1224, 1584),
+            matrix=(0.5, 0, 0, 0.5, 0, 0)),
+    in_form(_TWO_LINES, (0, 0, 612, 792), before="0 600 612 192 re W n"),
+    in_form(text_at(72, 100, "Shown") + text_at(72, -300, "Cut off"), (0, -400, 612, 192),
+            before="0 600 612 192 re W n 1 0 0 1 0 600 cm"),
+])
+def test_text_that_is_cut_off_from_the_page_is_skipped(data):
+    assert pdfium.extract_text(data) == "Shown"
+
+
+@pytest.mark.parametrize("data", [
+    pdf(f"q 0 600 612 192 re W n {text_at(72, 700, 'Shown')} Q {text_at(72, 300, 'Not cut off')}"),
+    pdf(f"q 0 295 612 497 re W n {text_at(72, 700, 'Shown')} {text_at(72, 300, 'Not cut off')} Q"),
+    pdf(f"3 Tr {text_at(72, 700, 'Shown')} {text_at(72, 300, 'Not cut off')}"),  # The text layer of a scan.
+    in_form(text_at(72, 100, "Shown") + text_at(72, 0, "Not cut off"), (0, -5, 612, 192),
+            before="1 0 0 1 0 600 cm"),
+])
+def test_text_within_the_visible_area_is_kept(data):
+    assert pdfium.extract_text(data).split("\n") == ["Shown", "Not cut off"]
 
 
 def test_text_of_the_first_pages_and_up_to_a_length():

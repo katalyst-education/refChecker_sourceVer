@@ -59,6 +59,21 @@ def filled_form(rect=(100, 400, 200, 450)):
     return out.getvalue()
 
 
+def in_form(content, bbox, matrix=(1, 0, 0, 1, 0, 0), before=""):
+    """A page that shows the content through a form with the visible area bbox."""
+    writer = PdfWriter(io.BytesIO(pdf(f"q {before} /X Do Q")))
+    page = writer.pages[0]
+    form = DecodedStreamObject()
+    form.set_data(content.encode("cp1252"))
+    form.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
+                 NameObject("/BBox"): RectangleObject(bbox), NameObject("/Resources"): page["/Resources"].clone(writer),
+                 NameObject("/Matrix"): ArrayObject([FloatObject(value) for value in matrix])})
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject({NameObject("/X"): writer._add_object(form)})
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 def nested_forms(levels=12, fan=10):
     """A few KB that draw a text fan ** levels times: endless work for a PDF engine."""
     writer = PdfWriter()

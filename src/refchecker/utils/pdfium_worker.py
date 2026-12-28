@@ -6,6 +6,7 @@ So it runs in its own process, which can be ended without harm to the server.
 This file is run by its path and imports nothing from refchecker, whose import takes much longer.
 """
 
+import ctypes
 import math
 import os
 import pickle
@@ -26,6 +27,7 @@ LONGEST_CALL_SECONDS = 60
 # A worker that keeps this much after a file is replaced.
 RETIRE_ABOVE = 256 * 1024 * 1024
 MAX_CHARS_PER_PAGE = 100_000  # The fullest of 11,000 real pages has 77,000.
+MAX_OBJECTS_PER_PAGE = 100_000  # Whether text beyond them is cut off is not checked.
 _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break follows.
 
 
@@ -103,7 +105,7 @@ def read_pages(source, start, stop, max_chars, seconds):
         for index in range(start, min(stop, len(document))):
             try:
                 with _open_page(document, index) as page, closing(page.get_textpage()) as textpage:
-                    pages.append(_characters(textpage, page.get_bbox(), page.get_rotation()))
+                    pages.append(_characters(textpage, page.get_bbox(), page.get_rotation(), _clipped_texts(page)))
             except (pypdfium2.PdfiumError, ZeroDivisionError):  # One damaged page does not hide the others.
                 pages.append(("", array("f")))
             chars += len(pages[-1][0].strip())
@@ -112,7 +114,56 @@ def read_pages(source, start, stop, max_chars, seconds):
     return pages
 
 
-def _characters(textpage, bbox, rotation):
+def _clipped_texts(page):
+    """The visible area of each text object that has a smaller one than the page, by address.
+
+    PDFium's text includes what a clip path hides, such as the rest of a page of which only a part is shown.
+    """
+    areas, matrix, seen = {}, raw.FS_MATRIX(), 0
+    everything = (-math.inf, -math.inf, math.inf, math.inf)
+    left, bottom, right, top = page.get_bbox()
+    pending = [(raw.FPDFPage_GetObject, page, raw.FPDFPage_CountObjects(page), (1, 0, 0, 1, 0, 0), everything)]
+    while pending:
+        get, parent, count, to_page, outer = pending.pop()
+        for index in range(min(count, MAX_OBJECTS_PER_PAGE - seen)):
+            seen += 1
+            item = get(parent, index)
+            kind = raw.FPDFPageObj_GetType(item)
+            if kind not in (raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_FORM):
+                continue
+            area = _clip_area(item, to_page, outer)
+            if kind == raw.FPDF_PAGEOBJ_FORM:
+                raw.FPDFPageObj_GetMatrix(item, matrix)
+                inner = (matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
+                pending.append((raw.FPDFFormObj_GetObject, item, raw.FPDFFormObj_CountObjects(item),
+                                _combined(inner, to_page), area))
+            elif area[0] > left or area[1] > bottom or area[2] < right or area[3] < top:
+                areas[ctypes.addressof(item.contents)] = area
+    return areas
+
+
+def _clip_area(item, to_page, outer):
+    """The box around the clip paths of an object, in page units, within the outer area."""
+    clip, x, y = raw.FPDFPageObj_GetClipPath(item), ctypes.c_float(), ctypes.c_float()
+    a, b, c, d, e, f = to_page
+    for path in range(raw.FPDFClipPath_CountPaths(clip) if clip else 0):
+        xs, ys = [], []
+        for index in range(raw.FPDFClipPath_CountPathSegments(clip, path)):
+            raw.FPDFPathSegment_GetPoint(raw.FPDFClipPath_GetPathSegment(clip, path, index), x, y)
+            xs.append(a * x.value + c * y.value + e)
+            ys.append(b * x.value + d * y.value + f)
+        if xs:
+            outer = max(outer[0], min(xs)), max(outer[1], min(ys)), min(outer[2], max(xs)), min(outer[3], max(ys))
+    return outer
+
+
+def _combined(first, then):
+    a, b, c, d, e, f = first
+    g, h, i, j, k, m = then
+    return a * g + b * i, a * h + b * j, c * g + d * i, c * h + d * j, e * g + f * i + k, e * h + f * j + m
+
+
+def _characters(textpage, bbox, rotation, clipped):
     """Visible text, and four numbers per character: its box as a share of the page image, from the top left."""
     left, bottom, right, top = bbox
     width, height = right - left, top - bottom
@@ -122,6 +173,11 @@ def _characters(textpage, bbox, rotation):
         if code < 32 and code not in (_HYPHEN, 9, 10) or 0xD800 <= code < 0xE000 or code > 0x10FFFF:
             continue
         raw.FPDFText_GetLooseCharBox(textpage, index, rect)
+        if clipped:
+            item = raw.FPDFText_GetTextObject(textpage, index)
+            area = clipped.get(ctypes.addressof(item.contents)) if item else None
+            if area and (rect.right < area[0] or rect.top < area[1] or rect.left > area[2] or rect.bottom > area[3]):
+                continue
         box = _turned((rect.left - left) / width, (top - rect.top) / height,
                       (rect.right - left) / width, (top - rect.bottom) / height, rotation)
         if box[2] > box[0] and box[3] > box[1]:
@@ -153,7 +209,6 @@ def _memory():
         with open("/proc/self/statm", "rb") as status:
             return int(status.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
     if sys.platform == "win32":
-        import ctypes
         from ctypes import wintypes
 
         counters = (ctypes.c_size_t * 10)()  # PROCESS_MEMORY_COUNTERS; the third value is the working set.
