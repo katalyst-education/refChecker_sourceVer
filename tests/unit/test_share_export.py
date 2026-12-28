@@ -5,6 +5,7 @@ import io
 import zipfile
 
 import pytest
+from pypdf import PdfReader
 
 from backend import export
 
@@ -68,9 +69,7 @@ def test_report_includes_all_references_or_selected_custom_lists(fmt, batch, sel
     else:
         content, _, _ = export.render_export(check, fmt, review_lists=selected_lists)
     if fmt == "pdf":
-        import fitz
-        with fitz.open(stream=content, filetype="pdf") as document:
-            text = " ".join(page.get_text() for page in document)
+        text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(content)).pages)
     elif fmt == "docx":
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             text = archive.read("word/document.xml").decode()

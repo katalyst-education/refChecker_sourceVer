@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "A comprehensive tool for validating reference accuracy in academic papers"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
     {name = "Mark Russinovich", email = "markrussinovich@hotmail.com"}
 ]
@@ -28,12 +29,12 @@ dependencies = [
     "beautifulsoup4>=4.14.3",
     "acl-anthology>=1.3",
     "pypdf>=6.10.2",
+    "pypdfium2>=5.15.0",
     "arxiv>=3.0.0",
     "python-dateutil>=2.9.0.post0",
     "tqdm>=4.67.3",
     "colorama>=0.4.6",
-    "fuzzywuzzy>=0.18.0",
-    "python-Levenshtein>=0.27.3",
+    "rapidfuzz>=3.0",
     "pandas>=3.0.2",
     "numpy>=2.4.4",
     "pdfplumber>=0.11.9",
@@ -78,7 +79,7 @@ webui = [
     "aiosqlite>=0.22.1",
     "httpx>=0.28.1",
     "cryptography>=47.0.0",
-    "pymupdf>=1.27.2.3",
+    "reportlab>=4.0",
     "Pillow>=12.2.0",  # For thumbnail image enhancement
     "python-multipart>=0.0.27",  # For FastAPI form data handling
     "python-jose[cryptography]>=3.5.0",  # For JWT token creation and validation (multi-user auth)
@@ -105,4 +106,4 @@ version = {attr = "refchecker.__version__.__version__"}
 [tool.setuptools.package-data]
 "refchecker" = ["*.txt", "*.md", "*.conf"]
 "refchecker.config" = ["*.conf"]
-"backend" = ["static/*", "static/**/*"]
+"backend" = ["static/*", "static/**/*", "report_fonts/*.ttf", "report_fonts/*.txt"]

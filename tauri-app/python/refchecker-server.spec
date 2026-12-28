@@ -8,7 +8,7 @@ Run from the repo root (so that `src/refchecker` and `backend/` resolve):
 """
 import os
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules, collect_data_files, collect_all
+from PyInstaller.utils.hooks import collect_submodules, collect_data_files, collect_dynamic_libs, copy_metadata
 
 REPO_ROOT = Path(os.environ.get("REFCHECKER_REPO_ROOT", os.getcwd())).resolve()
 RUNTIME_TMPDIR = os.environ.get("PYINSTALLER_RUNTIME_TMPDIR") or None
@@ -53,10 +53,15 @@ if _pkg_src.exists():
 
 datas += collect_data_files("uvicorn")
 datas += collect_data_files("fastapi")
-# reportlab ships its fonts (Vera.ttf, embedded into generated PDFs) as package
-# data — required for the text→PDF conversion the native document viewer uses
-# for non-PDF sources. Without this the conversion fails (graceful: text view).
-datas += collect_data_files("reportlab")
+# Keep ReportLab's Vera assets for text-to-PDF, but not its unused GPL example font.
+datas += collect_data_files("reportlab", excludes=["fonts/DarkGarden*"])
+datas += collect_data_files("pypdfium2") + collect_data_files("pypdfium2_raw")
+binaries = collect_dynamic_libs("pypdfium2_raw")
+datas += [(str(path), "backend/report_fonts")
+          for path in (REPO_ROOT / "backend" / "report_fonts").iterdir() if path.is_file()]
+datas += [(str(REPO_ROOT / name), ".") for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")]
+for package in ("reportlab", "pypdfium2", "pypdf", "RapidFuzz", "Pillow", "tqdm", "Unidecode", "text-unidecode"):
+    datas += copy_metadata(package)
 
 hiddenimports = []
 hiddenimports += collect_submodules("uvicorn")
@@ -86,13 +91,13 @@ hiddenimports += [
     "itsdangerous",
     "PIL",
     "PIL.Image",
-    "fitz",  # pymupdf
     "pdfplumber",
     "pypdf",
+    "pypdfium2",
+    "pypdfium2_raw",
     "bs4",
     "lxml",
-    "Levenshtein",
-    "fuzzywuzzy",
+    "rapidfuzz",
     "openai",
     "anthropic",
     "google.genai",
@@ -103,7 +108,7 @@ hiddenimports += [
 a = Analysis(
     [ENTRY_SCRIPT],
     pathex=PATHS,
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -118,6 +123,7 @@ a = Analysis(
         "torch",         # vllm is opt-in; keep desktop bundle small
         "vllm",
         "transformers",  # vLLM is opt-in; keep desktop bundle small
+        "fitz", "pymupdf", "pymupdf4llm", "pymupdf_layout", "fuzzywuzzy", "Levenshtein",
     ],
     noarchive=False,
 )

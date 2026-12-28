@@ -75,6 +75,12 @@ class TestPDFPaperChecker(unittest.TestCase):
         
         # Different names
         self.assertFalse(self.checker._authors_match("John Smith", "Jane Doe"))
+
+    def test_authors_match_preserves_rounded_similarity_threshold(self):
+        # 23 of 27 matching codepoints = 85.185..., rounded to 85 as before.
+        self.assertFalse(self.checker._authors_match("ABCDEFGHIJKLMNOPQRSTUVWXXXX", "ABCDEFGHIJKLMNOPQRSTUVWYYYY"))
+        # 12 of 14 = 85.714..., rounded to 86 and still accepted.
+        self.assertTrue(self.checker._authors_match("ABCDEFGHIJKLMN", "ABCDEFGHIJKLZZ"))
     
     def test_parse_title_and_authors(self):
         """Test title and author parsing from PDF text"""
@@ -129,12 +135,10 @@ class TestPDFPaperChecker(unittest.TestCase):
         self.assertEqual(verified_data['venue'], 'Test Venue')
         self.assertIn('pdf_metadata', verified_data)
     
-    @patch.object(PDFPaperChecker, '_download_pdf')
-    def test_verify_reference_download_failure(self, mock_download):
+    @patch.object(PDFPaperChecker, '_find_pdf_url_in_page', return_value=None)
+    @patch.object(PDFPaperChecker, '_download_pdf', return_value=None)
+    def test_verify_reference_download_failure(self, mock_download, mock_find):
         """Test verification when PDF download fails"""
-        # Mock failed download
-        mock_download.return_value = None
-        
         reference = {
             'title': 'Test Document',
             'url': 'https://example.org/test.pdf'
@@ -146,6 +150,8 @@ class TestPDFPaperChecker(unittest.TestCase):
         self.assertIsNone(verified_data)
         self.assertEqual(len(errors), 1)
         self.assertIn('could not download PDF content', errors[0]['error_details'])
+        mock_download.assert_called_once_with(reference['url'])
+        mock_find.assert_called_once_with(reference['url'])
     
     @patch.object(PDFPaperChecker, '_find_pdf_url_in_page')
     @patch.object(PDFPaperChecker, '_download_pdf')

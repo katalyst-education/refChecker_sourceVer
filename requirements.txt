@@ -2,28 +2,24 @@
 numpy>=2.4.4
 requests>=2.33.1
 urllib3>=2.6.0  # bounded decompression of response chunks
-# Native document viewer: text→PDF conversion for non-PDF sources (.txt/.tex/
-# .bib/pasted text) so every source renders in the same pdf.js viewer. Embeds
-# the bundled Bitstream Vera font — pure-Python, PyInstaller/bundle-safe.
-reportlab>=4.0
 beautifulsoup4>=4.14.3
 acl-anthology>=1.3
 pypdf>=6.10.2
+pypdfium2>=5.15.0
 arxiv>=3.0.0
 python-dateutil>=2.9.0.post0
 tqdm>=4.67.3
 colorama>=0.4.6
-fuzzywuzzy>=0.18.0
-python-Levenshtein>=0.27.3
+rapidfuzz>=3.0
 cryptography>=47.0.0
 pybtex>=0.26.1
 
 # Additional core dependencies found in codebase
 pandas>=3.0.2
 pdfplumber>=0.11.9
-pymupdf>=1.27.2.3
 
 # Web UI backend dependencies
+reportlab>=4.0  # PDF reports and text-to-PDF conversion
 fastapi>=0.136.1
 uvicorn[standard]>=0.46.0
 pydantic>=2.13.3

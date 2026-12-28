@@ -6,6 +6,7 @@ import unicodedata
 import zipfile
 
 import pytest
+from pypdf import PdfReader
 
 from backend import export
 
@@ -42,9 +43,7 @@ def _text(body, fmt):
             xml = z.read('word/document.xml').decode('utf8')
         return re.sub(r'<[^>]+>', ' ', xml)
     if fmt == 'pdf':
-        fitz = pytest.importorskip('fitz')
-        with fitz.open(stream=body, filetype='pdf') as doc:
-            return ' '.join(page.get_text() for page in doc)
+        return ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(body)).pages)
     return body if isinstance(body, str) else body.decode('utf8', 'ignore')
 
 
