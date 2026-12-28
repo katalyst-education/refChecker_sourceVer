@@ -61,11 +61,11 @@ _APPENDIX_WORDS = r"(?:(?:internet|web)\s*)?appendi(?:x|ces)|anhang|annexe?s?|an
 _SUPPLEMENT_NAMED = re.compile(_SUPPLEMENT_WORDS, re.IGNORECASE)
 # PDF text can lack the spaces between words.
 _SUPPLEMENT = re.compile(
-    rf"^[^\w\n]*\d{{0,4}}[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplements?\s*(?:to\b|for\b|:|$)|(?:{_APPENDIX_WORDS})\b|additional\s*files?\b)"
+    rf"^[^\w\n]*(?:\d{{1,4}}[^\w\n]*)?(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplements?\s*(?:to\b|for\b|:|$)|(?:{_APPENDIX_WORDS})\b|additional\s*files?\b)"
     r"|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)  # Page "S1".
 # After the title, articles say where their supplement is; a supplement has a heading or shows its content.
 _SUPPLEMENT_BELOW = re.compile(
-    rf"^[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplement|{_APPENDIX_WORDS})[^\w\n]*\d{{0,4}}[^\w\n]*$|\blegends?\s*(?:for|to|of)\s*supp"
+    rf"^[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplement|{_APPENDIX_WORDS})[^\w\n]*(?:\d{{1,4}}[^\w\n]*)?$|\blegends?\s*(?:for|to|of)\s*supp"
     r"|^[^\w\n]*(?:supplement\w*\s*)?(?:fig(?:ure|\.)?|table|text|movie)\s*S\s?\d+\s*[.:|]|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _PEER_REVIEW_WORDS = r"(?:peer\s*)?review[\s_]*(?:file|history|timeline|form)|peer\s*review\s*(?:reports?|comments?)|(?:reviewers?|referees?)[’']?s?[’']?[\s_]*(?:comments?|reports?)"
 _PEER_REVIEW = re.compile(
@@ -127,7 +127,7 @@ def file_evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
     stem = _ARXIV_FILE.fullmatch(Path(filename).stem)
     if stem:
         evidence["metadata"] += " arXiv:" + stem.group(1)
-    evidence["titles"] = [unescape(str(title))[:500] for title in evidence["titles"] if str(title or "").strip()]
+    evidence["titles"] = [unescape(str(title))[:500] for title in evidence["titles"] if str(title or "").strip()][:20]
     evidence["authors"] = [str(author)[:500] for author in evidence["authors"][:50]]
     if kind == "pdf":  # Often names journal, year and DOI.
         evidence["foot"] = evidence["first"][_FIRST_PAGE:][-_FOOT:]
