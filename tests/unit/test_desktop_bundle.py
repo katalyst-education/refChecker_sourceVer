@@ -1,0 +1,56 @@
+"""The PyInstaller spec of the desktop app collects the files that are opened by their path."""
+
+import pickle
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from tests.unit.pdf_page_samples import pdf, text_at
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def bundle(tmp_path, monkeypatch):
+    """A folder with the data files, as the app unpacks them."""
+    hooks = ModuleType("PyInstaller.utils.hooks")
+    for name in ("collect_submodules", "collect_data_files", "collect_dynamic_libs", "copy_metadata"):
+        setattr(hooks, name, lambda *_args, **_options: [])
+    for name in ("PyInstaller", "PyInstaller.utils"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, hooks.__name__, hooks)
+    monkeypatch.setenv("REFCHECKER_REPO_ROOT", str(_ROOT))
+    collected = {}
+
+    def analysis(*_args, **options):
+        collected.update(options)
+        return SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])
+
+    runpy.run_path(str(_ROOT / "tauri-app" / "python" / "refchecker-server.spec"), init_globals={
+        "Analysis": analysis, "PYZ": lambda *_args: None, "EXE": lambda *_args, **_options: None})
+    for source, folder in collected["datas"]:
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, tmp_path / folder)
+    return tmp_path
+
+
+def test_report_fonts_are_bundled(bundle):
+    fonts = {path.name for path in (_ROOT / "backend" / "report_fonts").iterdir()}
+
+    assert {"DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DroidSansFallback.ttf"} <= fonts
+    assert {path.name for path in (bundle / "backend" / "report_fonts").iterdir()} == fonts
+
+
+def test_pdfium_worker_starts_from_the_bundle(bundle):
+    start = ("import runpy, sys; sys._MEIPASS, entry = sys.argv.pop(1), sys.argv.pop(1); "
+             "runpy.run_path(entry, run_name='__main__')")
+    call = pickle.dumps(("page_count", (pdf(text_at(72, 700, "One"), ""),)))
+
+    done = subprocess.run([sys.executable, "-c", start, str(bundle), str(_ROOT / "tauri-app/python/server_entry.py"),
+                           "--pdfium-worker"], input=call, capture_output=True, timeout=60)
+
+    assert pickle.loads(done.stdout)[:2] == (True, 2), done.stderr.decode()
