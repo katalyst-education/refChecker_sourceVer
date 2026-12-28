@@ -217,14 +217,11 @@ async def test_folder_report_exports_only_current_owner_members(tmp_path, monkey
 
 
 async def test_folder_pdf_beyond_the_page_limit_is_refused_instead_of_cut_off(tmp_path, monkeypatch):
-    import sys
-
     from httpx import ASGITransport, AsyncClient
 
     from backend import export, main as api
     from backend.auth import UserInfo
     from backend.database import Database
-    from tests.unit.test_export_capabilities import paged_pdf_engine
 
     database = Database(str(tmp_path / "long-report.db"))
     await database.init_db()
@@ -238,14 +235,14 @@ async def test_folder_pdf_beyond_the_page_limit_is_refused_instead_of_cut_off(tm
         await connection.commit()
     async with AsyncClient(transport=ASGITransport(app=api.app), base_url="http://test") as client:
         path = f"/api/folders/{folder_id}/export"
-        monkeypatch.setitem(sys.modules, "fitz", paged_pdf_engine(export.PDF_PAGE_LIMIT))
+        monkeypatch.setattr(export, "PDF_PAGE_LIMIT", 2)  # The overview and one page for the check.
         complete = await client.get(path, params={"fmt": "pdf"})
-        assert (complete.status_code, complete.content) == (200, b"page;" * export.PDF_PAGE_LIMIT)
+        assert complete.status_code == 200 and complete.content.startswith(b"%PDF-")
 
-        monkeypatch.setitem(sys.modules, "fitz", paged_pdf_engine(export.PDF_PAGE_LIMIT + 1))
+        monkeypatch.setattr(export, "PDF_PAGE_LIMIT", 1)
         refused = await client.get(path, params={"fmt": "pdf"})
         assert refused.status_code == 422
         assert "content-disposition" not in refused.headers
         assert refused.json() == {"detail": (
-            "This report is longer than the 200 pages a PDF export can hold. Choose HTML, Markdown or Word instead."
+            "This report is longer than the 1 pages a PDF export can hold. Choose HTML, Markdown or Word instead."
         )}

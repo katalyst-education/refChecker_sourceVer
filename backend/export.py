@@ -1029,8 +1029,8 @@ _WORDMARK_SVG = (
     # the themed tint in browsers/webviews that resolve CSS vars on `color`; the
     # `fill`/`stroke` *presentation attributes* hard-code the same accent hex so
     # the mark is NEVER blank in a renderer that can't resolve currentColor / a
-    # CSS variable (the "disrupted / missing logo in exports" report — fitz HTML,
-    # and bare e-mail clients both fall into this bucket). The inline
+    # CSS variable (the "disrupted / missing logo in exports" report — bare
+    # e-mail clients fall into this bucket). The inline
     # `style` (currentColor) wins where supported, the attribute is the fallback.
     '<rect x="2" y="2" width="20" height="20" rx="6" '
     'fill="#10a37f" fill-opacity="0.14" style="fill:currentColor"/>'
