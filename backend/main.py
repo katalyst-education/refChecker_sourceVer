@@ -4283,6 +4283,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             'arxiv.org' not in paper_source.lower()
         )
         force_pdf_thumbnail_regen = False
+        remember_thumbnail = True
         # Non-PDF uploads and pasted text are rendered by get_text_thumbnail below.
         is_text_source = not is_direct_pdf_url and not arxiv_match and (
             source_type == 'text'
@@ -4355,9 +4356,11 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     f"ArXiv: {arxiv_id}",
-                    source_identifier=paper_source,
+                    source_identifier=f"{paper_source}#pdf-placeholder",
                     cache_dir=cache_dir,
                 )
+                # With the PDF at hand, the page can probably be drawn next time.
+                remember_thumbnail = not os.path.exists(get_pdf_storage_path(f"arxiv_{arxiv_id}", cache_dir=cache_dir))
         elif source_type == 'file' and paper_source.lower().endswith('.pdf'):
             # Generate thumbnail from uploaded PDF
             if os.path.exists(paper_source):
@@ -4419,7 +4422,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         
         if thumbnail_path and os.path.exists(thumbnail_path):
             # Cache the thumbnail path in the database
-            await db.update_check_thumbnail(check_id, thumbnail_path)
+            if remember_thumbnail:
+                await db.update_check_thumbnail(check_id, thumbnail_path)
             
             return FileResponse(
                 thumbnail_path,

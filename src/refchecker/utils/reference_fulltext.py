@@ -22,8 +22,8 @@ Operational safety:
     downloads so a burst of opened chats can't fan out into a stall.
 
 Top-level imports stay light (stdlib + the already-present ``url_utils`` /
-``doi_utils``); PDFium and ``requests`` are imported lazily inside
-the functions that need them so this module imports cleanly in the deps-free
+``doi_utils``); ``requests`` is imported lazily inside
+the functions that need it so this module imports cleanly in the deps-free
 test harness.
 """
 from __future__ import annotations
@@ -33,6 +33,8 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
+
+from refchecker.utils import pdfium
 
 logger = logging.getLogger(__name__)
 
@@ -238,10 +240,11 @@ def _resolve_oa_pdf_url(reference: Dict[str, Any]) -> Optional[str]:
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Body text from PDF bytes, as far as the chat can use it. '' on failure."""
+    """Body text from PDF bytes, as far as the chat can use it. '' if it has none; raises PdfiumUnavailable."""
     try:
-        from refchecker.utils import pdfium
         return pdfium.extract_text(pdf_bytes, max_chars=_MAX_FULLTEXT_CHARS)
+    except pdfium.PdfiumUnavailable:
+        raise
     except Exception as exc:
         logger.debug("text extraction failed for reference PDF: %s", exc)
         return ""
@@ -307,6 +310,9 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
         url = _resolve_oa_pdf_url(reference)
         if url:
             text = _download_and_extract(url)
+    except pdfium.PdfiumUnavailable as exc:  # The next try may work.
+        logger.debug("reference-fulltext not read for %s: %s", key, exc)
+        return None, "tldr"
     except Exception as exc:  # belt-and-braces: retrieval must never raise
         logger.debug("reference-fulltext retrieval errored for %s: %s", key, exc)
         text = None

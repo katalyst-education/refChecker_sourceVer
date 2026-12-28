@@ -6,6 +6,7 @@ cache hit in ``get_text_thumbnail`` and the endpoint shortcut kept serving it.
 Seeded placeholders (grey skeleton lines) and PDF/arXiv thumbnails must stay
 untouched.
 """
+import io
 import os
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from backend import main as backend_main
 from backend import thumbnail
 from backend.auth import UserInfo, require_user
 from backend.thumbnail import THUMBNAIL_WIDTH, get_text_thumbnail, get_thumbnail_cache_path
+from refchecker.utils import pdfium
+from tests.unit.pdf_page_samples import pdf, text_at
 
 OLD_MTIME = 1_600_000_000
 
@@ -98,7 +101,7 @@ def test_regeneration_error_falls_back_to_old_file(monkeypatch, tmp_path):
     assert not [p for p in cached.parent.iterdir() if p != cached]
 
 
-def _call_endpoint(monkeypatch, tmp_path, check):
+def _call_endpoint(monkeypatch, tmp_path, check, update_thumbnail=None):
     cache_dir = tmp_path / "cache"
 
     async def _fake_owned(check_id, user):
@@ -113,7 +116,7 @@ def _call_endpoint(monkeypatch, tmp_path, check):
 
     monkeypatch.setattr(backend_main, "_get_owned_check_or_404", _fake_owned)
     monkeypatch.setattr(backend_main, "_get_configured_cache_dir", _fake_cache_dir)
-    monkeypatch.setattr(backend_main.db, "update_check_thumbnail", _fake_update_thumbnail)
+    monkeypatch.setattr(backend_main.db, "update_check_thumbnail", update_thumbnail or _fake_update_thumbnail)
     backend_main.app.dependency_overrides[require_user] = lambda: UserInfo(id=1, provider="test")
     try:
         return TestClient(backend_main.app).get("/api/thumbnail/7?phase=completed")
@@ -207,3 +210,25 @@ def test_endpoint_falls_back_to_old_file_when_regeneration_fails(monkeypatch, tm
 
     assert resp.status_code == 200
     assert resp.content == before
+
+
+def test_arxiv_placeholder_gives_way_once_the_page_can_be_drawn(monkeypatch, tmp_path):
+    source, cache_dir = "https://arxiv.org/abs/2301.00001", str(tmp_path / "cache")
+    Path(thumbnail.get_pdf_storage_path("arxiv_2301.00001", cache_dir=cache_dir)).write_bytes(pdf(text_at(72, 700, "Title")))
+    check = {"source_type": "url", "paper_source": source}
+    draw = pdfium.render_page
+
+    def busy(*_args):
+        raise pdfium.PdfiumUnavailable("PDFium is busy")
+
+    async def remember(_check_id, path):
+        check["thumbnail_path"] = path
+
+    monkeypatch.setattr(pdfium, "render_page", busy)
+    placeholder = _call_endpoint(monkeypatch, tmp_path, check, remember)
+    monkeypatch.setattr(pdfium, "render_page", draw)
+    page = _call_endpoint(monkeypatch, tmp_path, check, remember)
+
+    assert placeholder.status_code == page.status_code == 200
+    assert Image.open(io.BytesIO(placeholder.content)).size == (200, 280)
+    assert Image.open(io.BytesIO(page.content)).size == (200, 259)

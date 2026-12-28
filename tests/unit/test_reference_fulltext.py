@@ -14,7 +14,7 @@ honesty contract:
 
 import pytest
 
-from refchecker.utils import reference_fulltext as rf
+from refchecker.utils import pdfium, reference_fulltext as rf
 
 
 @pytest.fixture(autouse=True)
@@ -182,3 +182,24 @@ def test_negative_cache_avoids_refetch(monkeypatch):
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert resolves["n"] == 1  # miss is cached; not re-resolved
+
+
+@pytest.mark.parametrize("error, downloads", [
+    (pdfium.PdfiumStopped("one slow moment"), 2),
+    (pdfium.PdfiumUnavailable("PDFium is busy"), 2),
+    (pdfium.PdfiumError("damaged"), 1),
+])
+def test_only_a_lasting_failure_is_remembered(monkeypatch, error, downloads):
+    urls = []
+
+    def extract(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: urls.append(url) or b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+
+    for _ in range(2):
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+
+    assert len(urls) == downloads
