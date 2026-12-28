@@ -60,6 +60,7 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
                        display_reference_value,
                        compare_authors, numbered_author_collapse_issues,
                        validate_parsed_references)
+from refchecker.utils.german_bibliography import german_bibliography
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
@@ -286,23 +287,6 @@ def load_paper_specs_from_file(list_path):
         raise ValueError(f"No paper specifications found in {list_path}")
 
     return specs
-
-
-# Headings of a German bibliography. Each fills its line, because "Literatur" and "Quellen" are also ordinary words.
-_GERMAN_BIBLIOGRAPHY = (
-    r'(?:(?:Literatur|Quellen|Referenz)(?:-?verzeichnis|angaben|hinweise|liste|nachweise?)?|Referenzen'
-    r'|(?:Literatur|Quellen)-?[ \t]*(?:und|u\.|&)[ \t]*(?:Literatur|Quellen)(?:verzeichnis|angaben)?'
-    r'|(?:Verwendete|Zitierte|Benutzte)[ \t]+(?:Literatur|Quellen)|Verzeichnis[ \t]+der[ \t]+(?:\w+[ \t]+)?(?:Literatur|Quellen)|Bibliogra(?:f|ph)ie)'
-)
-_GERMAN_HEADING = r'(?i)^[ \t]*(?:(?:\d+(?:\.\d+)*|[IVX]+|[A-Z])\.?[ \t]+)?' + _GERMAN_BIBLIOGRAPHY + r'[ \t]*:?[ \t]*$'
-_GERMAN_RUNNING_HEADING = re.compile(
-    r'^[ \t]*(?:\d{1,4}[ \t]+)?' + _GERMAN_BIBLIOGRAPHY + r'(?:[ \t]+(?:\d{1,4}|[ivxl]+))?[ \t]*(?:\n|\Z)', re.IGNORECASE | re.MULTILINE)
-# What follows a German bibliography. An umlaut can be two characters in the text of a PDF.
-_AFTER_GERMAN_BIBLIOGRAPHY = (
-    r'(?i)\n[ \t]*(?:(?:\d+(?:\.\d+)*|[IVX]+|[A-Z])\.?[ \t]+)?(?:Anh(?:ang|.{1,2}nge)\b[^\n]{0,80}'
-    r'|(?:Abbildungs|Tabellen|Abk.{1,2}rzungs|Stichwort|Symbol|Formel|Anlagen)-?verzeichnis|Glossar|Danksagung|Lebenslauf'
-    r'|(?:Eidesstattliche|Ehrenw.{1,2}rtliche)[ \t]+(?:Erkl.{1,2}rung|Versicherung)|(?:Selbst(?:st)?.{1,2}ndigkeits)?erkl.{1,2}rung)[ \t]*(?=\n)'
-)
 
 
 class ArxivReferenceChecker:
@@ -1854,7 +1838,6 @@ class ArxivReferenceChecker:
             r'(?i)^\s*[IVX]+\s*references\s*$',   # "IX References"
             # Generic patterns that might match false positives - put at end
             r'(?i)^\s*sources\s*$',  # Sources as section header only
-            _GERMAN_HEADING,
         ]
         
         # Try to find the bibliography section
@@ -1955,7 +1938,12 @@ class ArxivReferenceChecker:
             for match in matches:
                 all_matches.append((pattern, match))
         all_matches.sort(key=lambda item: item[1].start())
-        
+
+        has_english_heading = re.search(r'(?im)^[ \t]*(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*)?(?:references|bibliography|works cited|literature cited)\b[ \t]*:?[ \t]*$', text)
+        german = None if has_english_heading else german_bibliography(text)
+        if german:
+            return german
+
         if all_matches:
             # Find the match that has [1] following it (indicating start of references)
             best_match = None
@@ -1983,7 +1971,6 @@ class ArxivReferenceChecker:
                     r'(?i)^\s*\d+\.\s*references\s*$',
                     r'(?i)^\s*[IVX]+\.\s*references\s*$',
                     r'(?i)^\s*[IVX]+\s*references\s*$',
-                    _GERMAN_HEADING,
                 }
                 standalone_matches = [
                     (p, m) for p, m in all_matches if p in standalone_patterns
@@ -2001,7 +1988,6 @@ class ArxivReferenceChecker:
                             len(re.findall(r'(?:19|20)\d{2}', following)),
                             bool(re.search(r'https?://|doi[:\s]', following, re.IGNORECASE)),
                             bool(re.search(r'arXiv|preprint|proceedings|conference|journal|et\sal', following, re.IGNORECASE)),
-                            sp == _GERMAN_HEADING and bool(re.search(r'verlag|zeitschrift|isbn|hrsg|auflage|zugriff', following, re.IGNORECASE)),
                         )
                         if sum(bool(x) for x in ref_indicators) >= 2:
                             best_pattern, best_match = sp, sm
@@ -2116,8 +2102,7 @@ class ArxivReferenceChecker:
             
             # First pass: search for definitive end markers (earliest wins)
             definitive_end = None
-            is_german = best_pattern == _GERMAN_HEADING
-            for pattern in [*definitive_patterns, *([_AFTER_GERMAN_BIBLIOGRAPHY] if is_german else [])]:
+            for pattern in definitive_patterns:
                 m = re.search(pattern, text[start_pos:])
                 if m:
                     candidate = start_pos + m.start()
@@ -2218,8 +2203,6 @@ class ArxivReferenceChecker:
                     break
             
             bibliography_text = self._strip_pdf_page_headers_from_bibliography(text[start_pos:end_pos])
-            if is_german:
-                bibliography_text = _GERMAN_RUNNING_HEADING.sub('', bibliography_text)
             logger.debug(f"FINAL BIBLIOGRAPHY: start_pos={start_pos}, end_pos={end_pos}, length={len(bibliography_text)}")
             
             # Check if we have a reasonable amount of text
