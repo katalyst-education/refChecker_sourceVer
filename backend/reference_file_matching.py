@@ -48,7 +48,7 @@ _ABOUT_ANOTHER_WORK = re.compile(
     r"^[^\w\n]*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|additions? (?:to|and corrections?)|corrections?(?:of|to)?|withdraw(?:n|al)|retraction(?:of)?|retracted|retract and replace|expression of concern"
     r"|supplement(?:ary|al)? (?:materials?|information|data)|comment(?:s|ary)? (?:on|to)|(?:in )?reply|response to|rejoinder|book reviews?|letters? to the editor"
     r"|(?:reviews?|discussion) of(?=[^\w\n]*$)"  # Followed by more, it is a journal: "Review of Scientific Instruments".
-    r"|berichtigung|richtigstellung|korrektur|rezension(?:en)?|buchbesprechung(?:en)?|kommentar|erwiderung|stellungnahme zu"
+    r"|berichtigung|richtigstellung|korrektur|rezension(?:en)?|buchbesprechung(?:en)?|review essay|essay review|kommentar|erwiderung|stellungnahme zu"
     r"|rectificatif|comptes? rendus?|reponse a|correccion(?:es)?|fe de erratas|respuesta a|resenas?|recensioni?|recensione)\b", re.IGNORECASE | re.MULTILINE)
 _SUPPLEMENT_WORDS = (
     r"(?:supplement(?:ary|al)?\s*(?:online\s*)?(?:materials?|information|data|appendi(?:x|ces)|figures?|tables?|texts?|notes?|methods?|files?|results?|contents?)\b"
@@ -78,9 +78,9 @@ _SUPPLEMENT_FILE = re.compile(
 _CORRECTS = re.compile(
     r"\boriginal(?:ly)?\s+(?:published\s+|online\s+)*(?:version|article|paper|publication)\b(?=[^.]{0,120}\b(?:errors?|mistakes?|incorrect\w*|wrong\w*|correct(?:ed|ion)|missed|omitted|inadvertent\w*|updated)\b)"
     r"|\bauthors?\s+(?:would\s+like\s+to\s+|wish\s+to\s+|sincerely\s+)?(?:apologi[sz]e|regret)\b|\bapologi[sz]e\s+for\s+(?:the|this|these|any)\s+(?:errors?|mistakes?|inconvenience|oversight|confusion)"
-    r"|\b(?:publisher|editors?|authors?|journal)\s+(?:has|have)\s+retracted\b|\bnow\s+been\s+corrected\b", re.IGNORECASE)
+    r"|\b(?:publisher|editors?|authors?|journal)\s+(?:has|have)\s+retracted\b", re.IGNORECASE)
 _FILE_ABOUT_ANOTHER_WORK = re.compile(
-    r"(?<![a-z])(?:errat(?:um|a)|corrigend(?:um|a)|corrections?|retraction|reviews?|rezension(?:en)?|comments?|commentary|kommentar|reply|summary|zusammenfassung)(?![a-z])", re.IGNORECASE)
+    r"(?<![a-z])(?:errat(?:um|a)|corrigend(?:um|a)|correction|retraction|book.?review|rezension|comment(?:ary)?.?on|kommentar|reply.?to)(?![a-z])|^reviews?.of(?![a-z])", re.IGNORECASE)
 _REVIEWED_BY = re.compile(r"\b(?:[Rr]eviewed by|REVIEWED BY)\W+[^\W\d_a-z]")  # A name follows.
 # What a review tells about the book or film below its title.
 _REVIEWED_PRODUCT = re.compile(
@@ -92,15 +92,17 @@ _CONTENTS = re.compile(r"^[^\w\n]*(?:table of )?contents\b|^[^\w\n]*inhalt(?:sve
 _CONTENTS_ALONE = re.compile(r"^[^\w\n]*(?:(?:table of )?contents|inhalt(?:sverzeichnis)?|table des matieres|indice)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 _BLANK_LINES = re.compile(r"\n\s+")
 # What follows such a line are other works.
-_OTHER_WORKS = re.compile(r"^[^\w\n]*(?:you may also like|see also|refers to|(?:linked|related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
-                          r"|references|bibliography|literatur(?:verzeichnis)?)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
+_OTHER_WORKS = re.compile(r"^[^\w\n]*(?:you may also like|see also|refers to|also (?:in|by)\b[^\n]{0,40}|other (?:titles|books)\b[^\n]{0,40}|by the same author|in derselben reihe|weitere titel\b[^\n]{0,40}|(?:linked|related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
+                          r"|data (?:and (?:code|materials?) )?availability|availability of data[^\n]*|data ?sets?|references|bibliography|literatur(?:verzeichnis)?)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 _BODY_BEGINS = re.compile(r"\b(?:abstract|summary|zusammenfassung|keywords|introduction|einleitung)\b", re.IGNORECASE)
 # A supplement often repeats title and authors of the article, but not these.
 _PUBLICATION = re.compile(r"\b(?:abstract|summary|zusammenfassung|resumen|resume|keywords?|key words|introduction|einleitung"
                           r"|received|accepted|published|publishers?|press|verlag|edition|auflage|copyright|isbn|issn)\b|©", re.IGNORECASE)
 _CITATION = re.compile(r"[^\W\d_]+(?:,? (?:and|&|und) [^\W\d_]+)?(?: et al\.?)?,? \((?:19|20)\d{2}[a-z]?\)|[^\W\d_]+ et al\b", re.IGNORECASE)
 _TITLE_ENDS = re.compile(r"\d{0,2}[\s.,?!*†‡§¶\"'”’»)]*")
-_TITLE_CONTINUES = re.compile(r"\s*[:–—-]")
+_TITLE_CONTINUES = re.compile(r"\s*[:–—-]|[^\w\n]*\n[^\w\n]*(?:(?:part|volume|vol\.|book|teil|band|tome?|parte)\s+)?(?:\d{1,2}|[IVX]{1,4})[^\w\n]*(?:\n|$)", re.IGNORECASE)
+_LATER_EDITION = re.compile(r"\b(?:[2-9]|1\d)(?:nd|rd|th)\s+(?:\w+\s+)?ed(?:ition|\.)|\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|revised|new)\s+edition\b"
+                            r"|\b(?:[2-9]|1\d)\.\s*(?:\w+\s+){0,3}(?:auflage|aufl\.|ed(?:ition|icion)\b)|\b[2-9]e edition\b", re.IGNORECASE)
 _TRANSLITERATED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ø": "oe", "ß": "ss"})
 
 
@@ -151,9 +153,13 @@ def _read_pdf(path: Path, evidence: Dict[str, Any]) -> None:
     while len(first) < _COVER and (page := next(pages, None)) is not None:
         first += "\n" + page
     evidence["first"], evidence["second"] = first, next(pages, "")
-    if is_book:  # The page with the ISBN also names the DOI of the book.
+    if is_book:  # The page with the ISBN also names the DOI of the book, and sometimes those of other editions.
         imprint = next((page for page in [first, evidence["second"], *pages] if re.search(r"\bISBN\b", page)), "")
-        evidence["metadata"] += " " + " ".join(_DOI.findall(imprint))
+        found = _dois(imprint)
+        if len(found) == 1:
+            evidence["metadata"] += " " + " ".join(found)
+        elif found:
+            evidence["first"], evidence["second"] = _DOI.sub(" ", first), _DOI.sub(" ", evidence["second"])
 
 
 def _read_docx(path: Path, evidence: Dict[str, Any]) -> None:
@@ -274,6 +280,16 @@ class _Text:
                     self.origin.append(position)
         self.letters = "".join(letters)
 
+    def shows(self, title: str) -> bool:
+        """Does the text print the title, rather than only mention the work?"""
+        begins = _BODY_BEGINS.search(self.plain)
+        at = self.letters.find(title)
+        while at >= 0 and at not in self.lines:
+            if not begins or self.origin[at] < begins.start():
+                return True
+            at = self.letters.find(title, at + 1)
+        return at >= 0
+
     def find(self, title: str) -> Optional[_Place]:
         """The best place of a title. In the text of a PDF it can come after everything else on the page."""
         short = len(title) < _SHORT_TITLE
@@ -284,7 +300,7 @@ class _Text:
             rest = self.plain[end:line_end if line_end >= 0 else None]
             place = _Place("inside", self.plain[:start], self.plain[end:])
             if at in self.lines and not _OTHER_WORKS.search(place.before):
-                top = self.lines[at] < (_SHORT_TITLE_LINES if short else _TITLE_LINES)
+                top = self.lines[at] < (_SHORT_TITLE_LINES if short else _TITLE_LINES) and not _BODY_BEGINS.search(place.before)
                 complete = _TITLE_ENDS.fullmatch(rest) and not _TITLE_CONTINUES.match(self.plain, end)
                 place = place._replace(kind=("own" if complete else "longer") if top else "line" if complete else "inside")
             if place.kind == "own":
@@ -309,7 +325,7 @@ class _File:
         self.titles = _plain("\n".join(evidence["titles"]))
         # The metadata of a PDF or DOCX often still describe the document it was made from.
         self.declared = [title for title in (_Text(title.replace("\n", " ")) for title in evidence["titles"])
-                         if self.is_page or len(self.first.letters) < _READABLE or title.letters in self.first.letters]
+                         if self.is_page or len(self.first.letters) < _READABLE or self.first.shows(title.letters)]
         self.second = _Text(_BLANK_LINES.sub("\n", evidence["second"]))
         # A web page names its title; what stands in its text are mostly links to other articles.
         self.text_has_title = not (self.is_page and self.declared)
@@ -345,6 +361,10 @@ class _File:
         if at < 0:
             return "", self.first.plain
         return self.first.plain[:self.first.origin[at]], self.first.plain[self.first.origin[at + len(title) - 1] + 1:]
+
+    @cached_property
+    def corrects(self) -> bool:
+        return bool(_CORRECTS.search(self.first.plain + "\n" + self.second.plain))
 
     @cached_property
     def spelled_like_names(self) -> str:
@@ -459,9 +479,8 @@ def _not_the_work(file: _File, reference: _Reference, place: Optional[_Place]) -
         return "This looks like a supplement to this reference."
     # Some journals name editor and reviewers of the paper itself.
     reviewed = _REVIEWED_BY.search(after[:_BYLINE]) and not _EDITED_BY.search(after[:_BYLINE])
-    reviewed = reviewed or not file.is_page and _REVIEWED_PRODUCT.search(after[:_BYLINE])  # A shop also sells the book itself.
-    corrects = _CORRECTS.search(file.first.plain + "\n" + file.second.plain)
-    if says(_ABOUT_ANOTHER_WORK, before, declared) or says(_FILE_ABOUT_ANOTHER_WORK, file.name) or corrects or reviewed:
+    reviewed = reviewed or not file.is_page and _REVIEWED_PRODUCT.search(title_block[:_BYLINE])  # A shop also sells the book itself.
+    if says(_ABOUT_ANOTHER_WORK, before, declared) or says(_FILE_ABOUT_ANOTHER_WORK, file.name) or file.corrects or reviewed:
         return "This looks like a comment, a correction or a review about this reference."
     if place and _CONTENTS_ALONE.search("\n".join(before.splitlines()[-2:])):
         return "This looks like the table of contents of this reference."
@@ -496,17 +515,21 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
         return finding(False, other)
     if (place or named) and file.own_dois and reference.dois and not own_identifier:
         return finding(False, "The title matches, but the file names a different DOI.")
+    # Text order can put the title below the abstract, but there it can also be another work, so that its only DOI and an author must agree.
+    printed = place and (place.kind == "own" or place.kind == "line" and (
+        own_identifier or not _BODY_BEGINS.search(place.before) or author and file.dois <= reference.dois))
     if identifier:
-        if (place and place.kind in ("own", "line")) or wrapped or named or (own_identifier and partly):
+        if printed or wrapped or (own_identifier and partly):
             return finding(True, f"The {identifier} and the title match.")
         if own_identifier and not file.has_text:
             return finding(True, f"The {identifier} matches.")
         return finding(False, f"The {identifier} matches, but the title " + ("only partly does." if partly else "was not found at the start of the file."))
 
     if named and (place is None or place.kind != "own"):
-        if file.has_text and file.is_publication and any(title in file.spelled_like_names for title in named):
-            # The year tells versions apart as an identifier does.
-            return _Finding(reference.uid, True, True, named[0], "The file name gives author, year and title.")
+        has_other_title = file.is_page and file.declared and not any(
+            title in "".join(_name_words(declared.plain)) for declared in file.declared for title in named)
+        if file.has_text and file.is_publication and not has_other_title and any(title in file.spelled_like_names for title in named):
+            return _Finding(reference.uid, True, False, named[0], "The file name gives author, year and title.")
         return finding(False, "The file name fits, but the text of the file does not confirm it.")
     if place and place.kind == "own":
         year = reference.is_from(file.years)
@@ -518,6 +541,8 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
         years = _years(around) | file.own_years
         if reference.years and years and not reference.is_from(years):
             return finding(False, "The title matches, but the year does not.")
+        if reference.years and file.years and not reference.years & file.years and _LATER_EDITION.search(place.before + "\n" + after):
+            return finding(False, "The title matches, but this is another edition.")
         if not reference.names and not year:
             return finding(False, "The title matches, but neither an author nor a year confirms it.")
         if not year and not file.is_publication:

@@ -268,6 +268,7 @@ def test_a_title_can_end_with_any_mark(tmp_path, mark):
 def test_the_title_can_come_last_on_the_page_if_the_doi_agrees(tmp_path):
     page = ["Example Journal (2021) 15:7", DOI_LINE, *FILLER * 20, "Synthetic widgets in", "everyday practice", "Ada Example"]
     assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+    assert state(match(tmp_path, pdf([*page[:2], "Abstract", *page[2:]]))) == ("assigned", ["widgets"])
     assert match(tmp_path, pdf([page[0], *page[2:]]))["state"] == "none"
 
 
@@ -494,6 +495,60 @@ def test_the_doi_in_the_imprint_is_the_one_of_the_book(tmp_path):
     assert match(tmp_path, pdf(*pages, FILLER * 8, ["See https://doi.org/10.5555/widgets.21"]), references=book)["state"] != "assigned"
 
 
+def test_a_data_set_in_the_text_is_not_the_article(tmp_path):
+    data = {"ref_uid": "data", "title": "Synthetic widget measurements data set", "authors": ["Ada Example"], "year": 2021, "doi": "10.5555/data.21"}
+    page = [*WIDGETS_PAGE, "Abstract. We measure widgets.", *FILLER, "Data availability", data["title"], "Ada Example", "https://doi.org/10.5555/data.21"]
+    assert match(tmp_path, pdf(page), references=[WIDGETS, data])["candidates"] != ["data"]
+    assert match(tmp_path, pdf(page), references=[data])["state"] != "assigned"
+
+
+def test_an_imprint_with_two_dois_does_not_identify_the_edition(tmp_path):
+    first = [{**WIDGETS, "ref_uid": "first", "year": 2019, "doi": "10.5555/first.19"}]
+    pages = [["Synthetic widgets in everyday practice", "Ada Example", "Second edition"],
+             ["ISBN 978-3-16-148410-0", "DOI 10.5555/second.24", "First edition DOI 10.5555/first.19", "Example Press 2024", *FILLER * 6]]
+    assert match(tmp_path, pdf(*pages), references=first)["state"] != "assigned"
+
+
+def test_a_later_edition_is_not_the_cited_one(tmp_path):
+    page = ["Synthetic widgets in everyday practice", "Ada Example", "Second edition", "Example Press 2022", *FILLER]
+    assert state(match(tmp_path, pdf(page), references=[{**WIDGETS, "doi": None}])) == ("uncertain", ["widgets"])
+    assert state(match(tmp_path, pdf(page), references=[{**WIDGETS, "doi": None, "year": 2022}])) == ("assigned", ["widgets"])
+
+
+@pytest.mark.parametrize("line", ["Also in this series", "Also by Ada Example", "Other titles in this series", "In derselben Reihe"])
+def test_another_book_of_the_series_is_not_the_book(tmp_path, line):
+    pages = [["Hinges in theory", "Someone Else"], [line, "Synthetic widgets in everyday practice", "Ada Example", "Example Press 2021"], FILLER * 9]
+    assert match(tmp_path, pdf(*pages))["state"] != "assigned"
+
+
+def test_outdated_metadata_do_not_count_because_the_text_cites_the_work(tmp_path):
+    page = ["Hinges for the next generation", "Ada Example, Bo Sample", "2021", "Abstract", "We extend our work Synthetic widgets in everyday practice to hinges.", *FILLER]
+    assert match(tmp_path, pdf(page, title=WIDGETS["title"], author="Ada Example"))["state"] != "assigned"
+    page = ["Review essay: Synthetic widgets in everyday practice", "Someone Else", "Ada Example has written a book.", "2021", *FILLER]
+    assert match(tmp_path, pdf(page, title=WIDGETS["title"]))["state"] != "assigned"
+
+
+@pytest.mark.parametrize("line", ["2", "II", "Part 2", "Volume 2", "Band 2"])
+def test_a_sequel_with_its_number_in_the_next_line_is_another_work(tmp_path, line):
+    page = ["Synthetic widgets in everyday practice", line, "Ada Example", "2021", "Abstract", *FILLER]
+    assert state(match(tmp_path, pdf(page), references=[{**WIDGETS, "doi": None}])) == ("uncertain", ["widgets"])
+
+
+@pytest.mark.parametrize("name", ["West_2021_systematic_review", "Example 2021 A review of widgets", "Executive summary"])
+def test_ordinary_words_in_a_file_name_raise_no_doubt(tmp_path, name):
+    assert state(match(tmp_path, pdf(WIDGETS_PAGE), name=name)) == ("assigned", ["widgets"])
+
+
+def test_a_price_in_the_abstract_is_no_review(tmp_path):
+    page = [*WIDGETS_PAGE[:3], "Abstract. Widgets cost $500 and are described on 238 pages.", *FILLER]
+    assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+
+
+def test_a_corrected_original_is_the_work(tmp_path):
+    page = [*WIDGETS_PAGE, "Abstract", "This article has now been corrected.", *FILLER]
+    assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+
+
 NAMED = [
     {"ref_uid": "element", "title": "Chemisches Element", "authors": ["Example AG"], "year": 2020},
     {"ref_uid": "molecule", "title": "Molekül", "authors": ["Example AG"], "year": 2020},
@@ -537,6 +592,17 @@ def test_a_file_name_does_not_outweigh_what_the_file_says(tmp_path):
     named = "Mueller_2015_Molekulare_Theorie"
     assert match(tmp_path, pdf(MENU, subject="doi:10.5555/other"), references=NAMED, name=named)["state"] == "uncertain"
     assert state(match(tmp_path, pdf(WIDGETS_PAGE), references=[*NAMED, WIDGETS], name=named)) == ("assigned", ["widgets"])
+
+
+def test_a_file_name_does_not_choose_between_editions(tmp_path):
+    editions = [{"ref_uid": year, "title": "Widget handbook for beginners", "authors": ["Ada Example"], "year": int(year)} for year in ("2021", "2024")]
+    page = [*MENU, "Home", "Search", "Menu", "Shop", "News", "Jobs", "Help", "All about the Widget handbook for beginners"]
+    assert state(match(tmp_path, pdf(page), references=editions, name="Example_2021_Widget_handbook_for_beginners")) == ("several", ["2021", "2024"])
+
+
+def test_a_web_page_with_its_own_title_is_not_what_its_file_name_says(tmp_path):
+    page = html("<h1>Our summer reading list</h1><p>Copyright 2021</p><p>We like Chemisches Element by Example.</p>", "<title>Reading list</title>")
+    assert match(tmp_path, page, "html", NAMED, "Example_2020_Chemisches_Element")["state"] != "assigned"
 
 
 def test_two_references_that_a_file_name_fits_are_left_to_the_user(tmp_path):
