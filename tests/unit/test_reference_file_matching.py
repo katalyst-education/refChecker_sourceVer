@@ -740,3 +740,19 @@ def test_a_doi_of_repeated_endings_does_not_take_long(tmp_path):
 def test_an_ending_that_is_the_whole_doi_stays(tmp_path):
     reference = {**WIDGETS, "doi": "10.5555/html"}
     assert match(tmp_path, pdf(WIDGETS_PAGE, subject="doi:10.5555/pdf"), references=[reference])["state"] == "uncertain"
+
+
+@pytest.mark.parametrize("body, head", [
+    ("<p>" + "\u2057" * 3900 + "</p><h1>Synthetic widgets in everyday practice</h1>", '<meta name="citation_doi" content="10.5555/widgets.21">'),
+    ("<p>Text</p>", ('<meta name="dc.title" content="' + "\u2057" * 500 + '">') * 30),
+    ("<p>Text</p>", ('<meta name="dc.title" content="' + "." * 500 + '">') * 4000),
+    ("<p>Text</p>", '<meta name="dc.title" content="web">' * 4000),
+])
+def test_marks_and_titles_without_end_do_not_take_long(tmp_path, body, head):
+    path = tmp_path / "stored"
+    known = '<meta name="citation_title" content="Synthetic widgets in everyday practice"><meta name="citation_doi" content="10.5555/widgets.21">'
+    path.write_bytes(html(body, head + known))
+    evidence = file_evidence(path, "html", "file.html")
+    started = time.perf_counter()
+    match_reference(evidence, comparable(REFERENCES))
+    assert time.perf_counter() - started < 1
