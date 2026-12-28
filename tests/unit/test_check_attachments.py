@@ -7,6 +7,7 @@ import asyncio
 import json
 import sqlite3
 import sys
+import zipfile
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -239,6 +240,15 @@ async def test_a_zip_header_that_lies_about_the_size_does_not_help(api, monkeypa
     monkeypatch.setattr(check_attachments, "MAX_FILE_BYTES", 4000)
     response = await api.add(await api.check(), ("sources.zip", zipped))
     assert response.json()["added"] == 0 and len(response.json()["rejected"]) == 1
+    assert api.stored() == []
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+async def test_a_compression_that_unpacks_without_a_limit_is_refused(api, compression):
+    zipped = archive({"a.pdf": WIDGETS_PDF}, compression)
+    response = await api.add(await api.check(), ("sources.zip", zipped))
+    assert response.json() == {"added": 0, "rejected": [
+        {"name": "a.pdf", "archive": "sources.zip", "reason": "The file is compressed in a way that is not supported."}]}
     assert api.stored() == []
 
 

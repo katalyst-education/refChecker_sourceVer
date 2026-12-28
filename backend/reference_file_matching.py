@@ -40,6 +40,7 @@ _COMPARED_LETTERS = 500
 _LINES_ABOVE = 5  # On a web page.
 _READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
+_PAGES_OF_DOI = {"full", "htm", "html", "pdf", "epdf", "abstract", "meta"}  # Publishers' addresses continue after the DOI.
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
 _ARXIV_STAMP = re.compile(r"arxiv:\S+\s*\[[a-z-]+(?:\.[a-z-]+)?\]", re.IGNORECASE)  # Printed on the first page of a preprint.
 _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
@@ -104,6 +105,7 @@ _TITLE_ENDS = re.compile(r"\d{0,2}[\s.,?!*†‡§¶\"'”’»)]*")
 _TITLE_CONTINUES = re.compile(r"\s*[:–—-]|[^\w\n]*\n[^\w\n]*(?:(?:part|volume|vol\.|book|teil|band|tome?|parte)\s+)?(?:\d{1,2}|[IVX]{1,4})[^\w\n]*(?:\n|$)", re.IGNORECASE)
 _LATER_EDITION = re.compile(r"\b(?:[2-9]|1\d)(?:nd|rd|th)\s+(?:\w+\s+)?ed(?:ition|\.)|\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|revised|new)\s+edition\b"
                             r"|\b(?:[2-9]|1\d)\.\s*(?:\w+\s+){0,3}(?:auflage|aufl\.|ed(?:ition|icion)\b)|\b[2-9]e edition\b", re.IGNORECASE)
+_IN_BOOK = re.compile(r"\bIn:\s[^\n]*(?:\n[^\n]*){0,3}\Z")
 _TRANSLITERATED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ø": "oe", "ß": "ss"})
 
 
@@ -198,7 +200,8 @@ def _read_html(path: Path, evidence: Dict[str, Any]) -> None:
         soup = BeautifulSoup(source.read(_HTML_BYTES), "html.parser")
     names = {str(tag.get("name") or "").lower() for tag in soup.find_all("meta")}
     is_chapter = "citation_inbook_title" in names
-    is_book = "citation_isbn" in names and not is_chapter or bool(soup.find("meta", property="og:type", content=re.compile("^book", re.IGNORECASE)))
+    is_book = "citation_isbn" in names and not is_chapter or bool(soup.find("meta", property="og:type", content=re.compile("^book", re.IGNORECASE))) or bool(
+        soup.find("meta", attrs={"name": re.compile(r"^dc\.type$", re.IGNORECASE)}, content=re.compile(r"^text\.book$", re.IGNORECASE)))
     page_titles = []
     for tag in soup.find_all("meta"):
         name = str(tag.get("name") or tag.get("property") or "").lower()
@@ -255,9 +258,18 @@ def _contains(words: List[str], part: List[str]) -> bool:
     return bool(part) and any(words[start:start + len(part)] == part for start in range(len(words) - len(part) + 1))
 
 
+def _without_page(doi: str) -> str:
+    for _ in range(3):
+        start, _, end = doi.rpartition("/")
+        if end not in _PAGES_OF_DOI or "/" not in start:
+            break
+        doi = start
+    return doi
+
+
 def _dois(text: str) -> set:
     """DOIs in a text. An arXiv DOI names a preprint, whose published version has another one."""
-    found = {doi.casefold().rstrip(".,;:)]'") for doi in _DOI.findall(text)}
+    found = {_without_page(doi.casefold().rstrip(".,;:)]'")) for doi in _DOI.findall(text)}
     return {doi for doi in found if not doi.startswith("10.48550/")}
 
 
@@ -303,11 +315,13 @@ class _Text:
         """Does the text print the title, rather than only mention the work?"""
         begins = _BODY_BEGINS.search(self.plain)
         at = self.letters.find(title)
-        while at >= 0 and at not in self.lines:
-            if not begins or self.origin[at] < begins.start():
+        while at >= 0:
+            start = self.origin[at]
+            # "In: Title of the book" on the page of a chapter only names the book.
+            if (at in self.lines or not begins or start < begins.start()) and not _IN_BOOK.search(self.plain[max(0, start - 500):start]):
                 return True
             at = self.letters.find(title, at + 1)
-        return at >= 0
+        return False
 
     def find(self, title: str) -> Optional[_Place]:
         """The best place of a title. In the text of a PDF it can come after everything else on the page."""

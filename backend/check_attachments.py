@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
+from .document_xml import unpacks_in_steps
 from .reference_file_matching import EVIDENCE_VERSION, comparable, file_evidence, match_reference, same_reference, unreadable_evidence
 
 logger = logging.getLogger(__name__)
@@ -303,6 +304,8 @@ def _unpack_member(received: Received, source: zipfile.ZipFile, member: zipfile.
         raise _Refused(_UNSUPPORTED)
     if member.flag_bits & 0x1:
         raise _Refused("The file is password-protected.")
+    if not unpacks_in_steps(member):
+        raise _Refused("The file is compressed in a way that is not supported.")
     received.require_room()
     received.require_size(member.file_size)
     path = received.new_path()

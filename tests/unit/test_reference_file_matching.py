@@ -711,3 +711,32 @@ def test_corrected_references_match_by_what_was_verified(tmp_path):
     wrong = {"ref_uid": "wrong", "title": "Widgets, synthetic", "authors": ["X. Wrong"], "year": 2001,
              "verified_title": WIDGETS["title"], "verified_authors": ["Ada Example"], "verified_year": 2021}
     assert state(match(tmp_path, pdf(WIDGETS_PAGE), references=[wrong])) == ("assigned", ["wrong"])
+
+
+def test_a_chapter_that_names_its_book_in_the_citation_is_not_the_book(tmp_path):
+    page = ["Widgets at sea", "Bo Sample", "SAMPLE, B. Widgets at sea. In: EXAMPLE, A., ed.", "Synthetic widgets in everyday practice [online]. Town: Example Press, 2021.", *FILLER]
+    assert match(tmp_path, pdf(page, title="Synthetic widgets in everyday practice", author="Ada Example"))["state"] != "assigned"
+
+
+def test_the_type_of_a_web_page_says_that_it_is_about_a_book(tmp_path):
+    head = '<meta name="DC.Type" content="Text.Book"><meta name="citation_title" content="Synthetic widgets in everyday practice"><meta name="citation_doi" content="10.5555/widgets.21">'
+    assert match(tmp_path, html("<h1>Synthetic widgets in everyday practice</h1><p>Ada Example</p><p>2021</p>", head), "html")["state"] == "uncertain"
+
+
+@pytest.mark.parametrize("ending", ["/full", "/html", "/full/html", "/pdf", "/abstract", "/FULL"])
+def test_the_ending_of_a_web_address_is_no_part_of_the_doi(tmp_path, ending):
+    reference = {**WIDGETS, "doi": f"10.5555/widgets.21{ending}"}
+    page = pdf(WIDGETS_PAGE, subject="doi:10.5555/widgets.21")
+    result = match(tmp_path, page, references=[reference])
+    assert state(result) == ("assigned", ["widgets"]) and "DOI" in result["reason"]
+
+
+def test_a_doi_of_repeated_endings_does_not_take_long(tmp_path):
+    started = time.perf_counter()
+    match(tmp_path, pdf(WIDGETS_PAGE, ["ISBN 978-3-16-148410-0", "10.5555/a" + "/pdf" * 25_000 + "x"], ["10.5555/a" + "/pdf" * 25_000]))
+    assert time.perf_counter() - started < 2
+
+
+def test_an_ending_that_is_the_whole_doi_stays(tmp_path):
+    reference = {**WIDGETS, "doi": "10.5555/html"}
+    assert match(tmp_path, pdf(WIDGETS_PAGE, subject="doi:10.5555/pdf"), references=[reference])["state"] == "uncertain"

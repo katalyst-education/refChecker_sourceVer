@@ -46,9 +46,9 @@ def html(body, head=""):
     return f"<!doctype html><html><head><meta charset='utf-8'>{head}</head><body>{body}</body></html>".encode()
 
 
-def archive(members):
+def archive(members, compression=zipfile.ZIP_DEFLATED):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+    with zipfile.ZipFile(out, "w", compression) as target:
         for name, content in members.items():
             target.writestr(name, content)
     return out.getvalue()
