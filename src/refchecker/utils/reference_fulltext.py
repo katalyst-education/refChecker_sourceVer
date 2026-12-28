@@ -2,7 +2,7 @@
 
 Resolve a cited reference's open-access PDF (arXiv → OpenAlex ``best_oa_location``
 / Unpaywall → its own ``oa_pdf_url``), download it, and extract the real body
-text with PyMuPDF so the per-reference Chat & Summarize assistant can answer
+text with PDFium so the per-reference Chat & Summarize assistant can answer
 from the *document* instead of only the TL;DR / abstract metadata.
 
 Honesty (by construction):
@@ -22,7 +22,7 @@ Operational safety:
     downloads so a burst of opened chats can't fan out into a stall.
 
 Top-level imports stay light (stdlib + the already-present ``url_utils`` /
-``doi_utils``); ``fitz`` (PyMuPDF) and ``requests`` are imported lazily inside
+``doi_utils``); PDFium and ``requests`` are imported lazily inside
 the functions that need them so this module imports cleanly in the deps-free
 test harness.
 """
@@ -238,20 +238,12 @@ def _resolve_oa_pdf_url(reference: Dict[str, Any]) -> Optional[str]:
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Extract body text from PDF bytes with PyMuPDF (fitz). '' on failure."""
+    """Body text from PDF bytes, as far as the chat can use it. '' on failure."""
     try:
-        import fitz  # PyMuPDF
-    except Exception as exc:  # pragma: no cover - fitz is bundled in the app
-        logger.debug("PyMuPDF unavailable for reference full text: %s", exc)
-        return ""
-    try:
-        parts = []
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            for page in doc:
-                parts.append(page.get_text("text") or "")
-        return "\n".join(parts).strip()
+        from refchecker.utils import pdfium
+        return pdfium.extract_text(pdf_bytes, max_chars=_MAX_FULLTEXT_CHARS)
     except Exception as exc:
-        logger.debug("PyMuPDF extraction failed for reference PDF: %s", exc)
+        logger.debug("text extraction failed for reference PDF: %s", exc)
         return ""
 
 

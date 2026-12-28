@@ -1,18 +1,19 @@
 """Text thumbnails must show content even when the excerpt overflows the box.
 
-PyMuPDF's ``insert_textbox`` writes nothing when the text does not fit, so a
+The former ``insert_textbox`` wrote nothing when the text did not fit, so a
 DOCX (long paragraphs) or a large .bib produced a blank card (QA B11).
 """
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from backend import main as backend_main
 from backend.auth import UserInfo, require_user
-from backend.thumbnail import get_text_thumbnail
+from backend.thumbnail import get_text_preview, get_text_thumbnail
 
 
 def _dark_pixels(path: str) -> int:
@@ -93,6 +94,18 @@ def test_text_thumbnail_short_text_and_placeholder_still_render(tmp_path):
     assert Path(placeholder_path).exists()
     with Image.open(placeholder_path).convert("L") as image:
         assert min(image.getdata()) < 200
+
+
+def test_long_words_and_umlauts_are_drawn_inside_the_card(tmp_path):
+    pytest.importorskip("reportlab")
+    paths = [get_text_preview(number, text, cache_dir=str(tmp_path / "cache"))
+             for number, text in enumerate(["a" * 3000, "ü" * 3000, "Ł" * 3000])]
+    images = [Image.open(path).convert("L") for path in paths]
+
+    for image in images[:2]:
+        left, top, right, bottom = image.point(lambda value: 255 * (value < 120)).getbbox()
+        assert left >= 40 and top >= 40 and right <= image.width - 40 and bottom > 100
+    assert images[1].tobytes() != images[2].tobytes(), "umlauts must not look like missing characters"
 
 
 def test_thumbnail_endpoint_shows_docx_text(monkeypatch, tmp_path):
