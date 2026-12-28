@@ -290,8 +290,8 @@ def load_paper_specs_from_file(list_path):
 
 
 class ArxivReferenceChecker:
-    # {'failed_chunks': n, 'total_chunks': m} if LLM chunks of the last parsed
-    # bibliography were lost and its reference list has gaps, else None.
+    # Counts of lost LLM chunks or missing printed entries in the last parsed
+    # bibliography, else None.
     # Callers must not cache such a list as complete.
     incomplete_extraction = None
 
@@ -5350,6 +5350,11 @@ class ArxivReferenceChecker:
             references = self._finish_numbered_rows(slots.rows, entries, hinted)
         if len(references) == len(entries):
             self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
+        elif references and not self.incomplete_extraction:
+            self.incomplete_extraction = {
+                'missing_entries': len(entries) - len(references),
+                'total_entries': len(entries),
+            }
         return references
 
     def parse_references(self, bibliography_text, progress_callback=None):

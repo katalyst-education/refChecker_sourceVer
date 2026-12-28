@@ -487,7 +487,7 @@ def test_matched_llm_bylines_are_primary_and_unmatched_ones_keep_the_regex_row()
     ([PartialReferences([], 1, 1), []], True, {'failed_chunks': 1, 'total_chunks': 1}),  # Nothing but reasoning.
     ([[_llm_row(1)], PartialReferences([], 1, 1)], True, {'failed_chunks': 1, 'total_chunks': 1}),
     ([PartialReferences([_llm_row(1)], 1, 3), [_llm_row(index) for index in SUSPECT]], False, None),
-    ([[_llm_row(1)], []], True, None),  # No answer was cut off.
+    ([[_llm_row(1)], []], True, {'missing_entries': 4, 'total_entries': 8}),  # No answer was cut off.
 ])
 def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, missing, mark):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})

@@ -96,6 +96,31 @@ def test_a_complete_list_from_the_cache_is_not_called_incomplete(monkeypatch, tm
     assert again['incomplete_extraction'] is None
 
 
+def test_a_silent_numbered_gap_is_saved_with_the_check_but_not_cached(monkeypatch, database):
+    entries = [_entry(number) for number in range(1, 4)]
+    for number, entry in enumerate(entries, 1):
+        entry.printed = f'[{number}] {entry.printed}'
+    text = '\n'.join(entry.printed for entry in entries)
+    from refchecker.core.refchecker import ArxivReferenceChecker
+
+    regex_parse = ArxivReferenceChecker._parse_references_regex
+
+    def without_second_entry(self, bibliography):
+        return [ref for ref in regex_parse(self, bibliography) if ref.get('entry_number') != 2]
+
+    monkeypatch.setattr(ArxivReferenceChecker, '_parse_references_regex', without_second_entry)
+
+    first, history = _check(monkeypatch, database, FakeProvider([entries[0], entries[2]]), text, 'text')
+    assert first['status'] == 'completed' and first['total_refs'] == 2
+    assert first['incomplete_extraction'] == history['incomplete_extraction'] == {
+        'missing_entries': 1, 'total_entries': 3,
+    }
+    assert '1 of 3 printed entries' in incomplete_extraction_summary(first['incomplete_extraction'])
+
+    again, _ = _check(monkeypatch, database, FakeProvider(entries), text, 'text')
+    assert again['total_refs'] == 3 and again['incomplete_extraction'] is None
+
+
 def test_a_cancelled_check_keeps_the_note(monkeypatch, database):
     provider = FakeProvider(ENTRIES, _failing(ENTRIES[49].title))
     check, in_history = _check(monkeypatch, database, provider, TEXT, 'text', cancel_after_reading=True)
