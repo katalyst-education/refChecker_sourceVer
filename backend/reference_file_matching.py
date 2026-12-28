@@ -337,6 +337,8 @@ class _File:
         self.authors = _plain(" ; ".join(evidence["authors"]))
         self.own_dois = _dois(evidence["metadata"])
         self.dois = self.own_dois | _dois(first) | _dois(foot)
+        printed = _DOI.search(first + "\n" + foot)
+        self.first_doi = _dois(printed.group()) if printed else set()
         self.own_arxiv = _arxiv_ids(evidence["metadata"] + " " + " ".join(_ARXIV_STAMP.findall(first)))
         self.arxiv = self.own_arxiv | _arxiv_ids(first)
         self.own_years = _years(evidence["dates"])
@@ -515,9 +517,9 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
         return finding(False, other)
     if (place or named) and file.own_dois and reference.dois and not own_identifier:
         return finding(False, "The title matches, but the file names a different DOI.")
-    # Text order can put the title below the abstract, but there it can also be another work, so that its only DOI and an author must agree.
+    # Text order can put the title below the abstract, but there it can also be another work, so that the first DOI and an author must agree.
     printed = place and (place.kind == "own" or place.kind == "line" and (
-        own_identifier or not _BODY_BEGINS.search(place.before) or author and file.dois <= reference.dois))
+        own_identifier or not _BODY_BEGINS.search(place.before) or author and file.first_doi & reference.dois))
     if identifier:
         if printed or wrapped or (own_identifier and partly):
             return finding(True, f"The {identifier} and the title match.")

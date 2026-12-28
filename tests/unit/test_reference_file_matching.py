@@ -268,7 +268,7 @@ def test_a_title_can_end_with_any_mark(tmp_path, mark):
 def test_the_title_can_come_last_on_the_page_if_the_doi_agrees(tmp_path):
     page = ["Example Journal (2021) 15:7", DOI_LINE, *FILLER * 20, "Synthetic widgets in", "everyday practice", "Ada Example"]
     assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
-    assert state(match(tmp_path, pdf([*page[:2], "Abstract", *page[2:]]))) == ("assigned", ["widgets"])
+    assert state(match(tmp_path, pdf([*page[:2], "Abstract", *page[2:], DOI_LINE + "Example Journal"]))) == ("assigned", ["widgets"])
     assert match(tmp_path, pdf([page[0], *page[2:]]))["state"] == "none"
 
 

@@ -26,7 +26,7 @@ Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Tit
 
 | Dateien | Anzahl | automatisch zugeordnet |
 |---|---|---|
-| Artikel, Referenz mit DOI | 1.685 | 1.522 (90 %), keine an eine falsche Referenz |
+| Artikel, Referenz mit DOI | 1.685 | 1.530 (91 %), keine an eine falsche Referenz |
 | Artikel, Referenz ohne DOI | 1.685 | 1.352 (80 %), keine an eine falsche Referenz |
 | Supplemente und Gutachten | 1.293 | 0 |
 | Korrekturen und Retraktionen | 325 | 0 (eine Referenz zitierte den Hinweis selbst und bekam ihn) |
