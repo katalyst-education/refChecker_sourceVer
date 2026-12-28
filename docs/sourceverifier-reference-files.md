@@ -6,7 +6,7 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 
 - **Startseite:** Zeile „Reference files“ bei „Upload file“ und „Paste text“, nicht bei „Bulk“. Der Dialog nimmt Dateien und ZIPs an, zeigt den Inhalt eines ZIPs vor dem Upload und nennt abgelehnte Dateien mit Grund. Alles, was man in den offenen Dialog zieht, gehört zum Dialog und wird nie das zu prüfende Dokument.
 - **Check:** Der Button „Reference files (N)“ öffnet denselben Dialog mit der Spalte „Belongs to reference“. Dateien lassen sich ergänzen, entfernen und anders zuordnen.
-- **Angeklickte Referenz:** Ihre Dateien stehen in der rechten Seitenleiste unter der Legende, auf schmalen Seiten unter der Karte. Ohne Datei erscheint nichts. „Open“ gibt es nur für PDF; fremdes HTML soll nicht in der App laufen.
+- **Angeklickte Referenz:** Ihre Dateien stehen rechts unten in der Seitenleiste, auf schmalen Seiten unter der Karte. Bei langen Listen scrollt das Raster der Referenzen für sich, damit die Dateien im Bild bleiben. Ohne Datei erscheint nichts. „Open“ gibt es nur für PDF; fremdes HTML soll nicht in der App laufen.
 
 ## Zuordnung
 
@@ -14,11 +14,24 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 
 | Ergebnis | Wann |
 |---|---|
-| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; kein Jahr neben dem Titel widerspricht (±1 Jahr). Ohne Autoren in der Referenz: Titel und Jahr |
-| „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Erratum, Kommentar, Rezension oder einzelnem Kapitel aus |
+| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; kein Jahr neben dem Titel widerspricht (±1 Jahr). Ohne passende Kennung muss die Datei außerdem wie eine Veröffentlichung aussehen: Jahr der Referenz, Abstract, Einleitung, Verlag, ISBN oder Ähnliches. Ohne Autoren in der Referenz: Titel und Jahr |
+| „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Supplement, Gutachten, Korrektur, Retraktion, Kommentar, Rezension oder einzelnem Kapitel aus |
 | nicht zugeordnet | keine Referenz passt, mehrere passen, die Datei hat keinen lesbaren Text oder ist beschädigt; der Grund steht an der Datei |
 
-Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert.
+**Eine Datei wird nur zugeordnet, wenn sie die zitierte Arbeit selbst ist.** Supplemente, Gutachten und Korrekturen tragen denselben Titel und dieselben Autoren. Erkannt werden sie an Zeilen über dem Titel und im Titelblock („Supporting Information“, „Peer Review File“, „Correction“), an Sätzen wie „In the originally published version …“, an Metadaten und an den Dateinamen der Verlage (`…MOESM1_ESM`, `mmc1`, `….sapp`, `…_si_001`, `…-s001`, `DataSheet1`). Steht das Wort im Titel der Referenz selbst, zählt es nicht.
+
+Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Passt die DOI oder arXiv-ID, darf der Titel irgendwo auf der ersten Seite stehen, denn der Text eines PDFs beginnt oft mit Lizenz und Randspalte. Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert. Nennen die Metadaten der Datei eine andere eigene DOI, bleibt sie unsicher.
+
+**Messung mit echten Verlagsdateien** (28.12.2026, Open-Access-Archiv von PMC, Referenz aus den Metadaten des Artikels):
+
+| Dateien | Anzahl | automatisch zugeordnet |
+|---|---|---|
+| Artikel, Referenz mit DOI | 1.685 | 1.540 (91 %), keine an eine falsche Referenz |
+| Artikel, Referenz ohne DOI | 1.685 | 1.366 (81 %), keine an eine falsche Referenz |
+| Supplemente und Gutachten | 1.293 | 0 |
+| Korrekturen und Retraktionen | 325 | 0 (eine Referenz zitierte den Hinweis selbst und bekam ihn) |
+
+Die Regeln sind an einem Teil dieser Dateien entwickelt; etwa 1.000 Artikel mit ihren Zusatzdateien kamen erst danach dazu. Tragen die Zusatzdateien keinen sprechenden Namen mehr, werden rund 1,5 % zugeordnet, meist Kopien des Artikels selbst.
 
 **Bekannte Grenzen:** Fehlt die richtige Referenz in der Liste, kann der Abgleich eine Datei in diesen Fällen einer ähnlichen zuordnen:
 
@@ -26,9 +39,9 @@ Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Tit
 - Untertitel auf eigener Zeile ohne Doppelpunkt
 - einzelne Kapitel ohne das Wort „Chapter“ oder „Kapitel“ unter dem Buchtitel, oder wenn davor ein Inhaltsverzeichnis steht
 
-Umgekehrt bleiben manche richtigen Dateien unsicher, etwa bei gestörter Textreihenfolge im PDF.
+Umgekehrt bleiben manche richtigen Dateien unsicher, etwa bei gestörter Textreihenfolge im PDF, alten Texten ohne Jahr und Verlag oder einem Artikeltyp in der Titelzeile („Comment: …“).
 
-Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vorrang. Die automatische Zuordnung wird bei jedem Lesen aus Datei und aktueller Referenzliste berechnet und kann deshalb nicht veralten. Wird eine Referenz entfernt, ist ihre Datei nicht mehr zugeordnet; „Undo“ stellt beides wieder her.
+Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vorrang. Die automatische Zuordnung wird bei jedem Lesen aus Datei und aktueller Referenzliste berechnet und kann deshalb nicht veralten. Wird eine Referenz entfernt, ist ihre Datei nicht mehr zugeordnet, auch wenn eine andere Fassung derselben Arbeit in der Liste steht; „Undo“ stellt beides wieder her.
 
 ## Speicherung
 

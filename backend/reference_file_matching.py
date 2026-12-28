@@ -1,33 +1,37 @@
 """Assign an attached reference file to the reference it belongs to.
 
 Uses only the metadata and the start of the file: no network, no LLM, and
-nothing here takes part in the verification. A file is assigned only if the
-title of the reference is the file's own title, and an identifier or an author
-next to it agrees. A title that merely occurs, for example in a comment, a
-correction, a list of related articles or as a keyword, is at most suggested,
-and the reason is always reported.
+nothing here takes part in the verification. A file is assigned only if it is
+the cited work itself: the title of the reference is the file's own title, an
+identifier or an author next to it agrees, and the file looks like a
+publication. What belongs to a work, such as a supplement, a peer review file
+or a correction, carries the same title and authors and is at most suggested,
+like a title that merely occurs. The reason is always reported.
 """
 
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from html import unescape
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from .docx_text import extract_docx_preview_text
 from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
 
 # Increase it when file_evidence() reads something else; stored evidence is then read again.
-EVIDENCE_VERSION = 2
+EVIDENCE_VERSION = 3
 _TITLE_AREA = 1500  # Characters in which a paper prints its own title.
 _TITLE_LINES = 10  # Lines above the title: journal, volume, article type.
 _BYLINE = 400  # Characters next to the title in which its authors stand.
 _FIRST_PAGE = 4000
+_FOOT = 500
 _HTML_BYTES = 2 * 1024 * 1024
 _SHORT_TITLE = 20  # Letters and digits; shorter titles are often mere terms.
 _SHORT_TITLE_LINES = 4
 _COMPARED_WORDS = 40
 _COMPARED_LETTERS = 500
+_LINES_ABOVE = 3  # On a web page.
 _READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
@@ -36,20 +40,49 @@ _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
 # At the beginning of a line, as a heading or in front of the title it is about.
 _ABOUT_ANOTHER_WORK = re.compile(
-    r"^\W*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|correction|retraction|expression of concern"
-    r"|supplement(?:ary|al)? (?:materials?|information|data)|comments? (?:on|to)|commentary|reply|response to|rejoinder|book reviews?|letters? to the editor"
-    r"|(?:reviews?|discussion) of(?=\W*$)"  # Followed by more, it is a journal: "Review of Scientific Instruments".
+    r"^[^\w\n]*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|additions? (?:to|and corrections?)|correction|retraction|retract and replace|expression of concern"
+    r"|supplement(?:ary|al)? (?:materials?|information|data)|comment(?:s|ary)? (?:on|to)|reply|response to|rejoinder|book reviews?|letters? to the editor"
+    r"|(?:reviews?|discussion) of(?=[^\w\n]*$)"  # Followed by more, it is a journal: "Review of Scientific Instruments".
     r"|berichtigung|rezension|buchbesprechung|kommentar|erwiderung|fe de erratas|resena|compte rendu|recensione)\b", re.IGNORECASE | re.MULTILINE)
-_REVIEWED_BY = re.compile(r"\breviewed by\b", re.IGNORECASE)
+_SUPPLEMENT_WORDS = (
+    r"(?:supplement(?:ary|al)?\s*(?:online\s*)?(?:materials?|information|data|appendi(?:x|ces)|figures?|tables?|texts?|notes?|methods?|files?|results?|contents?)\b"
+    r"|supporting\s*(?:online\s*)?(?:information|materials?)\b|\bSI\s*appendix\b)(?!\s+(?:is|are|can|may|contains?|accompan\w+|for this|associated)\b)")  # Not where an article mentions its supplement.
+_SUPPLEMENT_NAMED = re.compile(_SUPPLEMENT_WORDS, re.IGNORECASE)
+# PDF text can lack the spaces between words.
+_SUPPLEMENT = re.compile(
+    rf"^[^\w\n]*\d{{0,4}}[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplements?\s*(?:to\b|for\b|:|$)|appendi(?:x|ces)\b|additional\s*files?\b)"
+    r"|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)  # Page "S1".
+# After the title, articles say where their supplement is; a supplement has a heading or shows its content.
+_SUPPLEMENT_BELOW = re.compile(
+    rf"^[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplement|appendi(?:x|ces))[^\w\n]*\d{{0,4}}[^\w\n]*$|\blegends?\s*(?:for|to|of)\s*supp"
+    r"|^[^\w\n]*(?:supplement\w*\s*)?(?:fig(?:ure|\.)?|table|text|movie)\s*S\s?\d+\s*[.:|]|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_PEER_REVIEW_WORDS = r"(?:peer\s*)?review[\s_]*(?:file|history|timeline|form)|peer\s*review\s*(?:reports?|comments?)|(?:reviewers?|referees?)[’']?s?[’']?[\s_]*(?:comments?|reports?)"
+_PEER_REVIEW = re.compile(
+    rf"^[^\w\n]*(?:(?:{_PEER_REVIEW_WORDS})\b(?!: *\w)|decision letter\b|author'?s?'? response\b|(?:response|reply) to (?:the )?(?:reviewers?|referees?)\b|reporting summary\b)",
+    re.IGNORECASE | re.MULTILINE)
+_PEER_REVIEW_FILE = re.compile(rf"{_PEER_REVIEW_WORDS}|reporting.?summary", re.IGNORECASE)
+# Names that publishers give to supplements: MOESM1_ESM, mmc1, x.sapp, x_si_001, x-s001, DataSheet1, sj-pdf-1-x.
+_SUPPLEMENT_FILE = re.compile(
+    r"moesm\d|(?<![a-z])(?:esm|sapp|appendix)(?![a-z])|^mmc\d|[._-]si[._-]?\d|[._-]s\d{3,4}(?!\d)|^sj-[a-z]+-\d+-|^(?:data_?sheet|presentation|table|image)_?\d"
+    r"|(?<![a-z])supp(?:l(?:ement(?:ary|al|s)?)?)?(?![a-z])|supporting.?information|additional.?file", re.IGNORECASE)
+# A correction or retraction can lack such a heading, but says what it does.
+_CORRECTS = re.compile(
+    r"\boriginal(?:ly)?\s+(?:published\s+|online\s+)*(?:version|article|paper|publication)\b(?=[^.]{0,120}\b(?:errors?|mistakes?|incorrect\w*|wrong\w*|correct(?:ed|ion)|missed|omitted|inadvertent\w*|updated)\b)"
+    r"|\bauthors?\s+(?:would\s+like\s+to\s+|wish\s+to\s+|sincerely\s+)?(?:apologi[sz]e|regret)\b|\bapologi[sz]e\s+for\s+(?:the|this|these|any)\s+(?:errors?|mistakes?|inconvenience|oversight|confusion)"
+    r"|\b(?:publisher|editors?|authors?|journal)\s+(?:has|have)\s+retracted\b|\bnow\s+been\s+corrected\b", re.IGNORECASE)
+_REVIEWED_BY = re.compile(r"\b(?:[Rr]eviewed by|REVIEWED BY)\W+[^\W\d_a-z]")  # A name follows.
 _EDITED_BY = re.compile(r"\bedited by\b", re.IGNORECASE)
-_CHAPTER = re.compile(r"^\W*(?:chapter|kapitel)\s+(?:\d+|[ivx]+)\b", re.IGNORECASE | re.MULTILINE)
-_CONTENTS = re.compile(r"^\W*(?:table of )?contents\b|^\W*inhalt(?:sverzeichnis)?\b", re.IGNORECASE | re.MULTILINE)  # Of a whole book.
+_CHAPTER = re.compile(r"^[^\w\n]*(?:chapter|kapitel)\s+(?:\d+|[ivx]+)\b", re.IGNORECASE | re.MULTILINE)
+_CONTENTS = re.compile(r"^[^\w\n]*(?:table of )?contents\b|^[^\w\n]*inhalt(?:sverzeichnis)?\b", re.IGNORECASE | re.MULTILINE)  # Of a whole book.
 # What follows such a line are other works.
-_OTHER_WORKS = re.compile(r"^\W*(?:you may also like|(?:related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
-                          r"|references|bibliography|literatur(?:verzeichnis)?)\W*$", re.IGNORECASE | re.MULTILINE)
+_OTHER_WORKS = re.compile(r"^[^\w\n]*(?:you may also like|(?:related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
+                          r"|references|bibliography|literatur(?:verzeichnis)?)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 _BODY_BEGINS = re.compile(r"\b(?:abstract|summary|zusammenfassung|keywords|introduction|einleitung)\b", re.IGNORECASE)
+# A supplement often repeats title and authors of the article, but not these.
+_PUBLICATION = re.compile(r"\b(?:abstract|summary|zusammenfassung|resumen|resume|keywords?|key words|introduction|einleitung"
+                          r"|received|accepted|published|publishers?|press|verlag|edition|auflage|copyright|isbn|issn)\b|©", re.IGNORECASE)
 _CITATION = re.compile(r"[^\W\d_]+(?:,? (?:and|&|und) [^\W\d_]+)?(?: et al\.?)?,? \((?:19|20)\d{2}[a-z]?\)|[^\W\d_]+ et al\b", re.IGNORECASE)
-_TITLE_ENDS = re.compile(r"\d{0,2}[\s.,*†‡§¶\"'”’»)]*")
+_TITLE_ENDS = re.compile(r"\d{0,2}[\s.,?!*†‡§¶\"'”’»)]*")
 _TITLE_CONTINUES = re.compile(r"\s*[:–—-]")
 _TRANSLITERATED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ø": "oe", "ß": "ss"})
 
@@ -58,13 +91,13 @@ _TRANSLITERATED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae",
 
 
 def unreadable_evidence(kind: str) -> Dict[str, Any]:
-    return {"version": EVIDENCE_VERSION, "readable": False, "kind": kind, "titles": [], "authors": [],
-            "metadata": "", "dates": "", "first": "", "second": ""}
+    return {"version": EVIDENCE_VERSION, "readable": False, "kind": kind, "name": "", "titles": [], "authors": [],
+            "metadata": "", "dates": "", "first": "", "foot": "", "second": ""}
 
 
 def file_evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
     """Titles, authors, identifiers and the first text of a file. Never raises for a damaged file."""
-    evidence = {**unreadable_evidence(kind), "readable": True}
+    evidence = {**unreadable_evidence(kind), "readable": True, "name": Path(filename).stem[:200]}
     try:
         {"pdf": _read_pdf, "docx": _read_docx, "html": _read_html}[kind](path, evidence)
     except Exception:  # Parsers of foreign files fail in many ways; the file stays attached.
@@ -72,10 +105,12 @@ def file_evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
     stem = _ARXIV_FILE.fullmatch(Path(filename).stem)
     if stem:
         evidence["metadata"] += " arXiv:" + stem.group(1)
-    evidence["titles"] = [str(title)[:500] for title in evidence["titles"] if str(title or "").strip()]
+    evidence["titles"] = [unescape(str(title))[:500] for title in evidence["titles"] if str(title or "").strip()]
     evidence["authors"] = [str(author)[:500] for author in evidence["authors"][:50]]
+    if kind == "pdf":  # Often names journal, year and DOI.
+        evidence["foot"] = evidence["first"][_FIRST_PAGE:][-_FOOT:]
     evidence["first"] = evidence["first"][:_FIRST_PAGE]
-    evidence["second"] = evidence["second"][:_TITLE_AREA]
+    evidence["second"] = evidence["second"][:_FIRST_PAGE]
     evidence["metadata"] = evidence["metadata"][:_FIRST_PAGE]
     return evidence
 
@@ -175,9 +210,12 @@ def _arxiv_ids(text: str) -> set:
     return {found.casefold() for found in _ARXIV.findall(text)}
 
 
-class _Place(NamedTuple):
-    """Where the title of a reference stands: 'own' title of the file, 'longer' own title, or somewhere 'inside'."""
+# Where the title of a reference stands, best first: the file's own title, the beginning of its own title,
+# in lines of its own further down, or somewhere in the text.
+_KINDS = ("own", "longer", "line", "inside")
 
+
+class _Place(NamedTuple):
     kind: str
     before: str
     after: str
@@ -203,22 +241,24 @@ class _Text:
         self.letters = "".join(letters)
 
     def find(self, title: str) -> Optional[_Place]:
-        """The best place of a title."""
+        """The best place of a title. In the text of a PDF it can come after everything else on the page."""
         short = len(title) < _SHORT_TITLE
         best, at = None, self.letters.find(title)
-        while at >= 0 and self.origin[at] < _TITLE_AREA:
+        while at >= 0:
             start, end = self.origin[at], self.origin[at + len(title) - 1] + 1
             line_end = self.plain.find("\n", end)
             rest = self.plain[end:line_end if line_end >= 0 else None]
             place = _Place("inside", self.plain[:start], self.plain[end:])
-            top = self.lines.get(at, _TITLE_LINES) < (_SHORT_TITLE_LINES if short else _TITLE_LINES)
-            if top and not _OTHER_WORKS.search(place.before):
+            if at in self.lines and not _OTHER_WORKS.search(place.before):
+                top = self.lines[at] < (_SHORT_TITLE_LINES if short else _TITLE_LINES)
                 complete = _TITLE_ENDS.fullmatch(rest) and not _TITLE_CONTINUES.match(self.plain, end)
-                place = place._replace(kind="own" if complete else "longer")
+                place = place._replace(kind=("own" if complete else "longer") if top else "line" if complete else "inside")
             if place.kind == "own":
                 return place
+            if self.origin[at] >= _TITLE_AREA and place.kind != "line":
+                place = None
             # A short title within a line is just a phrase.
-            if not short and (best is None or (place.kind == "longer" and best.kind == "inside")):
+            if place and not short and (best is None or _KINDS.index(place.kind) < _KINDS.index(best.kind)):
                 best = place
             at = self.letters.find(title, at + 1)
         return best
@@ -228,39 +268,47 @@ class _File:
     def __init__(self, evidence: Dict[str, Any]):
         first = evidence["first"]
         self.first = _Text(first)
+        self.is_page = evidence["kind"] == "html"
+        self.name = evidence["name"]
+        self.titles = "\n".join(evidence["titles"])
         # The metadata of a PDF or DOCX often still describe the document it was made from.
         self.declared = [title for title in (_Text(title.replace("\n", " ")) for title in evidence["titles"])
-                         if evidence["kind"] == "html" or len(self.first.letters) < _READABLE or title.letters in self.first.letters]
+                         if self.is_page or len(self.first.letters) < _READABLE or title.letters in self.first.letters]
         self.second = _Text(evidence["second"])
         # A web page names its title; what stands in its text are mostly links to other articles.
-        self.text_has_title = not (evidence["kind"] == "html" and self.declared)
-        self.has_text = len(self.first.letters) >= _READABLE or bool(self.declared)
+        self.text_has_title = not (self.is_page and self.declared)
+        self.has_text = len(self.first.letters) >= _READABLE
+        foot = evidence["foot"]
+        self.is_publication = self.is_page or not self.has_text or bool(_PUBLICATION.search("\n".join([self.first.plain, foot, self.second.plain])))
         self.words = _words(first[:_TITLE_AREA])
         self.vocabulary = frozenset(self.words)
         self.authors = _plain(" ; ".join(evidence["authors"]))
         self.own_dois = _dois(evidence["metadata"])
-        self.dois = self.own_dois | _dois(first)
+        self.dois = self.own_dois | _dois(first) | _dois(foot)
         self.own_arxiv = _arxiv_ids(evidence["metadata"] + " " + " ".join(_ARXIV_STAMP.findall(first)))
         self.arxiv = self.own_arxiv | _arxiv_ids(first)
         self.own_years = _years(evidence["dates"])
-        self.years = _years(_CITATION.sub(" ", first)) | self.own_years
+        self.years = _years(_CITATION.sub(" ", first + "\n" + foot)) | self.own_years
         # What can be the file's own title: its first long line and the declared titles.
         long_lines = [line for line in map(_letters, first[:_TITLE_AREA].splitlines()) if len(line) >= _SHORT_TITLE][:1]
         self.own_titles = (long_lines if self.text_has_title else []) + [
             title.letters for title in self.declared if len(title.letters) >= _SHORT_TITLE]
 
     def place(self, title: str) -> Optional[_Place]:
-        order = ["own", "longer", "inside"]
-        found = [text.find(title) for text in self.declared]
-        found = [place._replace(after=self._text_after(title)) if place and place.kind == "own" else place for place in found]
         in_text = self.first.find(title)
+        # What stands around the title on the page also counts if the metadata name it.
+        before, after = in_text[1:] if in_text else self._around(title)
+        found = [text.find(title) for text in self.declared]
+        found = [place._replace(before=before, after=after) if place and place.kind == "own" else place for place in found]
         if in_text and not self.text_has_title:
             in_text = in_text._replace(kind="inside")
-        return min((place for place in [*found, in_text] if place), key=lambda place: order.index(place.kind), default=None)
+        return min((place for place in [*found, in_text] if place), key=lambda place: _KINDS.index(place.kind), default=None)
 
-    def _text_after(self, title: str) -> str:
+    def _around(self, title: str) -> Tuple[str, str]:
         at = self.first.letters.find(title)
-        return self.first.plain[self.first.origin[at + len(title) - 1] + 1:] if at >= 0 else self.first.plain
+        if at < 0:
+            return "", self.first.plain
+        return self.first.plain[:self.first.origin[at]], self.first.plain[self.first.origin[at + len(title) - 1] + 1:]
 
     def similar(self, words: List[str]) -> bool:
         words = words[:_COMPARED_WORDS]
@@ -288,10 +336,10 @@ class _Reference:
         titles = [title for title in values("title", "verified_title") if isinstance(title, str)]
         self.raw_titles = [title for title in dict.fromkeys(titles) if len(_letters(title)) >= 5]
         self.titles = [(_letters(title), _words(title)) for title in self.raw_titles]
-        self.is_about_a_work = any(_ABOUT_ANOTHER_WORK.search(_plain(title)) for title in titles)
+        self.plain_titles = "\n".join(map(_plain, titles))
         self.surnames = {form for authors in values("authors", "verified_authors") for name in _surnames(authors) for form in _spellings(name)}
-        # Footnote marks follow a name directly, other letters do not.
-        self.names = re.compile(rf"(?<![^\W\d_])(?:{'|'.join(map(re.escape, sorted(self.surnames)))})(?![^\W\d_])") if self.surnames else None
+        # Footnote marks follow a name directly ("Example1", "Examplea,b"), other letters do not. PDF text can lack the space before it.
+        self.names = re.compile(rf"(?:(?<![^\W\d_])|(?<=[a-z])(?=[A-Z]))(?:{'|'.join(map(re.escape, sorted(self.surnames)))})(?=[a-z][,*\d]|[\W\d_]|$)") if self.surnames else None
         self.years = _years(" ".join(str(value) for value in values("year", "verified_year")))
         links = " ".join(str(value) for value in values("doi", "verified_doi", "cited_url", "url", "verified_url", "arxiv_id"))
         links += "".join(f" arXiv:{value}" for value in values("arxiv_id", "verified_arxiv_id"))
@@ -339,9 +387,38 @@ class _Finding(NamedTuple):
     reason: str
 
 
+def _not_the_work(file: _File, reference: _Reference, place: Optional[_Place]) -> Optional[str]:
+    """Why the file is probably something about the work or a part of it, although title and authors are the same."""
+    before = place.before if place else file.first.plain[:_TITLE_AREA]
+    after = place.after if place else ""
+    if file.is_page:  # Menus and links surround the title.
+        before = "\n".join(before.splitlines()[-_LINES_ABOVE:])
+    begins = _BODY_BEGINS.search(after)
+    title_block = "" if file.is_page else after[:min(_TITLE_AREA, begins.start() if begins else _TITLE_AREA)]
+    declared = "\n".join(title.plain for title in file.declared)
+
+    def says(pattern: re.Pattern, *texts: str) -> bool:
+        """A work can have such a word in its own title."""
+        return not pattern.search(reference.plain_titles) and any(pattern.search(text) for text in texts)
+
+    if says(_PEER_REVIEW, before, title_block, declared) or says(_PEER_REVIEW_FILE, file.name, file.titles):
+        return "This looks like a peer review file of this reference."
+    if says(_SUPPLEMENT, before, declared) or says(_SUPPLEMENT_BELOW, title_block) or says(_SUPPLEMENT_NAMED, file.titles) or says(_SUPPLEMENT_FILE, file.name):
+        return "This looks like a supplement to this reference."
+    # Some journals name editor and reviewers of the paper itself.
+    reviewed = _REVIEWED_BY.search(after[:_BYLINE]) and not _EDITED_BY.search(after[:_BYLINE])
+    corrects = not file.is_page and _CORRECTS.search(file.first.plain + "\n" + file.second.plain)
+    if says(_ABOUT_ANOTHER_WORK, before, declared) or corrects or reviewed:
+        return "This looks like a comment, a correction or a review about this reference."
+    contents = _CONTENTS.search(after[:_BYLINE])
+    if _CHAPTER.search(after[:contents.start() if contents else _BYLINE]):
+        return "This looks like a chapter of this reference."
+    return None
+
+
 def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
     places = [(letters, place) for letters, _ in reference.titles if (place := file.place(letters))]
-    title, place = min(places, key=lambda found: (["own", "longer", "inside"].index(found[1].kind), -len(found[0])), default=("", None))
+    title, place = min(places, key=lambda found: (_KINDS.index(found[1].kind), -len(found[0])), default=("", None))
     # The other way round: extraction can leave the whole citation in the title of the reference.
     wrapped = "" if place else next((own for own in file.own_titles for letters, _ in reference.titles if own in letters), "")
     partly = bool(place) or bool(wrapped) or any(file.similar(words) or file.second.find(letters) for letters, words in reference.titles)
@@ -349,27 +426,22 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
     identifier = "DOI" if file.dois & reference.dois else "arXiv ID" if file.arxiv & reference.arxiv else None
     # An identifier in the text can belong to a work that the file only cites.
     own_identifier = bool(file.own_dois & reference.dois or file.own_arxiv & reference.arxiv)
-    before = place.before if place else file.first.plain[:_TITLE_AREA]
     after = place.after[:_BYLINE] if place else ""
-    about = not reference.is_about_a_work and any(
-        _ABOUT_ANOTHER_WORK.search(text) for text in [before, *(declared.plain for declared in file.declared)])
-    # Some journals name editor and reviewers of the paper itself.
-    about = about or bool(place and _REVIEWED_BY.search(after) and not _EDITED_BY.search(after))
-
     begins = _BODY_BEGINS.search(after)
-    around = _CITATION.sub(" ", before[-_BYLINE:] + "\n" + (after[:begins.start()] if begins else after))
+    around = _CITATION.sub(" ", (place.before[-_BYLINE:] if place else "") + "\n" + (after[:begins.start()] if begins else after))
     author = reference.names_someone_in(around + " " + file.authors)
 
     def finding(certain: bool, reason: str) -> _Finding:
         return _Finding(reference.uid, certain, bool(identifier), title or wrapped, reason)
 
-    if about and (identifier or place):
-        return finding(False, "This looks like a comment, a correction or a review about this reference.")
-    contents = _CONTENTS.search(after)
-    if place and _CHAPTER.search(after[:contents.start()] if contents else after):
-        return finding(False, "This looks like a chapter of this reference.")
+    if place and not identifier and len(place.before) >= _TITLE_AREA:
+        place, partly = None, False  # Rather a work that the file cites.
+    if (identifier or place) and (other := _not_the_work(file, reference, place)):
+        return finding(False, other)
+    if place and file.own_dois and reference.dois and not own_identifier:
+        return finding(False, "The title matches, but the file names a different DOI.")
     if identifier:
-        if (place and place.kind == "own") or wrapped or (own_identifier and partly):
+        if (place and place.kind in ("own", "line")) or wrapped or (own_identifier and partly):
             return finding(True, f"The {identifier} and the title match.")
         if own_identifier and not file.has_text:
             return finding(True, f"The {identifier} matches.")
@@ -387,6 +459,8 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
             return finding(False, "The title matches, but the year does not.")
         if not reference.names and not year:
             return finding(False, "The title matches, but neither an author nor a year confirms it.")
+        if not year and not file.is_publication:
+            return finding(False, "The title and an author match, but the file could be a supplement: it has no abstract, year or publisher.")
         return finding(True, "Title and author match." if author else "Title and year match.")
     if wrapped:
         return finding(False, "The reference contains the title of this file.")
