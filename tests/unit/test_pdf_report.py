@@ -99,6 +99,12 @@ def test_pdf_keeps_marks_with_their_base_and_drops_invisible_selectors():
     assert text.count("中\u0304") == 300
 
 
+def test_pdf_shows_styled_letters_without_a_glyph_as_plain_letters():
+    pdf = export.render_check_to_pdf({"paper_title": "The \U0001d465-axis and \U0001d4aa(\U0001d45b) \U0001f680"})
+    assert PdfReader(io.BytesIO(pdf)).metadata.title == "The x-axis and O(n) �"
+    assert "The x-axis and O(n) �" in _read(pdf)[0]
+
+
 def test_pdf_embeds_only_used_fallback_subsets():
     latin = PdfReader(io.BytesIO(export.render_check_to_pdf({"paper_title": "A Latin title"})))
     mixed = PdfReader(io.BytesIO(export.render_check_to_pdf({"paper_title": "A mixed title 中文 \0"})))

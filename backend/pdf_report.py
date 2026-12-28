@@ -87,11 +87,22 @@ def _color(markup, color):
     return f'<font color="{color}">{markup}</font>'
 
 
+def _printable(char, glyphs):
+    if char.isspace():
+        return " "
+    if ord(char) in glyphs:
+        return char
+    if ord(char) in _INVISIBLE:
+        return ""
+    # Mathematical letters such as U+1D465 stay readable as plain ones.
+    plain = unicodedata.normalize("NFKC", char)
+    # A visible, extractable replacement is preferable to a blank .notdef glyph.
+    return plain if all(ord(c) in glyphs for c in plain) else "�"
+
+
 def _plain_text(value, glyphs):
     text = unicodedata.normalize("NFC", str(value) if value is not None else "")
-    # A visible, extractable replacement is preferable to a blank .notdef glyph.
-    return "".join(" " if c.isspace() else c if ord(c) in glyphs else "�"
-                   for c in text if ord(c) in glyphs or ord(c) not in _INVISIBLE)
+    return "".join(_printable(char, glyphs) for char in text)
 
 
 def _rule(color=_RULE, *, width="100%", thickness=0.6, before=0, after=0):
