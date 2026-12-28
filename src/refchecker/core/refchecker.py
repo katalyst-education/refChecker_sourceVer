@@ -5158,15 +5158,16 @@ class ArxivReferenceChecker:
     def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
         """Request LLM rows for 'text' and assign them to pending 'positions'."""
         try:
-            extracted = self.llm_extractor.extract_references(text, **kwargs)
+            answer = self.llm_extractor.extract_references(text, **kwargs)
+            extracted = list(answer or [])
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
-        if isinstance(extracted, PartialReferences) and not self.incomplete_extraction:
-            self.incomplete_extraction = {'failed_chunks': extracted.failed_chunks, 'total_chunks': extracted.total_chunks}
+        if isinstance(answer, PartialReferences) and not self.incomplete_extraction:
+            self.incomplete_extraction = {'failed_chunks': answer.failed_chunks, 'total_chunks': answer.total_chunks}
         sources = self._numbered_sources(slots.entries, positions)
         consumed = set()
-        for raw_ref in extracted or []:
+        for raw_ref in extracted:
             # Process each occurrence separately: the usual LLM postprocessing
             # deduplicates titles, but two printed occurrences can be real.
             candidates = self._process_llm_extracted_references([raw_ref])
