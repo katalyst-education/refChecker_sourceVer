@@ -152,6 +152,7 @@ from .thumbnail import (
     get_thumbnail_cache_path,
     get_preview_cache_path,
     is_blank_text_thumbnail,
+    has_current_text_card_font,
     is_probably_placeholder_thumbnail,
 )
 from .usage_tracking import (
@@ -4290,6 +4291,10 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             or (source_type == 'file' and not paper_source.lower().endswith('.pdf'))
         )
         stale_text_thumbnail = None
+        readable_path = None
+        text_preview = paper_source if (
+            is_text_source and source_type == 'text' and len(paper_source) > 200 and not os.path.exists(paper_source)
+        ) else ""
 
         # Check if we already have a cached thumbnail path
         thumbnail_path = check.get('thumbnail_path')
@@ -4300,7 +4305,13 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             elif is_text_source and is_blank_text_thumbnail(thumbnail_path):
                 logger.info(f"Regenerating blank text thumbnail for check {check_id}: {thumbnail_path}")
                 stale_text_thumbnail = thumbnail_path
-            else:
+            elif is_text_source and not has_current_text_card_font(thumbnail_path):
+                if source_type == 'file':
+                    readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                local_text = readable_path if source_type == 'file' else paper_source
+                if text_preview or (local_text and os.path.isfile(local_text)):
+                    stale_text_thumbnail = thumbnail_path
+            if not force_pdf_thumbnail_regen and not stale_text_thumbnail:
                 return FileResponse(
                     thumbnail_path,
                     media_type="image/png",
@@ -4381,7 +4392,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'file':
             # For non-PDF file uploads, generate thumbnail with file content
             logger.info(f"Generating text content thumbnail for uploaded file check {check_id}")
-            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if not readable_path:
+                readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
             if readable_path and os.path.exists(readable_path):
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
@@ -4400,7 +4412,6 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'text':
             # Generate thumbnail with actual text content for pasted text
             logger.info(f"Generating text content thumbnail for check {check_id}")
-            text_preview = paper_source if (paper_source and not os.path.exists(paper_source) and len(paper_source) > 200) else ""
             thumbnail_path = await get_text_thumbnail_async(
                 check_id,
                 text_preview,

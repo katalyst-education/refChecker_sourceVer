@@ -152,6 +152,28 @@ def test_endpoint_heals_blank_cached_thumbnail(monkeypatch, tmp_path, source_typ
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("source_type", ["file", "text"])
+def test_old_nonblank_text_thumbnail_is_redrawn(monkeypatch, tmp_path, source_type):
+    text_file = _long_text(tmp_path)
+    source = str(text_file) if source_type == "file" else text_file.read_text()
+    stale = Path(get_thumbnail_cache_path(source, 7, cache_dir=str(tmp_path / "cache")))
+    _write_blank_card(stale)
+    with Image.open(stale) as image:
+        card = image.copy()
+    ImageDraw.Draw(card).rectangle((10, 10, 100, 25), fill="black")
+    card.save(stale)
+    assert not thumbnail.is_blank_text_thumbnail(stale)
+
+    result = _call_endpoint(
+        monkeypatch, tmp_path,
+        {"source_type": source_type, "paper_source": source, "thumbnail_path": str(stale)},
+    )
+
+    assert result.status_code == 200
+    with Image.open(io.BytesIO(result.content)) as image:
+        assert image.info.get("Font") == "SourceVerifierDejaVuSans"
+
+
 def _no_regeneration(monkeypatch):
     async def _forbidden(*_args, **_kwargs):
         raise AssertionError("thumbnail must not be regenerated")

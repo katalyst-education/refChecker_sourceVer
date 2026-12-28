@@ -540,10 +540,13 @@ class _CardFont:
             x += font.getlength(run)
 
 
-def _is_current_card(path):
+def has_current_text_card_font(path):
     """Whether a text card was drawn with today's font. Older cards show "?" or boxes for many characters."""
-    with Image.open(path) as image:
-        return image.info.get("Font") == fonts.REGULAR
+    try:
+        with Image.open(path) as image:
+            return image.info.get("Font") == fonts.REGULAR
+    except OSError:
+        return False
 
 
 def _save_card(image, path):
@@ -614,11 +617,11 @@ def get_text_thumbnail(
         output_path = get_thumbnail_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
         if os.path.exists(output_path):
-            if not is_blank_text_thumbnail(output_path):
+            blank = is_blank_text_thumbnail(output_path)
+            has_text = text_preview or text_file_path and os.path.isfile(text_file_path)
+            if not blank and (not has_text or has_current_text_card_font(output_path)):
                 return output_path
-            # Blank card cached before the overflow fix: regenerate once,
-            # keep serving the old file if that fails.
-            logger.info(f"Regenerating blank text thumbnail: {output_path}")
+            logger.info(f"Regenerating old text thumbnail: {output_path}")
             fallback_path = output_path
         
         # Try to read text content from file
@@ -637,6 +640,9 @@ def get_text_thumbnail(
             # Keep only non-empty lines
             text_content = '\n'.join(line for line in lines if line.strip())
         
+        if not text_content and fallback_path and not blank:
+            return fallback_path
+
         # Create a document-like image with actual text content
         image, draw = _draw_card(THUMBNAIL_WIDTH, (252, 252, 252), (204, 204, 204), 1)
         margin = 10
@@ -654,7 +660,7 @@ def get_text_thumbnail(
         fd, tmp_path = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(output_path))
         os.close(fd)
         try:
-            image.save(tmp_path, "PNG")
+            _save_card(image, tmp_path)
             os.replace(tmp_path, output_path)
         finally:
             if os.path.exists(tmp_path):
@@ -695,7 +701,7 @@ def get_text_preview(
         if os.path.exists(output_path):
             fallback_path = output_path
             has_text = text_preview or text_file_path and os.path.exists(text_file_path)
-            if not has_text or _is_current_card(output_path):
+            if not has_text or has_current_text_card_font(output_path):
                 return output_path
         
         # Try to read text content from file
