@@ -182,6 +182,16 @@ describe('LLMSelector', () => {
         expect(show({ name })).toEqual(['ds41', 'ds41'])
       })
 
+    it('identifies profiles when model, name, and host still collide', () => {
+      expect(show(
+        { name: 'Lab', endpoint: 'http://user:secret@gpu01:8000/team1?token=hidden' },
+        { name: 'Lab', endpoint: 'http://gpu01:8000/team2' },
+      )).toEqual(['#1 · ds41 · Lab · gpu01:8000', '#1 · ds41 · Lab · gpu01:8000', '#2 · ds41 · Lab · gpu01:8000'])
+      for (const id of [1, 2]) {
+        expect(within(screen.getByRole('list')).getByRole('button', { name: name => name.startsWith(`#${id} · ds41 · Lab · gpu01:8000`) })).toBeVisible()
+      }
+    })
+
     it('tells entries with the same name apart by host, else by provider', () => {
       expect(show({ name: 'Lab', endpoint: 'gpu01:8000' }, { name: 'Lab', endpoint: 'http://gpu02:8000' }, { provider: 'openai', has_key: true }))
         .toEqual(['ds41 · Lab · gpu01:8000', 'ds41 · Lab · gpu01:8000', 'ds41 · Lab · gpu02:8000', 'ds41 · openai'])

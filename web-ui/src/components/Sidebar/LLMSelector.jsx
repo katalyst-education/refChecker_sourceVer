@@ -36,6 +36,16 @@ const entryLabel = (config, configs) => {
   return { text: parts.filter(Boolean).join(' · '), hasTwin: twins.length > 0 }
 }
 
+const entryLabels = (configs) => {
+  const labels = configs.map(config => [config.id, entryLabel(config, configs)])
+  const counts = new Map()
+  for (const [, { text }] of labels) counts.set(text, (counts.get(text) || 0) + 1)
+  // Use the profile ID rather than endpoint paths or query strings, which may contain secrets.
+  return new Map(labels.map(([id, label]) => [id, counts.get(label.text) > 1
+    ? { ...label, text: `#${id} · ${label.text}`, hasTwin: true }
+    : label]))
+}
+
 /**
  * LLM configuration selector with dropdown
  * @param {Object} props
@@ -104,7 +114,8 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
 
   const selectedConfig = visibleConfigs.find(c => c.id === activeSelectedId && configHasKey(c))
 
-  const selectedLabel = selectedConfig && entryLabel(selectedConfig, visibleConfigs)
+  const labels = entryLabels(visibleConfigs)
+  const selectedLabel = selectedConfig && labels.get(selectedConfig.id)
 
   // Find a keyless config for the same provider to use as prefill when creating new configs
   const findPrefillConfig = () => {
@@ -306,7 +317,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
             ) : (
               visibleConfigs.map(config => {
                 const selectable = configHasKey(config)
-                const label = entryLabel(config, visibleConfigs).text
+                const label = labels.get(config.id).text
                 return (
                 <li
                   key={config.id}
