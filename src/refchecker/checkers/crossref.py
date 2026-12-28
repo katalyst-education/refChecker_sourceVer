@@ -89,9 +89,28 @@ _PUBLICATION_DATE_FIELDS = ('published-print', 'published-online', 'published', 
 # "edition-number" must not be listed here: it is not a selectable field of
 # the /works route, and Crossref answered every search that asked for it with
 # HTTP 400 (all 284 searches of one 262-reference run).
-_LOCATOR_SELECT = ",short-container-title,volume,issue,page,article-number,ISBN"
+_LOCATOR_SELECT = ",short-container-title,volume,issue,page,article-number,ISBN,update-to"
 # Cache keys keep the earlier field list, so answers already cached stay valid.
 _LOCATOR_CACHE_TAG = ",short-container-title,volume,issue,page,article-number,edition-number,ISBN"
+
+# Crossref keeps a correction as a record of its own, often with the very title of its article.
+_NOTICE_TYPES = {
+    'addendum', 'clarification', 'correction', 'corrigendum', 'erratum', 'expression_of_concern',
+    'partial_retraction', 'removal', 'retraction', 'withdrawal',
+}
+
+
+def _without_notices(works: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop a correction or retraction that has the title of the article it is about, if that article was found too."""
+    def same_as_article(work: Dict[str, Any]) -> bool:
+        articles = {normalize_doi(str(update.get('DOI') or '')) for update in work.get('update-to') or []
+                    if isinstance(update, dict) and update.get('type') in _NOTICE_TYPES}
+        return bool(articles) and any(
+            normalize_doi(str(other.get('DOI') or '')) in articles and normalize_text(other['title']) == normalize_text(work['title'])
+            for other in works if other is not work)
+
+    return [work for work in works if not same_as_article(work)]
+
 
 class CrossRefReferenceChecker:
     """
@@ -354,12 +373,11 @@ class CrossRefReferenceChecker:
 
     def _search_candidates(self, results):
         """Normalize search results for the shared title and author comparators."""
-        for result in results:
-            work = _normalize_crossref_work(result)
-            if work and work.get('title'):
-                work['publication_year'] = self.extract_best_publication_year(work)
-                work['authors'] = self._crossref_author_names(work.get('author', []))
-                yield work
+        works = [work for work in map(_normalize_crossref_work, results) if work and work.get('title')]
+        for work in _without_notices(works):
+            work['publication_year'] = self.extract_best_publication_year(work)
+            work['authors'] = self._crossref_author_names(work.get('author', []))
+            yield work
 
     def _pick_locator_match(self, results, locator, title, authors, year):
         """Identify a single work with corroborating publication, title, and author data."""
