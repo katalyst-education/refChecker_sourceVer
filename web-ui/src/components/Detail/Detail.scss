@@ -377,10 +377,9 @@
 
 // ---- §5 side panel -----------------------------------------------------
 .sv-side { box-sizing: border-box; flex: 0 0 var(--sv-legend-width, 272px); inline-size: var(--sv-legend-width, 272px); padding: 16px; background: var(--sv-layer-01); border-inline-start: 1px solid var(--sv-border-subtle-00); }
-// Never higher than the window below the 48px header: a long grid scrolls, legend and files stay.
-.sv-side__inner { position: sticky; inset-block-start: 16px; display: flex; flex-direction: column; max-block-size: calc(100dvh - 48px - 32px); }
-.sv-side__inner > * { flex: none; }
-.sv-side__inner > .sv-grid { flex: 0 1 auto; min-block-size: 98px; overflow-y: auto; }
+.sv-side__inner { position: sticky; inset-block-start: 16px; }
+// A long grid scrolls by itself, so that legend and files (about 500px with the header) fit below it.
+.sv-side__inner > .sv-grid { max-block-size: max(98px, calc(100dvh - 500px)); overflow-y: auto; }
 .sv-dremoved { margin-block-start: 16px; font-size: 12px; line-height: 18px; }
 .sv-dremoved summary { cursor: pointer; }
 .sv-dremoved ul { margin-block-start: 8px; padding-inline-start: 16px; }
@@ -657,7 +656,7 @@
   .sv-canvas__flow { display: flex; flex-direction: column; align-items: stretch; padding: 12px; }
   .sv-paper { flex: none; inline-size: 100%; padding: 20px 16px 40px; }
   .sv-side { flex: none; inline-size: auto; border-inline-start: 0; border-block-start: 1px solid var(--sv-border-subtle-00); }
-  .sv-side__inner { position: static; max-block-size: none; }
+  .sv-side__inner { position: static; }
   .sv-entry > .sv-detail-slot { margin-block: 8px 12px; }
   // Inline on the paper: set the citing passages apart from the bibliography text.
   .sv-entry > .sv-detail-slot > .sv-paper__body {

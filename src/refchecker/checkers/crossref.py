@@ -100,16 +100,39 @@ _NOTICE_TYPES = {
 }
 
 
-def _without_notices(works: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Drop a correction or retraction that has the title of the article it is about, if that article was found too."""
-    def same_as_article(work: Dict[str, Any]) -> bool:
-        articles = {normalize_doi(str(update.get('DOI') or '')) for update in work.get('update-to') or []
-                    if isinstance(update, dict) and update.get('type') in _NOTICE_TYPES}
-        return bool(articles) and any(
-            normalize_doi(str(other.get('DOI') or '')) in articles and normalize_text(other['title']) == normalize_text(work['title'])
-            for other in works if other is not work)
+def _corrected_dois(work: Dict[str, Any]) -> set:
+    """The articles that a correction or retraction is about; empty for every other record."""
+    updates = work.get('update-to')
+    return {normalize_doi(str(update.get('DOI') or '')) for update in (updates if isinstance(updates, list) else [])
+            if isinstance(update, dict) and str(update.get('type')) in _NOTICE_TYPES}
 
-    return [work for work in works if not same_as_article(work)]
+
+def _place_in_journal(volume: Any, issue: Any, pages: Any, article_number: Any) -> set:
+    return {(field, value.casefold()) for field, value in (
+        ('volume', publication_value_key('volume', volume)), ('issue', publication_value_key('issue', issue)),
+        ('page', first_cited_page(pages)), ('page', publication_value_key('article_number', article_number))) if value}
+
+
+def _without_notices(works: List[Dict[str, Any]], reference: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Keep one of an article and its correction or retraction with the same title.
+
+    That is the article, unless the citation gives the issue or page of the notice.
+    """
+    cited = _place_in_journal(*(reference.get(key) for key in ('volume', 'issue', 'pages', 'article_number')))
+
+    def title(work: Dict[str, Any]) -> str:
+        return normalize_text(work['title']) or work['title'].casefold()
+
+    def fits(work: Dict[str, Any]) -> int:
+        return len(cited & _place_in_journal(*(work.get(key) for key in ('volume', 'issue', 'page', 'article-number'))))
+
+    dropped = [
+        article if fits(notice) > fits(article) else notice
+        for notice in works for article in works
+        if not _corrected_dois(article) and normalize_doi(str(article.get('DOI') or '')) in _corrected_dois(notice)
+        and title(article) == title(notice)
+    ]
+    return [work for work in works if not any(work is other for other in dropped)]
 
 
 class CrossRefReferenceChecker:
@@ -371,10 +394,10 @@ class CrossRefReferenceChecker:
             return False
         return True if venue_match and volume and actual else None
 
-    def _search_candidates(self, results):
+    def _search_candidates(self, results, reference):
         """Normalize search results for the shared title and author comparators."""
         works = [work for work in map(_normalize_crossref_work, results) if work and work.get('title')]
-        for work in _without_notices(works):
+        for work in _without_notices(works, reference):
             work['publication_year'] = self.extract_best_publication_year(work)
             work['authors'] = self._crossref_author_names(work.get('author', []))
             yield work
@@ -427,7 +450,7 @@ class CrossRefReferenceChecker:
         query = self._build_locator_query(locator)
         works, attempts = {}, []
         meaningful = len(title.split()) >= 3 and sum(char.isalnum() for char in title) >= 15
-        for work in self._search_candidates(list(title_candidates)[:5]):
+        for work in self._search_candidates(list(title_candidates)[:5], reference):
             if work.get('type') in (None, '', 'journal-article'):
                 key = normalize_doi(work.get('DOI') or '') or repr((work['title'], work.get('volume'), work.get('page')))
                 works.setdefault(key, work)
@@ -487,7 +510,7 @@ class CrossRefReferenceChecker:
             results = self.search_works_bibliographic(query, None, limit=20) if relaxed else self.search_works_bibliographic(query, year)
             results = list(results)[:20 if relaxed else 5]
             attempts.append({'year': None if relaxed else year, 'limit': 20 if relaxed else 5, 'result_count': len(results)})
-            for work in self._search_candidates(results):
+            for work in self._search_candidates(results, reference):
                 if work.get('type') not in (None, '', 'journal-article'):
                     continue
                 key = normalize_doi(work.get('DOI') or '') or repr((work['title'], work.get('volume'), work.get('page')))
@@ -811,7 +834,7 @@ class CrossRefReferenceChecker:
             
             # Search for the work
             search_results = self.search_works(cleaned_title, year)
-            title_candidates = list(self._search_candidates(search_results))
+            title_candidates = list(self._search_candidates(search_results, reference))
             processed_results = [
                 work for work in title_candidates
                 if not locator or self._compare_journal_locator(locator, work) is not False
@@ -882,7 +905,7 @@ class CrossRefReferenceChecker:
                             'locator_recovery': recovery.as_dict(),
                         }], None
                 else:
-                    candidates = self._search_candidates(self.search_works_bibliographic(bib_query, year))
+                    candidates = self._search_candidates(self.search_works_bibliographic(bib_query, year), reference)
                     # When the title field is present we score against the
                     # clean Crossref title and demand the normal threshold.
                     # When title is missing entirely (extractor mangled it)

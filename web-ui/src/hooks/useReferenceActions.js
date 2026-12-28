@@ -395,8 +395,6 @@ export default function useReferenceActions() {
     canRemoveOrRestore,
     busyKey,
     globalBusy,
-    // The shown list is ahead of the server while a removal or its undo is on the way.
-    changingList: removeBusy.size > 0 || globalBusy === '__restore__',
     showAdd,
     setShowAdd,
     newRef,

@@ -29,7 +29,7 @@ async function mockCheck(page, { check = ordinary, files = threeFiles() } = {}) 
     if (path.startsWith('/api/history/40/references/') && request.method() === 'DELETE') {
       // Slow enough for the page to ask for the files too early.
       return new Promise(resolve => setTimeout(resolve, 400)).then(() => {
-        removed = check.results.find(item => item.ref_uid === 'r17');
+        removed = check.results.find(item => decodeURIComponent(path).endsWith(':' + item.ref_uid));
         Object.assign(files[0], { reference: null, match: match('none', 'Its reference is no longer in the list.') });
         return route.fulfill({ json: { removed: true, total_refs: 35, removed_reference: { reference: removed, position: 16 } } });
       });
@@ -83,19 +83,48 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('the dialog is up to date after a reference was removed', async ({ page }) => {
+for (const view of ['document', 'Classic reference list', 'Corrections overview']) test('the dialog is up to date after a reference was removed (' + view + ')', async ({ page }) => {
   await mockCheck(page);
   await page.goto('/');
   await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
-  await square(page, 17).click();
-  await page.locator('.sv-entry.is-selected .sv-entry__tool--danger').click();
-  await page.getByRole('button', { name: 'Remove', exact: true }).click();
-  await expect(square(page, 17)).toHaveCount(0);
+  page.on('dialog', question => question.accept());
+  if (view === 'document') {
+    await square(page, 17).click();
+    await page.locator('.sv-entry.is-selected .sv-entry__tool--danger').click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  } else {
+    await page.getByRole('button', { name: 'More views' }).click();
+    await page.getByRole('menuitem', { name: view }).click();
+    await page.locator('.sv-altview').getByRole('button', { name: 'Remove', exact: true }).first().click();
+  }
   await page.getByRole('button', { name: 'Reference files (3)' }).click();
   const dialog = page.getByRole('dialog', { name: 'Reference files' });
   await expect(dialog.getByText('Its reference is no longer in the list.')).toBeVisible();
   await expect(dialog.getByText('0 assigned to a reference', { exact: false })).toBeVisible();
 });
+
+for (const [width, height, count] of [[1366, 768, 5], [1280, 500, 36]]) {
+  test('grid, legend and removed references can all be reached (' + width + '×' + height + ', ' + count + ' references)', async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const results = detailReferences().slice(0, count);
+    const [first] = detailReferences();
+    const gone = [201, 202, 203].map(number => ({ position: 0, reference: { ...first, ref_uid: 'r' + number, entry_number: number } }));
+    const files = [file(1, 'Source.pdf', 'PDF', 'r2', match('assigned', 'Title and author match.', 'r2'))];
+    await mockCheck(page, { check: { ...detailCheck(results), total_refs: count, processed_refs: count, removed_references: gone }, files });
+    await page.goto('/');
+    await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
+    await square(page, 2).click();
+    if (count === 5) expect((await page.locator('.sv-grid').boundingBox()).height, 'two rows, no empty space').toBe(64);
+    await page.getByText('Removed references (3)').click();
+    await page.locator('main').filter({ has: page.locator('.sv-side') }).evaluate(node => { node.scrollTop = node.scrollHeight; });
+    for (const name of [/^Unverified/, /^Restore/]) {
+      const last = page.locator('.sv-side').getByRole('button', { name }).last();
+      await last.scrollIntoViewIfNeeded();
+      const free = await last.evaluate(node => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); });
+      expect(free, name + ' is not covered').toBe(true);
+    }
+  });
+}
 
 for (const [width, height, count] of [[1440, 900, 1], [1366, 768, 1], [1366, 768, 7]]) {
   test('the files stay in view next to a long list (' + width + '×' + height + ', ' + count + ' files)', async ({ page }) => {

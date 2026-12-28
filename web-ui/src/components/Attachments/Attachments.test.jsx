@@ -78,21 +78,18 @@ describe('Reference files of a check', () => {
     expect(dialog.getByRole('button', { name: 'choose from your computer' })).toHaveFocus()
   })
 
-  it('waits while the reference list changes and then asks once', async () => {
+  it('keeps the focus in the dialog while and after files are added', async () => {
     serve([entry(1, 'assigned')])
-    const { rerender } = render(<Check />)
-    await screen.findByRole('button', { name: /^Reference files \(/ })
-    api.getCheckAttachments.mockClear()
-    serve([entry(1, 'none')])
-    rerender(<Check revision={null} />)
-    await act(async () => {})
-    expect(api.getCheckAttachments).not.toHaveBeenCalled()
-    rerender(<Check revision="done, one less" />)
+    render(<Check />)
     const dialog = await openDialog()
-    await act(async () => {})
-    expect(api.getCheckAttachments).toHaveBeenCalledTimes(1)
-    expect(dialog.getByText('Because of none.')).toBeInTheDocument()
-    expect(dialog.getByText('0 assigned to a reference', { exact: false })).toBeInTheDocument()
+    let finish
+    api.addCheckAttachments.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const choose = dialog.getByRole('button', { name: 'choose from your computer' })
+    fireEvent.change(dialog.getByLabelText('Choose reference files'), { target: { files: [new File(['a'], 'a.pdf')] } })
+    expect(choose).toBeDisabled()
+    choose.blur() // A browser takes the focus from a disabled button.
+    await act(async () => finish({ data: { added: [], rejected: [] } }))
+    expect(choose).toHaveFocus()
   })
 
   it('applies an uncertain match only when the user confirms it', async () => {

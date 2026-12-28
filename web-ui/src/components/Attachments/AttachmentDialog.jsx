@@ -79,7 +79,6 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
   const input = useRef(null)
   const choose = useRef(null)
   const opener = useRef(document.activeElement)
-  const removed = useRef(false)
   const [over, setOver] = useState(false)
   useEffect(() => {
     const node = dialog.current
@@ -90,11 +89,9 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
       if (!document.activeElement || document.activeElement === document.body) opener.current?.focus()
     }
   }, [])
-  // The button of a removed file is gone; keep the focus in the dialog.
+  // The button of a removed file is gone, and saving disables the one that adds files; keep the focus in the dialog.
   useEffect(() => {
-    if (busy) return
-    if (removed.current && !dialog.current.contains(document.activeElement)) choose.current.focus()
-    removed.current = false
+    if (!busy && document.activeElement === document.body) choose.current.focus()
   }, [files, busy])
 
   const add = list => { if (list.length && !busy) onAdd(list) }
@@ -103,10 +100,6 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
     event.preventDefault()
     event.stopPropagation()
     handle?.(event)
-  }
-  const remove = file => {
-    removed.current = true
-    onRemove(file)
   }
   const assigned = references && files.filter(file => file.reference).length
   return (
@@ -145,7 +138,7 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
                     <span className="sv-attach__meta">{file.type + ' · ' + formatFileSize(file.size)}</span></span>
                   {references && <ReferenceSelect file={file} references={references} onAssign={onAssign}
                     disabled={['waiting', 'reading'].includes(file.match.state)} />}
-                  <button type="button" className="no-hover-fx sv-attach__tool" aria-label={'Remove ' + file.name} title="Remove" disabled={busy} onClick={() => remove(file)}><TrashCanIcon size={16} /></button>
+                  <button type="button" className="no-hover-fx sv-attach__tool" aria-label={'Remove ' + file.name} title="Remove" disabled={busy} onClick={() => onRemove(file)}><TrashCanIcon size={16} /></button>
                   {references && <MatchNote file={file} references={references} onAssign={onAssign} />}
                 </li>
               ))}

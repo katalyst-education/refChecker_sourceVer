@@ -42,6 +42,43 @@ def test_a_notice_without_its_article_stays_a_result(monkeypatch):
     assert verified_doi(monkeypatch, [work("10.5555/notice", updates="10.5555/article")]) == "10.5555/notice"
 
 
+PLACED_ARTICLE = {**ARTICLE, "container-title": ["Example Science"], "volume": "28", "issue": "11", "article-number": "113802", "page": "113802"}
+PLACED_NOTICE = {**work("10.5555/notice", updates="10.5555/article"),
+                 "container-title": ["Example Science"], "volume": "28", "issue": "12", "article-number": "114109", "page": "114109"}
+
+
+@pytest.mark.parametrize("cited, expected", [
+    ({"volume": "28", "issue": "12", "pages": "114109"}, "10.5555/notice"), ({"volume": "28", "issue": "12"}, "10.5555/notice"),
+    ({"volume": "28", "article_number": "114109"}, "10.5555/notice"), ({"volume": "28", "issue": "11", "pages": "113802"}, "10.5555/article"),
+    ({"volume": "28"}, "10.5555/article"), ({}, "10.5555/article"),
+])
+def test_issue_and_page_tell_whether_the_notice_is_cited(monkeypatch, cited, expected):
+    reference = {**REFERENCE, "venue": "Example Science", **cited}
+    for results in ([PLACED_NOTICE, PLACED_ARTICLE], [PLACED_ARTICLE, PLACED_NOTICE]):
+        checker = CrossRefReferenceChecker()
+        for found_by_title in (results, []):  # Otherwise by volume and page.
+            monkeypatch.setattr(checker, "search_works", lambda *args, **kwargs: found_by_title)
+            monkeypatch.setattr(checker, "search_works_bibliographic", lambda *args, **kwargs: results)
+            if not found_by_title and cited.keys() <= {"volume", "issue"} and cited:
+                continue
+            found, _, _ = checker.verify_reference(reference)
+            assert found and found["DOI"] == expected
+
+
+def test_titles_in_other_scripts_are_compared(monkeypatch):
+    article, notice = work("10.5555/article", title="合成酵素"), work("10.5555/notice", title="别的标题", updates="10.5555/article")
+    assert verified_doi(monkeypatch, [article, notice], {**REFERENCE, "title": "别的标题"}) == "10.5555/notice"
+
+
+@pytest.mark.parametrize("updates", [5, "10.5555/article", {"DOI": "10.5555/article"}, [5], [{"DOI": 7, "type": ["erratum"]}], [{"type": "erratum"}]])
+def test_unusual_records_do_not_stop_the_check(monkeypatch, updates):
+    assert verified_doi(monkeypatch, [{**ARTICLE, "update-to": updates}]) == "10.5555/article"
+
+
+def test_two_notices_about_each_other_are_not_both_dropped(monkeypatch):
+    assert verified_doi(monkeypatch, [work("10.5555/one", updates="10.5555/two"), work("10.5555/two", updates="10.5555/one")])
+
+
 def test_a_new_version_is_no_notice(monkeypatch):
     version = work("10.5555/version.2", updates="10.5555/article", kind="new_version")
     assert verified_doi(monkeypatch, [version, ARTICLE]) == "10.5555/version.2"
