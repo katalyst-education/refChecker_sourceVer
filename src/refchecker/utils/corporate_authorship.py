@@ -91,10 +91,9 @@ def _frontmatter(url):
     text = None
     try:
         from refchecker.utils.url_utils import download_pdf_bytes
-        import fitz
+        from refchecker.utils import pdfium
         data = download_pdf_bytes(url, timeout=8, max_retry_seconds=0)
-        with fitz.open(stream=data, filetype='pdf') as doc:
-            text = '\n'.join(doc[index].get_text() for index in range(min(4, len(doc))))[:32000]
+        text = pdfium.extract_text(data, stop=4)[:32000]
     except Exception:
         pass
     with _LOCK:

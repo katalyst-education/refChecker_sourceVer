@@ -20,10 +20,9 @@ from backend.pdf_convert import (
 
 def _pdf_text(path: str) -> str:
     """Extract the rendered text from a PDF (used to assert real content)."""
-    import fitz  # PyMuPDF
+    from refchecker.utils import pdfium
 
-    with fitz.open(path) as doc:
-        return "\n".join(page.get_text() for page in doc)
+    return pdfium.extract_text(path)
 
 
 def _make_docx(path: Path, paragraphs):

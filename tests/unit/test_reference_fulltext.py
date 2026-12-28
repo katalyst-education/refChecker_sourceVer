@@ -1,7 +1,7 @@
 """R43 — per-reference full-text retrieval for grounded chat.
 
-Exercises ``refchecker.utils.reference_fulltext`` with the network + PyMuPDF
-layers monkeypatched (no real downloads / no fitz needed) and asserts the
+Exercises ``refchecker.utils.reference_fulltext`` with the network + PDF
+layers monkeypatched (no real downloads) and asserts the
 honesty contract:
 
   * OA hit  → ``(full_text, 'pdf')`` — chat grounds in the fetched document.
@@ -64,7 +64,7 @@ def test_oa_hit_returns_full_text_and_pdf_source(monkeypatch):
         return full
 
     monkeypatch.setattr(rf, "_resolve_oa_pdf_url", fake_resolve)
-    # Patch the download + extraction at the seam so no network / fitz needed.
+    # Patch the download + extraction at the seam so no network is needed.
     monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", fake_dl)
     monkeypatch.setattr(rf, "_extract_pdf_text", fake_extract)
 

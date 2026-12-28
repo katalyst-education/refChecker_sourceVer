@@ -1,16 +1,21 @@
 """
 Thumbnail generation utilities for PDF and web page previews.
 
-Uses PyMuPDF (fitz) to extract the first page of PDFs as thumbnails.
+PDF pages are drawn by PDFium, cards for other texts by Pillow.
 Thumbnails are cached on disk to avoid regeneration.
 """
 import os
 import logging
+from functools import lru_cache
 import tempfile
 from pathlib import Path
 from typing import Optional
 import asyncio
 
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+
+from backend.pdf_text import PdfPages
+from refchecker.utils import pdfium
 from refchecker.utils.cache_utils import get_cached_artifact_path
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id
 
@@ -95,17 +100,23 @@ def get_pdf_page_preview_cache_path(
 def get_pdf_page_count(pdf_path: str) -> int:
     """Return the number of pages in a PDF, or 0 on any failure."""
     try:
-        import fitz  # PyMuPDF
         if not os.path.exists(pdf_path):
             return 0
-        doc = fitz.open(pdf_path)
-        try:
-            return int(len(doc))
-        finally:
-            doc.close()
+        return pdfium.page_count(pdf_path)
     except Exception as e:
         logger.debug(f"page-count probe failed for {pdf_path}: {e}")
         return 0
+
+
+def _save_page_image(pdf_path, page_index, width, output_path, contrast, sharpness, optimize=False):
+    """Draw a page, slightly darker and sharper than it is. Returns its size, or None if there is no such page."""
+    image = pdfium.render_page(pdf_path, page_index, width)
+    if image is None:
+        return None
+    image = ImageEnhance.Contrast(image).enhance(contrast)
+    image = ImageEnhance.Sharpness(image).enhance(sharpness)
+    image.save(output_path, "PNG", optimize=optimize)
+    return image.size
 
 
 def generate_pdf_page_preview(
@@ -120,7 +131,6 @@ def generate_pdf_page_preview(
     its own PNG so the frontend can request pages lazily.
     """
     try:
-        import fitz  # PyMuPDF
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
             return None
@@ -131,34 +141,11 @@ def generate_pdf_page_preview(
         )
         if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
             return output_path
-        doc = fitz.open(pdf_path)
-        try:
-            if page_index >= len(doc):
-                return None
-            page = doc[page_index]
-            zoom = PREVIEW_WIDTH / max(1, page.rect.width)
-            mat = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            try:
-                from PIL import Image, ImageEnhance
-                import io
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
-                # Same contrast/sharpness pass `generate_pdf_preview` uses
-                # so a single page from the multi-page overlay matches the
-                # single-image preview visually (the smaller `thumbnail`
-                # function pushes contrast higher to compensate for its
-                # lower resolution; we don't need that here).
-                img = ImageEnhance.Contrast(img).enhance(1.2)
-                img = ImageEnhance.Sharpness(img).enhance(1.1)
-                img.save(output_path, "PNG")
-            except ImportError:
-                pix.save(output_path)
-            return output_path
-        finally:
-            doc.close()
-    except ImportError:
-        logger.error("PyMuPDF (fitz) is not installed. Install with: pip install pymupdf")
-        return None
+        # Same contrast and sharpness as generate_pdf_preview; the smaller
+        # thumbnail needs more to stay readable.
+        if _save_page_image(pdf_path, page_index, PREVIEW_WIDTH, output_path, 1.2, 1.1) is None:
+            return None
+        return output_path
     except Exception as e:
         logger.error(f"Error rendering page {page_index} of {pdf_path}: {e}")
         return None
@@ -198,8 +185,6 @@ def generate_pdf_thumbnail(
         Path to the generated thumbnail, or None if generation failed
     """
     try:
-        import fitz  # PyMuPDF
-        
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
             return None
@@ -213,58 +198,14 @@ def generate_pdf_thumbnail(
             logger.debug(f"Thumbnail already exists: {output_path}")
             return output_path
         
-        # Open the PDF
-        doc = fitz.open(pdf_path)
-        
-        if len(doc) == 0:
+        size = _save_page_image(pdf_path, 0, THUMBNAIL_WIDTH, output_path, 1.3, 1.2)
+        if size is None:
             logger.warning(f"PDF has no pages: {pdf_path}")
-            doc.close()
             return None
-        
-        # Get the first page
-        page = doc[0]
-        
-        # Calculate zoom factor to get desired width
-        page_width = page.rect.width
-        zoom = THUMBNAIL_WIDTH / page_width
-        
-        # Create transformation matrix
-        mat = fitz.Matrix(zoom, zoom)
-        
-        # Render page to pixmap with higher quality
-        pix = page.get_pixmap(matrix=mat, alpha=False)
-        
-        # Enhance contrast to make text darker/more readable
-        try:
-            from PIL import Image, ImageEnhance
-            import io
-            
-            # Convert pixmap to PIL Image
-            img_data = pix.tobytes("png")
-            img = Image.open(io.BytesIO(img_data))
-            
-            # Increase contrast (1.3 = 30% more contrast)
-            enhancer = ImageEnhance.Contrast(img)
-            img = enhancer.enhance(1.3)
-            
-            # Slightly increase sharpness
-            enhancer = ImageEnhance.Sharpness(img)
-            img = enhancer.enhance(1.2)
-            
-            # Save enhanced image
-            img.save(output_path, "PNG")
-        except ImportError:
-            # Fallback: save without enhancement if PIL not available
-            pix.save(output_path)
-        
-        doc.close()
-        
-        logger.info(f"Generated thumbnail: {output_path} ({pix.width}x{pix.height})")
+
+        logger.info(f"Generated thumbnail: {output_path} ({size[0]}x{size[1]})")
         return output_path
         
-    except ImportError:
-        logger.error("PyMuPDF (fitz) is not installed. Install with: pip install pymupdf")
-        return None
     except Exception as e:
         logger.error(f"Error generating PDF thumbnail: {e}")
         return None
@@ -303,8 +244,6 @@ def is_probably_placeholder_thumbnail(path: str) -> bool:
         if not path or not os.path.exists(path) or os.path.getsize(path) > 4096:
             return False
 
-        from PIL import Image
-
         with Image.open(path).convert("RGB") as image:
             width, height = image.size
             if width != THUMBNAIL_WIDTH or height != int(THUMBNAIL_WIDTH * 1.4):
@@ -331,8 +270,6 @@ def is_blank_text_thumbnail(path: str) -> bool:
     try:
         if not path or not os.path.exists(path):
             return False
-
-        from PIL import Image
 
         with Image.open(path) as image:
             width, height = image.size
@@ -362,8 +299,6 @@ def generate_pdf_preview(
         Path to the generated preview, or None if generation failed
     """
     try:
-        import fitz  # PyMuPDF
-        
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
             return None
@@ -377,58 +312,14 @@ def generate_pdf_preview(
             logger.debug(f"Preview already exists: {output_path}")
             return output_path
         
-        # Open the PDF
-        doc = fitz.open(pdf_path)
-        
-        if len(doc) == 0:
+        size = _save_page_image(pdf_path, 0, PREVIEW_WIDTH, output_path, 1.2, 1.1, optimize=True)
+        if size is None:
             logger.warning(f"PDF has no pages: {pdf_path}")
-            doc.close()
             return None
-        
-        # Get the first page
-        page = doc[0]
-        
-        # Calculate zoom factor to get desired width (larger for preview)
-        page_width = page.rect.width
-        zoom = PREVIEW_WIDTH / page_width
-        
-        # Create transformation matrix
-        mat = fitz.Matrix(zoom, zoom)
-        
-        # Render page to pixmap with higher quality
-        pix = page.get_pixmap(matrix=mat, alpha=False)
-        
-        # Enhance contrast to make text darker/more readable
-        try:
-            from PIL import Image, ImageEnhance
-            import io
-            
-            # Convert pixmap to PIL Image
-            img_data = pix.tobytes("png")
-            img = Image.open(io.BytesIO(img_data))
-            
-            # Increase contrast (1.2 = 20% more contrast)
-            enhancer = ImageEnhance.Contrast(img)
-            img = enhancer.enhance(1.2)
-            
-            # Slightly increase sharpness
-            enhancer = ImageEnhance.Sharpness(img)
-            img = enhancer.enhance(1.1)
-            
-            # Save enhanced image
-            img.save(output_path, "PNG", optimize=True)
-        except ImportError:
-            # Fallback: save without enhancement if PIL not available
-            pix.save(output_path)
-        
-        doc.close()
-        
-        logger.info(f"Generated preview: {output_path} ({pix.width}x{pix.height})")
+
+        logger.info(f"Generated preview: {output_path} ({size[0]}x{size[1]})")
         return output_path
         
-    except ImportError:
-        logger.error("PyMuPDF (fitz) is not installed. Install with: pip install pymupdf")
-        return None
     except Exception as e:
         logger.error(f"Error generating PDF preview: {e}")
         return None
@@ -605,6 +496,58 @@ async def generate_arxiv_preview_async(
     return await asyncio.to_thread(generate_arxiv_preview, arxiv_id, check_id, cache_dir)
 
 
+def _draw_card(width, background, frame, frame_width):
+    """An empty page with a border; returns the image and its drawing."""
+    image = Image.new("RGB", (width, int(width * 1.4)), background)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, image.width - 1, image.height - 1), outline=frame, width=frame_width)
+    return image, draw
+
+
+def _font(size):
+    try:  # Pillow's own font has no umlauts.
+        import reportlab
+        return ImageFont.truetype(str(Path(reportlab.__file__).with_name("fonts") / "Vera.ttf"), size)
+    except (ImportError, OSError):
+        return ImageFont.load_default(size)
+
+
+def _draw_text(image, draw, text, font_size, margin, fill):
+    """Write as much of the text as fits, wrapped at spaces; "..." marks the rest."""
+    font = _font(font_size)
+    line_height = font_size * 1.374
+    room = int((image.height - 2 * margin) // line_height)
+    lines = _wrapped(text, font, image.width - 2 * margin, room + 1)
+    if len(lines) > room:
+        lines[room - 1:] = ["..."]
+    for number, line in enumerate(lines):
+        draw.text((margin, margin + number * line_height), line, font=font, fill=fill)
+
+
+def _wrapped(text, font, width, max_lines):
+    char_width = lru_cache(maxsize=None)(font.getlength)
+    lines = []
+    for paragraph in text.expandtabs(4).split("\n"):
+        line, used, last_space = "", 0, -1
+        for char in paragraph:
+            if char == " ":
+                last_space = len(line)
+            if line and used + char_width(char) > width:
+                cut = last_space if last_space > 0 else len(line)
+                lines.append(line[:cut])
+                if len(lines) >= max_lines:
+                    return lines
+                line = (line + char)[cut:].lstrip(" ")
+                used, last_space = sum(map(char_width, line)), -1
+            else:
+                line += char
+                used += char_width(char)
+        lines.append(line)
+        if len(lines) >= max_lines:
+            return lines
+    return lines
+
+
 def get_text_thumbnail(
     check_id: int,
     text_preview: str = "",
@@ -627,8 +570,6 @@ def get_text_thumbnail(
     """
     fallback_path = None
     try:
-        import fitz
-        
         output_path = get_thumbnail_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
         if os.path.exists(output_path):
@@ -656,68 +597,23 @@ def get_text_thumbnail(
             text_content = '\n'.join(line for line in lines if line.strip())
         
         # Create a document-like image with actual text content
-        doc = fitz.open()
-        page = doc.new_page(width=THUMBNAIL_WIDTH, height=int(THUMBNAIL_WIDTH * 1.4))
-        
-        # Fill with white/off-white background
-        page.draw_rect(page.rect, color=(0.95, 0.95, 0.95), fill=(0.99, 0.99, 0.99))
-        
-        # Draw border
-        page.draw_rect(page.rect, color=(0.8, 0.8, 0.8), width=1)
-        
-        # Draw actual text content if available
+        image, draw = _draw_card(THUMBNAIL_WIDTH, (252, 252, 252), (204, 204, 204), 1)
         margin = 10
         if text_content:
-            # Create a text box for the content
-            text_rect = fitz.Rect(margin, margin, THUMBNAIL_WIDTH - margin, int(THUMBNAIL_WIDTH * 1.4) - margin)
-            
-            # Truncate to fit thumbnail — ~2000 chars with small font
-            display_text = text_content[:2000]
-            if len(text_content) > 2000:
-                display_text += "\n..."
-            
-            # insert_textbox writes nothing when the text overflows the box
-            # (e.g. long DOCX paragraphs), so shrink the excerpt until it fits.
-            while True:
-                overflow = page.insert_textbox(
-                    text_rect,
-                    display_text,
-                    fontsize=6,
-                    color=(0.2, 0.2, 0.2),
-                    fontname="helv"
-                )
-                if overflow >= 0 or len(display_text) <= 40:
-                    break
-                display_text = display_text[:int(len(display_text) * 0.85)].rstrip() + "\n..."
+            _draw_text(image, draw, text_content[:4000], 6, margin, (51, 51, 51))
         else:
-            # Fallback: Draw placeholder lines
-            line_height = 12
-            y = margin + 30
-            
-            # Draw a "T" icon at top
-            text_rect = fitz.Rect(margin, margin, margin + 30, margin + 25)
-            page.insert_textbox(text_rect, "T", fontsize=20, color=(0.4, 0.4, 0.6))
-            
+            # Fallback: a "T" icon above placeholder lines
+            draw.text((margin, margin), "T", font=_font(20), fill=(102, 102, 153))
+            line_width = THUMBNAIL_WIDTH - 2 * margin
             for i in range(10):
-                line_width = THUMBNAIL_WIDTH - 2 * margin
-                if i % 3 == 2:
-                    line_width = line_width * 0.7
-                
-                page.draw_line(
-                    fitz.Point(margin, y),
-                    fitz.Point(margin + line_width, y),
-                    color=(0.7, 0.7, 0.7),
-                    width=2
-                )
-                y += line_height
+                y = margin + 30 + 12 * i
+                draw.line((margin, y, margin + line_width * (0.7 if i % 3 == 2 else 1), y), fill=(178, 178, 178), width=2)
         
-        # Render to pixmap and save atomically (an old file stays intact on failure)
-        pix = page.get_pixmap(alpha=False)
-        doc.close()
+        # Save atomically (an old file stays intact on failure)
         fd, tmp_path = tempfile.mkstemp(suffix=".png", dir=os.path.dirname(output_path))
         os.close(fd)
         try:
-            pix.save(tmp_path)
+            image.save(tmp_path, "PNG")
             os.replace(tmp_path, output_path)
         finally:
             if os.path.exists(tmp_path):
@@ -726,9 +622,6 @@ def get_text_thumbnail(
         logger.info(f"Created text thumbnail: {output_path}")
         return output_path
         
-    except ImportError:
-        logger.error("PyMuPDF (fitz) is not installed")
-        return fallback_path
     except Exception as e:
         logger.error(f"Error generating text thumbnail: {e}")
         return fallback_path
@@ -755,8 +648,6 @@ def get_text_preview(
         Path to the generated preview, or None if generation failed
     """
     try:
-        import fitz
-        
         output_path = get_preview_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
         if os.path.exists(output_path):
@@ -779,67 +670,23 @@ def get_text_preview(
             text_content = '\n'.join(line for line in lines if line.strip())
         
         # Create a document-like image with actual text content at high resolution
-        doc = fitz.open()
-        page = doc.new_page(width=PREVIEW_WIDTH, height=int(PREVIEW_WIDTH * 1.4))
-        
-        # Fill with white/off-white background
-        page.draw_rect(page.rect, color=(0.9, 0.9, 0.9), fill=(0.98, 0.98, 0.98))
-        
-        # Draw border
-        page.draw_rect(page.rect, color=(0.7, 0.7, 0.7), width=2)
-        
-        # Draw actual text content if available
+        image, draw = _draw_card(PREVIEW_WIDTH, (250, 250, 250), (178, 178, 178), 2)
         margin = 40
         if text_content:
-            # Create a text box for the content
-            text_rect = fitz.Rect(margin, margin, PREVIEW_WIDTH - margin, int(PREVIEW_WIDTH * 1.4) - margin)
-            
-            # Show as much text as fits the preview page
-            display_text = text_content[:16000]
-            if len(text_content) > 16000:
-                display_text += "\n\n..."
-            
-            # Insert text with readable font size
-            page.insert_textbox(
-                text_rect,
-                display_text,
-                fontsize=14,
-                color=(0.15, 0.15, 0.15),
-                fontname="helv"
-            )
+            _draw_text(image, draw, text_content[:32000], 14, margin, (38, 38, 38))
         else:
-            # Fallback: Draw placeholder
-            header_rect = fitz.Rect(margin, margin, PREVIEW_WIDTH - margin, margin + 60)
-            page.insert_textbox(header_rect, "Pasted Text", fontsize=36, color=(0.3, 0.3, 0.5))
-            
-            # Draw placeholder lines
-            line_height = 24
-            y = margin + 100
-            
+            # Fallback: a heading above placeholder lines
+            draw.text((margin, margin), "Pasted Text", font=_font(36), fill=(76, 76, 128))
+            line_width = PREVIEW_WIDTH - 2 * margin
             for i in range(20):
-                line_width = PREVIEW_WIDTH - 2 * margin
-                if i % 3 == 2:
-                    line_width = line_width * 0.7
-                
-                page.draw_line(
-                    fitz.Point(margin, y),
-                    fitz.Point(margin + line_width, y),
-                    color=(0.7, 0.7, 0.7),
-                    width=3
-                )
-                y += line_height
+                y = margin + 100 + 24 * i
+                draw.line((margin, y, margin + line_width * (0.7 if i % 3 == 2 else 1), y), fill=(178, 178, 178), width=3)
         
-        # Render to pixmap and save
-        pix = page.get_pixmap(alpha=False)
-        pix.save(output_path)
-        doc.close()
+        image.save(output_path, "PNG")
         
         logger.info(f"Created text preview: {output_path}")
         return output_path
         
-    except ImportError:
-        logger.error("PyMuPDF (fitz) is not installed")
-        return None
     except Exception as e:
         logger.error(f"Error generating text preview: {e}")
         return None
@@ -939,14 +786,18 @@ def _norm_word(w):
     return _re.sub(r"^[^\w]+|[^\w]+$", "", (w or "").lower())
 
 
+def _rounded(rect):
+    return [round(min(max(value, 0.0), 1.0), 4) for value in rect]
+
+
 def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     """R13: token-anchored WHOLE-sentence span.
 
-    When ``page.search_for(full_needle)`` fails because the PDF text layer has a
+    When ``page.search(full_needle)`` fails because the PDF text layer has a
     soft line break / hyphenation that the extracted needle lacks, locate the
     sentence by its endpoints instead of as one contiguous string:
 
-      1. ``page.get_text('words')`` → ordered (rect, word) tokens in reading order.
+      1. ``page.words()`` → ordered (rect, word) tokens in reading order.
       2. Fuzzy-align the first ``anchor_n`` normalized needle words to a START
          token and the last ``anchor_n`` normalized needle words to an END token
          that comes after START.
@@ -963,23 +814,11 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     if len(needle_words) < 4:
         return []  # too short to anchor by endpoints — let the prefix fallback handle it
 
-    try:
-        raw = page.get_text("words")  # (x0, y0, x1, y1, word, block, line, word_no)
-    except Exception:
-        return []
-    if not raw:
-        return []
-
-    pw = float(page.rect.width) or 1.0
-    ph = float(page.rect.height) or 1.0
-
     toks = []
-    for w in raw:
-        nw = _norm_word(w[4])
-        if not nw:
-            continue
-        toks.append((float(w[0]), float(w[1]), float(w[2]), float(w[3]),
-                     nw, int(w[5]), int(w[6])))
+    for x0, y0, x1, y1, word, line in page.words():
+        nw = _norm_word(word)
+        if nw:
+            toks.append((x0, y0, x1, y1, nw, line))
     if not toks:
         return []
     page_words = [t[4] for t in toks]
@@ -1064,10 +903,10 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     if (end_i - start_i + 1) > len(needle_words) * 4 + 12:
         return []
 
-    # Union the covered tokens per (block, line) into line rects.
+    # Union the covered tokens per line into line rects.
     by_line = {}
     for t in toks[start_i:end_i + 1]:
-        key = (t[5], t[6])
+        key = t[5]
         x0, y0, x1, y1 = t[0], t[1], t[2], t[3]
         if key in by_line:
             bx0, by0, bx1, by1 = by_line[key]
@@ -1077,9 +916,7 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
 
     rects = []
     for key in sorted(by_line):
-        x0, y0, x1, y1 = by_line[key]
-        rects.append([round(x0 / pw, 4), round(y0 / ph, 4),
-                      round(x1 / pw, 4), round(y1 / ph, 4)])
+        rects.append(_rounded(by_line[key]))
         if len(rects) >= max_rects:
             break
     return rects
@@ -1090,8 +927,9 @@ def _search_pages_for_text(pages, text, max_rects=12):
     text is found, else (None, []). Never fabricates a position. Rects are 0..1
     page-normalized so they overlay at any display size.
 
-    Match order per page (R13):
-      1. ``search_for`` the full text / first sentence (contiguous match).
+    The full text on any page comes first: a shorter part of it often occurs
+    on earlier pages, too. Match order per page after that (R13):
+      1. ``search`` for the first sentence (contiguous match).
       2. If that fails, a TOKEN-ANCHORED whole-sentence span (union of word
          rects between the fuzzy-aligned first + last words) — so a sentence
          broken by a soft line break / hyphenation is still highlighted whole.
@@ -1103,24 +941,21 @@ def _search_pages_for_text(pages, text, max_rects=12):
     # prefix (index -1 when present), which is the explicit last-resort fallback.
     words = (text or "").split()
     has_prefix_fallback = len(words) > 5
-    contiguous = cands[:-1] if has_prefix_fallback else cands
+    full, *contiguous = cands[:-1] if has_prefix_fallback else cands
 
     for pno, page in enumerate(pages):
-        pw = float(page.rect.width) or 1.0
-        ph = float(page.rect.height) or 1.0
+        hits = page.search(full)
+        if hits:
+            return pno, [_rounded(rect) for rect in hits[:max_rects]]
+
+    for pno, page in enumerate(pages):
         rects = []
-        # 1) contiguous search_for on the full text / first sentence.
+        # 1) contiguous search for the first sentence.
         for needle in contiguous:
             if len(needle) < 8:
                 continue
-            try:
-                hits = page.search_for(needle)
-            except Exception:
-                hits = []
-            if hits:
-                for r in hits[:max_rects]:
-                    rects.append([round(r.x0 / pw, 4), round(r.y0 / ph, 4),
-                                  round(r.x1 / pw, 4), round(r.y1 / ph, 4)])
+            rects = [_rounded(rect) for rect in page.search(needle)[:max_rects]]
+            if rects:
                 break
         if rects:
             return pno, rects
@@ -1134,18 +969,11 @@ def _search_pages_for_text(pages, text, max_rects=12):
     if has_prefix_fallback:
         prefix = cands[-1]
         for pno, page in enumerate(pages):
-            pw = float(page.rect.width) or 1.0
-            ph = float(page.rect.height) or 1.0
             if len(prefix) < 8:
                 break
-            try:
-                hits = page.search_for(prefix)
-            except Exception:
-                hits = []
+            hits = page.search(prefix)
             if hits:
-                return pno, [[round(r.x0 / pw, 4), round(r.y0 / ph, 4),
-                              round(r.x1 / pw, 4), round(r.y1 / ph, 4)]
-                             for r in hits[:max_rects]]
+                return pno, [_rounded(rect) for rect in hits[:max_rects]]
     return None, []
 
 
@@ -1153,7 +981,7 @@ def locate_text_spans_in_pdf(pdf_path, targets, max_pages=80):
     """Locate target texts inside a PDF and return normalized rectangles.
 
     For each target ({text, span_index, span_type, band, reason, model_score,
-    ref_id, ref_text}) search the PDF with PyMuPDF, returning the page index and
+    ref_id, ref_text}) search the PDF, returning the page index and
     rect(s) in normalized 0..1 page coordinates (render-independent, so the
     frontend can overlay them on the page image at any display size). Uses
     progressively shorter needles (full text, first sentence, first N words) to
@@ -1182,43 +1010,31 @@ def locate_text_spans_in_pdf(pdf_path, targets, max_pages=80):
         }
 
     try:
-        import fitz  # PyMuPDF
-    except Exception:
+        pages = PdfPages(pdf_path, max_pages)
+    except pdfium.PdfiumError:
         return [_empty(t) for t in targets]
-    try:
-        doc = fitz.open(pdf_path)
-    except Exception:
-        return [_empty(t) for t in targets]
-    try:
-        npages = min(doc.page_count, max_pages)
-        pages = [doc.load_page(p) for p in range(npages)]
-        for t in targets:
-            text = (t.get("text") or "").strip()
-            ref_text = (t.get("ref_text") or "").strip()
-            res = {
-                "span_index": t.get("span_index"),
-                "span_type": t.get("span_type"),
-                "band": t.get("band"),
-                "reason": t.get("reason"),
-                "model_score": t.get("model_score"),
-                # ref_id is echoed for every span (incl. AI spans) — never dropped.
-                "ref_id": t.get("ref_id"),
-                "found": False, "page": None, "rects": [],
-                # reference-list entry rect (in-PDF jump target); never fabricated.
-                "ref_found": False, "ref_page": None, "ref_rects": [],
-            }
-            if len(text) >= 8:
-                pno, rects = _search_pages_for_text(pages, text)
-                if rects:
-                    res.update(found=True, page=pno, rects=rects)
-            if len(ref_text) >= 8:
-                rpno, rrects = _search_pages_for_text(pages, ref_text)
-                if rrects:
-                    res.update(ref_found=True, ref_page=rpno, ref_rects=rrects)
-            out.append(res)
-        return out
-    finally:
-        try:
-            doc.close()
-        except Exception:
-            pass
+    for t in targets:
+        text = (t.get("text") or "").strip()
+        ref_text = (t.get("ref_text") or "").strip()
+        res = {
+            "span_index": t.get("span_index"),
+            "span_type": t.get("span_type"),
+            "band": t.get("band"),
+            "reason": t.get("reason"),
+            "model_score": t.get("model_score"),
+            # ref_id is echoed for every span (incl. AI spans) — never dropped.
+            "ref_id": t.get("ref_id"),
+            "found": False, "page": None, "rects": [],
+            # reference-list entry rect (in-PDF jump target); never fabricated.
+            "ref_found": False, "ref_page": None, "ref_rects": [],
+        }
+        if len(text) >= 8:
+            pno, rects = _search_pages_for_text(pages, text)
+            if rects:
+                res.update(found=True, page=pno, rects=rects)
+        if len(ref_text) >= 8:
+            rpno, rrects = _search_pages_for_text(pages, ref_text)
+            if rrects:
+                res.update(ref_found=True, ref_page=rpno, ref_rects=rrects)
+        out.append(res)
+    return out

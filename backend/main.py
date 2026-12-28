@@ -4743,82 +4743,53 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
 
     For each correction target, locate the cited text via
     ``locate_text_spans_in_pdf`` (the same locator the highlight path uses),
-    strike it out (``page.add_strikeout_annot``) and attach a text note
-    (``page.add_text_annot``) carrying the verified corrected line. For inline
+    strike it out and attach a text note carrying the verified corrected line. For inline
     renumber, each ``marker_shifts`` row's OLD marker (e.g. ``[9]``) is located on
     its page and annotated with its NEW form (e.g. ``[10]``).
 
     Never fabricates a position: a target/marker that can't be located is simply
     skipped. Returns the annotated PDF path, or None when nothing was annotated."""
     try:
-        import fitz
+        from backend.pdf_annotations import CorrectionMarks
+        from backend.pdf_text import PdfPages
         from backend.thumbnail import locate_text_spans_in_pdf
+        marks = CorrectionMarks(pdf_path)
         added = 0
-        doc = fitz.open(pdf_path)
-        try:
-            located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
-            by_index = {i: t for i, t in enumerate(targets)}
-            for i, r in enumerate(located):
-                if not r.get("found"):
-                    continue
-                t = by_index.get(i, {})
-                corrected = (t.get("corrected") or "").strip()
-                page = doc.load_page(r["page"])
-                pw, ph = float(page.rect.width), float(page.rect.height)
-                note_pt = None
-                for nx0, ny0, nx1, ny1 in r["rects"]:
-                    rect = fitz.Rect(nx0 * pw, ny0 * ph, nx1 * pw, ny1 * ph)
-                    try:
-                        page.add_strikeout_annot(rect)
-                    except Exception:
-                        pass
-                    if note_pt is None:
-                        note_pt = fitz.Point(rect.x1, rect.y0)
+        located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
+        for target, place in zip(targets, located):
+            if not place.get("found"):
+                continue
+            for rect in place["rects"]:
+                marks.strike_out(place["page"], rect)
+                added += 1
+            # Attach the corrected line as a sticky text note anchored at the
+            # end of the struck text (the should-be side of the change).
+            corrected = (target.get("corrected") or "").strip()
+            if corrected and place["rects"]:
+                marks.note(place["page"], place["rects"][0], "SourceVerifier correction", f"Should be: {corrected}")
+        # Inline renumber: annotate each OLD marker with its NEW form.
+        pages = PdfPages(pdf_path) if marker_shifts else []
+        for sm in (marker_shifts or []):
+            if not isinstance(sm, dict):
+                continue
+            old_m = (sm.get("marker") or "").strip()
+            new_m = (sm.get("new_marker") or "").strip()
+            if not old_m or not new_m or old_m == new_m:
+                continue
+            for number, page in enumerate(pages):
+                hits = page.search(old_m)
+                if hits:  # annotate the first occurrence only (the marker's offset)
+                    marks.strike_out(number, hits[0])
+                    marks.note(number, hits[0], "SourceVerifier renumber", f"Renumber: {old_m} -> {new_m}")
                     added += 1
-                # Attach the corrected line as a sticky text note anchored at the
-                # end of the struck text (the should-be side of the change).
-                if corrected and note_pt is not None:
-                    try:
-                        annot = page.add_text_annot(note_pt, f"Should be: {corrected}")
-                        annot.set_info(title="SourceVerifier correction")
-                        annot.update()
-                    except Exception:
-                        pass
-            # Inline renumber: annotate each OLD marker with its NEW form.
-            for sm in (marker_shifts or []):
-                if not isinstance(sm, dict):
-                    continue
-                old_m = (sm.get("marker") or "").strip()
-                new_m = (sm.get("new_marker") or "").strip()
-                if not old_m or not new_m or old_m == new_m:
-                    continue
-                for page in doc:
-                    try:
-                        hits = page.search_for(old_m)
-                    except Exception:
-                        hits = []
-                    if not hits:
-                        continue
-                    rect = hits[0]
-                    try:
-                        page.add_strikeout_annot(rect)
-                        annot = page.add_text_annot(
-                            fitz.Point(rect.x1, rect.y0), f"Renumber: {old_m} -> {new_m}")
-                        annot.set_info(title="SourceVerifier renumber")
-                        annot.update()
-                        added += 1
-                    except Exception:
-                        pass
-                    break  # annotate the first occurrence only (the marker's offset)
-            if not added:
-                return None
-            out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
-            os.makedirs(out_dir, exist_ok=True)
-            out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
-            doc.save(out_path, garbage=3, deflate=True)
-            return out_path
-        finally:
-            doc.close()
+                    break
+        if not added:
+            return None
+        out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
+        marks.save(out_path)
+        return out_path
     except Exception as e:
         logger.warning("PDF correction annotation failed: %s", e)
         return None

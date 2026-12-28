@@ -1,0 +1,70 @@
+"""Correction marks lie on the text, also on cropped and turned pages."""
+
+import io
+
+import pytest
+from PIL import ImageChops, ImageOps
+from pypdf import PdfReader, PdfWriter
+
+from backend.pdf_annotations import CorrectionMarks
+from backend.pdf_text import PdfPages
+from refchecker.utils import pdfium
+from tests.unit.pdf_page_samples import annotations, pdf, text_at
+
+
+def _marked(tmp_path, data):
+    source, target = tmp_path / "a.pdf", tmp_path / "marked.pdf"
+    source.write_bytes(data)
+    rect, = next(iter(PdfPages(source))).search("Needle")
+    marks = CorrectionMarks(source)
+    marks.strike_out(0, rect)
+    marks.note(0, rect, "Title", "Should be: Nadel → ü")
+    marks.save(target)
+    return rect, target
+
+
+def _bounds(mask):
+    """Box around the white part of a mask, as shares of the image."""
+    left, top, right, bottom = mask.point(lambda value: 255 * (value > 100)).getbbox()
+    return left / mask.width, top / mask.height, right / mask.width, bottom / mask.height
+
+
+@pytest.mark.parametrize("cropbox", [None, (100, 500, 300, 700)])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_marks_are_drawn_on_the_text(tmp_path, rotate, cropbox):
+    rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle"), rotate=rotate, cropbox=cropbox))
+
+    text = _bounds(ImageOps.invert(pdfium.render_page(tmp_path / "a.pdf", 0, 1200).convert("L")))
+    red, green, _ = pdfium.render_page(target, 0, 1200).split()
+    line = _bounds(ImageChops.subtract(red, green))
+
+    along = 1 if rotate % 180 else 0  # On a page turned by 90 degrees the word runs up or down.
+    assert line[along] == pytest.approx(rect[along], abs=0.01) and line[along + 2] == pytest.approx(rect[along + 2], abs=0.01)
+    for start, end in ((0, 2), (1, 3)):
+        assert text[start] - 0.01 <= line[start] and line[end] <= text[end] + 0.01
+
+
+def test_note_keeps_title_and_text(tmp_path):
+    _rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle")))
+
+    strike, note = [entry for _, entry in annotations(target)]
+
+    assert strike["/Subtype"] == "/StrikeOut" and len(strike["/QuadPoints"]) == 8
+    assert (note["/Subtype"], note["/T"], note["/Contents"]) == ("/Text", "Title", "Should be: Nadel → ü")
+
+
+def test_original_bytes_stay_untouched(tmp_path):
+    data = pdf(text_at(150, 600, "Needle"))
+
+    assert _marked(tmp_path, data)[1].read_bytes().startswith(data)
+
+
+def test_file_without_password_but_with_restrictions(tmp_path):
+    writer, out = PdfWriter(io.BytesIO(pdf(text_at(150, 600, "Needle")))), io.BytesIO()
+    writer.encrypt("", "owner", algorithm="RC4-128")
+    writer.write(out)
+
+    target = _marked(tmp_path, out.getvalue())[1]
+
+    assert not PdfReader(target).is_encrypted
+    assert len(annotations(target)) == 2

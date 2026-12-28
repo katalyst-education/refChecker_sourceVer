@@ -3,7 +3,7 @@
 Two surfaces are exercised:
 
   1. The corrections-annotated PDF (``GET /api/preview/<id>/corrections-annotated-pdf``
-     and its ``_annotate_pdf_corrections`` worker): a real PyMuPDF artifact with
+     and its ``_annotate_pdf_corrections`` worker): a real PDF with
      strikeout + text-note annotations on the located cited text, plus annotated
      inline-renumber markers — or a clean 404 when there are no real corrections.
 
@@ -22,6 +22,7 @@ import os
 import pytest
 
 from backend import export
+from tests.unit.pdf_page_samples import annotations, pdf as make_pdf, text_at
 
 
 # --------------------------------------------------------------------------- #
@@ -29,7 +30,7 @@ from backend import export
 # --------------------------------------------------------------------------- #
 
 # The cited TITLE and one inline marker both appear verbatim in the PDF text so
-# the locator (search_for) and the renumber marker search can anchor on them.
+# the locator and the renumber marker search can anchor on them.
 _CITED_TITLE = "Attention Is All You Needed"          # cited (wrong tense)
 _CORRECT_TITLE = "Attention Is All You Need"           # verified should-be
 _PDF_BODY = (
@@ -39,12 +40,8 @@ _PDF_BODY = (
 
 
 def _make_pdf(path):
-    import fitz
-    doc = fitz.open()
-    page = doc.new_page()
-    page.insert_textbox(fitz.Rect(40, 40, 540, 760), _PDF_BODY, fontsize=11)
-    doc.save(path)
-    doc.close()
+    with open(path, "wb") as target:
+        target.write(make_pdf(text_at(40, 740, *_PDF_BODY.splitlines())))
 
 
 def _check_with_correction():
@@ -83,8 +80,7 @@ def _check_with_correction():
 
 def test_annotate_pdf_corrections_round_trip(tmp_path):
     """The worker produces a real %PDF carrying strikeout + text-note annotations
-    on the located cited text (round-tripped by reopening with PyMuPDF)."""
-    import fitz
+    on the located cited text (round-tripped by reopening the file)."""
     from backend import main as backend_main
 
     pdf = tmp_path / "paper.pdf"
@@ -103,27 +99,16 @@ def test_annotate_pdf_corrections_round_trip(tmp_path):
         assert fh.read(5) == b"%PDF-"
 
     # Reopen and confirm the annotations are real PDF objects.
-    doc = fitz.open(out)
-    try:
-        kinds = []
-        note_texts = []
-        for page in doc:
-            for annot in page.annots() or []:
-                kinds.append(annot.type[1])  # human-readable annot subtype
-                info = annot.info or {}
-                note_texts.append((info.get("content") or ""))
-        doc_text = " ".join(note_texts)
-    finally:
-        doc.close()
-    assert "StrikeOut" in kinds, kinds
-    assert any(t.startswith("Text") for t in kinds), kinds  # the sticky note
+    kinds = [entry["/Subtype"] for _, entry in annotations(out)]
+    doc_text = " ".join(entry.get("/Contents", "") for _, entry in annotations(out))
+    assert "/StrikeOut" in kinds, kinds
+    assert "/Text" in kinds, kinds  # the sticky note
     assert _CORRECT_TITLE in doc_text  # the should-be line is carried in the note
 
 
 def test_annotate_renumber_markers(tmp_path):
     """An inline-renumber shift (e.g. ``[9]`` -> ``[10]``) is located on the page
     and annotated with its new form."""
-    import fitz
     from backend import main as backend_main
 
     pdf = tmp_path / "paper.pdf"
@@ -134,14 +119,7 @@ def test_annotate_renumber_markers(tmp_path):
         str(pdf), [], shifts, str(tmp_path), check_id=7)
     assert out and os.path.exists(out)
 
-    doc = fitz.open(out)
-    try:
-        contents = []
-        for page in doc:
-            for annot in page.annots() or []:
-                contents.append((annot.info or {}).get("content") or "")
-    finally:
-        doc.close()
+    contents = [entry.get("/Contents", "") for _, entry in annotations(out)]
     assert any("[9]" in c and "[10]" in c for c in contents), contents
 
 

@@ -1,7 +1,6 @@
 import asyncio
 import os
 import sqlite3
-import sys
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +15,7 @@ from backend.database import Database
 from backend.main import _clear_cache_directory
 from refchecker.checkers.springer_nature import SpringerNatureReferenceChecker
 from refchecker.utils import cache_utils
+from tests.unit.reference_file_samples import pdf
 
 ADMIN = SimpleNamespace(is_admin=True)
 REFUSED = "This folder contains other files. Choose an empty folder or an existing SourceVerifier cache."
@@ -38,25 +38,6 @@ def _tree(root):
 
 def _files(root):
     return {path for path in Path(root).rglob("*") if path.is_file() or path.is_symlink()}
-
-
-def _fake_fitz():
-    """Just enough PyMuPDF for the corrections writer to save its file."""
-    annot = SimpleNamespace(set_info=lambda **_: None, update=lambda: None)
-    page = SimpleNamespace(
-        search_for=lambda _: [SimpleNamespace(x1=1, y0=1)],
-        add_strikeout_annot=lambda _: None,
-        add_text_annot=lambda *_: annot,
-    )
-
-    class Document(list):
-        def save(self, path, **_):
-            Path(path).write_bytes(b"%PDF")
-
-        def close(self):
-            pass
-
-    return SimpleNamespace(open=lambda _: Document([page]), Point=lambda *_: None)
 
 
 def _fill_cache(cache_dir, monkeypatch):
@@ -102,9 +83,10 @@ def _fill_cache(cache_dir, monkeypatch):
     api_main._write_cached_paper_text(str(cache_dir / "paper_text" / "12.txt"), "body")
     api_main._publish_preview_pdf(
         lambda _source, out, _title: _put(out), "source", str(cache_dir / "paper_text" / "12.gen.pdf"), None)
-    monkeypatch.setitem(sys.modules, "fitz", _fake_fitz())
+    paper = cache_dir.parent / "paper.pdf"
+    paper.write_bytes(pdf(["As shown in [9]"]))
     assert api_main._annotate_pdf_corrections(
-        "x.pdf", [], [{"marker": "[9]", "new_marker": "[10]"}], root, 12)
+        str(paper), [], [{"marker": "[9]", "new_marker": "[10]"}], root, 12)
     _put(cache_dir / "annotated" / "12-highlighted.pdf")  # earlier versions
 
 

@@ -9,12 +9,12 @@ untouched.
 import os
 from pathlib import Path
 
-import fitz
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend import main as backend_main
+from backend import thumbnail
 from backend.auth import UserInfo, require_user
 from backend.thumbnail import THUMBNAIL_WIDTH, get_text_thumbnail, get_thumbnail_cache_path
 
@@ -36,12 +36,9 @@ def _dark_pixels(path) -> int:
 def _write_blank_card(path: Path) -> None:
     """Reproduce the pre-B11 output: background + frame, no text."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc = fitz.open()
-    page = doc.new_page(width=THUMBNAIL_WIDTH, height=int(THUMBNAIL_WIDTH * 1.4))
-    page.draw_rect(page.rect, color=(0.95, 0.95, 0.95), fill=(0.99, 0.99, 0.99))
-    page.draw_rect(page.rect, color=(0.8, 0.8, 0.8), width=1)
-    page.get_pixmap(alpha=False).save(str(path))
-    doc.close()
+    card = Image.new("RGB", (THUMBNAIL_WIDTH, int(THUMBNAIL_WIDTH * 1.4)), (252, 252, 252))
+    ImageDraw.Draw(card).rectangle((0, 0, card.width - 1, card.height - 1), outline=(204, 204, 204))
+    card.save(path)
     os.utime(path, (OLD_MTIME, OLD_MTIME))
     assert _dark_pixels(path) == 0
 
@@ -92,7 +89,7 @@ def test_regeneration_error_falls_back_to_old_file(monkeypatch, tmp_path):
     def _boom(*_args, **_kwargs):
         raise RuntimeError("render failed")
 
-    monkeypatch.setattr(fitz, "open", _boom)
+    monkeypatch.setattr(thumbnail, "_draw_text", _boom)
 
     path = get_text_thumbnail(1, "", str(text_file), source_identifier=str(text_file), cache_dir=cache_dir)
 

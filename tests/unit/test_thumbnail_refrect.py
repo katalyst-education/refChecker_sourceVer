@@ -7,27 +7,13 @@ every span and returning normalized 0..1 page coordinates. It must NEVER fabrica
 a position: an entry that cannot be found returns ``ref_found=False``.
 """
 
-import pytest
-
-fitz = pytest.importorskip("fitz")
-
 from backend.thumbnail import locate_text_spans_in_pdf
+from tests.unit.pdf_page_samples import pdf as make_pdf, text_at
 
 
 def _build_pdf(path, body_sentence, ref_entry):
     """A 2-page PDF: a body sentence on page 1, a reference-list entry on page 2."""
-    doc = fitz.open()
-    page1 = doc.new_page()
-    page1.insert_textbox(fitz.Rect(72, 72, 520, 200), body_sentence, fontname="helv", fontsize=11)
-    page2 = doc.new_page()
-    page2.insert_textbox(
-        fitz.Rect(72, 72, 520, 300),
-        "References\n\n" + ref_entry,
-        fontname="helv",
-        fontsize=11,
-    )
-    doc.save(str(path))
-    doc.close()
+    path.write_bytes(make_pdf(text_at(72, 700, body_sentence), text_at(72, 700, "References", "", ref_entry)))
 
 
 def test_ref_entry_rect_located_on_its_page(tmp_path):
