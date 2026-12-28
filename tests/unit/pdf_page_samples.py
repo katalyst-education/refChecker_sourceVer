@@ -4,7 +4,7 @@ import io
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject,
-                           RectangleObject)
+                           RectangleObject, TextStringObject)
 
 
 def _literal(line):
@@ -34,6 +34,26 @@ def pdf(*contents, size=(612, 792), rotate=0, cropbox=None):
             page[NameObject("/Rotate")] = NumberObject(rotate)
         if cropbox:
             page[NameObject("/CropBox")] = RectangleObject(cropbox)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def filled_form(rect=(100, 400, 200, 450)):
+    """A page with a form field that shows a red box."""
+    writer = PdfWriter(io.BytesIO(pdf("")))
+    left, bottom, right, top = rect
+    look = DecodedStreamObject()
+    look.set_data(f"1 0 0 rg 0 0 {right - left} {top - bottom} re f".encode())
+    look.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
+                 NameObject("/BBox"): RectangleObject((0, 0, right - left, top - bottom))})
+    field = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+        NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("name"), NameObject("/F"): NumberObject(4),
+        NameObject("/Rect"): RectangleObject(rect),
+        NameObject("/AP"): DictionaryObject({NameObject("/N"): writer._add_object(look)})}))
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([field])
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): ArrayObject([field])})
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()

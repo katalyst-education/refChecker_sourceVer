@@ -5,10 +5,13 @@ one after the other, to one helper process (pdfium_worker.py), which is ended wh
 Every failure is a PdfiumError.
 """
 
+import hashlib
+import os
 import pickle
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, Tuple
@@ -17,12 +20,21 @@ TIMEOUT_SECONDS = 10  # The slowest of 330 real pages took 1.5.
 _QUEUE_SECONDS = 60
 MAX_PIXELS = 40_000_000
 
+# A stopped call is not tried again for a while, nor is a file with several of them.
+REFUSE_SECONDS = 600
+STOPS_PER_FILE = 3
+
 _LOCK = threading.Lock()
 _worker = None
+_stopped = {}  # file: (time of the last stop, stopped calls)
 
 
 class PdfiumError(Exception):
     """The file is damaged or protected, or takes too much time or memory."""
+
+
+class PdfiumStopped(PdfiumError):
+    """The call took too much time or memory."""
 
 
 class PageView(NamedTuple):
@@ -70,32 +82,62 @@ def extract_text(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize):
     return "\n".join(text.strip() for text, _boxes in pages).strip()
 
 
-def _call(name, *arguments):
-    global _worker
+def _call(name, source, *arguments):
+    file, call = _identity(source), (name, *arguments)
     if not _LOCK.acquire(timeout=_QUEUE_SECONDS):
         raise PdfiumError("PDFium is busy")
     try:
-        if _worker is None or _worker.poll() is not None:
-            _worker = _start_worker()
-        worker, retire = _worker, True
-        timer = threading.Timer(TIMEOUT_SECONDS, worker.kill)
-        timer.daemon = True
-        timer.start()
+        since, calls = _stopped.get(file, (0, ()))
+        if time.monotonic() - since < REFUSE_SECONDS and (call in calls or len(calls) >= STOPS_PER_FILE):
+            raise PdfiumStopped(f"PDFium was stopped on this file before {name}")
         try:
-            pickle.dump((name, arguments), worker.stdin)
-            worker.stdin.flush()
-            done, value, retire = pickle.load(worker.stdout)
-        except (OSError, EOFError, pickle.UnpicklingError) as error:
-            raise PdfiumError(f"PDFium was stopped during {name}") from error
-        finally:
-            timer.cancel()
-            if retire:
-                _end(worker)
-                _worker = None
-    except OSError as error:
-        raise PdfiumError(f"PDFium could not be started: {error}") from error
+            return _ask_worker(name, (source, *arguments))
+        except PdfiumStopped:
+            _remember_stop(file, call)
+            raise
     finally:
         _LOCK.release()
+
+
+def _identity(source):
+    if isinstance(source, bytes):
+        return hashlib.sha256(source).digest()
+    try:
+        status = os.stat(source)
+        return str(source), status.st_mtime_ns, status.st_size
+    except OSError:
+        return str(source)
+
+
+def _remember_stop(file, call):
+    now = time.monotonic()
+    for other in [other for other, (since, _) in _stopped.items() if now - since >= REFUSE_SECONDS]:
+        del _stopped[other]
+    _stopped[file] = now, {call, *_stopped.get(file, (now, ()))[1]}
+
+
+def _ask_worker(name, arguments):
+    global _worker
+    if _worker is None or _worker.poll() is not None:
+        try:
+            _worker = _start_worker()
+        except OSError as error:
+            raise PdfiumError(f"PDFium could not be started: {error}") from error
+    worker, retire = _worker, True
+    timer = threading.Timer(TIMEOUT_SECONDS, worker.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        pickle.dump((name, arguments), worker.stdin)
+        worker.stdin.flush()
+        done, value, retire = pickle.load(worker.stdout)
+    except (OSError, EOFError, pickle.UnpicklingError) as error:
+        raise PdfiumStopped(f"PDFium was stopped during {name}") from error
+    finally:
+        timer.cancel()
+        if retire:
+            _end(worker)
+            _worker = None
     if not done:
         raise PdfiumError(value)
     return value

@@ -8,6 +8,7 @@ import os
 import logging
 from functools import lru_cache
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 import asyncio
@@ -27,6 +28,9 @@ THUMBNAIL_DPI = 150  # Higher DPI for sharper text rendering
 
 # Preview settings (larger image for overlay view)
 PREVIEW_WIDTH = 1600  # Target width in pixels for preview/overlay
+
+# Texts that could not be looked up in this time count as not found.
+LOCATE_SECONDS = 30
 
 
 def get_thumbnail_cache_path(
@@ -779,6 +783,7 @@ def _progressive_needles(text):
     return cands
 
 
+@lru_cache(maxsize=65536)
 def _norm_word(w):
     """Lowercase a token and strip leading/trailing punctuation so hyphenation,
     quotes and trailing periods don't defeat first/last-word anchoring."""
@@ -797,11 +802,11 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     soft line break / hyphenation that the extracted needle lacks, locate the
     sentence by its endpoints instead of as one contiguous string:
 
-      1. ``page.words()`` → ordered (rect, word) tokens in reading order.
+      1. ``page.words`` → words with their positions in reading order.
       2. Fuzzy-align the first ``anchor_n`` normalized needle words to a START
          token and the last ``anchor_n`` normalized needle words to an END token
          that comes after START.
-      3. Union the rects of every word BETWEEN those anchors (inclusive),
+      3. Union the rects of all text BETWEEN those anchors (inclusive),
          grouped per text line, so the highlight covers the whole sentence —
          not a 5-word prefix.
 
@@ -814,14 +819,10 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     if len(needle_words) < 4:
         return []  # too short to anchor by endpoints — let the prefix fallback handle it
 
-    toks = []
-    for x0, y0, x1, y1, word, line in page.words():
-        nw = _norm_word(word)
-        if nw:
-            toks.append((x0, y0, x1, y1, nw, line))
-    if not toks:
+    words = [(normalized, start, end) for word, start, end in page.words if (normalized := _norm_word(word))]
+    if not words:
         return []
-    page_words = [t[4] for t in toks]
+    page_words = [word[0] for word in words]
     n = len(page_words)
 
     head = needle_words[:anchor_n]
@@ -903,23 +904,7 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     if (end_i - start_i + 1) > len(needle_words) * 4 + 12:
         return []
 
-    # Union the covered tokens per line into line rects.
-    by_line = {}
-    for t in toks[start_i:end_i + 1]:
-        key = t[5]
-        x0, y0, x1, y1 = t[0], t[1], t[2], t[3]
-        if key in by_line:
-            bx0, by0, bx1, by1 = by_line[key]
-            by_line[key] = (min(bx0, x0), min(by0, y0), max(bx1, x1), max(by1, y1))
-        else:
-            by_line[key] = (x0, y0, x1, y1)
-
-    rects = []
-    for key in sorted(by_line):
-        rects.append(_rounded(by_line[key]))
-        if len(rects) >= max_rects:
-            break
-    return rects
+    return [_rounded(rect) for rect in page.rects(words[start_i][1], words[end_i][2])[:max_rects]]
 
 
 def _search_pages_for_text(pages, text, max_rects=12):
@@ -1009,6 +994,7 @@ def locate_text_spans_in_pdf(pdf_path, targets, max_pages=80):
             "ref_found": False, "ref_page": None, "ref_rects": [],
         }
 
+    end = time.monotonic() + LOCATE_SECONDS
     try:
         pages = PdfPages(pdf_path, max_pages)
     except pdfium.PdfiumError:
@@ -1028,6 +1014,9 @@ def locate_text_spans_in_pdf(pdf_path, targets, max_pages=80):
             # reference-list entry rect (in-PDF jump target); never fabricated.
             "ref_found": False, "ref_page": None, "ref_rects": [],
         }
+        if time.monotonic() > end:
+            out.append(res)
+            continue
         if len(text) >= 8:
             pno, rects = _search_pages_for_text(pages, text)
             if rects:

@@ -3,11 +3,13 @@
 import re
 import time
 import unicodedata
-from functools import lru_cache
+from array import array
+from functools import cached_property, lru_cache
 
 from refchecker.utils import pdfium
 
 _READING_SECONDS = 30
+_MAX_CHARS = 3_000_000  # About 1,000 pages of a book.
 _QUOTES = "\"'`´‘’‚‛“”„‟«»‹›"
 _ACCENTS = "¨ˆ^~˜¯˘˙˚¸˝ˇ"
 
@@ -21,6 +23,7 @@ class PdfPages:
         count = pdfium.page_count(path)
         self._count = count if max_pages is None else min(count, max_pages)
         self._seconds = _READING_SECONDS
+        self._chars = 0
 
     def __iter__(self):
         index = 0
@@ -29,7 +32,7 @@ class PdfPages:
             index += 1
 
     def _read_more(self):
-        if len(self._pages) >= self._count or self._seconds <= 0:
+        if len(self._pages) >= self._count or self._seconds <= 0 or self._chars >= _MAX_CHARS:
             return False
         start = time.monotonic()
         try:
@@ -37,6 +40,7 @@ class PdfPages:
         except pdfium.PdfiumError:
             batch = []
         self._seconds -= time.monotonic() - start
+        self._chars += sum(len(text) for text, _boxes in batch)
         self._pages += [PageText(text, boxes) for text, boxes in batch]
         if not batch:
             self._count = len(self._pages)
@@ -59,21 +63,17 @@ class PageText:
         start = text.find(needle) if needle else -1
         while start >= 0:
             end = start + len(needle)
-            rects += self._lines(positions[start], positions[end - 1] + 1)
+            rects += self.rects(positions[start], positions[end - 1] + 1)
             start = text.find(needle, end)
         return rects
 
+    @cached_property
     def words(self):
-        """(x0, y0, x1, y1, word, line number) in reading order."""
-        words, line = [], 0
-        for part in re.finditer(r"\n|\S+", self._text):
-            if part.group() == "\n":
-                line += 1
-            else:
-                words += [(*rect, part.group(), line) for rect in self._lines(*part.span())[:1]]
-        return words
+        """(word, start, end) in reading order; the positions are for rects."""
+        return [(word.group(), *word.span()) for word in re.finditer(r"\S+", self._text)]
 
-    def _lines(self, start, end):
+    def rects(self, start, end):
+        """Rectangles around a part of the text, one per line."""
         rects, new_line = [], True
         for index in range(start, end):
             if self._text[index] == "\n":
@@ -98,7 +98,7 @@ def _searchable(text):
 
     Between two digits a space or hyphen stays: [1-2], [1 2] and [12] are different.
     """
-    kept, positions, gap = [], [], ""
+    kept, positions, gap = [], array("I"), ""
     for position, char in enumerate(text):
         plain = _plain(char)
         if not plain:

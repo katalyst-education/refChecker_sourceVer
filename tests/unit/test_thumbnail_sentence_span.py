@@ -10,6 +10,7 @@ also fails. Rects stay normalized 0..1 and a position is never fabricated.
 
 import textwrap
 
+from backend import thumbnail
 from backend.pdf_text import PdfPages
 from backend.thumbnail import (
     locate_text_spans_in_pdf,
@@ -164,6 +165,16 @@ def test_full_title_on_a_later_page_beats_its_beginning_on_an_earlier_one(tmp_pa
                              text_at(72, 700, title)))
 
     assert locate_text_spans_in_pdf(str(pdf), [{"text": title}])[0]["page"] == 1
+
+
+def test_texts_count_as_not_found_when_time_is_up(tmp_path, monkeypatch):
+    pdf = tmp_path / "paper.pdf"
+    _build_pdf(pdf, "Some words on a page")
+    monkeypatch.setattr(thumbnail, "LOCATE_SECONDS", 0)
+
+    found = locate_text_spans_in_pdf(str(pdf), [{"text": "Some words on a page", "ref_id": n} for n in range(3)])
+
+    assert [(entry["ref_id"], entry["found"]) for entry in found] == [(0, False), (1, False), (2, False)]
 
 
 def test_prefix_fallback_only_when_anchoring_fails(tmp_path):

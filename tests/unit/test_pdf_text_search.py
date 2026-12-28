@@ -86,7 +86,7 @@ def test_page_with_a_million_characters_is_searched_quickly(tmp_path):
     page = _pages(tmp_path, "BT /F1 9 Tf " + f"{sheet} " * 150 + "ET")[0]
 
     start = time.process_time()
-    words = page.words()
+    words = page.words
     page.search("not in there at all")
 
     assert 20_000 < len(words) < 60_000

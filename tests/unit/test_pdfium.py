@@ -1,10 +1,12 @@
 """PDFium runs in a helper process: shared by all threads, limited in time and memory."""
 
+import io
 import threading
 import time
 
 import pytest
-from tests.unit.pdf_page_samples import nested_forms, pdf, text_at
+from pypdf import PdfWriter
+from tests.unit.pdf_page_samples import filled_form, nested_forms, pdf, text_at
 
 from refchecker.utils import pdfium
 
@@ -43,6 +45,53 @@ def test_endless_page_is_stopped_and_the_next_file_works(tmp_path, monkeypatch):
 
     assert time.monotonic() - start < 8
     assert pdfium.extract_text(good) == "Still alive"
+
+
+@pytest.fixture
+def slow_worker(monkeypatch):
+    """Every page image takes too long; returns the calls that reached the worker."""
+    calls = []
+
+    def ask(name, arguments):
+        calls.append((name, *arguments[1:2]))
+        if name == "render_page":
+            raise pdfium.PdfiumStopped("stopped")
+        return 1
+
+    monkeypatch.setattr(pdfium, "_ask_worker", ask)
+    monkeypatch.setattr(pdfium, "_stopped", {})
+    return calls
+
+
+def _render(path, index):
+    with pytest.raises(pdfium.PdfiumError):
+        pdfium.render_page(path, index, 200)
+
+
+def test_stopped_page_is_not_tried_again(tmp_path, slow_worker, monkeypatch):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"first")
+    _render(path, 0)
+    _render(path, 0)
+    assert slow_worker == [("render_page", 0)]
+    assert pdfium.page_count(path) == 1, "one heavy page does not hide the others"
+
+    path.write_bytes(b"another file")
+    _render(path, 0)
+    assert slow_worker.count(("render_page", 0)) == 2
+
+    monkeypatch.setattr(pdfium, "REFUSE_SECONDS", 0)
+    _render(path, 0)
+    assert slow_worker.count(("render_page", 0)) == 3
+
+
+def test_file_with_several_stopped_pages_is_refused(tmp_path, slow_worker):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(b"bomb")
+    for index in range(8):
+        _render(path, index)
+
+    assert len(slow_worker) == pdfium.STOPS_PER_FILE
 
 
 def test_worker_ends_when_a_page_needs_too_much_memory(tmp_path):
@@ -89,6 +138,24 @@ def test_extremely_tall_page_is_scaled_down():
     image = pdfium.render_page(pdf("", size=(1, 14400)), 0, 1600)
 
     assert image.width * image.height <= pdfium.MAX_PIXELS * 1.01
+
+
+def test_filled_form_fields_are_visible():
+    image = pdfium.render_page(filled_form(), 0, 612)
+
+    assert image.getpixel((150, 792 - 425)) == (255, 0, 0)
+    assert image.getpixel((300, 300)) == (255, 255, 255)
+
+
+def test_cropbox_outside_the_page_is_ignored():
+    writer = PdfWriter()
+    for number, cropbox in enumerate([None, (700, 900, 800, 1000), None]):
+        writer.append(io.BytesIO(pdf(text_at(72, 700, f"Page {number}"), cropbox=cropbox)))
+    out = io.BytesIO()
+    writer.write(out)
+
+    assert pdfium.extract_text(out.getvalue()) == "Page 0\nPage 1\nPage 2"
+    assert pdfium.render_page(out.getvalue(), 1, 612).size == (612, 792)
 
 
 def test_missing_page_has_no_image():

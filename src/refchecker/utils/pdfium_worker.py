@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from array import array
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pypdfium2
 import pypdfium2.raw as raw
@@ -30,6 +30,14 @@ _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break fo
 # ---- operations; a source is a path or the bytes of a file ---------------
 
 
+@contextmanager
+def _open_page(document, index):
+    with closing(document[index]) as page:
+        if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
+            page.set_cropbox(*page.get_mediabox())
+        yield page
+
+
 def page_count(source):
     with closing(pypdfium2.PdfDocument(source)) as document:
         return len(document)
@@ -37,7 +45,7 @@ def page_count(source):
 
 def page_view(source, index):
     """Visible box (left, bottom, right, top) and clockwise rotation of a page."""
-    with closing(pypdfium2.PdfDocument(source)) as document, closing(document[index]) as page:
+    with closing(pypdfium2.PdfDocument(source)) as document, _open_page(document, index) as page:
         return page.get_bbox(), page.get_rotation()
 
 
@@ -46,7 +54,8 @@ def render_page(source, index, width, max_pixels):
     with closing(pypdfium2.PdfDocument(source)) as document:
         if not 0 <= index < len(document):
             return None
-        with closing(document[index]) as page:
+        document.init_forms()  # Only then filled form fields can be drawn.
+        with _open_page(document, index) as page:
             page_width, page_height = page.get_size()
             height = max(1, math.ceil(width * page_height / page_width - 0.001))
             shrink = min(1, math.sqrt(max_pixels / (width * height)))
@@ -54,6 +63,8 @@ def render_page(source, index, width, max_pixels):
             with closing(pypdfium2.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)) as bitmap:
                 bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
                 raw.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, raw.FPDF_ANNOT)
+                if document.formenv:
+                    raw.FPDF_FFLDraw(document.formenv, bitmap, page, 0, 0, width, height, 0, raw.FPDF_ANNOT)
                 return width, height, bitmap.stride, bytes(bitmap.buffer)
 
 
@@ -63,9 +74,9 @@ def read_pages(source, start, stop, max_chars, seconds):
     with closing(pypdfium2.PdfDocument(source)) as document:
         for index in range(start, min(stop, len(document))):
             try:
-                with closing(document[index]) as page, closing(page.get_textpage()) as textpage:
+                with _open_page(document, index) as page, closing(page.get_textpage()) as textpage:
                     pages.append(_characters(textpage, page.get_bbox(), page.get_rotation()))
-            except pypdfium2.PdfiumError:  # One damaged page does not hide the others.
+            except (pypdfium2.PdfiumError, ZeroDivisionError):  # One damaged page does not hide the others.
                 pages.append(("", array("f")))
             chars += len(pages[-1][0].strip())
             if chars >= max_chars or time.monotonic() > end:
