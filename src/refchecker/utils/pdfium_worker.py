@@ -9,11 +9,13 @@ This file is run by its path and imports nothing from refchecker, whose import t
 import math
 import os
 import pickle
+import re
 import sys
 import threading
 import time
 from array import array
 from contextlib import closing, contextmanager
+from pathlib import Path
 
 import pypdfium2
 import pypdfium2.raw as raw
@@ -30,6 +32,32 @@ _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break fo
 # ---- operations; a source is a path or the bytes of a file ---------------
 
 
+def _open(source):
+    try:
+        return pypdfium2.PdfDocument(source)
+    except pypdfium2.PdfiumError:
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        completed = _with_new_end(data)
+        if not completed:
+            raise
+        return pypdfium2.PdfDocument(completed)
+
+
+def _with_new_end(data):
+    """The file with a new trailer, so that PDFium looks for the objects itself; None if that cannot help.
+
+    For files that were cut off: they lack the table of objects or the reference to it.
+    """
+    roots = re.findall(rb"/Root\s+(\d+\s+\d+)\s+R", data)
+    if not roots:
+        catalog = data.rfind(b"/Catalog")
+        roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", data[max(0, catalog - 2000):max(0, catalog)])
+    if not roots or re.search(rb"/Encrypt\b|/Filter\s*/Standard\b", data):  # Its text would be garbage.
+        return None
+    end = data.rfind(b"endobj") + len(b"endobj")
+    return data[:end] + b"\ntrailer\n<</Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
+
+
 @contextmanager
 def _open_page(document, index):
     with closing(document[index]) as page:
@@ -39,19 +67,19 @@ def _open_page(document, index):
 
 
 def page_count(source):
-    with closing(pypdfium2.PdfDocument(source)) as document:
+    with closing(_open(source)) as document:
         return len(document)
 
 
 def page_view(source, index):
     """Visible box (left, bottom, right, top) and clockwise rotation of a page."""
-    with closing(pypdfium2.PdfDocument(source)) as document, _open_page(document, index) as page:
+    with closing(_open(source)) as document, _open_page(document, index) as page:
         return page.get_bbox(), page.get_rotation()
 
 
 def render_page(source, index, width, max_pixels):
     """Width, height, bytes per row and BGR pixels of a page; None if there is no such page."""
-    with closing(pypdfium2.PdfDocument(source)) as document:
+    with closing(_open(source)) as document:
         if not 0 <= index < len(document):
             return None
         document.init_forms()  # Only then filled form fields can be drawn.
@@ -71,7 +99,7 @@ def render_page(source, index, width, max_pixels):
 def read_pages(source, start, stop, max_chars, seconds):
     """Text and character boxes of pages; fewer than asked for once there is enough text or time is up."""
     pages, chars, end = [], 0, time.monotonic() + seconds
-    with closing(pypdfium2.PdfDocument(source)) as document:
+    with closing(_open(source)) as document:
         for index in range(start, min(stop, len(document))):
             try:
                 with _open_page(document, index) as page, closing(page.get_textpage()) as textpage:

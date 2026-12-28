@@ -127,6 +127,27 @@ def test_damaged_file_is_an_error(data):
         pdfium.page_count(data)
 
 
+@pytest.mark.parametrize("missing", [20, 40, 120])
+def test_file_with_a_missing_end_is_still_read(tmp_path, missing):
+    data = pdf(text_at(72, 700, "First"), text_at(72, 700, "Second"))[:-missing]
+    path = tmp_path / "a.pdf"
+    path.write_bytes(data)
+
+    for source in (data, path):
+        assert pdfium.extract_text(source) == "First\nSecond"
+        assert pdfium.render_page(source, 1, 612).size == (612, 792)
+
+
+def test_protected_file_with_a_missing_end_is_an_error():
+    writer, out = PdfWriter(io.BytesIO(pdf(text_at(72, 700, "First")))), io.BytesIO()
+    writer.encrypt("", "owner", algorithm="RC4-128")
+    writer.write(out)
+    assert pdfium.extract_text(out.getvalue()) == "First"
+
+    with pytest.raises(pdfium.PdfiumError):
+        pdfium.page_count(out.getvalue()[:-40])
+
+
 def test_text_keeps_line_breaks_and_hyphens_and_skips_hidden_margins():
     page = text_at(72, 700, "First bench-", "mark line", "last") + text_at(72, 20, "Printer mark")
 
