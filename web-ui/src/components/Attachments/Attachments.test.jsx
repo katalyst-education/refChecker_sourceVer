@@ -79,7 +79,7 @@ describe('Reference files of a check', () => {
     api.assignCheckAttachment.mockResolvedValue({ data: {} })
     serve([entry(2, 'chosen')])
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm [1] for file_2.pdf' }))
-    expect(api.assignCheckAttachment).toHaveBeenCalledWith(40, 2, 'r1')
+    await waitFor(() => expect(api.assignCheckAttachment).toHaveBeenCalledWith(40, 2, 'r1'))
     expect(await screen.findByRole('region', { name: 'Reference files of [1]' })).toBeInTheDocument()
     expect(dialog.getByRole('combobox')).toHaveFocus()
     expect(dialog.queryByText('Match uncertain:')).not.toBeInTheDocument()
@@ -174,6 +174,41 @@ describe('Reference files of a check', () => {
     view.rerender(<Check revision="reference removed" />)
     await act(() => vi.advanceTimersByTimeAsync(0))
     expect(screen.queryByRole('region')).not.toBeInTheDocument()
+  })
+
+  it('waits for a slow answer instead of asking over it', async () => {
+    vi.useFakeTimers()
+    let state = 'reading'
+    api.getCheckAttachments.mockImplementation(() => new Promise(resolve => {
+      setTimeout(() => resolve({ data: { files: [entry(1, state)], limits: LIMITS } }), 3000)
+    }))
+    render(<Check />)
+    await act(() => vi.advanceTimersByTimeAsync(3000))
+    state = 'assigned'
+    await act(() => vi.advanceTimersByTimeAsync(4100))
+    expect(screen.getByRole('region', { name: 'Reference files of [1]' })).toBeInTheDocument()
+    expect(api.getCheckAttachments).toHaveBeenCalledTimes(2)
+  })
+
+  it('stores quick changes in their order and shows the last one at once', async () => {
+    serve([entry(1, 'assigned')])
+    const answers = []
+    api.assignCheckAttachment.mockImplementation(() => new Promise(resolve => { answers.push(() => resolve({ data: {} })) }))
+    render(<Check />)
+    const select = (await openDialog()).getByRole('combobox')
+    fireEvent.focus(select)
+    fireEvent.change(select, { target: { value: 'r2' } })
+    fireEvent.change(select, { target: { value: 'r3' } })
+    expect(select).toHaveValue('r3')
+    await waitFor(() => expect(api.assignCheckAttachment).toHaveBeenCalledTimes(1))
+    serve([{ ...entry(1, 'chosen'), reference: 'r2' }])
+    await act(async () => answers[0]())
+    await waitFor(() => expect(api.assignCheckAttachment.mock.calls).toEqual([[40, 1, 'r2'], [40, 1, 'r3']]))
+    expect(select).toHaveValue('r3')
+    serve([{ ...entry(1, 'chosen'), reference: 'r3' }])
+    await act(async () => answers[1]())
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument())
+    expect(select).toHaveValue('r3')
   })
 
   it('ignores an answer that a newer one has overtaken', async () => {

@@ -25,8 +25,7 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
-from .reference_file_matching import EVIDENCE_VERSION, comparable, file_evidence, match_reference
-from .reference_matching import find_reextracted_reference_index
+from .reference_file_matching import comparable, file_evidence, match_reference, same_reference, unreadable_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +400,7 @@ async def _evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
         logger.warning("A reference file took longer than %s s to read", _READ_SECONDS)
         _reader.shutdown(wait=False)
         _reader = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-file")
-        return {"version": EVIDENCE_VERSION, "readable": False, "titles": [], "authors": [], "metadata": "", "first": "", "second": ""}
+        return unreadable_evidence(kind)
 
 
 # ---- assignment --------------------------------------------------------
@@ -455,9 +454,7 @@ def _chosen_reference(row: Dict[str, Any], references: List[Dict[str, Any]], che
         return row["ref_uid"]
     if any(removed["reference"].get("ref_uid") == row["ref_uid"] for removed in check.get("removed_references") or []):
         return None
-    # A new scan can read the same reference slightly differently.
-    index = find_reextracted_reference_index(references, json.loads(row["ref_json"] or "{}"))
-    return None if index is None else references[index]["ref_uid"]
+    return same_reference(json.loads(row["ref_json"] or "{}"), comparable(references))
 
 
 async def choose(db_path: str, check: Dict[str, Any], attachment_id: int, ref_uid: Optional[str]) -> Optional[Dict[str, Any]]:

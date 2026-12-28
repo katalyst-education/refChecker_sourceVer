@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import CheckDetail from './CheckDetail'
 import { useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
@@ -740,6 +740,24 @@ describe('CheckDetail: reference files', () => {
     fireEvent.click(within(side()).getByRole('button', { name: /^Reference 18:/ }))
     expect(screen.queryByRole('region', { name: /^Reference files of/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /file/i })).not.toBeInTheDocument()
+  })
+
+  it('asks again when a correction changes what files are compared with', async () => {
+    const asked = load()
+    const props = { checkId: 40, stats: { total_refs: 36, processed_refs: 36 }, isComplete: true, inProgress: false, lists: [], fileName: 'paper.pdf',
+      sourceType: 'file', paperSource: null, canReviewDocument: false, notices: null, legacy: {} }
+    setup()
+    cleanup()
+    asked.mockClear()
+    const references = detailReferences()
+    const view = render(<CheckDetail {...props} references={references} />)
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1))
+    view.rerender(<CheckDetail {...props} references={references.map(item => ({ ...item }))} />)
+    expect(asked).toHaveBeenCalledTimes(1)
+    for (const [calls, change] of [[2, { year: 1999 }], [3, { year: 1999, authors: ['Someone Else'] }]]) {
+      view.rerender(<CheckDetail {...props} references={references.map((item, index) => (index ? item : { ...item, ...change }))} />)
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(calls))
+    }
   })
 
   it('puts them below the card on a narrow page, which has no sidebar next to it', async () => {

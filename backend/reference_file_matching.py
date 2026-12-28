@@ -1,9 +1,11 @@
 """Assign an attached reference file to the reference it belongs to.
 
 Uses only the metadata and the start of the file: no network, no LLM, and
-nothing here takes part in the verification. A file is assigned when its title
-stands at the start and an identifier or an author agrees as well. Weaker
-evidence is only suggested, and the reason is always reported.
+nothing here takes part in the verification. A file is assigned only if the
+title of the reference is the file's own title, and an identifier or an author
+next to it agrees. A title that merely occurs, for example in a comment, a
+correction, a list of related articles or as a keyword, is at most suggested,
+and the reason is always reported.
 """
 
 import re
@@ -17,22 +19,39 @@ from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
 
 EVIDENCE_VERSION = 1
 _TITLE_AREA = 1500  # Characters in which a paper prints its own title.
+_TITLE_LINES = 10  # Lines above the title: journal, volume, article type.
+_BYLINE = 400  # Characters next to the title in which its authors stand.
 _FIRST_PAGE = 4000
 _HTML_BYTES = 2 * 1024 * 1024
-_SHORT_TITLE = 20  # Letters and digits; shorter titles must fill their line.
+_SHORT_TITLE = 20  # Letters and digits; shorter titles are often mere terms.
+_SHORT_TITLE_LINES = 4
+_COMPARED_WORDS = 40
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
 _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
+# At the beginning of a line, as a heading or in front of the title it is about.
+_ABOUT_ANOTHER_WORK = re.compile(
+    r"^\W*(?:(?:publisher'?s?|author'?s?) )?(?:errat(?:um|a)|corrigend(?:um|a)|correction|retraction|comments? (?:on|to)|commentary|reply|response to"
+    r"|rejoinder|(?:book )?reviews? of|book reviews?|berichtigung|rezension|buchbesprechung|kommentar|erwiderung)\b", re.IGNORECASE | re.MULTILINE)
+_BODY_BEGINS = re.compile(r"\b(?:abstract|summary|zusammenfassung|keywords|introduction|einleitung)\b", re.IGNORECASE)
+_CITATION = re.compile(r"[^\W\d_]+(?:,? (?:and|&|und) [^\W\d_]+)?(?: et al\.?)?,? \((?:19|20)\d{2}[a-z]?\)|[^\W\d_]+ et al\b", re.IGNORECASE)
+_TITLE_ENDS = re.compile(r"\d{0,2}[\s.,*†‡§¶\"'”’»)]*")
+_TITLE_CONTINUES = re.compile(r"\s*[:–—-]")
+_TRANSLITERATED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ø": "oe", "ß": "ss"})
 
 
 # ---- what a file says about itself -------------------------------------
 
 
+def unreadable_evidence(kind: str) -> Dict[str, Any]:
+    return {"version": EVIDENCE_VERSION, "readable": False, "kind": kind, "titles": [], "authors": [],
+            "metadata": "", "dates": "", "first": "", "second": ""}
+
+
 def file_evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
     """Titles, authors, identifiers and the first text of a file. Never raises for a damaged file."""
-    evidence: Dict[str, Any] = {"version": EVIDENCE_VERSION, "readable": True, "titles": [], "authors": [],
-                                "metadata": "", "first": "", "second": ""}
+    evidence = {**unreadable_evidence(kind), "readable": True}
     try:
         {"pdf": _read_pdf, "docx": _read_docx, "html": _read_html}[kind](path, evidence)
     except Exception:  # Parsers of foreign files fail in many ways; the file stays attached.
@@ -41,6 +60,7 @@ def file_evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
     if stem:
         evidence["metadata"] += " arXiv:" + stem.group(1)
     evidence["titles"] = [str(title)[:500] for title in evidence["titles"] if str(title or "").strip()]
+    evidence["authors"] = [str(author)[:500] for author in evidence["authors"][:50]]
     evidence["first"] = evidence["first"][:_FIRST_PAGE]
     evidence["second"] = evidence["second"][:_TITLE_AREA]
     evidence["metadata"] = evidence["metadata"][:_FIRST_PAGE]
@@ -84,21 +104,29 @@ def _read_html(path: Path, evidence: Dict[str, Any]) -> None:
 
     with open(path, "rb") as source:
         soup = BeautifulSoup(source.read(_HTML_BYTES), "html.parser")
+    page_titles = []
     for tag in soup.find_all("meta"):
         name = str(tag.get("name") or tag.get("property") or "").lower()
         content = str(tag.get("content") or "")
-        if name in {"citation_title", "dc.title", "og:title"}:
+        if name in {"citation_title", "dc.title"}:
             evidence["titles"].append(content)
+        elif name == "og:title":
+            page_titles.append(content)
         elif name in {"citation_author", "dc.creator", "author"}:
             evidence["authors"].append(content)
-        elif name in {"citation_doi", "citation_arxiv_id", "dc.identifier", "citation_date", "citation_publication_date", "dc.date"}:
+        elif name in {"citation_date", "citation_publication_date", "dc.date"}:
+            evidence["dates"] += " " + content[:40]
+        elif name in {"citation_doi", "citation_arxiv_id", "dc.identifier"}:
             evidence["metadata"] += (" arXiv:" if "arxiv" in name else " ") + content
     if soup.title:
-        evidence["titles"].append(soup.title.get_text(" ", strip=True))
+        page_titles.append(soup.title.get_text(" ", strip=True))
     for tag in soup(["script", "style", "noscript", "title", "nav"]):
         tag.decompose()
-    for heading in soup.find_all("h1")[:3]:
+    heading = soup.find("h1")
+    if heading:
         evidence["titles"].append(heading.get_text(" ", strip=True))
+    # "Title | Journal" is only needed if the page does not say more clearly what it is.
+    evidence["titles"] = evidence["titles"] or [title.split(" | ")[0] for title in page_titles]
     evidence["first"] = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
 
 
@@ -121,68 +149,115 @@ def _words(value: Any) -> List[str]:
 
 
 def _dois(text: str) -> set:
-    return {doi.casefold().rstrip(".,;:)]'") for doi in _DOI.findall(text)}
+    """DOIs in a text. An arXiv DOI names a preprint, whose published version has another one."""
+    found = {doi.casefold().rstrip(".,;:)]'") for doi in _DOI.findall(text)}
+    return {doi for doi in found if not doi.startswith("10.48550/")}
+
+
+def _years(text: str) -> set:
+    return {int(year) for year in _YEAR.findall(text)}
 
 
 def _arxiv_ids(text: str) -> set:
     return {found.casefold() for found in _ARXIV.findall(text)}
 
 
-class _Page(NamedTuple):
-    letters: str
-    line_starts: frozenset
-    line_ends: frozenset
-    words: List[str]
-    vocabulary: frozenset
-    lines: List[str]
+class _Place(NamedTuple):
+    """Where the title of a reference stands: 'own' title of the file, 'longer' own title, or somewhere 'inside'."""
 
-    @classmethod
-    def of(cls, text: str) -> "_Page":
-        letters, starts, ends = "", set(), set()
-        lines = [own for line in text.splitlines() if (own := _letters(line))]
-        for own in lines:
-            starts.add(len(letters))
-            letters += own
-            ends.add(len(letters))
-        words = _words(text)
-        return cls(letters, frozenset(starts), frozenset(ends), words, frozenset(words), lines)
+    kind: str
+    before: str
+    after: str
 
-    def title(self, title: str) -> Optional[str]:
-        """'start' if the title begins a line, 'inside' if it stands within one."""
-        found, position = None, self.letters.find(title)
-        while position >= 0:
-            whole = position in self.line_starts
-            if whole and (len(title) >= _SHORT_TITLE or position + len(title) in self.line_ends):
-                return "start"
-            if len(title) >= _SHORT_TITLE:
-                found = "inside"
-            position = self.letters.find(title, position + 1)
-        return found
 
-    def similar(self, words: List[str]) -> bool:
-        if len(words) < 4 or sum(word in self.vocabulary for word in words) < 0.75 * len(words):
-            return False
-        return any(SequenceMatcher(None, words, self.words[start:start + len(words)], autojunk=False).ratio() >= 0.8
-                   for start in range(max(1, len(self.words) - len(words) + 1)))
+class _Text:
+    """A text with its letters, from which positions lead back to the text."""
+
+    def __init__(self, text: str):
+        self.plain = _plain(text)
+        letters, self.origin, self.lines = [], [], {}
+        new_line = True
+        for position, char in enumerate(self.plain):
+            if char == "\n":
+                new_line = True
+            for letter in char.casefold():
+                if letter.isalnum():
+                    if new_line:
+                        self.lines[len(letters)] = len(self.lines)
+                        new_line = False
+                    letters.append(letter)
+                    self.origin.append(position)
+        self.letters = "".join(letters)
+
+    def find(self, title: str) -> Optional[_Place]:
+        """The best place of a title."""
+        short = len(title) < _SHORT_TITLE
+        best, at = None, self.letters.find(title)
+        while at >= 0 and self.origin[at] < _TITLE_AREA:
+            start, end = self.origin[at], self.origin[at + len(title) - 1] + 1
+            line_end = self.plain.find("\n", end)
+            rest = self.plain[end:line_end if line_end >= 0 else None]
+            place = _Place("inside", self.plain[:start], self.plain[end:])
+            if self.lines.get(at, _TITLE_LINES) < (_SHORT_TITLE_LINES if short else _TITLE_LINES):
+                complete = _TITLE_ENDS.fullmatch(rest) and not _TITLE_CONTINUES.match(self.plain, end)
+                place = place._replace(kind="own" if complete else "longer")
+            if place.kind == "own":
+                return place
+            # A short title within a line is just a phrase.
+            if not short and (best is None or (place.kind == "longer" and best.kind == "inside")):
+                best = place
+            at = self.letters.find(title, at + 1)
+        return best
 
 
 class _File:
     def __init__(self, evidence: Dict[str, Any]):
         first = evidence["first"]
-        self.has_text = len(_letters(first)) >= 40 or bool(evidence["titles"])
-        self.titles = [_Page.of(title.replace("\n", " ")) for title in evidence["titles"]]
-        self.start = _Page.of(first[:_TITLE_AREA])
-        self.second = _Page.of(evidence["second"])
-        # What can be the file's own title: its first long line and the titles in its metadata.
-        first_long = [line for line in self.start.lines if len(line) >= _SHORT_TITLE][:1]
-        self.own_titles = first_long + [page.letters for page in self.titles if len(page.letters) >= _SHORT_TITLE]
-        self.names = _plain(" ".join([first, *evidence["authors"]]))
-        self.names_nearby = self.names + " " + _plain(evidence["second"])
+        self.declared = [_Text(title.replace("\n", " ")) for title in evidence["titles"]]
+        self.first = _Text(first)
+        self.second = _Text(evidence["second"])
+        # A web page names its title; what stands in its text are mostly links to other articles.
+        self.text_has_title = not (evidence["kind"] == "html" and self.declared)
+        self.has_text = len(self.first.letters) >= 40 or bool(self.declared)
+        self.words = _words(first[:_TITLE_AREA])
+        self.vocabulary = frozenset(self.words)
+        self.authors = _plain(" ; ".join(evidence["authors"]))
         self.own_dois = _dois(evidence["metadata"])
         self.dois = self.own_dois | _dois(first)
         # The stamp on the first page names the paper itself.
-        self.own_arxiv = _arxiv_ids(evidence["metadata"]) | _arxiv_ids(first[:_TITLE_AREA])
-        self.years = {int(year) for year in _YEAR.findall(first + " " + evidence["metadata"])}
+        self.arxiv = _arxiv_ids(evidence["metadata"]) | _arxiv_ids(first[:_TITLE_AREA])
+        self.own_years = _years(evidence["dates"])
+        self.years = _years(_CITATION.sub(" ", first)) | self.own_years
+        # What can be the file's own title: its first long line and the declared titles.
+        long_lines = [line for line in map(_letters, first[:_TITLE_AREA].splitlines()) if len(line) >= _SHORT_TITLE][:1]
+        self.own_titles = (long_lines if self.text_has_title else []) + [
+            title.letters for title in self.declared if len(title.letters) >= _SHORT_TITLE]
+
+    def place(self, title: str) -> Optional[_Place]:
+        order = ["own", "longer", "inside"]
+        found = [text.find(title) for text in self.declared]
+        found = [place._replace(after=self._text_after(title)) if place and place.kind == "own" else place for place in found]
+        in_text = self.first.find(title)
+        if in_text and not self.text_has_title:
+            in_text = in_text._replace(kind="inside")
+        return min((place for place in [*found, in_text] if place), key=lambda place: order.index(place.kind), default=None)
+
+    def _text_after(self, title: str) -> str:
+        at = self.first.letters.find(title)
+        return self.first.plain[self.first.origin[at + len(title) - 1] + 1:] if at >= 0 else self.first.plain
+
+    def similar(self, words: List[str]) -> bool:
+        words = words[:_COMPARED_WORDS]
+        if len(words) < 4 or sum(word in self.vocabulary for word in words) < 0.75 * len(words):
+            return False
+        matcher = SequenceMatcher(None, b=words, autojunk=False)
+        for start in range(max(1, len(self.words) - len(words) + 1)):
+            if self.words[start] not in words:
+                continue
+            matcher.set_seq1(self.words[start:start + len(words)])
+            if matcher.quick_ratio() >= 0.8:
+                return matcher.ratio() >= 0.8
+        return False
 
 
 class _Reference:
@@ -193,33 +268,47 @@ class _Reference:
         def values(*keys: str) -> List[Any]:
             return [source[key] for source in sources for key in keys if source.get(key)]
 
+        self.uid = reference.get("ref_uid")
         titles = [title for title in values("title", "verified_title") if isinstance(title, str)]
         self.titles = [(_letters(title), _words(title)) for title in dict.fromkeys(titles) if len(_letters(title)) >= 5]
-        self.uid = reference["ref_uid"]
-        surnames = {surname for authors in values("authors", "verified_authors") for surname in _surnames(authors)}
-        self.names = _any_name(surnames) if surnames else None
-        self.years = {int(year) for value in values("year", "verified_year") for year in _YEAR.findall(str(value))}
+        self.is_about_a_work = any(_ABOUT_ANOTHER_WORK.search(_plain(title)) for title in titles)
+        self.surnames = {form for authors in values("authors", "verified_authors") for name in _surnames(authors) for form in _spellings(name)}
+        # Footnote marks follow a name directly, other letters do not.
+        self.names = re.compile(rf"(?<![^\W\d_])(?:{'|'.join(map(re.escape, sorted(self.surnames)))})(?![^\W\d_])") if self.surnames else None
+        self.years = _years(" ".join(str(value) for value in values("year", "verified_year")))
         links = " ".join(str(value) for value in values("doi", "verified_doi", "cited_url", "url", "verified_url", "arxiv_id"))
         links += "".join(f" arXiv:{value}" for value in values("arxiv_id", "verified_arxiv_id"))
-        self.dois = {doi for doi in _dois(links) if not doi.startswith("10.48550/")}
+        self.dois = _dois(links)
         self.arxiv = _arxiv_ids(links)
+
+    def names_someone_in(self, text: str) -> bool:
+        return bool(self.names and self.names.search(text))
+
+    def is_from(self, years: set) -> bool:
+        """A preprint is often a year older than its publication."""
+        return any(abs(ours - theirs) <= 1 for ours in self.years for theirs in years)
 
 
 def _surnames(authors: Any) -> Iterable[str]:
     for author in [authors] if isinstance(authors, (str, dict)) else authors if isinstance(authors, list) else []:
         if isinstance(author, dict):
             author = author.get("familyName") or author.get("family") or author.get("name")
-        name = _plain(author).strip()
+        name = author.strip() if isinstance(author, str) else ""
+        if name.casefold().rstrip(".") in {"", "et al", "others"}:
+            continue
         parts = (name.split(",")[0] if "," in name else name).split()
-        while len(parts) > 1 and parts[-1].casefold().rstrip(".") in {"jr", "sr", "ii", "iii"}:
+        # "Smith JA", "Smith Jr."
+        while len(parts) > 1 and (re.fullmatch(r"[A-Z]{1,3}", parts[-1]) or parts[-1].casefold().rstrip(".") in {"jr", "sr", "ii", "iii"}):
             parts.pop()
-        if parts and len(parts[-1].strip(".")) >= 2 and name.casefold() not in {"et al", "et al.", "others"}:
+        if parts and len(parts[-1].strip(".")) >= 2:
             yield parts[-1]
 
 
-def _any_name(surnames: Iterable[str]) -> re.Pattern:
-    names = sorted({form for name in surnames for form in (name, name.upper())})
-    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, names))})(?!\w)")
+def _spellings(name: str) -> Iterable[str]:
+    """Müller, Muller, Mueller and MUELLER are one name."""
+    plain = _plain(name)
+    for form in {plain, _plain(name.translate(_TRANSLITERATED)), re.sub(r"(?<=[aou])e", "", plain)}:
+        yield from (form, form.upper())
 
 
 # ---- the decision ------------------------------------------------------
@@ -234,45 +323,52 @@ class _Finding(NamedTuple):
 
 
 def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
-    place, title = None, ""
-    for letters, words in reference.titles:
-        if file.start.title(letters) == "start" or any(page.title(letters) == "start" for page in file.titles):
-            if place != "start" or len(letters) > len(title):
-                place, title = "start", letters
-        elif place is None and (file.start.title(letters) or file.second.title(letters) or file.start.similar(words)
-                                or any(page.title(letters) or page.similar(words) for page in file.titles)):
-            place, title = "similar", letters
-
+    places = [(letters, place) for letters, _ in reference.titles if (place := file.place(letters))]
+    title, place = min(places, key=lambda found: (["own", "longer", "inside"].index(found[1].kind), -len(found[0])), default=("", None))
     # The other way round: extraction can leave the whole citation in the title of the reference.
-    wrapped = next((own for own in file.own_titles for letters, _ in reference.titles if own in letters), "") if place is None else ""
-    title = title or wrapped
+    wrapped = "" if place else next((own for own in file.own_titles for letters, _ in reference.titles if own in letters), "")
+    partly = bool(place) or bool(wrapped) or any(file.similar(words) or file.second.find(letters) for letters, words in reference.titles)
 
-    identifier = "DOI" if file.dois & reference.dois else "arXiv ID" if file.own_arxiv & reference.arxiv else None
-    own = bool(file.own_dois & reference.dois) or identifier == "arXiv ID"
-    author = bool(place and reference.names and reference.names.search(file.names))
-    year = any(abs(ours - theirs) <= 1 for ours in reference.years for theirs in file.years)
+    identifier = "DOI" if file.dois & reference.dois else "arXiv ID" if file.arxiv & reference.arxiv else None
+    # An identifier in the text can belong to a work that the file only cites.
+    own_identifier = bool(file.own_dois & reference.dois) or identifier == "arXiv ID"
+    before = place.before if place else file.first.plain[:_TITLE_AREA]
+    after = place.after[:_BYLINE] if place else ""
+    about = not reference.is_about_a_work and any(
+        _ABOUT_ANOTHER_WORK.search(text) for text in [before, *(declared.plain for declared in file.declared)])
 
     def finding(certain: bool, reason: str) -> _Finding:
-        return _Finding(reference.uid, certain, bool(identifier), title, reason)
+        return _Finding(reference.uid, certain, bool(identifier), title or wrapped, reason)
 
+    if about and (identifier or place):
+        return finding(False, "This looks like a comment, a correction or a review about this reference.")
     if identifier:
-        if title or (own and not file.has_text):
-            return finding(True, f"The {identifier} and the title match." if title else f"The {identifier} matches.")
-        return finding(False, f"The {identifier} matches, but the title was not found at the start of the file.")
-    if place == "start":
+        if (place and place.kind == "own") or wrapped or (own_identifier and partly):
+            return finding(True, f"The {identifier} and the title match.")
+        if own_identifier and not file.has_text:
+            return finding(True, f"The {identifier} matches.")
+        return finding(False, f"The {identifier} matches, but the title " + ("only partly does." if partly else "was not found at the start of the file."))
+
+    begins = _BODY_BEGINS.search(after)
+    around = _CITATION.sub(" ", before[-_BYLINE:] + "\n" + (after[:begins.start()] if begins else after))
+    author = reference.names_someone_in(around + " " + file.authors)
+    if place and place.kind == "own":
+        year = reference.is_from(file.years)
         if file.dois and reference.dois:
             return finding(False, "The title matches, but the file names a different DOI.")
         if reference.names and not author:
-            return finding(False, "The title matches, but no author of this reference was found in the file.")
-        if reference.years and file.years and not year:
+            return finding(False, "The title matches, but no author of this reference stands next to it.")
+        # Years further down usually belong to works that the file cites.
+        years = _years(around) | file.own_years
+        if reference.years and years and not reference.is_from(years):
             return finding(False, "The title matches, but the year does not.")
         if not reference.names and not year:
             return finding(False, "The title matches, but neither an author nor a year confirms it.")
         return finding(True, "Title and author match." if author else "Title and year match.")
-    if place and reference.names and reference.names.search(file.names_nearby):
-        return finding(False, "The file has a similar title and names an author of this reference.")
     if wrapped:
         return finding(False, "The reference contains the title of this file.")
+    if partly and (author or reference.names_someone_in(file.first.plain + " " + file.second.plain)):
+        return finding(False, "The file has a similar title and names an author of this reference.")
     return None
 
 
@@ -315,3 +411,23 @@ def _without_outdone(findings: List[_Finding]) -> List[_Finding]:
 
 def _result(state: str, reason: str, findings: List[_Finding]) -> Dict[str, Any]:
     return {"state": state, "reason": reason, "candidates": [found.uid for found in findings]}
+
+
+def same_reference(snapshot: Dict[str, Any], references: List[_Reference]) -> Optional[str]:
+    """The reference that a new scan has read slightly differently, or None if that is not clear."""
+    wanted = _Reference(snapshot)
+    titles = {letters for letters, _ in wanted.titles}
+    words = {word for _, own in wanted.titles for word in own}
+
+    def agrees(reference: _Reference) -> bool:
+        return not (wanted.surnames and reference.surnames) or bool(wanted.surnames & reference.surnames)
+
+    found = [reference for reference in references if titles & {letters for letters, _ in reference.titles} and agrees(reference)]
+    if len(found) > 1:
+        found = [reference for reference in found if wanted.dois & reference.dois] or [
+            reference for reference in found if wanted.years & reference.years]
+    if not found and wanted.dois:
+        # The title was read differently as well, so it must at least resemble the old one.
+        found = [reference for reference in references if wanted.dois & reference.dois and agrees(reference)
+                 and any(2 * len(words & set(own)) >= len(words) for _, own in reference.titles)]
+    return found[0].uid if len(found) == 1 else None

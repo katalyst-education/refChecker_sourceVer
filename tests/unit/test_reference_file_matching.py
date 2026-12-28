@@ -1,8 +1,10 @@
 """Assigning an attached file to its reference from identifiers, title, authors and year (AC6)."""
 
+import time
+
 import pytest
 
-from backend.reference_file_matching import comparable, file_evidence, match_reference
+from backend.reference_file_matching import comparable, file_evidence, match_reference, same_reference
 from tests.unit.reference_file_samples import docx, html, pdf
 
 FILLER = ["This synthetic paragraph fills the page with neutral words.", "It names nothing that a reference could match."]
@@ -67,13 +69,119 @@ def test_line_breaks_case_and_a_neighbouring_year_do_not_matter(tmp_path, page):
     (["Synthetic widgets in everyday practice", "Someone Else", "2021"], "no author"),
     (["Synthetic widgets in everyday practice", "Ada Example", "1998"], "year"),
     (["Synthetic widgets in everyday life", "Ada Example", "2021"], "similar"),
-    (["Comment on: Synthetic widgets in everyday practice", "Ada Example", "2021"], "similar"),
+    (["Some notes: Synthetic widgets in everyday practice", "Ada Example", "2021"], "similar"),
+    (["Comment on: Synthetic widgets in everyday practice", "Ada Example", "2021"], "about this reference"),
     (["Synthetic widgets in everyday practice", "Ada Example", "2021", "https://doi.org/10.5555/another.work"], "different DOI"),
 ])
 def test_weak_evidence_is_only_suggested(tmp_path, page, reason):
     result = match(tmp_path, pdf(page))
     assert state(result) == ("uncertain", ["widgets"])
     assert reason in result["reason"]
+
+
+DOI_LINE = "https://doi.org/10.5555/widgets.21"
+
+
+@pytest.mark.parametrize("page", [
+    ["Correction to: Synthetic widgets in everyday practice", "Ada Example", DOI_LINE, "2021"],
+    ["Comment on 'Synthetic widgets in everyday practice'", "Someone Else", DOI_LINE],
+    ["Erratum", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Erratum", "Synthetic widgets in everyday practice", "Ada Example", "2021", DOI_LINE],
+    ["Book Reviews", "Synthetic widgets in everyday practice", "By Ada Example. 2021.", "Reviewed by Someone Else"],
+    ["Synthetic widgets in everyday practice: a replication", "Ada Example", "2022"],
+    ["Synthetic widgets in everyday practice:", "a replication", "Ada Example", "2022"],
+    ["Synthetic widgets in everyday practice II", "Ada Example", "2022"],
+    ["Synthetic widgets in everyday practice revisited", "Ada Example", "2022", DOI_LINE],
+])
+def test_a_text_about_a_work_is_not_the_work(tmp_path, page):
+    result = match(tmp_path, pdf([*page, *FILLER]))
+    assert state(result) == ("uncertain", ["widgets"]), result
+
+
+def test_a_news_page_about_a_work_is_not_the_work(tmp_path):
+    page = html("<h1>New study on widgets</h1><p>Ada Example and colleagues published Synthetic widgets in everyday practice in 2021. "
+                f"{DOI_LINE}</p>", "<title>New study on widgets | News</title>")
+    assert match(tmp_path, page, "html")["state"] == "uncertain"
+
+
+@pytest.mark.parametrize("head", ["", "<title>An own article on hinges | Journal</title>"])
+def test_related_articles_of_a_web_page_are_not_its_title(tmp_path, head):
+    page = html("<div><h3>Related articles</h3><p>Synthetic widgets in everyday practice</p><p>Ada Example, 2021</p></div>"
+                "<h1>An own article on hinges</h1><p>Someone Else</p>", head)
+    assert match(tmp_path, page, "html")["state"] != "assigned"
+
+
+def test_a_keyword_and_a_citation_do_not_make_a_match(tmp_path):
+    forests = {"ref_uid": "forests", "title": "Random forests", "authors": ["Leo Breiman"], "year": 2001}
+    yields = {"ref_uid": "yields", "title": "Predicting synthetic crop yield with limited data", "authors": ["Eva Other"], "year": 2002}
+    page = ["Predicting synthetic crop yield with limited data", "Eva Other1, Max Second2", "1 Department of Examples", "Abstract. A short text.",
+            "Keywords:", "Random forests", "1 Introduction", "Breiman (2001) introduced this method, and Breiman et al. (2003) used it."]
+    assert state(match(tmp_path, pdf(page), references=[forests, yields])) == ("assigned", ["yields"])
+    assert match(tmp_path, pdf(page), references=[forests])["state"] != "assigned"
+
+
+@pytest.mark.parametrize("cited, printed", [
+    ("Smith JA", "John A. Smith1,2"), ("张三", "张三1 李四2"), ("Müller, K.", "Karin Mueller"), ("K. Mueller", "Karin Müller*"),
+    ("van der Berg, P.", "PIET VAN DER BERG"), ("J. Weiß", "Jan Weiss"),
+])
+def test_authors_are_found_however_they_are_printed(tmp_path, cited, printed):
+    page = html(f"<h1>Synthetic widgets in everyday practice</h1><p>{printed}</p><p>2021</p>")
+    references = [{**WIDGETS, "doi": None, "authors": [cited]}]
+    assert state(match(tmp_path, page, "html", references)) == ("assigned", ["widgets"])
+
+
+def test_a_preprint_with_its_arxiv_doi_belongs_to_the_journal_version(tmp_path):
+    page = [*WIDGETS_PAGE, "https://doi.org/10.48550/arXiv.2105.01234"]
+    assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+
+
+@pytest.mark.parametrize("page", [
+    ["International Review of Examples 4", "Synthetic widgets in everyday practice", "Ada Example", "Edited by: Some One", "Reviewed by: Some Two"],
+    ["Synthetic widgets in everyday practice", "Ada Example", "Abstract. A text.", "Else et al. (1998) and Other (2003) asked before.",
+     "Since 1995 this has been known."],
+    ["Error correction letters", "Synthetic widgets in everyday practice", "Ada Example", "Comments are welcome."],
+])
+def test_ordinary_lines_around_the_title_raise_no_doubt(tmp_path, page):
+    assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+
+
+def test_journal_lines_above_the_title_and_footnote_marks_do_not_matter(tmp_path):
+    page = ["Journal of Examples 4 (2021) 1-20", "Contents lists available online", "Research article",
+            "Synthetic widgets in", "everyday practice*", "Ada Example1, Bo Sample2", "Abstract. A short text."]
+    assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
+
+
+@pytest.mark.parametrize("words", [["a"] * 400, ["ab", "cd"] * 300])
+def test_repeated_words_do_not_take_long(tmp_path, words):
+    odd = [{"ref_uid": f"odd{n}", "title": " ".join(words[:200 - n]), "authors": ["Ada Example"], "year": 2021} for n in range(50)]
+    started = time.perf_counter()
+    match(tmp_path, html("<p>" + " ".join([*words, "x"]) + "</p>"), "html", odd)
+    assert time.perf_counter() - started < 2
+
+
+SNAPSHOT = {"title": "Gear handbook", "authors": ["Ada Example"], "year": 2021, "doi": None, "cited_url": "https://example.org/view.php?id=17"}
+
+
+@pytest.mark.parametrize("again, expected", [
+    ([{"title": "Gear safety handbook", "cited_url": "https://example.org/view.php?id=99"}, {"title": "Gear handbook."}], 1),
+    ([{"title": "Gear safety handbook", "cited_url": "https://example.org/view.php?id=99"}], None),
+    ([{"title": "Gear handbook", "authors": ["Someone Else"]}], None),
+    ([{"title": "Gear handbook", "authors": []}], 0),
+    ([{"title": "Gear handbook"}, {"title": "Gear handbook"}], None),
+    ([{"title": "Gear handbook", "year": 1999}, {"title": "Gear handbook", "year": 2021}], 1),
+    ([], None),
+])
+def test_a_reference_is_found_again_only_by_its_title(again, expected):
+    rows = [{"ref_uid": f"r{index}", **row} for index, row in enumerate(again)]
+    assert same_reference(SNAPSHOT, comparable(rows)) == (None if expected is None else f"r{expected}")
+
+
+def test_a_reference_with_a_changed_title_needs_its_doi_as_well():
+    snapshot = {**SNAPSHOT, "doi": "10.5555/gear"}
+    moved = [{"ref_uid": "moved", "title": "A completely different work", "doi": "10.5555/gear"}]
+    repaired = [{"ref_uid": "repaired", "title": "Gear handbook, second edition", "doi": "10.5555/gear"}]
+    assert same_reference(snapshot, comparable(moved)) is None
+    assert same_reference(snapshot, comparable(repaired)) == "repaired"
 
 
 def test_a_title_on_the_second_page_is_only_suggested(tmp_path):

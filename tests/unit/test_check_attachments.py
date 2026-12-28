@@ -353,6 +353,23 @@ async def test_a_recheck_takes_the_files_and_the_users_choice_over(api):
     assert api.stored() == []
 
 
+@pytest.mark.parametrize("again, kept", [
+    ([{"title": "Gear safety handbook", "authors": ["B. Other"], "cited_url": "https://example.org/view.php?id=99"}, {"title": "Gear handbook"}], 1),
+    ([{"title": "Gear safety handbook", "authors": ["B. Other"], "cited_url": "https://example.org/view.php?id=99"}], None),
+])
+async def test_a_recheck_never_moves_a_choice_to_another_reference(api, again, kept):
+    check_id = await api.check([{"title": "Gear handbook", "authors": ["Ada Example"], "cited_url": "https://example.org/view.php?id=17"}])
+    await api.add(check_id, ("other.html", OTHER_HTML))
+    [item] = await api.files(check_id)
+    uid = (await api.references(check_id))[0]["ref_uid"]
+    await api.request("PUT", f"/api/check/{check_id}/attachments/{item['id']}/reference", json={"ref_uid": uid})
+    new = (await api.request("POST", f"/api/recheck/{check_id}")).json()["check_id"]
+    await api.finish(new, again)
+    references = await api.references(new)
+    [item] = await api.files(new)
+    assert item["reference"] == (None if kept is None else references[kept]["ref_uid"])
+
+
 async def test_removing_a_file_deletes_it(api):
     check_id = await api.check()
     await api.add(check_id, ("a.pdf", WIDGETS_PDF), ("b.html", OTHER_HTML))

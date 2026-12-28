@@ -15,6 +15,11 @@ export default function useCheckAttachments(checkId, revision) {
   const [error, setError] = useState('')
   const latest = useRef(0)
 
+  const queue = useRef(Promise.resolve())
+  const waiting = useRef(0)
+  // The choice of the user is shown at once, not when it is stored.
+  const [chosen, setChosen] = useState({})
+
   const load = useCallback(async () => {
     const request = ++latest.current
     try {
@@ -36,29 +41,46 @@ export default function useCheckAttachments(checkId, revision) {
   const reading = !!data?.files.some(file => file.match.state === 'reading')
   useEffect(() => {
     if (!reading) return undefined
-    const timer = setInterval(load, READING_DELAY)
-    return () => clearInterval(timer)
+    let timer
+    // The next question waits for the answer, however long it takes.
+    const ask = async () => {
+      await load()
+      if (timer) timer = setTimeout(ask, READING_DELAY)
+    }
+    timer = setTimeout(ask, READING_DELAY)
+    return () => {
+      clearTimeout(timer)
+      timer = null
+    }
   }, [reading, load])
 
-  const change = async (request, message) => {
+  /** Changes are stored one after the other, so that the last one wins. */
+  const change = (request, message) => {
+    waiting.current += 1
     setBusy(true)
     setError('')
-    try {
-      const { data: answer } = await request()
+    const run = async () => {
+      let answer = null
+      try {
+        answer = (await request()).data ?? true
+      } catch (failure) {
+        const detail = failure?.response?.data?.detail
+        setError(message + (typeof detail === 'string' ? ' ' + detail : ' Try again.'))
+      }
       await load()
-      return answer ?? true
-    } catch (failure) {
-      const detail = failure?.response?.data?.detail
-      setError(message + (typeof detail === 'string' ? ' ' + detail : ' Try again.'))
-      await load()
-      return null
-    } finally {
-      setBusy(false)
+      waiting.current -= 1
+      if (!waiting.current) {
+        setBusy(false)
+        setChosen({})
+      }
+      return answer
     }
+    queue.current = queue.current.then(run)
+    return queue.current
   }
 
   return {
-    files: data?.files ?? null,
+    files: data?.files.map(file => (file.id in chosen ? { ...file, reference: chosen[file.id], match: { state: 'chosen', reason: '', candidates: [] } } : file)) ?? null,
     limits: data?.limits,
     busy, error,
     add: files => {
@@ -67,6 +89,9 @@ export default function useCheckAttachments(checkId, revision) {
       return change(() => api.addCheckAttachments(checkId, form), 'The files could not be added.')
     },
     remove: file => change(() => api.removeCheckAttachment(checkId, file.id), 'The file could not be removed.'),
-    assign: (file, refUid) => change(() => api.assignCheckAttachment(checkId, file.id, refUid), 'The assignment could not be saved.'),
+    assign: (file, refUid) => {
+      setChosen(current => ({ ...current, [file.id]: refUid }))
+      return change(() => api.assignCheckAttachment(checkId, file.id, refUid), 'The assignment could not be saved.')
+    },
   }
 }

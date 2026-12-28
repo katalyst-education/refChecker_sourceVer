@@ -92,7 +92,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
   const narrow = useNarrow()
   // Which file belongs to which reference depends on the list, and is open until the check has finished.
   const attachments = useCheckAttachments(checkId, useMemo(() => (inProgress ? 'running'
-    : JSON.stringify([isComplete, rows.map(row => [row.raw.ref_uid, row.ref.title, row.ref.doi])])), [inProgress, isComplete, rows]))
+    : JSON.stringify([isComplete, rows.map(({ raw, ref }) => [raw.ref_uid, ref.title, ref.authors, ref.year, ref.doi, ref.cited_url])])), [inProgress, isComplete, rows]))
   const [tab, setTab] = useState('references')
   const [filter, setFilter] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
