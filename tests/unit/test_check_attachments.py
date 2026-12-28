@@ -482,6 +482,32 @@ async def test_a_file_that_takes_too_long_does_not_stop_the_next(api, monkeypatc
         release.set()
 
 
+async def test_checks_waiting_behind_a_stuck_file_go_on(api, monkeypatch):
+    import threading
+
+    from backend import check_attachments
+
+    release, read = threading.Event(), []
+    original = check_attachments.file_evidence
+
+    def evidence(path, kind, filename):
+        read.append(filename)
+        return release.wait(20) if filename == "slow.pdf" else original(path, kind, filename)
+
+    monkeypatch.setattr(check_attachments, "file_evidence", evidence)
+    monkeypatch.setattr(check_attachments, "_READ_SECONDS", 0.3)
+    checks = [await api.check() for _ in range(3)]
+    for check_id, name in zip(checks, ("slow.pdf", "b.pdf", "c.pdf")):
+        await api.add(check_id, (name, WIDGETS_PDF))
+        await api.request("GET", f"/api/check/{check_id}/attachments")
+    try:
+        found = await asyncio.gather(*[api.files(check_id) for check_id in checks])
+        assert [item["match"]["state"] for [item] in found] == ["none", "assigned", "assigned"]
+        assert sorted(read) == ["b.pdf", "c.pdf", "slow.pdf"]
+    finally:
+        release.set()
+
+
 async def test_a_file_is_removed_even_if_the_cleanup_fails(api, monkeypatch):
     from backend import check_attachments
 

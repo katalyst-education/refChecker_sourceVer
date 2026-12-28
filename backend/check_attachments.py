@@ -425,14 +425,19 @@ async def _evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
         return file_evidence(path, kind, filename)
 
     result = loop.run_in_executor(pool, read)
-    await asyncio.wait_for(begun.wait(), _TURN_SECONDS)
+    turn = asyncio.ensure_future(begun.wait())
+    await asyncio.wait({turn, result}, timeout=_TURN_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+    turn.cancel()
+    if not begun.is_set():
+        result.cancel()
+        raise TimeoutError("The file did not get its turn")
     try:
         return await asyncio.wait_for(result, _READ_SECONDS)
     except TimeoutError:
         # The thread cannot be stopped; a new pool keeps the next files going.
         logger.warning("A reference file took longer than %s s to read", _READ_SECONDS)
         if _reader is pool:
-            pool.shutdown(wait=False)
+            pool.shutdown(wait=False, cancel_futures=True)
             _reader = _new_reader()
         return unreadable_evidence(kind)
 
