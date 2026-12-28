@@ -11,6 +11,7 @@ from refchecker.utils import pdfium
 _READING_SECONDS = 30
 _MAX_CHARS = 3_000_000  # About 1,000 pages of a book.
 _QUOTES = "\"'`´‘’‚‛“”„‟«»‹›"
+_MIN_PART = 12  # A shorter part of a text would be found in other places, too.
 _ACCENTS = "¨ˆ^~˜¯˘˙˚¸˝ˇ"
 
 
@@ -58,6 +59,10 @@ class PageText:
         if self._searchable is None:
             self._searchable = _searchable(self._text)
         text, positions = self._searchable
+        if "\0" in needle:  # A letter that could not be read when the text was extracted.
+            needle = max(needle.split("\0"), key=len)
+            if len(needle) < _MIN_PART:
+                return []
         needle = _searchable(needle)[0]
         rects = []
         start = text.find(needle) if needle else -1

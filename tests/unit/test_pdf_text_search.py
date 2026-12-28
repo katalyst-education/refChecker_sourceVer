@@ -22,6 +22,7 @@ def _pages(tmp_path, *contents, **options):
     ("Schr¨odinger equation", "Schrödinger equation"),
     ("Straße und Maß", "STRASSE UND MASS"),
     ("As shown in [1, 2] before", "[1,2]"),
+    ("Deep models for effective search", "Deep models for e\0ective search"),  # A letter without a known character.
 ])
 def test_same_text_in_another_spelling_is_found(tmp_path, line, needle):
     assert len(_pages(tmp_path, text_at(72, 700, line))[0].search(needle)) == 1
@@ -32,6 +33,8 @@ def test_same_text_in_another_spelling_is_found(tmp_path, line, needle):
     ("see [9-11] and [9 11]", "[911]"),
     ("in 2012", "¹²"),
     ("some text", " - "),
+    ("some text", "\0some\0text"),
+    ("some text", "\0"),
 ])
 def test_other_numbers_are_not_found(tmp_path, line, needle):
     assert _pages(tmp_path, text_at(72, 700, line))[0].search(needle) == []
