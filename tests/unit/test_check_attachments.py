@@ -329,6 +329,28 @@ async def test_removing_a_reference_keeps_its_file_unassigned(api, chosen):
     assert (await api.files(check_id))[0]["reference"] == widgets
 
 
+async def test_the_file_of_a_removed_reference_does_not_move_to_another_version(api):
+    article, conference = {**WIDGETS, "doi": "10.5555/widgets.21"}, WIDGETS
+    check_id = await api.check([article, conference])
+    await api.add(check_id, ("widgets.pdf", pdf(["Synthetic widgets in everyday practice", "Ada Example", "2021", "https://doi.org/10.5555/widgets.21"])))
+    journal = (await api.references(check_id))[0]["ref_uid"]
+    assert (await api.files(check_id))[0]["reference"] == journal  # Its DOI is in the file.
+    await api.request("DELETE", f"/api/history/{check_id}/references/uid:{journal}")
+    [item] = await api.files(check_id)
+    assert (item["reference"], item["match"]["reason"]) == (None, "Its reference is no longer in the list.")
+    await api.request("POST", f"/api/history/{check_id}/references/uid:{journal}/restore")
+    assert (await api.files(check_id))[0]["reference"] == journal
+
+
+async def test_a_file_belongs_to_the_reference_that_is_left_of_two_equal_ones(api):
+    check_id = await api.check([WIDGETS, GADGETS, WIDGETS])
+    await api.add(check_id, ("widgets.pdf", WIDGETS_PDF))
+    first, _, second = [ref["ref_uid"] for ref in await api.references(check_id)]
+    assert (await api.files(check_id))[0]["match"]["state"] == "several"
+    await api.request("DELETE", f"/api/history/{check_id}/references/uid:{first}")
+    assert (await api.files(check_id))[0]["reference"] == second
+
+
 async def test_a_chosen_file_does_not_move_to_the_same_work_listed_twice(api):
     check_id = await api.check([WIDGETS, GADGETS, WIDGETS])
     await api.add(check_id, ("widgets.pdf", WIDGETS_PDF))

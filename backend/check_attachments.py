@@ -450,6 +450,8 @@ def _stored_evidence(row: Any) -> Optional[Dict[str, Any]]:
 
 # ---- assignment --------------------------------------------------------
 
+_NO_LONGER_LISTED = "Its reference is no longer in the list."
+
 
 async def describe(db_path: str, folder: Path, check: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The attached files of a check with the reference that each belongs to."""
@@ -459,14 +461,14 @@ async def describe(db_path: str, folder: Path, check: Dict[str, Any]) -> List[Di
         read_in_background(db_path, folder, check["id"])
 
     def described() -> List[Dict[str, Any]]:
-        references = comparable(_references(check))
-        return [_described(row, check, references) for row in rows]
+        references, removed = comparable(_references(check)), comparable(_removed_references(check))
+        return [_described(row, check, references, removed) for row in rows]
 
     return await asyncio.to_thread(described) if rows else []
 
 
-def _described(row: Dict[str, Any], check: Dict[str, Any], comparable_references: List[Any]) -> Dict[str, Any]:
-    match = _match(row, check, comparable_references)
+def _described(row: Dict[str, Any], check: Dict[str, Any], references: List[Any], removed: List[Any]) -> Dict[str, Any]:
+    match = _match(row, check, references, removed)
     return {
         "id": row["id"], "name": row["filename"], "type": row["kind"].upper(), "size": row["size"],
         "archive": row["archive_name"], "added_at": row["added_at"],
@@ -474,7 +476,8 @@ def _described(row: Dict[str, Any], check: Dict[str, Any], comparable_references
     }
 
 
-def _match(row: Dict[str, Any], check: Dict[str, Any], comparable_references: List[Any]) -> Dict[str, Any]:
+def _match(row: Dict[str, Any], check: Dict[str, Any], references: List[Any], removed: List[Any]) -> Dict[str, Any]:
+    """What the user chose, or how the file fits the references in the list and the removed ones, both comparable."""
     def result(state: str, reason: str, *candidates: str) -> Dict[str, Any]:
         return {"state": state, "reason": reason, "candidates": list(candidates)}
 
@@ -484,21 +487,29 @@ def _match(row: Dict[str, Any], check: Dict[str, Any], comparable_references: Li
         if row["ref_uid"] is None:
             return result("cleared", "You removed the assignment.")
         uid = _chosen_reference(row, _references(check), check)
-        return result("chosen", "You assigned this file.", uid) if uid else result("none", "Its reference is no longer in the list.")
+        return result("chosen", "You assigned this file.", uid) if uid else result("none", _NO_LONGER_LISTED)
     evidence = _stored_evidence(row)
     if evidence is None:
         return result("reading", "The file is being read.")
-    return match_reference(evidence, comparable_references)
+    if removed:  # Its file must not move to another version of the same work.
+        best = match_reference(evidence, [*references, *removed])
+        if best["state"] == "assigned" and best["candidates"][0] in {reference.uid for reference in removed}:
+            return result("none", _NO_LONGER_LISTED)
+    return match_reference(evidence, references)
 
 
 def _references(check: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [ref for ref in check.get("results") or [] if isinstance(ref, dict) and ref.get("ref_uid")]
 
 
+def _removed_references(check: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [removed["reference"] for removed in check.get("removed_references") or []]
+
+
 def _chosen_reference(row: Dict[str, Any], references: List[Dict[str, Any]], check: Dict[str, Any]) -> Optional[str]:
     if any(ref["ref_uid"] == row["ref_uid"] for ref in references):
         return row["ref_uid"]
-    if any(removed["reference"].get("ref_uid") == row["ref_uid"] for removed in check.get("removed_references") or []):
+    if any(removed.get("ref_uid") == row["ref_uid"] for removed in _removed_references(check)):
         return None
     return same_reference(json.loads(row["ref_json"] or "{}"), comparable(references))
 
@@ -513,4 +524,4 @@ async def choose(db_path: str, check: Dict[str, Any], attachment_id: int, ref_ui
         await db.execute("UPDATE check_attachment SET user_choice = 1, ref_uid = ?, ref_json = ? WHERE id = ? AND check_id = ?",
                          (ref_uid, snapshot, attachment_id, check["id"]))
     row = await get(db_path, check["id"], attachment_id)
-    return _described(row, check, []) if row else None  # The user has chosen, nothing is compared.
+    return _described(row, check, [], []) if row else None  # The user has chosen, nothing is compared.
