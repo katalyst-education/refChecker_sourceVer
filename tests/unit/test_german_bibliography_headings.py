@@ -53,7 +53,7 @@ def test_running_headings_are_removed(checker):
 
 
 @pytest.mark.parametrize("after", [
-    "Anhang", "Anhang A: Messwerte", "A Anhang", "Abbildungsverzeichnis", "Tabellenverzeichnis", "Abkürzungsverzeichnis", "Eidesstattliche Erklärung",
+    "Anhang", "Anhang A: Messwerte", "Anhang A Messwerte", "Anhang 1", "Anhänge", "A Anhang", "Abbildungsverzeichnis", "Tabellenverzeichnis", "Abkürzungsverzeichnis", "Eidesstattliche Erklärung",
     "Selbstständigkeitserklärung", "Selbständigkeitserklärung", "Danksagung", "Glossar", "Lebenslauf",
 ])
 def test_german_sections_end_the_bibliography(checker, after):
@@ -66,12 +66,27 @@ def test_german_end_words_do_not_cut_an_english_bibliography(checker):
     assert "[3]" in checker.find_bibliography_section(f"{BODY}\nReferences\n{entries}")
 
 
-def test_an_english_document_is_read_as_before(checker):
-    """German words on a line of their own do not matter if there is an English heading."""
+ENGLISH = "This study examines the gears and levers of the past and is based on what was found in the archives.\n" * 30
+
+
+@pytest.mark.parametrize("body", [BODY, ENGLISH])
+def test_an_english_heading_is_read_as_before(checker, body):
     chapter = "Literatur\n[1] is discussed here, see also https://example.org from 2020 in this journal.\n"
     entries = "[1] A. Example. Synthetic gears. Journal of Examples, 2021.\n[2] B. Sample. Reliable levers. 2019. doi:10.5555/lever\n"
-    found = checker.find_bibliography_section(f"{BODY}\n{chapter}{BODY}\nReferences\n{entries}")
+    found = checker.find_bibliography_section(f"{body}\n{chapter}{body}\nReferences\n{entries}")
     assert found.strip() == entries.strip()
+
+
+@pytest.mark.parametrize("heading", ["Literatur", "Literaturverzeichnis", "Quellen", "Bibliographie"])
+def test_an_english_text_is_never_searched(heading):
+    assert german_bibliography(f"{ENGLISH}\n{heading}\n[1] is a journal exhibit discussed in 2020; see https://example.org.\n{ENTRIES}{ENGLISH}") is None
+
+
+def test_english_words_do_not_hide_a_german_bibliography(checker):
+    before = f"Abstract\n{ENGLISH[:600]}\n{BODY}\nDer Text nennt die\nreferences\nund weitere Angaben.\n{BODY}"
+    after = "Anhang\nReferences\n[1] A. Example. Synthetic gears. Journal of Examples, 2021. https://example.org\n"
+    found = section(checker, "Literaturverzeichnis", before=before, after=after)
+    assert found.strip() == ENTRIES.strip()
 
 
 def test_numbers_in_the_text_after_a_chapter_are_no_entries(checker):
@@ -97,6 +112,14 @@ def test_literature_and_web_sources_are_both_kept(checker):
     assert found.strip().split("\n") == [first, second, third]
 
 
+@pytest.mark.parametrize("one, two", [("Literatur", "Internetquellen"), ("Quellen", "Literatur"), ("8.1 Literatur", "8.2 Quellen"), ("Literaturverzeichnis", "Rechtsprechungsverzeichnis")])
+def test_two_lists_in_a_row_are_both_kept(checker, one, two):
+    first, second, third = ENTRIES.strip().split("\n")
+    chapter = "2 Literatur\n[1] wird hier besprochen, siehe auch https://example.org von 2020.\n"
+    found = checker.find_bibliography_section(f"{BODY}\n{chapter}{BODY}\n{one}\n{first}\n{second}\n{two}\n{third}\n")
+    assert all(entry in found for entry in (first, second, third)) and "Diese Arbeit" not in found
+
+
 @pytest.mark.parametrize("running", ["Literaturverzeichnis 66", "Literaturverzeichnis: 66", "xv Literaturverzeichnis", "66 Literatur", "Literaturverzeichnis", "66"])
 def test_page_lines_are_removed(checker, running):
     first, second, third = ENTRIES.strip().split("\n")
@@ -112,10 +135,31 @@ def test_umlauts_can_be_split(checker, after):
 @pytest.mark.parametrize("entries", [
     "Kurzweil, Peter: Chemie. Wiesbaden : Springer Vieweg, 2015. ISBN 978-3-658-08660-2\nZülicke, Lutz: Theoretische Chemie. Wiesbaden : Springer, 2015.",
     "1. Guan WJ et al. Clinical characteristics. N Engl J Med 2020; 382: 1708\n2. Beispiel A. Zahnräder. Zeitschrift 2019; 3: 4",
+    "Müller (2019): Zahnräder. München: Beck.\nMuster (2020): Hebel. Bonn: Musterverlag.",
+    "Müller, Anna: Zahnräder. München: Beck, 2019.\nMuster, Bernd: Hebel. Bonn: Musterverlag, 2020.",
+    "BGH, Urteil vom 12.03.2019 – I ZR 13/18\nOLG Köln, Beschluss vom 04.05.2020 – 6 U 1/20",
+    "Müller 2019 = Müller, Anna: Zahnräder. München 2019.\nMuster 2020 = Muster, Bernd: Hebel. Bonn 2020.",
+    "1 Müller, Anna: Zahnräder, München 2019, S. 12.\n2 Muster, Bernd: Hebel, Bonn 2020, S. 4.",
+    "Beispiel AG (o. J.): Unternehmensseite. https://example.org\nMuster, Bernd (o. J.): Hebel. https://example.com",
+    "Bundesministerium für Bildung und Forschung (2020): Bericht. Berlin.\nMuster, Bernd (2019): Hebel. Bonn.",
+    "https://example.org/zahnrad, Zugriff am 04.05.2020\nhttps://example.com/hebel, Zugriff am 05.05.2020",
+    "Müller\tZahnräder\t2019\nMuster\tHebel\t2020",
     "Refactoring.Guru (2014): Factory Method. https://refactoring.guru, Zugriff am 19.03.2022\nvon der Heide, Anna (2019): Hebel. Musterverlag.",
 ])
 def test_common_ways_to_begin_an_entry(checker, entries):
-    assert checker.find_bibliography_section(f"{BODY}\nLiteratur\n{entries}").strip() == entries
+    for heading in ("Literaturverzeichnis", "Literatur"):
+        for ending in ("\n", "\r\n"):
+            assert checker.find_bibliography_section(f"{BODY}\n{heading}\n{entries}".replace("\n", ending)).strip() == entries
+
+
+def test_kinds_of_sources_can_come_first(checker):
+    found = section(checker, "Literaturverzeichnis\nMonografien")
+    assert "[Bei21]" in found and "[Tes20]" in found
+
+
+def test_a_wrapped_title_does_not_end_the_list(checker):
+    entries = "[1] A. Beispiel (2021). Rad. Verlag.\n[2] Mueller, Anna (2020).\nGlossar\nMusterverlag.\n[3] C. Probe (2019). Hebel. Verlag.\n2024\n[4] D. Muster (2018). Seil."
+    assert checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}").strip() == entries
 
 
 def test_long_texts_do_not_take_long():
