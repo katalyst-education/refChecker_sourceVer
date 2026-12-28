@@ -18,9 +18,15 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 | „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Erratum, Kommentar, Rezension oder einzelnem Kapitel aus |
 | nicht zugeordnet | keine Referenz passt, mehrere passen, die Datei hat keinen lesbaren Text oder ist beschädigt; der Grund steht an der Datei |
 
-Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI, entscheidet der Nutzer.
+Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert.
 
-**Bekannte Grenzen:** Ausgaben derselben Reihe mit gleichem Titel, gleichem Autor und einem Jahr Abstand, sowie Untertitel auf eigener Zeile ohne Doppelpunkt kann der Abgleich verwechseln, wenn die richtige Referenz in der Liste fehlt. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert.
+**Bekannte Grenzen:** Fehlt die richtige Referenz in der Liste, kann der Abgleich eine Datei in diesen Fällen einer ähnlichen zuordnen:
+
+- Ausgaben mit gleichem Titel und Autor und einem Jahr Abstand, oder spätere Auflagen, die ihr Jahr nicht neben dem Titel nennen
+- Untertitel auf eigener Zeile ohne Doppelpunkt
+- einzelne Kapitel ohne das Wort „Chapter“ oder „Kapitel“ unter dem Buchtitel
+
+Umgekehrt bleiben manche richtigen Dateien unsicher, etwa bei gestörter Textreihenfolge im PDF.
 
 Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vorrang. Die automatische Zuordnung wird bei jedem Lesen aus Datei und aktueller Referenzliste berechnet und kann deshalb nicht veralten. Wird eine Referenz entfernt, ist ihre Datei nicht mehr zugeordnet; „Undo“ stellt beides wieder her.
 

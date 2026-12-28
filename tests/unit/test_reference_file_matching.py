@@ -1,10 +1,11 @@
 """Assigning an attached file to its reference from identifiers, title, authors and year (AC6)."""
 
+import random
 import time
 
 import pytest
 
-from backend.reference_file_matching import comparable, file_evidence, match_reference, same_reference
+from backend.reference_file_matching import _versions, comparable, file_evidence, match_reference, same_reference
 from tests.unit.reference_file_samples import docx, html, pdf
 
 FILLER = ["This synthetic paragraph fills the page with neutral words.", "It names nothing that a reference could match."]
@@ -95,6 +96,10 @@ DOI_LINE = "https://doi.org/10.5555/widgets.21"
     ["Synthetic widgets in everyday practice revisited", "Ada Example", "2022", DOI_LINE],
     ["Supplementary Materials for", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Expression of Concern", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Editorial expression of concern", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Discussion of", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Letter to the Editor", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Review of", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Compte rendu", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Synthetic widgets in everyday practice", "By Ada Example. 2021. Example Press.", "Reviewed by Someone Else"],
     ["Synthetic widgets in everyday practice", "Edited by Ada Example", "Chapter 3", "Hinges between widgets", "Someone Else", "2021"],
@@ -130,6 +135,20 @@ def test_two_versions_of_a_work_are_left_to_the_user(tmp_path, other):
     versions = [{**WIDGETS, "ref_uid": "journal", "doi": None}, {**WIDGETS, "ref_uid": "conference", "doi": None, **other}]
     page = [*WIDGETS_PAGE, "https://doi.org/10.5555/unknown.1"] if "doi" in other else WIDGETS_PAGE
     assert state(match(tmp_path, pdf(page), references=versions)) == ("several", ["journal", "conference"])
+
+
+@pytest.mark.parametrize("one, two", [("2020", "2021"), ("Part I", "Part II"), ("Volume 3", "Volume 4")])
+def test_numbered_works_of_a_series_are_not_versions(tmp_path, one, two):
+    series = [{**WIDGETS, "ref_uid": number, "doi": None, "title": f"Annual report on synthetic widgets {number}"} for number in (one, two)]
+    page = [series[1]["title"], "Ada Example", "2021", *FILLER]
+    assert state(match(tmp_path, pdf(page), references=series)) == ("assigned", [two])
+
+
+def test_very_long_titles_are_compared_quickly():
+    long = [{**WIDGETS, "ref_uid": f"long{n}", "title": "".join(random.Random(1).choices("abcdefgh ", k=5000)) + "x" * n} for n in range(60)]
+    started = time.perf_counter()
+    assert len(_versions("long0", comparable(long))) == 60
+    assert time.perf_counter() - started < 2
 
 
 def test_a_news_page_about_a_work_is_not_the_work(tmp_path):
@@ -174,6 +193,8 @@ def test_a_preprint_with_its_arxiv_doi_belongs_to_the_journal_version(tmp_path):
     ["Synthetic widgets in everyday practice", "Ada Example", "Abstract. A text.", "Else et al. (1998) and Other (2003) asked before.",
      "Since 1995 this has been known."],
     ["Error correction letters", "Synthetic widgets in everyday practice", "Ada Example", "Comments are welcome."],
+    ["Review of Synthetic Instruments 92, 2021", "Synthetic widgets in everyday practice", "Ada Example"],
+    ["Synthetic widgets in everyday practice", "Ada Example", "2021", "Contents", "Chapter 1 Basics", "Chapter 2 More"],
 ])
 def test_ordinary_lines_around_the_title_raise_no_doubt(tmp_path, page):
     assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])

@@ -27,6 +27,7 @@ _HTML_BYTES = 2 * 1024 * 1024
 _SHORT_TITLE = 20  # Letters and digits; shorter titles are often mere terms.
 _SHORT_TITLE_LINES = 4
 _COMPARED_WORDS = 40
+_COMPARED_LETTERS = 500
 _READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
@@ -35,12 +36,14 @@ _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
 # At the beginning of a line, as a heading or in front of the title it is about.
 _ABOUT_ANOTHER_WORK = re.compile(
-    r"^\W*(?:(?:publisher'?s?|author'?s?) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|correction|retraction|expression of concern"
-    r"|supplement(?:ary|al)? (?:materials?|information|data)|comments? (?:on|to)|commentary|reply|response to|rejoinder|(?:book )?reviews? of|book reviews?"
+    r"^\W*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|correction|retraction|expression of concern"
+    r"|supplement(?:ary|al)? (?:materials?|information|data)|comments? (?:on|to)|commentary|reply|response to|rejoinder|book reviews?|letters? to the editor"
+    r"|(?:reviews?|discussion) of\W*$"  # Followed by more, it is a journal: "Review of Scientific Instruments".
     r"|berichtigung|rezension|buchbesprechung|kommentar|erwiderung|fe de erratas|resena|compte rendu|recensione)\b", re.IGNORECASE | re.MULTILINE)
 _REVIEWED_BY = re.compile(r"\breviewed by\b", re.IGNORECASE)
 _EDITED_BY = re.compile(r"\bedited by\b", re.IGNORECASE)
 _CHAPTER = re.compile(r"^\W*(?:chapter|kapitel)\s+(?:\d+|[ivx]+)\b", re.IGNORECASE | re.MULTILINE)
+_CONTENTS = re.compile(r"^\W*(?:table of )?contents\b|^\W*inhalt(?:sverzeichnis)?\b", re.IGNORECASE | re.MULTILINE)  # Of a whole book.
 # What follows such a line are other works.
 _OTHER_WORKS = re.compile(r"^\W*(?:you may also like|(?:related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
                           r"|references|bibliography|literatur(?:verzeichnis)?)\W*$", re.IGNORECASE | re.MULTILINE)
@@ -362,7 +365,8 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
 
     if about and (identifier or place):
         return finding(False, "This looks like a comment, a correction or a review about this reference.")
-    if place and _CHAPTER.search(after):
+    contents = _CONTENTS.search(after)
+    if place and _CHAPTER.search(after[:contents.start()] if contents else after):
         return finding(False, "This looks like a chapter of this reference.")
     if identifier:
         if (place and place.kind == "own") or wrapped or (own_identifier and partly):
@@ -432,6 +436,11 @@ def _without_outdone(findings: List[_Finding]) -> List[_Finding]:
     return [found for found in findings if not outdone(found)]
 
 
+def _numbers(words: List[str]) -> List[str]:
+    """What tells the works of a series apart: "Report 2020", "Part II"."""
+    return [word for word in words if word.isdigit() or re.fullmatch(r"[ivx]+", word)]
+
+
 def _versions(uid: str, references: List[_Reference]) -> List[str]:
     """This reference and others of the same work, such as a conference and a journal version. Only the user can tell them apart."""
     chosen = next(reference for reference in references if reference.uid == uid)
@@ -441,16 +450,17 @@ def _versions(uid: str, references: List[_Reference]) -> List[str]:
             return True
         if min(len(one), len(other)) < _SHORT_TITLE:
             return False
-        matcher = SequenceMatcher(None, one, other, autojunk=False)
-        # Misspelled, or read with the whole citation.
+        matcher = SequenceMatcher(None, one[:_COMPARED_LETTERS], other[:_COMPARED_LETTERS], autojunk=False)
+        # Perhaps misspelled.
         return matcher.real_quick_ratio() >= 0.93 and matcher.quick_ratio() >= 0.93 and matcher.ratio() >= 0.93
 
     def is_version(other: _Reference) -> bool:
         if chosen.surnames and other.surnames and not chosen.surnames & other.surnames:
             return False
         whole_citation = not other.surnames
-        return any(same_title(one, two) or (whole_citation and len(one) >= _SHORT_TITLE and one in two and len(two) > len(one) + 10 and _YEAR.search(raw))
-                   for one, _ in chosen.titles for (two, _), raw in zip(other.titles, other.raw_titles))
+        return any((same_title(one, two) and _numbers(words) == _numbers(other_words))
+                   or (whole_citation and len(one) >= _SHORT_TITLE and one in two and len(two) > len(one) + 10 and _YEAR.search(raw))
+                   for one, words in chosen.titles for (two, other_words), raw in zip(other.titles, other.raw_titles))
 
     return [reference.uid for reference in references if reference is chosen or is_version(reference)]
 
