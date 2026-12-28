@@ -179,3 +179,64 @@ def test_numbered_entries_are_read_without_a_language_model(checker):
                "[2] C. Tester, \"Zuverlässige Hebel in Ruhe\", Zeitschrift für Beispiele, 2019.\n[3] D. Probe, \"Dichtungen unter hohem Druck\", Zeitschrift für Beispiele, 2020.\n")
     found = checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}")
     assert [reference["year"] for reference in checker.parse_references(found)] == [2021, 2019, 2020]
+
+GERMAN_TITLES = """[1] M. Autor, Die Verwaltung und das Recht der Städte in der Zeit der Reformation. Berlin, 2019.
+[2] M. Autor, Auf der Suche nach dem Ursprung und der Bedeutung der Ordnung. Berlin, 2018.
+[3] M. Autor, Die Geschichte der Stadt und die Rolle der Verwaltung für das Leben. Berlin, 2017.
+"""
+
+
+@pytest.mark.parametrize("english", ["References\n", "Sources\n", "Literature cited\n", "References "])
+@pytest.mark.parametrize("line", ["Literaturverzeichnis", "Quellen"])
+def test_an_english_bibliography_with_german_titles_is_read_as_before(english, line):
+    wrapped = f"{ENGLISH[:300]}\n{english}{GERMAN_TITLES * 3}[9] A. Autor (2020).\n{line}\nMünchen: Beck, 2020.\n[10] D. Autor, Letztes Werk. Berlin, 2019.\n"
+    pasted = f"{english}{GERMAN_TITLES}{line}\n{GERMAN_TITLES}"
+    assert german_bibliography(wrapped) is None
+    assert german_bibliography(pasted) is None
+
+
+def test_a_german_summary_does_not_make_an_english_text_german(checker):
+    entries = "[1] A. Smith, The problem of runoff. Journal of Hydrology, 2019.\n[2] T. Jones, An overview of methods. Water Research, 2020."
+    text = f"Zusammenfassung\n{BODY}\n1 Introduction\n{ENGLISH[:600]}\nReferences\n{entries}\nAppendix A\nLiteraturverzeichnis\n{ENTRIES}"
+    assert checker.find_bibliography_section(text).strip() == entries
+
+
+@pytest.mark.parametrize("one, two", [("Literatur", "Quellenverzeichnis"), ("8.1 Literatur", "8.2 Quellenverzeichnis"), ("Primärliteratur", "Sekundärliteratur"), ("Literatur\nPrimärliteratur", "Sekundärliteratur")])
+def test_a_list_right_above_another_one_is_kept(checker, one, two):
+    more = "[3] Q. Autor, Drittes Werk. Bonn, 2020.\n[4] R. Autor, Viertes Werk. Köln, 2021.\n"
+    found = checker.find_bibliography_section(f"{BODY}\n{one}\n{ENTRIES}{two}\n{more}")
+    assert all(entry in found for entry in (ENTRIES + more).strip().split("\n")) and "Diese Arbeit" not in found
+
+
+@pytest.mark.parametrize("appendix", ["References", "Quellen", "Literaturverzeichnis"])
+def test_the_bibliography_of_an_appendix_does_not_replace_the_main_one(checker, appendix):
+    after = f"Anhang\n{appendix}\n[1] A. Smith, The problem of runoff. Journal of Hydrology, 2019.\n[2] T. Jones, An overview of methods. Water Research, 2020.\n"
+    assert section(checker, "Literatur", after=after).strip() == ENTRIES.strip()
+
+
+@pytest.mark.parametrize("after", ["", "Anhang\nHiermit folgt Text.\n"])
+def test_a_single_entry_is_enough(checker, after):
+    entry = "[1] M. Autor, Erstes Werk. Leipzig, 2021."
+    assert checker.find_bibliography_section(f"{BODY}\nLiteratur\n{entry}\n{after}").strip() == entry
+
+
+def test_a_chapter_that_begins_with_one_source_is_not_the_bibliography(checker):
+    assert not checker.find_bibliography_section(f"{BODY}\nLiteratur\nMüller (2019) beschreibt Zahnräder.\n{BODY}")
+
+
+def test_old_works_are_sources(checker):
+    entries = "Goethe, Johann Wolfgang: Faust. Tübingen: Cotta,\n1808\nSchiller, Friedrich: Wilhelm Tell. Tübingen: Cotta, 1804."
+    for heading in ("Literaturverzeichnis", "Literatur"):
+        assert checker.find_bibliography_section(f"{BODY}\n{heading}\n{entries}").strip() == entries
+
+
+def test_a_pasted_german_list_can_have_english_titles():
+    entries = "[1] A. Smith, The problem of runoff. Journal of Hydrology, 2019.\n[2] T. Jones, An overview of the methods. Water Research, 2020."
+    assert german_bibliography(f"Literaturverzeichnis\n{entries}").strip() == entries
+
+
+def test_a_running_heading_on_every_page_does_not_take_long():
+    page = "Literatur\n" + ENTRIES + "wort " * 20 + "\n"
+    started = time.perf_counter()
+    german_bibliography(page * 3000 + BODY * 3 + "Quellen\n" + ENTRIES)
+    assert time.perf_counter() - started < 3

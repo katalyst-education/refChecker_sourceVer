@@ -16,7 +16,7 @@ _STRONG = (
     r'|(?:Verwendete|Zitierte|Benutzte)[ \t]+(?:Literatur|Quellen)|Verzeichnis[ \t]+der[ \t]+(?:\w+[ \t]+)?(?:Literatur|Quellen)'
     r'|Bibliogra(?:f|ph)ie)'
 )
-_WEAK = r'(?:Literatur|Quellen|Referenz(?:en)?|(?:Internet|Online-?|Web)quellen)'
+_WEAK = r'(?:(?:Prim.{1,3}r|Sekund.{1,3}r)?Literatur|Quellen|Referenz(?:en)?|(?:Internet|Online-?|Web)quellen)'
 _PAGE = r'(?:\d{1,4}|[ivxl]{1,6})'
 _STRONG_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_STRONG}[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
 _WEAK_HEADING = re.compile(rf'^[ \t]*{_NUMBER}{_WEAK}[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
@@ -31,9 +31,10 @@ _END = re.compile(
 _WORD = r'[^\W\d_][\w’\'.-]*'
 _ENTRY = re.compile(
     r'\[[^\]\n]{1,20}\]|\(?\d{1,3}[.)]?[ \t]+\S|https?://'  # [1], [Kur15], 1., footnote
-    rf'|{_WORD}(?:[ \t]+(?:{_WORD}|&|/)){{0,6}}[ \t]*(?:[,:(\t]|(?:19|20)\d{{2}}[a-z]?[ \t]*[=:,.])')  # Kurzweil, Peter / Müller (2019) / Beispiel AG: / BGH, Urteil / Müller 2019 =
-_SOURCE = re.compile(r'(?<!\d)(?:19|20)\d{2}(?!\d)|\bo\.[ \t]*[JD]\.|https?://|\bISBN\b|\bdoi\b|\bAz\.|\bUrteil\b', re.IGNORECASE)
-_ENGLISH_HEADING = re.compile(r'^[ \t]*(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*)?(?:references|bibliography|works cited)[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
+    rf'|{_WORD}(?:[ \t]+(?:{_WORD}|&|/)){{0,6}}[ \t]*(?:[,:(\t]|(?:1[5-9]|20)\d{{2}}[a-z]?[ \t]*[=:,.])')  # Kurzweil, Peter / Müller (2019) / Beispiel AG: / BGH, Urteil / Müller 2019 =
+_YEAR = r'(?:1[5-9]|20)\d{2}'
+_SOURCE = re.compile(rf'(?<!\d){_YEAR}(?!\d)|\bo\.[ \t]*[JD]\.|https?://|\bISBN\b|\bdoi\b|\bAz\.|\bUrteil\b', re.IGNORECASE)
+_ENGLISH_HEADING = re.compile(r'^[ \t]*(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?[ \t]*)?(?:references|bibliography|works cited|literature cited|sources)[ \t]*:?[ \t]*(?:$|(?=\[\d+\]))', re.IGNORECASE | re.MULTILINE)
 _CONTINUES = re.compile(r'[:,;–-][ \t]*$')  # The next line belongs to the same entry.
 _IMPRINT = re.compile(r'(?:[^\n]{0,60}\b(?:\w*verlag|press|springer|beck|hrsg)\b[^\n]{0,60}|[^\n]{0,80}(?:ISBN|doi|https?://)[^\n]*|[^\n]{3,60},[ \t]*(?:19|20)\d{2}\.?)[ \t]*$', re.IGNORECASE)
 _GERMAN = re.compile(r'\b(?:der|die|das|und|ist|nicht|werden|wird|eine|mit|für|von|dem|den|auf|auch|sich)\b', re.IGNORECASE)
@@ -45,26 +46,53 @@ _PER_SOURCE = 400
 def german_bibliography(text: str) -> Optional[str]:
     """The entries below the German heading of the bibliography, or None for an English text or without one."""
     text = text.replace('\r\n', '\n')
-    if not (_STRONG_HEADING.search(text) or _WEAK_HEADING.search(text)) or len(_GERMAN.findall(text)) <= len(_ENGLISH.findall(text)):
-        return None
-    headings = [heading for heading in _STRONG_HEADING.finditer(text) if _lists_sources(text, heading.end())]
-    if not headings:  # A weak word can head a chapter as well; the bibliography is the last one, perhaps in several lists.
-        headings = [heading for heading in _WEAK_HEADING.finditer(text) if _lists_sources(text, heading.end(), entry_first=True)]
-        while len(headings) > 1 and not all(_is_dense(text[one.end():two.start()]) for one, two in pairwise(headings)):
-            headings.pop(0)
-        if headings and _ENGLISH_HEADING.search(text, headings[0].end()):
-            return None
+    strong = next((heading for heading in _STRONG_HEADING.finditer(text) if _lists_sources(text, heading.end())), None)
+    # A weak word can head a chapter as well; the bibliography is the last one, perhaps in several lists.
+    headings = [heading for heading in _WEAK_HEADING.finditer(text, 0, strong.start() if strong else len(text)) if _lists_entries(text, heading.end())]
+    if strong:
+        headings.append(strong)
     if not headings:
         return None
-    body = text[headings[0].end():]
-    return _clean(body[:_end(body)])
+    start = headings[-1]
+    for one, two in pairwise(reversed(headings)):
+        if not _is_dense(text[two.end():one.start()]):
+            break
+        start = two
+    before, body = text[:start.start()], text[start.end():]
+    body = body[:_end(body)]
+    if _is_english(before) or any(_lists_entries(text, heading.end()) for heading in _ENGLISH_HEADING.finditer(before)):
+        return None
+    if not strong and _ENGLISH_HEADING.search(body):
+        return None
+    return _clean(body)
 
 
-def _lists_sources(text: str, position: int, entry_first: bool = False) -> bool:
-    lines = [line.strip() for line in text[position:position + _BEGIN].splitlines() if line.strip()]
-    if not lines or re.fullmatch(_PAGE, lines[0]):  # In the table of contents, a page number follows.
+def _is_english(text: str) -> bool:
+    english = len(_ENGLISH.findall(text))
+    return english > 0 and english >= len(_GERMAN.findall(text))
+
+
+def _lists_sources(text: str, position: int) -> bool:
+    lines = _lines(text[position:position + _BEGIN])
+    # In the table of contents, a page number follows.
+    return bool(lines) and not re.fullmatch(_PAGE, lines[0]) and bool(_SOURCE.search('\n'.join(lines)))
+
+
+def _lists_entries(text: str, position: int) -> bool:
+    """An entry comes first, and there are several or nothing else in the section."""
+    begin = text[position:position + _BEGIN]
+    lines = _lines(begin)
+    if not lines or re.fullmatch(_PAGE, lines[0]) or not _ENTRY.match(lines[0]):
         return False
-    return len(_SOURCE.findall('\n'.join(lines))) >= (2 if entry_first else 1) and (not entry_first or bool(_ENTRY.match(lines[0])))
+    sources = len(_SOURCE.findall(begin))
+    if sources != 1:
+        return sources > 1
+    end = _end(begin)
+    return end < min(_PER_SOURCE, len(begin)) or len(begin) < _PER_SOURCE
+
+
+def _lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def _is_dense(text: str) -> bool:
@@ -87,7 +115,7 @@ def _clean(entries: str) -> str:
     kept, previous = [], ''
     for line in entries.splitlines():
         stripped = line.strip()
-        is_page = re.fullmatch(_PAGE, stripped) and not re.fullmatch(r'(?:19|20)\d{2}', stripped)
+        is_page = re.fullmatch(_PAGE, stripped) and not re.fullmatch(_YEAR, stripped)
         if is_page or _RUNNING_HEADING.fullmatch(stripped) and not _CONTINUES.search(previous):
             continue
         kept.append(line)
