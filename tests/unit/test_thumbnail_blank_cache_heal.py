@@ -174,6 +174,25 @@ def test_old_nonblank_text_thumbnail_is_redrawn(monkeypatch, tmp_path, source_ty
         assert image.info.get("Font") == "SourceVerifierDejaVuSans"
 
 
+@pytest.mark.parametrize("data", [b"", b"\xff"])
+def test_nonblank_old_card_survives_without_readable_text(monkeypatch, tmp_path, data):
+    text_file = tmp_path / "paper.txt"
+    text_file.write_bytes(data)
+    stale = tmp_path / "before-cache-move" / "thumbnail.png"
+    _write_blank_card(stale)
+    with Image.open(stale) as image:
+        card = image.copy()
+    ImageDraw.Draw(card).rectangle((10, 10, 100, 25), fill="black")
+    card.save(stale)
+
+    result = _call_endpoint(monkeypatch, tmp_path, {
+        "source_type": "file", "paper_source": str(text_file), "thumbnail_path": str(stale),
+    })
+
+    assert result.status_code == 200
+    assert result.content == stale.read_bytes()
+
+
 def _no_regeneration(monkeypatch):
     async def _forbidden(*_args, **_kwargs):
         raise AssertionError("thumbnail must not be regenerated")

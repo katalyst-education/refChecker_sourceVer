@@ -4291,6 +4291,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             or (source_type == 'file' and not paper_source.lower().endswith('.pdf'))
         )
         stale_text_thumbnail = None
+        refresh_text_thumbnail = False
         readable_path = None
         text_preview = paper_source if (
             is_text_source and source_type == 'text' and len(paper_source) > 200 and not os.path.exists(paper_source)
@@ -4311,6 +4312,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 local_text = readable_path if source_type == 'file' else paper_source
                 if text_preview or (local_text and os.path.isfile(local_text)):
                     stale_text_thumbnail = thumbnail_path
+                    refresh_text_thumbnail = True
             if not force_pdf_thumbnail_regen and not stale_text_thumbnail:
                 return FileResponse(
                     thumbnail_path,
@@ -4401,8 +4403,9 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                     readable_path,
                     source_identifier=readable_path,
                     cache_dir=cache_dir,
+                    require_text=refresh_text_thumbnail,
                 )
-            else:
+            elif not refresh_text_thumbnail:
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     "Uploaded file",
@@ -4418,6 +4421,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 paper_source,
                 source_identifier=paper_source,
                 cache_dir=cache_dir,
+                require_text=refresh_text_thumbnail,
             )
         else:
             # Default placeholder for other sources

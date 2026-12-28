@@ -598,6 +598,8 @@ def get_text_thumbnail(
     text_file_path: str = "",
     source_identifier: Optional[str] = None,
     cache_dir: Optional[str] = None,
+    *,
+    require_text: bool = False,
 ) -> Optional[str]:
     """
     Generate a thumbnail for pasted text showing actual content.
@@ -616,7 +618,7 @@ def get_text_thumbnail(
     try:
         output_path = get_thumbnail_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
-        if os.path.exists(output_path):
+        if not require_text and os.path.exists(output_path):
             blank = is_blank_text_thumbnail(output_path)
             has_text = text_preview or text_file_path and os.path.isfile(text_file_path)
             if not blank and (not has_text or has_current_text_card_font(output_path)):
@@ -640,8 +642,11 @@ def get_text_thumbnail(
             # Keep only non-empty lines
             text_content = '\n'.join(line for line in lines if line.strip())
         
-        if not text_content and fallback_path and not blank:
-            return fallback_path
+        if not text_content:
+            if require_text:
+                return None  # The caller already has an image; a placeholder would not improve it.
+            if fallback_path and not blank:
+                return fallback_path
 
         # Create a document-like image with actual text content
         image, draw = _draw_card(THUMBNAIL_WIDTH, (252, 252, 252), (204, 204, 204), 1)
@@ -767,6 +772,8 @@ async def get_text_thumbnail_async(
     text_file_path: str = "",
     source_identifier: Optional[str] = None,
     cache_dir: Optional[str] = None,
+    *,
+    require_text: bool = False,
 ) -> Optional[str]:
     """Async wrapper for text thumbnail generation."""
     return await asyncio.to_thread(
@@ -776,6 +783,7 @@ async def get_text_thumbnail_async(
         text_file_path,
         source_identifier,
         cache_dir,
+        require_text=require_text,
     )
 
 
