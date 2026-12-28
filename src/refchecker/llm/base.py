@@ -26,6 +26,10 @@ class PartialReferences(list):
         self.total_chunks = total_chunks
 
 
+class CutAnswer(str):
+    """An LLM answer that ends before all references were written."""
+
+
 def incomplete_extraction(references) -> Optional[Dict[str, int]]:
     """Return the lost and total chunk counts of an extractor result, or None if complete."""
     if not references or not isinstance(references, PartialReferences):
@@ -195,7 +199,7 @@ class LLMProvider(ABC):
             
             # Process chunks in parallel
             chunk_results = self._process_chunks_parallel(chunks)
-            failed_chunks = sum(references is None for references in chunk_results)
+            failed_chunks = sum(references is None or isinstance(references, PartialReferences) for references in chunk_results)
             all_references = [ref for references in chunk_results for ref in references or []]
             
             # Remove duplicates while preserving order based on reference numbers
@@ -251,7 +255,8 @@ class LLMProvider(ABC):
             )
             refs = self._parse_llm_response(response_text)
             refs = self._repair_truncated_arxiv_dois(refs, bibliography_text)
-            return self._restore_et_al(refs, bibliography_text)
+            refs = self._restore_et_al(refs, bibliography_text)
+            return PartialReferences(refs, 1, 1) if isinstance(response_text, CutAnswer) else refs
 
     @staticmethod
     def _repair_truncated_arxiv_dois(references: List[str], bibliography_text: str) -> List[str]:
@@ -402,7 +407,7 @@ class LLMProvider(ABC):
                 )
                 references = self._parse_llm_response(response_text)
                 logger.debug(f"Chunk {number}/{total} extracted {len(references)} references")
-                return references
+                return PartialReferences(references, 1, 1) if isinstance(response_text, CutAnswer) else references
             except Exception as e:
                 if last_attempt or self._call_was_retried(e):
                     logger.error(f"Failed to process chunk {number}/{total}: {e}")

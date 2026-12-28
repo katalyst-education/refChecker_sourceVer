@@ -10,7 +10,7 @@ import threading
 from typing import List, Dict, Any, Optional, Tuple
 import logging
 
-from .base import LLMProvider
+from .base import CutAnswer, LLMProvider
 from .google_retry import call_google_with_retry, extract_google_response_text, is_google_retryable_error
 from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
@@ -76,10 +76,6 @@ def _is_openai_reasoning_model(model: str) -> bool:
 
 
 
-class _CutAnswer(str):
-    """An answer that ends at the output limit. References can be missing, so it is not cached."""
-
-
 class LLMProviderMixin:
     """Common functionality for all LLM providers"""
 
@@ -121,7 +117,7 @@ class LLMProviderMixin:
             logger.debug("Raw LLM extraction response (%d chars):\n%s",
                          len(result), result)
             _log_doi_trace("llm_output", self.model, result, "fresh")
-            if isinstance(result, _CutAnswer):
+            if isinstance(result, CutAnswer):
                 logger.info("Not caching LLM extraction response that was cut off")
             elif cache_predicate is None or cache_predicate(result):
                 cache_llm_response(self.cache_dir, self.model, system, prompt, response={'text': result})
@@ -1143,24 +1139,25 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
     def _call_llm(self, prompt: str) -> str:
         """Make the actual vLLM API call and return the response text"""
         try:
-            content, was_cut = self._complete(prompt, self.max_tokens)
+            content, finish_reason = self._complete(prompt, self.max_tokens)
         except Exception as e:
             logger.error(f"vLLM server API call failed: {e}")
             raise
-        if not was_cut:
+        if finish_reason != "length":
             return content
         try:
-            again, was_cut = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
-            if again and not was_cut:
-                return again
-            content = again or content
+            again, finish_reason = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
+            if len(self._parse_llm_response(again)) >= len(self._parse_llm_response(content)):
+                if again and finish_reason == "stop":
+                    return again
+                content = again or content
         except Exception as e:  # For example more than the context of the model allows.
             logger.warning("vLLM did not answer when asked again: %s", e)
         logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
-        return _CutAnswer(content)
+        return CutAnswer(content)
 
-    def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, bool]:
-        """The answer and whether it was cut off at the limit."""
+    def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, Optional[str]]:
+        """The answer and why it ends."""
         logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
 
         # Use chat completions API - vLLM will automatically apply chat templates
@@ -1186,7 +1183,7 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             "vLLM response: content_chars=%d, finish_reason=%s",
             len(content), choice.finish_reason,
         )
-        return content, choice.finish_reason == "length"
+        return content, choice.finish_reason
 
     def test_server_response(self):
         """Test method to verify server is responding correctly"""

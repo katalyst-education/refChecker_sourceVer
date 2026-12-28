@@ -389,7 +389,8 @@ export default function LLMSelector({ mode = 'extraction' }) {
           setEditConfig(null)
         }}
         editConfig={editConfig}
-        prefillConfig={!editConfig ? findPrefillConfig() : null}
+        // Filling in an entry changes it for every task that uses it.
+        prefillConfig={!editConfig && !isReferencesMode ? findPrefillConfig() : null}
         selectionMode={mode}
       />
     </div>

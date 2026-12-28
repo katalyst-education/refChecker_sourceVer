@@ -8,7 +8,9 @@ vi.mock('../../utils/logger', () => ({
 
 // LLMConfigModal pulls in api/validation machinery that isn't relevant here;
 // stub it out so the selector can be tested in isolation.
-vi.mock('./LLMConfigModal', () => ({ default: () => null }))
+vi.mock('./LLMConfigModal', () => ({
+  default: ({ isOpen, prefillConfig }) => (isOpen ? <output>{prefillConfig ? 'fills in an entry' : 'adds an entry'}</output> : null),
+}))
 
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useAuthStore } from '../../stores/useAuthStore'
@@ -47,6 +49,14 @@ describe('LLMSelector', () => {
     expect(screen.queryByText('No LLM configured')).toBeNull()
     expect(screen.getByText('claude-sonnet-4-6')).toBeTruthy()
   })
+
+  it.each([['extraction', 'fills in an entry'], ['references', 'adds an entry']])(
+    'does not change the entry of another task when a model is added (%s)', (mode, expected) => {
+      render(<LLMSelector mode={mode} />)
+      fireEvent.click(screen.getByRole('button', { name: 'No LLM configured' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Add LLM Configuration' }))
+      expect(screen.getByText(expected)).toBeTruthy()
+    })
 
   it('chooses the model for the reference texts without changing the other tasks', () => {
     useAuthStore.setState({ multiuser: false })

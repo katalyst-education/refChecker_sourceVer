@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from refchecker.llm.base import PartialReferences
 from refchecker.llm.providers import vLLMProvider
 
 
@@ -119,3 +120,32 @@ def test_an_incomplete_answer_is_not_cached(tmp_path, second):
     assert len(provider.extract_references(bibliography)) == 2
     assert len(provider.extract_references(bibliography)) == 2  # Now from the cache.
     assert provider.client.chat.completions.create.call_count == 3
+
+
+OTHER = 'B. Writer#Another article#Journal#2021#'
+
+
+@pytest.mark.parametrize('again, kept, complete', [
+    (answer(f'{ENTRY}\n{OTHER}', 'stop'), 2, True),
+    (answer(ENTRY, 'stop'), 2, False),  # Fewer than before: something is missing now.
+    (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'length'), 3, False),
+    (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'content_filter'), 3, False),
+])
+@pytest.mark.parametrize('chunks', [1, 2])
+def test_the_fuller_answer_is_kept_and_an_incomplete_list_is_marked(tmp_path, monkeypatch, again, kept, complete, chunks):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.cache_dir = str(tmp_path)
+    provider.is_available = lambda: True
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = [answer(f'{ENTRY}\n{OTHER}', 'length'), again] * chunks
+    bibliography = '[1] A. Author, "A solar cell article," Journal, 2020.\n'
+    if chunks > 1:
+        monkeypatch.setattr(provider, '_chunk_bibliography', lambda *_: [bibliography] * chunks)
+        monkeypatch.setattr(provider, '_process_chunks_parallel', lambda parts: [provider._extract_chunk(part, 1, chunks) for part in parts])
+        bibliography *= 400
+        provider.cache_dir = None
+
+    references = provider.extract_references(bibliography)
+
+    assert len(references) == kept
+    assert isinstance(references, PartialReferences) is not complete

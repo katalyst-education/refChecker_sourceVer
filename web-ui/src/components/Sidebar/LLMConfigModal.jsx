@@ -403,7 +403,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
         savedConfig = await updateConfig(prefillConfig.id, configData)
         // Re-fetch configs to get updated has_key flags from backend
         await useConfigStore.getState().fetchConfigs()
-        await (selectionMode === 'references' ? selectReferencesConfig : selectConfig)(prefillConfig.id)
+        await selectConfig(prefillConfig.id)
         logger.info('LLMConfigModal', 'Keyless config updated with key')
       } else {
         savedConfig = await addConfig(configData, { selectFor: selectionMode })

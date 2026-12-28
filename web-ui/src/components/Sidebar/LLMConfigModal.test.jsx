@@ -14,17 +14,15 @@ const mocks = vi.hoisted(() => ({
   getKey: vi.fn(),
 }))
 
-vi.mock('../../stores/useConfigStore', () => {
-  const useConfigStore = () => ({
+vi.mock('../../stores/useConfigStore', () => ({
+  useConfigStore: () => ({
     addConfig: mocks.addConfig,
     updateConfig: mocks.updateConfig,
     configs: mocks.configs,
     selectConfig: mocks.selectConfig,
     selectReferencesConfig: mocks.selectReferencesConfig,
-  })
-  useConfigStore.getState = () => ({ fetchConfigs: vi.fn(() => Promise.resolve()) })
-  return { useConfigStore }
-})
+  }),
+}))
 
 vi.mock('../../stores/useAuthStore', () => ({
   useAuthStore: (selector) => selector({ multiuser: mocks.multiuser }),
@@ -61,18 +59,16 @@ describe('LLMConfigModal', () => {
     mocks.addConfig.mockResolvedValue({ id: 9, provider: 'anthropic', model: 'claude-sonnet-4-6' })
   })
 
-  it.each([null, { id: 3, provider: 'anthropic', model: 'claude-sonnet-4-6' }])(
-    'chooses a model added for the reference texts only for them (keyless entry: %o)', async (prefillConfig) => {
-      mocks.updateConfig.mockResolvedValue({ id: 3 })
-      const onClose = vi.fn()
-      render(<LLMConfigModal isOpen onClose={onClose} selectionMode="references" prefillConfig={prefillConfig} />)
-      fireEvent.change(screen.getByPlaceholderText('Enter API key'), { target: { value: 'test-key' } })
-      fireEvent.submit(document.querySelector('form'))
+  it('chooses a model added for the reference texts only for them', async () => {
+    const onClose = vi.fn()
+    render(<LLMConfigModal isOpen onClose={onClose} selectionMode="references" />)
+    fireEvent.change(screen.getByPlaceholderText('Enter API key'), { target: { value: 'test-key' } })
+    fireEvent.submit(document.querySelector('form'))
 
-      await waitFor(() => expect(onClose).toHaveBeenCalled())
-      expect(mocks.selectReferencesConfig).toHaveBeenCalledExactlyOnceWith(prefillConfig ? 3 : 9)
-      expect(mocks.selectConfig).not.toHaveBeenCalled()
-    })
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(mocks.selectReferencesConfig).toHaveBeenCalledExactlyOnceWith(9)
+    expect(mocks.selectConfig).not.toHaveBeenCalled()
+  })
 
   it('shows single-user help text when not in multiuser mode', () => {
     mocks.multiuser = false
