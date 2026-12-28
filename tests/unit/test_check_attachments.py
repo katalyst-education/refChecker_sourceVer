@@ -431,12 +431,13 @@ async def test_the_start_removes_files_that_no_check_uses(api):
     assert api.stored() == kept
 
 
-async def test_reading_resumes_after_a_restart(api):
+@pytest.mark.parametrize("stored", [None, '{"version": 1, "readable": true, "first": "What an older version kept"}'])
+async def test_a_file_is_read_again_after_a_restart_or_an_update(api, stored):
     check_id = await api.check()
     await api.add(check_id, ("a.pdf", WIDGETS_PDF))
     await api.files(check_id)
     with sqlite3.connect(api.database.db_path) as con:
-        con.execute("UPDATE check_attachment SET evidence_json = NULL")
+        con.execute("UPDATE check_attachment SET evidence_json = ?", (stored,))
     assert (await api.files(check_id))[0]["match"]["state"] == "assigned"
 
 

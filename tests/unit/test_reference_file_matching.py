@@ -44,7 +44,8 @@ def test_identifier_and_title_assign_the_file(tmp_path, content, kind):
     (pdf(WIDGETS_PAGE), "pdf"),
     (docx(*WIDGETS_PAGE), "docx"),
     (html("<h1>Synthetic widgets in everyday practice</h1><p>Ada Example</p><p>2021</p>"), "html"),
-    (pdf(["Ada Example, 2021", *FILLER], title="Synthetic Widgets in Everyday Practice"), "pdf"),
+    (pdf(["Vol. 4 Synthetic widgets in everyday practice Ada Example 2021", *FILLER], title="Synthetic Widgets in Everyday Practice"), "pdf"),
+    (pdf([], title="Synthetic Widgets in Everyday Practice", author="Ada Example"), "pdf"),
 ])
 def test_title_author_and_year_assign_the_file(tmp_path, content, kind):
     assert state(match(tmp_path, content, kind)) == ("assigned", ["widgets"])
@@ -92,10 +93,43 @@ DOI_LINE = "https://doi.org/10.5555/widgets.21"
     ["Synthetic widgets in everyday practice:", "a replication", "Ada Example", "2022"],
     ["Synthetic widgets in everyday practice II", "Ada Example", "2022"],
     ["Synthetic widgets in everyday practice revisited", "Ada Example", "2022", DOI_LINE],
+    ["Supplementary Materials for", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Expression of Concern", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Compte rendu", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Synthetic widgets in everyday practice", "By Ada Example. 2021. Example Press.", "Reviewed by Someone Else"],
+    ["Synthetic widgets in everyday practice", "Edited by Ada Example", "Chapter 3", "Hinges between widgets", "Someone Else", "2021"],
+    ["Repository Press", "Hinges in theory", "Someone Else", "You may also like", "Synthetic widgets in everyday practice", "Ada Example 2021"],
+    ["References", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
 ])
 def test_a_text_about_a_work_is_not_the_work(tmp_path, page):
     result = match(tmp_path, pdf([*page, *FILLER]))
     assert state(result) == ("uncertain", ["widgets"]), result
+
+
+def test_an_arxiv_number_in_the_text_can_belong_to_another_work(tmp_path):
+    page = ["Sprockets beyond memory limits", "Someone Else", "Abstract. We extend",
+            "Counting sprockets with limited memory (arXiv:2005.01234) by D. Muller to larger settings."]
+    assert state(match(tmp_path, pdf(page))) == ("uncertain", ["preprint"])
+
+
+@pytest.mark.parametrize("content", [
+    pdf(["Hinges in theory and practice", "Ada Example", "2021", *FILLER], title="Synthetic widgets in everyday practice", author="Ada Example"),
+    docx("Hinges in theory and practice", "Ada Example", "2021", *FILLER, title="Synthetic widgets in everyday practice", creator="Ada Example"),
+])
+def test_an_outdated_title_in_the_metadata_does_not_count(tmp_path, content):
+    kind = "pdf" if content.startswith(b"%PDF") else "docx"
+    assert match(tmp_path, content, kind)["state"] != "assigned"
+
+
+@pytest.mark.parametrize("other", [
+    {"doi": "10.5555/conference.20"}, {"year": 1999}, {"year": 1999, "authors": []}, {"title": "Synthetic widgts in everyday practice"},
+    {"title": "A. Example (2020). Synthetic widgets in everyday practice. Proceedings", "authors": []},
+])
+def test_two_versions_of_a_work_are_left_to_the_user(tmp_path, other):
+    """One version fits, but the other has the same title and authors."""
+    versions = [{**WIDGETS, "ref_uid": "journal", "doi": None}, {**WIDGETS, "ref_uid": "conference", "doi": None, **other}]
+    page = [*WIDGETS_PAGE, "https://doi.org/10.5555/unknown.1"] if "doi" in other else WIDGETS_PAGE
+    assert state(match(tmp_path, pdf(page), references=versions)) == ("several", ["journal", "conference"])
 
 
 def test_a_news_page_about_a_work_is_not_the_work(tmp_path):
@@ -167,6 +201,8 @@ SNAPSHOT = {"title": "Gear handbook", "authors": ["Ada Example"], "year": 2021, 
     ([{"title": "Gear safety handbook", "cited_url": "https://example.org/view.php?id=99"}], None),
     ([{"title": "Gear handbook", "authors": ["Someone Else"]}], None),
     ([{"title": "Gear handbook", "authors": []}], 0),
+    ([{"title": "Gear handbook", "year": 2022}], None),
+    ([{"title": "Gear handbook", "year": None}], 0),
     ([{"title": "Gear handbook"}, {"title": "Gear handbook"}], None),
     ([{"title": "Gear handbook", "year": 1999}, {"title": "Gear handbook", "year": 2021}], 1),
     ([], None),
@@ -181,6 +217,9 @@ def test_a_reference_with_a_changed_title_needs_its_doi_as_well():
     moved = [{"ref_uid": "moved", "title": "A completely different work", "doi": "10.5555/gear"}]
     repaired = [{"ref_uid": "repaired", "title": "Gear handbook, second edition", "doi": "10.5555/gear"}]
     assert same_reference(snapshot, comparable(moved)) is None
+    filler = {**snapshot, "title": "The use of the gear in the city"}
+    assert same_reference(filler, comparable([{**moved[0], "title": "The use of the lever in the city"}])) is None
+    assert same_reference(snapshot, comparable([{"ref_uid": "x", "title": "Gear handbook", "doi": "10.5555/gear", "year": 1999}])) == "x"
     assert same_reference(snapshot, comparable(repaired)) == "repaired"
 
 

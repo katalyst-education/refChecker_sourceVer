@@ -14,18 +14,20 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 
 | Ergebnis | Wann |
 |---|---|
-| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; das Jahr widerspricht nicht (±1 Jahr). Ohne Autoren in der Referenz: Titel und Jahr |
-| „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2; die Datei sieht nach Erratum, Kommentar oder Rezension aus |
+| zugeordnet | Der Titel der Referenz ist der eigene Titel der Datei, und die DOI oder arXiv-ID passt oder ein Autor steht direkt daneben; kein Jahr neben dem Titel widerspricht (±1 Jahr). Ohne Autoren in der Referenz: Titel und Jahr |
+| „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Erratum, Kommentar, Rezension oder einzelnem Kapitel aus |
 | nicht zugeordnet | keine Referenz passt, mehrere passen, die Datei hat keinen lesbaren Text oder ist beschädigt; der Grund steht an der Datei |
 
-Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier) oder in den Metadaten steht. Bei Webseiten zählen nur Metadaten und Überschrift, nicht verlinkte Artikel. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert.
+Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI, entscheidet der Nutzer.
+
+**Bekannte Grenzen:** Ausgaben derselben Reihe mit gleichem Titel, gleichem Autor und einem Jahr Abstand, sowie Untertitel auf eigener Zeile ohne Doppelpunkt kann der Abgleich verwechseln, wenn die richtige Referenz in der Liste fehlt. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert.
 
 Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vorrang. Die automatische Zuordnung wird bei jedem Lesen aus Datei und aktueller Referenzliste berechnet und kann deshalb nicht veralten. Wird eine Referenz entfernt, ist ihre Datei nicht mehr zugeordnet; „Undo“ stellt beides wieder her.
 
 ## Speicherung
 
 - Dateien liegen unter zufälligen Namen in `<Datenordner>/uploads/attachments`, alles andere in der Tabelle `check_attachment`.
-- Ein Re-Check übernimmt Dateien und eigene Zuordnungen, ohne die Dateien zu kopieren. Eine eigene Zuordnung gilt weiter, wenn die neue Liste dieselbe Referenz eindeutig enthält (gleicher Titel und kein anderer Autor, oder gleiche DOI und ähnlicher Titel); sonst ist die Datei nicht zugeordnet. Eine Datei wird gelöscht, sobald kein Check sie mehr verwendet; Reste abgebrochener Uploads verschwinden nach 24 Stunden, beim nächsten Start oder Löschen.
+- Ein Re-Check übernimmt Dateien und eigene Zuordnungen, ohne die Dateien zu kopieren. Eine eigene Zuordnung gilt weiter, wenn die neue Liste dieselbe Referenz eindeutig enthält (gleicher Titel, kein anderer Autor und kein anderes Jahr, oder gleiche DOI und ähnlicher Titel); sonst ist die Datei nicht zugeordnet. Eine Datei wird gelöscht, sobald kein Check sie mehr verwendet; Reste abgebrochener Uploads verschwinden nach 24 Stunden, beim nächsten Start oder Löschen.
 - Zugriff haben nur der Besitzer des Checks und Admins. Wird ein Check mit einem Team geteilt, bleiben die Dateien privat.
 
 ## Grenzen

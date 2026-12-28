@@ -17,7 +17,8 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional
 from .docx_text import extract_docx_preview_text
 from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
 
-EVIDENCE_VERSION = 1
+# Increase it when file_evidence() reads something else; stored evidence is then read again.
+EVIDENCE_VERSION = 2
 _TITLE_AREA = 1500  # Characters in which a paper prints its own title.
 _TITLE_LINES = 10  # Lines above the title: journal, volume, article type.
 _BYLINE = 400  # Characters next to the title in which its authors stand.
@@ -26,14 +27,23 @@ _HTML_BYTES = 2 * 1024 * 1024
 _SHORT_TITLE = 20  # Letters and digits; shorter titles are often mere terms.
 _SHORT_TITLE_LINES = 4
 _COMPARED_WORDS = 40
+_READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
+_ARXIV_STAMP = re.compile(r"arxiv:\S+\s*\[[a-z-]+(?:\.[a-z-]+)?\]", re.IGNORECASE)  # Printed on the first page of a preprint.
 _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
 # At the beginning of a line, as a heading or in front of the title it is about.
 _ABOUT_ANOTHER_WORK = re.compile(
-    r"^\W*(?:(?:publisher'?s?|author'?s?) )?(?:errat(?:um|a)|corrigend(?:um|a)|correction|retraction|comments? (?:on|to)|commentary|reply|response to"
-    r"|rejoinder|(?:book )?reviews? of|book reviews?|berichtigung|rezension|buchbesprechung|kommentar|erwiderung)\b", re.IGNORECASE | re.MULTILINE)
+    r"^\W*(?:(?:publisher'?s?|author'?s?) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|correction|retraction|expression of concern"
+    r"|supplement(?:ary|al)? (?:materials?|information|data)|comments? (?:on|to)|commentary|reply|response to|rejoinder|(?:book )?reviews? of|book reviews?"
+    r"|berichtigung|rezension|buchbesprechung|kommentar|erwiderung|fe de erratas|resena|compte rendu|recensione)\b", re.IGNORECASE | re.MULTILINE)
+_REVIEWED_BY = re.compile(r"\breviewed by\b", re.IGNORECASE)
+_EDITED_BY = re.compile(r"\bedited by\b", re.IGNORECASE)
+_CHAPTER = re.compile(r"^\W*(?:chapter|kapitel)\s+(?:\d+|[ivx]+)\b", re.IGNORECASE | re.MULTILINE)
+# What follows such a line are other works.
+_OTHER_WORKS = re.compile(r"^\W*(?:you may also like|(?:related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
+                          r"|references|bibliography|literatur(?:verzeichnis)?)\W*$", re.IGNORECASE | re.MULTILINE)
 _BODY_BEGINS = re.compile(r"\b(?:abstract|summary|zusammenfassung|keywords|introduction|einleitung)\b", re.IGNORECASE)
 _CITATION = re.compile(r"[^\W\d_]+(?:,? (?:and|&|und) [^\W\d_]+)?(?: et al\.?)?,? \((?:19|20)\d{2}[a-z]?\)|[^\W\d_]+ et al\b", re.IGNORECASE)
 _TITLE_ENDS = re.compile(r"\d{0,2}[\s.,*†‡§¶\"'”’»)]*")
@@ -198,7 +208,8 @@ class _Text:
             line_end = self.plain.find("\n", end)
             rest = self.plain[end:line_end if line_end >= 0 else None]
             place = _Place("inside", self.plain[:start], self.plain[end:])
-            if self.lines.get(at, _TITLE_LINES) < (_SHORT_TITLE_LINES if short else _TITLE_LINES):
+            top = self.lines.get(at, _TITLE_LINES) < (_SHORT_TITLE_LINES if short else _TITLE_LINES)
+            if top and not _OTHER_WORKS.search(place.before):
                 complete = _TITLE_ENDS.fullmatch(rest) and not _TITLE_CONTINUES.match(self.plain, end)
                 place = place._replace(kind="own" if complete else "longer")
             if place.kind == "own":
@@ -213,19 +224,21 @@ class _Text:
 class _File:
     def __init__(self, evidence: Dict[str, Any]):
         first = evidence["first"]
-        self.declared = [_Text(title.replace("\n", " ")) for title in evidence["titles"]]
         self.first = _Text(first)
+        # The metadata of a PDF or DOCX often still describe the document it was made from.
+        self.declared = [title for title in (_Text(title.replace("\n", " ")) for title in evidence["titles"])
+                         if evidence["kind"] == "html" or len(self.first.letters) < _READABLE or title.letters in self.first.letters]
         self.second = _Text(evidence["second"])
         # A web page names its title; what stands in its text are mostly links to other articles.
         self.text_has_title = not (evidence["kind"] == "html" and self.declared)
-        self.has_text = len(self.first.letters) >= 40 or bool(self.declared)
+        self.has_text = len(self.first.letters) >= _READABLE or bool(self.declared)
         self.words = _words(first[:_TITLE_AREA])
         self.vocabulary = frozenset(self.words)
         self.authors = _plain(" ; ".join(evidence["authors"]))
         self.own_dois = _dois(evidence["metadata"])
         self.dois = self.own_dois | _dois(first)
-        # The stamp on the first page names the paper itself.
-        self.arxiv = _arxiv_ids(evidence["metadata"]) | _arxiv_ids(first[:_TITLE_AREA])
+        self.own_arxiv = _arxiv_ids(evidence["metadata"] + " " + " ".join(_ARXIV_STAMP.findall(first)))
+        self.arxiv = self.own_arxiv | _arxiv_ids(first)
         self.own_years = _years(evidence["dates"])
         self.years = _years(_CITATION.sub(" ", first)) | self.own_years
         # What can be the file's own title: its first long line and the declared titles.
@@ -270,7 +283,8 @@ class _Reference:
 
         self.uid = reference.get("ref_uid")
         titles = [title for title in values("title", "verified_title") if isinstance(title, str)]
-        self.titles = [(_letters(title), _words(title)) for title in dict.fromkeys(titles) if len(_letters(title)) >= 5]
+        self.raw_titles = [title for title in dict.fromkeys(titles) if len(_letters(title)) >= 5]
+        self.titles = [(_letters(title), _words(title)) for title in self.raw_titles]
         self.is_about_a_work = any(_ABOUT_ANOTHER_WORK.search(_plain(title)) for title in titles)
         self.surnames = {form for authors in values("authors", "verified_authors") for name in _surnames(authors) for form in _spellings(name)}
         # Footnote marks follow a name directly, other letters do not.
@@ -331,17 +345,25 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
 
     identifier = "DOI" if file.dois & reference.dois else "arXiv ID" if file.arxiv & reference.arxiv else None
     # An identifier in the text can belong to a work that the file only cites.
-    own_identifier = bool(file.own_dois & reference.dois) or identifier == "arXiv ID"
+    own_identifier = bool(file.own_dois & reference.dois or file.own_arxiv & reference.arxiv)
     before = place.before if place else file.first.plain[:_TITLE_AREA]
     after = place.after[:_BYLINE] if place else ""
     about = not reference.is_about_a_work and any(
         _ABOUT_ANOTHER_WORK.search(text) for text in [before, *(declared.plain for declared in file.declared)])
+    # Some journals name editor and reviewers of the paper itself.
+    about = about or bool(place and _REVIEWED_BY.search(after) and not _EDITED_BY.search(after))
+
+    begins = _BODY_BEGINS.search(after)
+    around = _CITATION.sub(" ", before[-_BYLINE:] + "\n" + (after[:begins.start()] if begins else after))
+    author = reference.names_someone_in(around + " " + file.authors)
 
     def finding(certain: bool, reason: str) -> _Finding:
         return _Finding(reference.uid, certain, bool(identifier), title or wrapped, reason)
 
     if about and (identifier or place):
         return finding(False, "This looks like a comment, a correction or a review about this reference.")
+    if place and _CHAPTER.search(after):
+        return finding(False, "This looks like a chapter of this reference.")
     if identifier:
         if (place and place.kind == "own") or wrapped or (own_identifier and partly):
             return finding(True, f"The {identifier} and the title match.")
@@ -349,9 +371,6 @@ def _judge(file: _File, reference: _Reference) -> Optional[_Finding]:
             return finding(True, f"The {identifier} matches.")
         return finding(False, f"The {identifier} matches, but the title " + ("only partly does." if partly else "was not found at the start of the file."))
 
-    begins = _BODY_BEGINS.search(after)
-    around = _CITATION.sub(" ", before[-_BYLINE:] + "\n" + (after[:begins.start()] if begins else after))
-    author = reference.names_someone_in(around + " " + file.authors)
     if place and place.kind == "own":
         year = reference.is_from(file.years)
         if file.dois and reference.dois:
@@ -382,6 +401,10 @@ def match_reference(evidence: Dict[str, Any], references: List[_Reference]) -> D
     file = _File(evidence)
     findings = [found for reference in references if (found := _judge(file, reference))]
     certain = _without_outdone([found for found in findings if found.certain])
+    if len(certain) == 1 and not certain[0].identified:
+        versions = _versions(certain[0].uid, references)
+        if len(versions) > 1:
+            return {"state": "several", "reason": "The list has several versions of this work.", "candidates": versions}
     if len(certain) == 1:
         return _result("assigned", certain[0].reason, certain)
     if certain:
@@ -409,6 +432,29 @@ def _without_outdone(findings: List[_Finding]) -> List[_Finding]:
     return [found for found in findings if not outdone(found)]
 
 
+def _versions(uid: str, references: List[_Reference]) -> List[str]:
+    """This reference and others of the same work, such as a conference and a journal version. Only the user can tell them apart."""
+    chosen = next(reference for reference in references if reference.uid == uid)
+
+    def same_title(one: str, other: str) -> bool:
+        if one == other:
+            return True
+        if min(len(one), len(other)) < _SHORT_TITLE:
+            return False
+        matcher = SequenceMatcher(None, one, other, autojunk=False)
+        # Misspelled, or read with the whole citation.
+        return matcher.real_quick_ratio() >= 0.93 and matcher.quick_ratio() >= 0.93 and matcher.ratio() >= 0.93
+
+    def is_version(other: _Reference) -> bool:
+        if chosen.surnames and other.surnames and not chosen.surnames & other.surnames:
+            return False
+        whole_citation = not other.surnames
+        return any(same_title(one, two) or (whole_citation and len(one) >= _SHORT_TITLE and one in two and len(two) > len(one) + 10 and _YEAR.search(raw))
+                   for one, _ in chosen.titles for (two, _), raw in zip(other.titles, other.raw_titles))
+
+    return [reference.uid for reference in references if reference is chosen or is_version(reference)]
+
+
 def _result(state: str, reason: str, findings: List[_Finding]) -> Dict[str, Any]:
     return {"state": state, "reason": reason, "candidates": [found.uid for found in findings]}
 
@@ -417,17 +463,19 @@ def same_reference(snapshot: Dict[str, Any], references: List[_Reference]) -> Op
     """The reference that a new scan has read slightly differently, or None if that is not clear."""
     wanted = _Reference(snapshot)
     titles = {letters for letters, _ in wanted.titles}
-    words = {word for _, own in wanted.titles for word in own}
+    words = {word for _, own in wanted.titles for word in own if len(word) > 3}
 
     def agrees(reference: _Reference) -> bool:
-        return not (wanted.surnames and reference.surnames) or bool(wanted.surnames & reference.surnames)
+        same_authors = not (wanted.surnames and reference.surnames) or wanted.surnames & reference.surnames
+        same_year = not (wanted.years and reference.years) or wanted.years & reference.years
+        return bool(same_authors and (same_year or wanted.dois & reference.dois))
 
     found = [reference for reference in references if titles & {letters for letters, _ in reference.titles} and agrees(reference)]
     if len(found) > 1:
         found = [reference for reference in found if wanted.dois & reference.dois] or [
-            reference for reference in found if wanted.years & reference.years]
+            reference for reference in found if wanted.years & reference.years] or found
     if not found and wanted.dois:
         # The title was read differently as well, so it must at least resemble the old one.
         found = [reference for reference in references if wanted.dois & reference.dois and agrees(reference)
-                 and any(2 * len(words & set(own)) >= len(words) for _, own in reference.titles)]
+                 and any(2 * len(words & set(own)) > len(words) for _, own in reference.titles)]
     return found[0].uid if len(found) == 1 else None

@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
-from .reference_file_matching import comparable, file_evidence, match_reference, same_reference, unreadable_evidence
+from .reference_file_matching import EVIDENCE_VERSION, comparable, file_evidence, match_reference, same_reference, unreadable_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -404,8 +404,8 @@ def read_in_background(db_path: str, folder: Path, check_id: int) -> None:
 async def _read_files(db_path: str, folder: Path, check_id: int) -> None:
     try:
         async with _connection(db_path) as db:
-            rows = await _fetch(db, "SELECT DISTINCT stored_name, kind, filename FROM check_attachment "
-                                    "WHERE check_id = ? AND evidence_json IS NULL", check_id)
+            rows = await _fetch(db, "SELECT stored_name, kind, filename, evidence_json FROM check_attachment WHERE check_id = ?", check_id)
+        rows = [row for row in rows if _stored_evidence(row) is None]
         for row in rows:
             evidence = await _evidence(folder / row["stored_name"], row["kind"], row["filename"])
             async with _connection(db_path, write=True) as db:
@@ -437,6 +437,12 @@ async def _evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
         return unreadable_evidence(kind)
 
 
+def _stored_evidence(row: Any) -> Optional[Dict[str, Any]]:
+    """What was read from the file, or None if that is still to be done."""
+    evidence = json.loads(row["evidence_json"] or "null")
+    return evidence if evidence and evidence.get("version") == EVIDENCE_VERSION else None
+
+
 # ---- assignment --------------------------------------------------------
 
 
@@ -444,7 +450,7 @@ async def describe(db_path: str, folder: Path, check: Dict[str, Any]) -> List[Di
     """The attached files of a check with the reference that each belongs to."""
     async with _connection(db_path) as db:
         rows = [dict(row) for row in await _fetch(db, "SELECT * FROM check_attachment WHERE check_id = ? ORDER BY id", check["id"])]
-    if any(row["evidence_json"] is None for row in rows):
+    if any(_stored_evidence(row) is None for row in rows):
         read_in_background(db_path, folder, check["id"])
 
     def described() -> List[Dict[str, Any]]:
@@ -474,9 +480,10 @@ def _match(row: Dict[str, Any], check: Dict[str, Any], comparable_references: Li
             return result("cleared", "You removed the assignment.")
         uid = _chosen_reference(row, _references(check), check)
         return result("chosen", "You assigned this file.", uid) if uid else result("none", "Its reference is no longer in the list.")
-    if row["evidence_json"] is None:
+    evidence = _stored_evidence(row)
+    if evidence is None:
         return result("reading", "The file is being read.")
-    return match_reference(json.loads(row["evidence_json"]), comparable_references)
+    return match_reference(evidence, comparable_references)
 
 
 def _references(check: Dict[str, Any]) -> List[Dict[str, Any]]:

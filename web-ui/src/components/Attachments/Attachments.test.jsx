@@ -211,6 +211,32 @@ describe('Reference files of a check', () => {
     expect(select).toHaveValue('r3')
   })
 
+  it('does not make a choice wait for an upload', async () => {
+    serve([entry(1, 'assigned')])
+    let finishUpload
+    api.addCheckAttachments.mockReturnValue(new Promise(resolve => { finishUpload = resolve }))
+    api.assignCheckAttachment.mockResolvedValue({ data: {} })
+    render(<Check />)
+    const dialog = await openDialog()
+    fireEvent.change(dialog.getByLabelText('Choose reference files'), { target: { files: [new File(['x'], 'large.pdf')] } })
+    fireEvent.focus(dialog.getByRole('combobox'))
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'r2' } })
+    await waitFor(() => expect(api.assignCheckAttachment).toHaveBeenCalledWith(40, 1, 'r2'))
+    await act(async () => finishUpload({ data: { added: 1, rejected: [] } }))
+  })
+
+  it('keeps showing a stored choice when the list cannot be loaded again', async () => {
+    serve([entry(1, 'assigned')])
+    api.assignCheckAttachment.mockResolvedValue({ data: {} })
+    render(<Check />)
+    const select = (await openDialog()).getByRole('combobox')
+    api.getCheckAttachments.mockRejectedValue(new Error('Network Error'))
+    fireEvent.focus(select)
+    fireEvent.change(select, { target: { value: 'r2' } })
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument())
+    expect(select).toHaveValue('r2')
+  })
+
   it('ignores an answer that a newer one has overtaken', async () => {
     let answerFirst
     api.getCheckAttachments.mockReturnValueOnce(new Promise(resolve => { answerFirst = resolve }))

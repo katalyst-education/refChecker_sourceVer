@@ -25,10 +25,12 @@ export default function useCheckAttachments(checkId, revision) {
     try {
       const response = await api.getCheckAttachments(checkId)
       if (request === latest.current) setData(Array.isArray(response.data?.files) ? response.data : null)
+      return true
     } catch (failure) {
-      if (request !== latest.current) return
+      if (request !== latest.current) return false
       if (failure?.response?.status === 404) setData(null)
       else logger.warn('Attachments', 'The reference files could not be loaded', failure?.message)
+      return false
     }
   }, [checkId])
 
@@ -54,28 +56,33 @@ export default function useCheckAttachments(checkId, revision) {
     }
   }, [reading, load])
 
-  /** Changes are stored one after the other, so that the last one wins. */
-  const change = (request, message) => {
+  const forget = file => setChosen(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== String(file.id))))
+
+  const send = async (request, message, onFailure) => {
+    let answer = null
+    try {
+      answer = (await request()).data ?? true
+    } catch (failure) {
+      const detail = failure?.response?.data?.detail
+      setError(message + (typeof detail === 'string' ? ' ' + detail : ' Try again.'))
+      onFailure?.()
+    }
+    const loaded = await load()
+    waiting.current -= 1
+    if (!waiting.current) {
+      setBusy(false)
+      // Without the new list the choices are all there is to show.
+      if (loaded) setChosen({})
+    }
+    return answer
+  }
+  const change = (request, message, { inOrder = true, onFailure } = {}) => {
     waiting.current += 1
     setBusy(true)
     setError('')
-    const run = async () => {
-      let answer = null
-      try {
-        answer = (await request()).data ?? true
-      } catch (failure) {
-        const detail = failure?.response?.data?.detail
-        setError(message + (typeof detail === 'string' ? ' ' + detail : ' Try again.'))
-      }
-      await load()
-      waiting.current -= 1
-      if (!waiting.current) {
-        setBusy(false)
-        setChosen({})
-      }
-      return answer
-    }
-    queue.current = queue.current.then(run)
+    if (!inOrder) return send(request, message)
+    // One after the other, so that the last choice wins.
+    queue.current = queue.current.then(() => send(request, message, onFailure))
     return queue.current
   }
 
@@ -86,12 +93,12 @@ export default function useCheckAttachments(checkId, revision) {
     add: files => {
       const form = new FormData()
       for (const file of files) form.append('reference_files', file, file.name)
-      return change(() => api.addCheckAttachments(checkId, form), 'The files could not be added.')
+      return change(() => api.addCheckAttachments(checkId, form), 'The files could not be added.', { inOrder: false })
     },
     remove: file => change(() => api.removeCheckAttachment(checkId, file.id), 'The file could not be removed.'),
     assign: (file, refUid) => {
       setChosen(current => ({ ...current, [file.id]: refUid }))
-      return change(() => api.assignCheckAttachment(checkId, file.id, refUid), 'The assignment could not be saved.')
+      return change(() => api.assignCheckAttachment(checkId, file.id, refUid), 'The assignment could not be saved.', { onFailure: () => forget(file) })
     },
   }
 }
