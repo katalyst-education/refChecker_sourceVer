@@ -1,6 +1,8 @@
 """PDFium runs in a helper process: shared by all threads, limited in time and memory."""
 
 import io
+import os
+import signal
 import threading
 import time
 
@@ -68,21 +70,37 @@ def _render(path, index):
         pdfium.render_page(path, index, 200)
 
 
-def test_stopped_page_is_not_tried_again(tmp_path, slow_worker, monkeypatch):
+def test_page_stopped_twice_is_not_tried_again(tmp_path, slow_worker, monkeypatch):
     path = tmp_path / "a.pdf"
     path.write_bytes(b"first")
-    _render(path, 0)
-    _render(path, 0)
-    assert slow_worker == [("render_page", 0)]
+    for _ in range(4):
+        _render(path, 0)
+    assert slow_worker == [("render_page", 0)] * 2
     assert pdfium.page_count(path) == 1, "one heavy page does not hide the others"
 
     path.write_bytes(b"another file")
     _render(path, 0)
-    assert slow_worker.count(("render_page", 0)) == 2
+    assert slow_worker.count(("render_page", 0)) == 3
 
     monkeypatch.setattr(pdfium, "REFUSE_SECONDS", 0)
-    _render(path, 0)
-    assert slow_worker.count(("render_page", 0)) == 3
+    for _ in range(3):
+        _render(path, 0)
+    assert slow_worker.count(("render_page", 0)) == 6
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs POSIX signals")
+def test_one_slow_moment_does_not_block_a_healthy_file(tmp_path, monkeypatch):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(pdf(text_at(72, 700, "Still alive")))
+    assert pdfium.page_count(path) == 1
+    monkeypatch.setattr(pdfium, "TIMEOUT_SECONDS", 0.5)
+    os.kill(pdfium._worker.pid, signal.SIGSTOP)  # As on a computer that sleeps or is overloaded.
+    with pytest.raises(pdfium.PdfiumUnavailable):
+        pdfium.page_count(path)
+
+    monkeypatch.undo()
+    assert pdfium.page_count(path) == 1
+    assert pdfium.extract_text(path) == "Still alive"
 
 
 def test_file_with_several_stopped_pages_is_refused(tmp_path, slow_worker):
