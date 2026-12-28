@@ -303,8 +303,10 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       const effectiveModel = formData.model.trim() || selectedProvider?.defaultModel || null
       const configData = {
         // Name is no longer user-editable; use the model identifier so it
-        // shows up consistently in selectors and history rows.
-        name: effectiveModel || formData.provider,
+        // shows up consistently in selectors and history rows. An entry keeps
+        // the name it has while its model stays the same.
+        name: (editConfig?.provider === formData.provider && editConfig.model === effectiveModel && editConfig.name)
+          || effectiveModel || formData.provider,
         provider: formData.provider,
         model: effectiveModel,
         endpoint: formData.endpoint.trim() || null,

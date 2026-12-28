@@ -70,6 +70,17 @@ describe('LLMConfigModal', () => {
     expect(mocks.selectConfig).not.toHaveBeenCalled()
   })
 
+  it.each([['ds41', 'GPU server'], ['ds42', 'ds42']])('keeps the name of an entry only while its model stays (%s)', async (model, name) => {
+    const onClose = vi.fn()
+    mocks.updateConfig.mockResolvedValue({ id: 3 })
+    const editConfig = { id: 3, name: 'GPU server', provider: 'vllm', model: 'ds41', endpoint: 'http://gpu01:8000' }
+    render(<LLMConfigModal isOpen onClose={onClose} editConfig={editConfig} />)
+    fireEvent.change(screen.getByDisplayValue('ds41'), { target: { value: model } })
+    fireEvent.submit(document.querySelector('form'))
+
+    await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledWith(3, expect.objectContaining({ name, model })))
+  })
+
   it('shows single-user help text when not in multiuser mode', () => {
     mocks.multiuser = false
     render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)

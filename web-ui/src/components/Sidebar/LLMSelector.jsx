@@ -1,17 +1,48 @@
-import { useState, useRef, useEffect } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useRef, useEffect, useLayoutEffect, useId } from 'react'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { useKeyStore } from '../../stores/useKeyStore'
 import LLMConfigModal from './LLMConfigModal'
 import { logger } from '../../utils/logger'
 
+const modelName = (config) => config.model || config.name || `${config.provider} (default)`
+
+// The dialog has no name field and saves the model as the name. Only a name that
+// says more than model and provider (older entries, API) helps to tell entries apart.
+const ownName = ({ name, model, provider }) => {
+  const rest = [model, provider, 'server environment', 'default'].reduce(
+    (text, part) => (part ? text.replace(part.toLowerCase(), '') : text), (name || '').toLowerCase())
+  return /[\p{L}\p{N}]/u.test(rest) ? name.trim() : ''
+}
+
+const endpointHost = ({ endpoint }) => {
+  if (!endpoint) return ''
+  try {
+    return new URL(endpoint.includes('://') ? endpoint : `http://${endpoint}`).host
+  } catch {
+    return ''
+  }
+}
+
+/** Model and name of an entry; its host (or provider) when another entry would read the same. */
+const entryLabel = (config, configs) => {
+  const model = modelName(config)
+  const name = ownName(config)
+  const twins = configs.filter(other => other.id !== config.id && modelName(other) === model)
+  const parts = name.toLowerCase().includes(model.toLowerCase()) ? [name] : [model, name]
+  if (twins.length && (!name || twins.some(other => ownName(other) === name))) {
+    parts.push(endpointHost(config) || config.provider)
+  }
+  return { text: parts.filter(Boolean).join(' · '), hasTwin: twins.length > 0 }
+}
+
 /**
  * LLM configuration selector with dropdown
  * @param {Object} props
  * @param {string} props.mode - extraction | chat | summarize | references
+ * @param {string} props.labelledBy - id of the heading that names the selector
  */
-export default function LLMSelector({ mode = 'extraction' }) {
+export default function LLMSelector({ mode = 'extraction', labelledBy }) {
   const {
     configs,
     selectedConfigId,
@@ -66,14 +97,14 @@ export default function LLMSelector({ mode = 'extraction' }) {
   const [menuStyle, setMenuStyle] = useState(null)
   const [hoveredConfigId, setHoveredConfigId] = useState(null)
   const dropdownRef = useRef(null)
+  const triggerRef = useRef(null)
+  const menuRef = useRef(null)
+  const valueId = useId()
+  const isMenuShown = isOpen && menuStyle !== null
 
   const selectedConfig = visibleConfigs.find(c => c.id === activeSelectedId && configHasKey(c))
 
-  // Format display name as model (the configuration name field has been removed).
-  const formatConfigName = (config) => {
-    if (!config) return 'No LLM configured'
-    return config.model || config.name || `${config.provider} (default)`
-  }
+  const selectedLabel = selectedConfig && entryLabel(selectedConfig, visibleConfigs)
 
   // Find a keyless config for the same provider to use as prefill when creating new configs
   const findPrefillConfig = () => {
@@ -93,7 +124,8 @@ export default function LLMSelector({ mode = 'extraction' }) {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  useEffect(() => {
+  // Before the next key press: position the menu, then focus it (below).
+  useLayoutEffect(() => {
     if (!isOpen) return undefined
 
     const updateMenuPosition = () => {
@@ -126,11 +158,47 @@ export default function LLMSelector({ mode = 'extraction' }) {
     }
   }, [isOpen])
 
+  // Start on the current entry, also after an entry was deleted.
+  useLayoutEffect(() => {
+    if (!isMenuShown) return
+    const menu = menuRef.current
+    const target = menu.querySelector('[aria-current]') || menu.querySelector('button')
+    target.focus()
+  }, [isMenuShown, configs.length])
+
+  // The dialog returns the focus to the element that had it, so the trigger comes first.
+  const closeMenu = () => {
+    triggerRef.current?.focus()
+    setIsOpen(false)
+    setConfirmingDeleteId(null)
+  }
+
+  const handleKeyDown = (e) => {
+    if (!isMenuShown) return
+    if (e.key === 'Escape') {
+      // Escape on the document closes the settings page.
+      e.stopPropagation()
+      closeMenu()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const entries = [...menuRef.current.querySelectorAll('[data-menu-entry]')]
+      const index = entries.findIndex(entry => entry.parentElement.contains(e.target))
+      entries[(index + (e.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length]?.focus()
+    }
+  }
+
+  const handleBlur = (e) => {
+    if (isOpen && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+      setIsOpen(false)
+      setConfirmingDeleteId(null)
+    }
+  }
+
   const handleSelect = (config) => {
+    closeMenu()
     if (!configHasKey(config)) {
       setEditConfig(config)
       setShowModal(true)
-      setIsOpen(false)
       return
     }
     logger.info('LLMSelector', `Selected config ${config.id}`)
@@ -145,8 +213,10 @@ export default function LLMSelector({ mode = 'extraction' }) {
     } else {
       selectConfig(config.id)
     }
-    setIsOpen(false)
   }
+
+  // The confirm buttons disappear; keep the focus in their row.
+  const focusRow = (e) => e.currentTarget.closest('li').querySelector('[data-menu-entry]').focus()
 
   const handleDeleteClick = (e, id) => {
     e.stopPropagation()
@@ -155,6 +225,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
 
   const handleConfirmDelete = async (e, id) => {
     e.stopPropagation()
+    focusRow(e)
     try {
       await deleteConfig(id)
       logger.info('LLMSelector', `Deleted config ${id}`)
@@ -166,13 +237,18 @@ export default function LLMSelector({ mode = 'extraction' }) {
 
   const handleCancelDelete = (e) => {
     e.stopPropagation()
+    focusRow(e)
     setConfirmingDeleteId(null)
   }
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className="relative" ref={dropdownRef} onKeyDown={handleKeyDown} onBlur={handleBlur}>
       {/* Dropdown trigger */}
       <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={isOpen}
+        aria-labelledby={labelledBy ? `${labelledBy} ${valueId}` : undefined}
         onClick={() => {
           setIsOpen(!isOpen)
           setConfirmingDeleteId(null)
@@ -185,9 +261,9 @@ export default function LLMSelector({ mode = 'extraction' }) {
         }}
         disabled={isLoading}
       >
-        <span className="truncate">
+        <span id={valueId} className="truncate">
           {selectedConfig ? (
-            <span className="font-medium">{formatConfigName(selectedConfig)}</span>
+            <span className="font-medium">{selectedLabel.hasTwin ? selectedLabel.text : modelName(selectedConfig)}</span>
           ) : (
             <span style={{ color: 'var(--color-text-muted)' }}>
               {isLoading ? 'Loading...' : 'No LLM configured'}
@@ -205,10 +281,13 @@ export default function LLMSelector({ mode = 'extraction' }) {
       </button>
 
       {/* Dropdown menu */}
-      {isOpen && menuStyle && createPortal((
+      {isMenuShown && (
         <div 
+          ref={menuRef}
+          role="group"
+          aria-labelledby={labelledBy}
+          tabIndex={-1}
           className="rounded-lg border shadow-lg overflow-hidden"
-          onMouseDown={(event) => event.stopPropagation()}
           style={{
             backgroundColor: 'var(--color-bg-primary)',
             borderColor: 'var(--color-border)',
@@ -216,21 +295,22 @@ export default function LLMSelector({ mode = 'extraction' }) {
           }}
         >
           {/* Existing configs */}
-          <div className="overflow-y-auto" style={{ maxHeight: `calc(${menuStyle.maxHeight} - 41px)` }}>
+          <ul className="overflow-y-auto" style={{ maxHeight: `calc(${menuStyle.maxHeight} - 41px)` }}>
             {visibleConfigs.length === 0 ? (
-              <div 
+              <li
                 className="px-3 py-2 text-sm"
                 style={{ color: 'var(--color-text-muted)' }}
               >
                 No configurations
-              </div>
+              </li>
             ) : (
               visibleConfigs.map(config => {
                 const selectable = configHasKey(config)
+                const label = entryLabel(config, visibleConfigs).text
                 return (
-                <div
+                <li
                   key={config.id}
-                  className="flex items-center justify-between px-3 py-2 cursor-pointer transition-colors"
+                  className="flex items-center justify-between pr-3 cursor-pointer transition-colors"
                   style={{
                     backgroundColor: config.id === activeSelectedId 
                       ? 'var(--color-bg-tertiary)' 
@@ -241,26 +321,29 @@ export default function LLMSelector({ mode = 'extraction' }) {
                   onMouseEnter={() => setHoveredConfigId(config.id)}
                   onMouseLeave={() => setHoveredConfigId(prev => (prev === config.id ? null : prev))}
                 >
-                  <div 
-                    className="flex-1 min-w-0"
+                  <button
+                    type="button"
+                    data-menu-entry
+                    aria-current={config.id === selectedConfig?.id ? 'true' : undefined}
+                    className="no-hover-fx flex-1 min-w-0 px-3 py-2 text-left cursor-pointer"
                     onClick={() => handleSelect(config)}
                   >
-                    <div 
-                      className="font-medium truncate"
+                    <span
+                      className="block font-medium truncate"
                       style={{ color: 'var(--color-text-primary)' }}
                     >
-                      {formatConfigName(config)}
-                    </div>
-                    <div 
-                      className="text-xs truncate"
-                      style={{ color: 'var(--color-text-muted)' }}
+                      {label}
+                    </span>
+                    <span
+                      className="block text-xs truncate"
+                      style={{ color: 'var(--color-text-secondary)' }}
                     >
                       {config.provider}{config.model ? ` / ${config.model}` : ''}
                       {config.key_source === 'environment' ? ' / server env key' : ''}
                       {!selectable ? ' / key needed' : ''}
                       {['vllm', 'lmstudio'].includes(config.provider) ? ' / local' : ''}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
                   <div className="flex items-center gap-1">
                     {confirmingDeleteId === config.id ? (
                       <div
@@ -280,12 +363,14 @@ export default function LLMSelector({ mode = 'extraction' }) {
                             e.currentTarget.style.color = 'var(--color-error)'
                           }}
                           title="Confirm delete"
+                          aria-label={`Confirm delete ${label}`}
                         >
                           <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                           </svg>
                         </button>
                         <button
+                          autoFocus
                           onClick={handleCancelDelete}
                           className="p-1 rounded transition-colors"
                           style={{ color: 'var(--color-text-secondary)' }}
@@ -307,9 +392,9 @@ export default function LLMSelector({ mode = 'extraction' }) {
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
+                            closeMenu()
                             setEditConfig(config)
                             setShowModal(true)
-                            setIsOpen(false)
                           }}
                           className="p-1 rounded transition-colors cursor-pointer"
                           style={{ color: 'var(--color-text-secondary)' }}
@@ -322,6 +407,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
                             e.currentTarget.style.color = 'var(--color-text-secondary)'
                           }}
                           title="Edit configuration"
+                          aria-label={`Edit configuration ${label}`}
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -338,6 +424,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
                             e.currentTarget.style.backgroundColor = 'transparent'
                           }}
                           title="Delete configuration"
+                          aria-label={`Delete configuration ${label}`}
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -346,11 +433,11 @@ export default function LLMSelector({ mode = 'extraction' }) {
                       </>
                     )}
                   </div>
-                </div>
+                </li>
                 )
               })
             )}
-          </div>
+          </ul>
 
           {/* Add new config button */}
           <div 
@@ -358,8 +445,9 @@ export default function LLMSelector({ mode = 'extraction' }) {
             style={{ borderColor: 'var(--color-border)' }}
           >
             <button
+              data-menu-entry
               onClick={() => {
-                setIsOpen(false)
+                closeMenu()
                 setEditConfig(null)
                 setShowModal(true)
               }}
@@ -379,7 +467,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
             </button>
           </div>
         </div>
-      ), document.body)}
+      )}
 
       {/* Add/Edit Modal */}
       <LLMConfigModal 
@@ -390,7 +478,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
         }}
         editConfig={editConfig}
         // Filling in an entry changes it for every task that uses it.
-        prefillConfig={!editConfig && !isReferencesMode ? findPrefillConfig() : null}
+        prefillConfig={!editConfig && mode === 'extraction' ? findPrefillConfig() : null}
         selectionMode={mode}
       />
     </div>
