@@ -16,7 +16,7 @@ import tempfile
 import json
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -90,6 +90,8 @@ from .pasted_text_title import (
 )
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
+from . import check_attachments
+from .attachment_routes import attachment_router
 from .folder_routes import folder_router
 from .reference_result import (
     citation_verification_input,
@@ -218,6 +220,11 @@ def get_uploads_dir() -> Path:
     d = get_data_dir() / "uploads"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def get_attachments_dir() -> Path:
+    """Reference files attached to checks; created with the first one."""
+    return get_uploads_dir() / "attachments"
 
 
 def _private_artifact_headers(extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -1556,6 +1563,7 @@ async def _run_startup_tasks() -> None:
     try:
         await db.init_db()
         db_degraded = False
+        await _delete_unused_attachments()
     except Exception as e:
         db_degraded = True
         # A crash here turns a degraded data disk (full, bad WAL sidecars)
@@ -2760,6 +2768,8 @@ async def start_check(
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
     target_folder_id: Optional[int] = Form(None, gt=0, le=check_folders.MAX_SQLITE_ID),
+    reference_files: Annotated[list[UploadFile], File()] = [],
+    reference_skip: Annotated[Optional[str], Form()] = None,
 ):
     """
     Start a new reference check
@@ -2774,12 +2784,20 @@ async def start_check(
         llm_provider: LLM provider to use
         llm_model: Specific model to use
         use_llm: Whether to use LLM for extraction
+        reference_files: Sources that the document cites, single files or ZIP archives.
+            They are stored with the check; the scan does not use them.
+        reference_skip: Entries of these archives to leave out, see check_attachments.parse_skip
 
     Returns:
         Session ID for tracking progress via WebSocket
     """
     slot_acquired = False
+    received = None
     try:
+        try:
+            skip = check_attachments.parse_skip(reference_skip)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         source_value = _form_default_value(source_value)
         file = _form_default_value(file)
         user_id = get_user_id_filter(current_user)
@@ -2922,6 +2940,9 @@ async def start_check(
             source_type=source_type,
         )
 
+        if reference_files:
+            received = await check_attachments.receive(reference_files, skip, get_attachments_dir(), check_attachments.MAX_FILES)
+
         # Rate limiting: enforce per-user concurrent check limit
         if not await _acquire_user_check_slot(user_id):
             await _log_usage_event_safe(
@@ -2964,6 +2985,7 @@ async def start_check(
             pending_folder_id=target_folder_id,
         )
         logger.info(f"Created pending check with ID {check_id}")
+        attached = await _attach_to_new_check(check_id, received) if received else None
 
         await _log_usage_event_safe(
             "check.started",
@@ -3015,7 +3037,8 @@ async def start_check(
             "session_id": session_id,
             "check_id": check_id,
             "message": "Check started",
-            "source": paper_source
+            "source": paper_source,
+            **({"attachments": attached} if attached else {}),
         }
 
     except HTTPException:
@@ -3027,6 +3050,34 @@ async def start_check(
             await _release_user_check_slot(user_id)
         logger.error(f"Error starting check: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if received:
+            received.discard()
+
+
+async def _attach_to_new_check(check_id: int, received: check_attachments.Received) -> dict:
+    """The check starts in any case; files that could not be stored are reported."""
+    try:
+        return await check_attachments.attach(db.db_path, check_id, received)
+    except Exception as exc:
+        logger.error("Could not store the reference files of check %s: %s", check_id, exc, exc_info=True)
+        for staged in received.staged:
+            received.refuse(staged.filename, "The file could not be stored. Add it again in the check.", staged.archive)
+        return {"added": 0, "rejected": received.rejected}
+
+
+async def _copy_attachments(from_check: int, to_check: int) -> None:
+    try:
+        await check_attachments.copy(db.db_path, from_check, to_check)
+    except Exception as exc:
+        logger.error("Could not take the reference files of check %s over: %s", from_check, exc, exc_info=True)
+
+
+async def _delete_unused_attachments() -> None:
+    try:
+        await check_attachments.remove_unused_files(db.db_path, get_attachments_dir())
+    except Exception as exc:
+        logger.warning("Could not delete unused reference files: %s", exc)
 
 
 async def run_check(
@@ -3542,6 +3593,7 @@ app.add_middleware(
 )
 
 app.include_router(folder_router(lambda: db))
+app.include_router(attachment_router(lambda: db, lambda: get_attachments_dir()))
 
 
 @app.get("/api/history")
@@ -5256,6 +5308,7 @@ async def recheck(
             paper_key=original.get("paper_key"),
             batch_size=1,
         )
+        await _copy_attachments(check_id, new_check_id)
 
         await _log_usage_event_safe(
             "check.started",
@@ -6021,6 +6074,7 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
             raise HTTPException(status_code=404, detail="Batch not found")
         
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
+        await _delete_unused_attachments()
         
         return {
             "message": "Batch deleted successfully",
@@ -6110,7 +6164,8 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
                 original_filename=original.get("original_filename"),
                 user_id=user_id,
             )
-            
+            await _copy_attachments(original["id"], check_id)
+
             cancel_event = asyncio.Event()
             task = asyncio.create_task(
                 run_check(
@@ -6162,6 +6217,7 @@ async def delete_check(
         user_id = get_user_id_filter(current_user)
         success = await db.delete_check(check_id, user_id=user_id)
         if success:
+            await _delete_unused_attachments()
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")

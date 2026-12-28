@@ -718,3 +718,37 @@ describe('CheckDetail: initial reference when a saved check opens (variant B)', 
     expect(cards()).toHaveLength(0)
   })
 })
+
+describe('CheckDetail: reference files', () => {
+  const file = (id, reference) => ({ id, name: 'source_' + id + '.pdf', type: 'PDF', size: 2048, archive: null, reference, match: { state: 'assigned', reason: 'Title and author match.', candidates: [reference] } })
+  const load = () => vi.spyOn(api, 'getCheckAttachments').mockResolvedValue({ data: { files: [file(1, 'r17'), file(2, 'r17')], limits: { files: 100, file_bytes: 1048576, total_bytes: 1048576 } } })
+  const matchMedia = window.matchMedia
+  afterEach(() => {
+    window.matchMedia = matchMedia
+    vi.restoreAllMocks()
+  })
+
+  it('shows the files of the clicked reference in the sidebar and nothing for the others', async () => {
+    load()
+    setup()
+    expect(await screen.findByRole('button', { name: 'Reference files (2)' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /^Reference files of/ })).not.toBeInTheDocument()
+    fireEvent.click(within(side()).getByRole('button', { name: /^Reference 17:/ }))
+    const block = within(side()).getByRole('region', { name: 'Reference files of [17]' })
+    expect(within(block).getAllByRole('link', { name: /^Open/ })).toHaveLength(2)
+    expectHeadingOutline()
+    fireEvent.click(within(side()).getByRole('button', { name: /^Reference 18:/ }))
+    expect(screen.queryByRole('region', { name: /^Reference files of/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /file/i })).not.toBeInTheDocument()
+  })
+
+  it('puts them below the card on a narrow page, which has no sidebar next to it', async () => {
+    window.matchMedia = query => ({ matches: query.includes('1100px'), addEventListener() {}, removeEventListener() {} })
+    load()
+    setup()
+    await screen.findByRole('button', { name: 'Reference files (2)' })
+    fireEvent.click(within(side()).getByRole('button', { name: /^Reference 17:/ }))
+    expect(within(side()).queryByRole('region', { name: /^Reference files of/ })).not.toBeInTheDocument()
+    expect(within(paper()).getByRole('region', { name: 'Reference files of [17]' })).toBeInTheDocument()
+  })
+})

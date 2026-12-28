@@ -109,7 +109,7 @@ function Legend({ counts, filter, onFilter, showNotChecked }) {
 }
 
 /** Right panel of the document view: heading, reference grid, legend (§5). */
-export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, squareRefs, onEscape, counts, filter, onFilter, showNotChecked, removed, shownRemovedKey, onShowRemoved, restoreBusy, onRestore }) {
+export default function SidePanel({ heading, filterSummary, squares, selectedId, dimmed, onSelect, squareRefs, onEscape, counts, filter, onFilter, showNotChecked, removed, shownRemovedKey, onShowRemoved, restoreBusy, onRestore, files }) {
   return (
     <aside className="sv-side" aria-label="References overview">
       <div className="sv-side__inner">
@@ -118,6 +118,7 @@ export default function SidePanel({ heading, filterSummary, squares, selectedId,
         <ReferenceGrid squares={squares} selectedId={selectedId} dimmed={dimmed} onSelect={onSelect} squareRefs={squareRefs} onEscape={onEscape} />
         {squares.some(square => !square.removed && square.label.sourceNumber == null) && <p className="sv-grid__key">Dotted underline: list position, not a citation number</p>}
         <Legend counts={counts} filter={filter} onFilter={onFilter} showNotChecked={showNotChecked} />
+        {files}
         {removed.length > 0 && (
           <details className="sv-dremoved">
             <summary>{'Removed references (' + removed.length + ')'}</summary>

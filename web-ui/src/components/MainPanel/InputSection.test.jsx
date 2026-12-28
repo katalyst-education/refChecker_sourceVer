@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
 import GlobalDropZone from './GlobalDropZone'
+import { useRefusedReferenceFiles } from '../../stores/useRefusedReferenceFiles'
+import { zipFile } from '../../test/zipFile'
 
 
 const mocks = vi.hoisted(() => ({
@@ -399,5 +401,60 @@ describe('InputSection missing LLM key warning', () => {
 
     const keyWarnings = mocks.logger.warn.mock.calls.filter(([, message]) => /No API key/.test(message))
     expect(keyWarnings).toHaveLength(warns ? 1 : 0)
+  })
+})
+
+describe('InputSection reference files', () => {
+  const REFUSED = [{ name: 'fake.pdf', archive: 'sources.zip', reason: 'The file is not a valid PDF file.' }]
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getKey.mockReturnValue(null)
+    useRefusedReferenceFiles.setState({ byCheck: {} })
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal() { this.setAttribute('open', '') },
+      close() { this.removeAttribute('open') },
+    })
+    mocks.startCheckApi.mockResolvedValue({ data: { session_id: 'session', check_id: 42, attachments: { added: 2, rejected: REFUSED } } })
+  })
+
+  const attach = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
+    const dialog = screen.getByRole('dialog', { name: 'Reference files' })
+    // The whole dialog takes the drop. Neither the page nor the window may use it as the document to check.
+    fireEvent.drop(dialog, { dataTransfer: { files: [new File(['x'], 'source.pdf'), zipFile('sources.zip', { 'a.pdf': 'a', 'b.txt': 'b', 'c.docx': 'c' })] } })
+    await within(dialog).findByText('source.pdf')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove a.pdf' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+  }
+
+  it('starts one check with the document and its reference files, never a batch', async () => {
+    const { container } = render(<><GlobalDropZone /><InputSection /></>)
+    await attach()
+    expect(screen.getByRole('button', { name: 'Check references' })).toBeDisabled()
+    expect(screen.getByText('Drag files here')).toBeInTheDocument()
+    fireEvent.change(container.querySelector('.sv-dropzone input[type="file"]'), { target: { files: [new File(['paper'], 'paper.docx')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check references' }))
+    await waitFor(() => expect(mocks.startCheck).toHaveBeenCalled())
+    const [submitted] = mocks.startCheckApi.mock.calls[0]
+    expect(submitted.get('file').name).toBe('paper.docx')
+    expect(submitted.getAll('reference_files').map(file => file.name)).toEqual(['source.pdf', 'sources.zip'])
+    expect(JSON.parse(submitted.get('reference_skip'))).toEqual({ 1: [0, 1] })
+    expect(mocks.startBatchFileCheck).not.toHaveBeenCalled()
+    expect(useRefusedReferenceFiles.getState().byCheck).toEqual({ 42: REFUSED })
+    expect(screen.getByText('Reference files (optional)')).toBeInTheDocument()
+  })
+
+  it('keeps the files for pasted text and after a refused start, but does not offer them for a batch', async () => {
+    mocks.startCheckApi.mockRejectedValue({ response: { status: 429 } })
+    render(<InputSection />)
+    await attach()
+    fireEvent.click(screen.getByRole('tab', { name: 'Paste text' }))
+    fireEvent.change(screen.getByLabelText('Pasted text'), { target: { value: '[1] A synthetic reference.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check references' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many checks are running')
+    expect(mocks.startCheckApi.mock.calls[0][0].getAll('reference_files')).toHaveLength(2)
+    expect(screen.getByText(/^2 reference files/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
+    expect(screen.queryByRole('region', { name: 'Reference files' })).not.toBeInTheDocument()
   })
 })

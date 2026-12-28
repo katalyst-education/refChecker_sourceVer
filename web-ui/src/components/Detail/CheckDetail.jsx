@@ -3,11 +3,14 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import useCancelCheck from '../../hooks/useCancelCheck'
+import useCheckAttachments from '../../hooks/useCheckAttachments'
 import useReferenceListMutations from '../../hooks/useReferenceListMutations'
 import useReferenceReextraction from '../../hooks/useReferenceReextraction'
 import { ReextractionFeedback } from '../MainPanel/ReferenceReextractionButton'
 import ShareModal from '../Modals/ShareModal'
 import StartDialog from '../Start/StartDialog'
+import CheckAttachments from '../Attachments/CheckAttachments'
+import ReferenceFiles from '../Attachments/ReferenceFiles'
 import CheckTabs from './CheckTabs'
 import ChatSummarize from './ChatSummarize'
 import CitationViewerHost from './CitationViewerHost'
@@ -87,6 +90,9 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
     [references, format, corrections.decisions, isComplete, inProgress])
   const counts = useMemo(() => countStatuses(rows), [rows])
   const narrow = useNarrow()
+  // Which file belongs to which reference depends on the list, and is open until the check has finished.
+  const attachments = useCheckAttachments(checkId, useMemo(() => (inProgress ? 'running'
+    : JSON.stringify([isComplete, rows.map(row => [row.raw.ref_uid, row.ref.title, row.ref.doi])])), [inProgress, isComplete, rows]))
   const [tab, setTab] = useState('references')
   const [filter, setFilter] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
@@ -358,10 +364,12 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
       }}
       onClose={() => closeCard()} />
   ))
+  const referenceFiles = <ReferenceFiles checkId={checkId} files={attachments.files} row={selectedRow} />
   const details = card && (
     <div className="sv-detail-slot">
       <SelectedCitationContexts row={selectedRow} checkId={checkId} />
       {card}
+      {narrow && referenceFiles}
     </div>
   )
 
@@ -400,7 +408,8 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           setFilter(status)
         }} showNotChecked={inProgress || counts['not-checked'] > 0}
         removed={squares.filter(square => square.removed)} shownRemovedKey={removedRow ? removedKey : null} onShowRemoved={showRemoved}
-        restoreBusy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onRestore={restoreRemoved} />}
+        restoreBusy={!refs.canRemoveOrRestore || refs.globalBusy === '__restore__'} onRestore={restoreRemoved}
+        files={narrow ? null : referenceFiles} />}
       sheet={sheetOpen && selectedRow && (
         <InfoSheet key={selectedRow.id} row={selectedRow} checkId={checkId} onClose={() => {
           setSheetOpen(false)
@@ -430,6 +439,7 @@ export default function CheckDetail({ checkId, references, stats, isComplete, in
           if (useCheckStore.getState().status !== 'checking') useCheckStore.getState().reset?.()
           history.selectCheck(-1)
         }}
+        attachments={<CheckAttachments checkId={checkId} attachments={attachments} rows={rows} />}
         recheck={recheck} canCancel={canCancel} onCancelCheck={() => setConfirmCancel(true)} canShare={checkId > 0 && isComplete}
         onShare={() => setShareOpen(true)}
         more={moreViews.length > 0 && <MoreViewsMenu views={moreViews} onOpen={setAltView} button={moreButtonRef} />}

@@ -159,6 +159,17 @@ export const startCheck = (formData) => api.post('/check', formData, {
   timeout: 0, // No timeout for file uploads
 })
 
+// Reference files of a check: the sources that the document cites.
+export const getCheckAttachments = (checkId) => api.get('/check/' + checkId + '/attachments')
+export const addCheckAttachments = (checkId, formData) => api.post('/check/' + checkId + '/attachments', formData, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 0,
+})
+export const removeCheckAttachment = (checkId, id) => api.delete('/check/' + checkId + '/attachments/' + id)
+export const assignCheckAttachment = (checkId, id, refUid) => api.put('/check/' + checkId + '/attachments/' + id + '/reference', { ref_uid: refUid })
+export const checkAttachmentUrl = (checkId, id, { download = false } = {}) =>
+  '/api/check/' + checkId + '/attachments/' + id + '/file' + (download ? '?download=true' : '')
+
 export const startBatchCheck = (payload) => api.post('/check/batch', payload, {
   timeout: 0,
 })

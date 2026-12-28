@@ -51,7 +51,7 @@ function ProgressLine({ processed, total, counts, phase, provisional = 0 }) {
  * or progress line, tabs, and Re-check / Cancel check / Share results.
  */
 export default function TitleBar({ fileName, onBack, total, counts, removed, cancelled = false, inProgress, progress, tabs,
-  cancelledBeforeExtraction, cancelledWithoutResults, recheck, onCancelCheck, canCancel, onShare, canShare, more }) {
+  cancelledBeforeExtraction, cancelledWithoutResults, recheck, onCancelCheck, canCancel, onShare, canShare, more, attachments }) {
   return (
     <header className={'sv-title' + (inProgress ? ' sv-title--progress' : '')}>
       <div className="sv-title__main">
@@ -71,6 +71,7 @@ export default function TitleBar({ fileName, onBack, total, counts, removed, can
         {tabs}
       </div>
       <div className="sv-title__actions">
+        {attachments}
         {inProgress ? (
           <DetailButton kind="tertiary" size="lg" icon={CloseIcon} width={159} disabled={!canCancel} onClick={onCancelCheck}>Cancel check</DetailButton>
         ) : recheck && (

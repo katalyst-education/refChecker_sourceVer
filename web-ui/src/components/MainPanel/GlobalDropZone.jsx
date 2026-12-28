@@ -158,6 +158,8 @@ export default function GlobalDropZone() {
       console.info(`[GlobalDropZone] consumePaths(${source}) called with`,
         Array.isArray(paths) ? paths.length : '(not-array)', 'paths:', paths)
       if (!Array.isArray(paths) || paths.length === 0) return
+      // A source dropped on the "Reference files" dialog must not become the document to check.
+      if (document.querySelector('dialog[data-reference-files]')) return
       const usable = paths.find(hasSingleUploadExtension) || paths[0]
       try {
         const file = await tauriPathToFile(usable)

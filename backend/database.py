@@ -18,6 +18,7 @@ from urllib.parse import quote
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend import check_attachments
 from backend.reference_status import (
     SOURCE_UNAVAILABLE_REASONS, effective_reference_status as _get_effective_reference_status,
 )
@@ -770,6 +771,7 @@ class Database:
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            await check_attachments.create_schema(db)
             # One transaction up to the commit below: a start that dies in between
             # must not leave a new column behind without its recomputed values.
             await db.execute("BEGIN IMMEDIATE")

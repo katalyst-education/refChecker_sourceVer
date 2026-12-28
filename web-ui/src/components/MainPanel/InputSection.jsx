@@ -2,15 +2,18 @@ import { useEffect, useId, useRef, useState } from 'react'
 import FileDropZone from './FileDropZone'
 import BulkInputZone from './BulkInputZone'
 import FolderTarget from '../Start/FolderTarget'
+import StartAttachments from '../Attachments/StartAttachments'
 import { ArrowRightIcon, LayersIcon, TextAlignLeftIcon, UploadIcon } from '../Start/StartIcons'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useKeyStore } from '../../stores/useKeyStore'
+import { useRefusedReferenceFiles } from '../../stores/useRefusedReferenceFiles'
 import { useShallow } from 'zustand/react/shallow'
 import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { appendReferenceFiles } from '../../utils/referenceFiles'
 import { preferredDroppedFile } from '../../utils/uploadFiles'
 import { parseBulkSources, refusedBulkLines } from '../../utils/paperSources'
 import { providerRequiresKey } from '../../utils/llmProviders'
@@ -62,6 +65,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const tabIds = useId()
   const tabRefs = useRef({})
   const [textValue, setTextValue] = useState('')
+  const [referenceFiles, setReferenceFiles] = useState([])
   const [bulkUrls, setBulkUrls] = useState('')
   const [bulkFiles, setBulkFiles] = useState([])
   const [bulkMode, setBulkMode] = useState('files') // files or urls
@@ -155,6 +159,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       } else {
         formData.append('source_text', textValue)
       }
+      appendReferenceFiles(formData, referenceFiles)
 
       // Add LLM config
       if (config) {
@@ -211,6 +216,8 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
       if (ownsView && uploadFolder) onFolderUploadStarted?.(uploadFolder.id)
       
       logger.info('API', 'Check started successfully', { session_id, check_id, message })
+      setReferenceFiles([])
+      if (data.attachments?.rejected?.length) useRefusedReferenceFiles.getState().report(check_id, data.attachments.rejected)
 
       // Initialize check state with the check_id, source, sourceType, and title
       if (ownsView) startCheck(session_id, check_id, displaySource, sourceType, displayTitle)
@@ -411,6 +418,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
   const folderField = (
     <FolderTarget value={targetFolderId} onChange={setTargetFolderId} lockedFolder={uploadFolder} disabled={isSubmitting} />
   )
+  const attachments = <StartAttachments draft={referenceFiles} onChange={setReferenceFiles} disabled={isSubmitting} />
   const words = wordCount(textValue)
 
   return (
@@ -447,6 +455,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
                 onClear={fileUpload.clearFile}
                 disabled={isSubmitting}
               />
+              {attachments}
               {(fileUpload.file || uploadFolder) && folderField}
             </>
           )}
@@ -470,6 +479,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
                 <span className="sv-input__spacer" />
                 <button type="button" className="no-hover-fx sv-link" disabled={isSubmitting || !textValue} onClick={() => setTextValue('')}>Clear</button>
               </div>
+              {attachments}
             </>
           )}
 

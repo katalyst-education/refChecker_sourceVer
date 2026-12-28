@@ -1,0 +1,66 @@
+// Reference files: line on the start page, dialog, and the block of the selected reference.
+
+.sv-attach-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px 10px 16px; border: 1px solid var(--sv-border-subtle-00); background: var(--sv-bg); }
+.sv-attach-row > svg { flex-shrink: 0; }
+.sv-attach-row > div { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; font-size: 13px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-attach-row strong { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--sv-text-primary); }
+
+.sv-attach { inline-size: min(680px, calc(100vw - 32px)); }
+.sv-attach--wide { inline-size: min(880px, calc(100vw - 32px)); }
+.sv-attach > .sv-dialog__actions { position: sticky; inset-block-end: 0; justify-content: flex-end; background: var(--sv-layer-01); }
+.sv-attach > .sv-dialog__actions .sv-button { flex: 0 0 50%; }
+.sv-attach__zone { position: relative; min-block-size: 64px; padding-block: 12px; }
+.sv-attach__heading { margin: 0 0 6px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.sv-attach__busy { font-size: 13px; line-height: 18px; color: var(--sv-text-secondary); }
+
+.sv-attach__list { margin: 0; padding: 0; list-style: none; border-block-end: 1px solid var(--sv-border-subtle-00); }
+.sv-attach__list li { display: grid; grid-template-columns: 16px minmax(0, 1fr) 32px; align-items: center; column-gap: 10px; min-block-size: 36px; padding-block: 4px; border-block-start: 1px solid var(--sv-border-subtle-00); }
+.sv-attach__file { display: flex; align-items: baseline; gap: 16px; min-inline-size: 0; font-size: 13.5px; line-height: 18px; }
+.sv-attach__name { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-attach__meta { flex-shrink: 0; font-size: 12.5px; color: var(--sv-text-secondary); }
+.sv-attach__tool { display: inline-flex; flex: 0 0 32px; align-items: center; justify-content: center; inline-size: 32px; block-size: 32px; padding: 0; border: 0; background: none; color: var(--sv-text-primary); cursor: pointer; }
+.sv-attach__tool:hover:not(:disabled) { background: var(--sv-layer-hover-01); }
+.sv-attach__tool:disabled { color: var(--sv-text-disabled); cursor: not-allowed; }
+
+$reference-column: 392px;
+.sv-attach__columns { display: grid; grid-template-columns: minmax(0, 1fr) $reference-column 32px; column-gap: 10px; padding-block: 4px 6px; font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-attach--wide .sv-attach__list li { grid-template-columns: 16px minmax(0, 1fr) $reference-column 32px; }
+.sv-attach--wide .sv-attach__file { flex-direction: column; gap: 0; }
+.sv-attach--wide .sv-attach__name { max-inline-size: 100%; }
+.sv-attach__list .sv-select { inline-size: 100%; }
+.sv-attach__list select { text-overflow: ellipsis; }
+.sv-attach__list select.is-none { color: var(--sv-text-secondary); }
+.sv-attach__match { display: flex; align-items: flex-start; gap: 6px; grid-column: 3 / 5; padding-block: 4px 2px; font-size: 12px; line-height: 16px; color: var(--sv-text-secondary); }
+.sv-attach__match span { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.sv-attach__match svg { flex-shrink: 0; margin-block-start: 1px; }
+.sv-attach__match--open { color: var(--sv-text-primary); }
+.sv-attach__match .sv-link { font-size: 12px; line-height: 16px; }
+
+.sv-attach__notice { margin: 0 !important; padding: 8px 12px; border-inline-start: 3px solid var(--sv-corrected); background: var(--sv-corrected-banner-bg); font-size: 12.5px; line-height: 18px; color: var(--sv-text-primary); }
+.sv-attach__refused { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px 8px 12px; border-inline-start: 3px solid var(--sv-warning); background: var(--sv-warning-bg); font-size: 13px; line-height: 18px; color: var(--sv-text-primary); }
+.sv-attach__refused > svg { flex-shrink: 0; margin-block-start: 1px; }
+.sv-attach__refused > div { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.sv-attach__refused .sv-attach__tool { margin-block: -6px; }
+
+.sv-reffile { display: flex; flex-direction: column; gap: 10px; font-family: var(--sv-font); margin-block-start: 16px; padding-block-start: 14px; border-block-start: 1px solid var(--sv-border-subtle-00); }
+.sv-reffile p { margin: 0; }
+.sv-reffile__file { display: flex; align-items: flex-start; gap: 10px; }
+.sv-reffile__file > svg { flex-shrink: 0; margin-block-start: 1px; color: var(--sv-primary); }
+.sv-reffile__file > div { min-inline-size: 0; }
+.sv-reffile__name { font-size: 13.5px; font-weight: 500; line-height: 19px; color: var(--sv-text-primary); overflow-wrap: anywhere; }
+.sv-reffile__meta { font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
+.sv-reffile .sv-reffile__links { display: flex; gap: 16px; margin-block-start: 4px; }
+// Narrow pages have no sidebar; the block follows the card of the reference.
+.sv-detail-slot > .sv-reffile { margin-block-start: 0; padding: 14px 16px; border: 0; background: var(--sv-layer-01); box-shadow: var(--sv-shadow-card); text-indent: 0; }
+
+@media (max-width: 671px) {
+  .sv-attach-row { flex-wrap: wrap; }
+  .sv-attach-row .sv-button { flex: 1 0 100%; }
+  .sv-attach > .sv-dialog__actions .sv-button { flex: 1; }
+  .sv-attach__file { flex-direction: column; gap: 0; }
+  .sv-attach__name { max-inline-size: 100%; }
+  .sv-attach__columns { display: none; }
+  .sv-attach--wide .sv-attach__list li { grid-template-columns: 16px minmax(0, 1fr) 32px; padding-block: 8px; }
+  .sv-attach--wide .sv-select, .sv-attach__match { grid-column: 1 / 4; grid-row: 2; margin-block-start: 6px; }
+  .sv-attach__match { grid-row: 3; margin-block-start: 0; }
+}
