@@ -341,13 +341,24 @@ def test_a_chapter_that_cites_in_every_sentence_is_not_the_bibliography(checker)
     assert not checker.find_bibliography_section(f"{BODY}\nLiteratur\nForschungsstand: Vier Arbeiten liegen vor.\n{CITING * 8}")
 
 
-@pytest.mark.parametrize("last", ["Dresden:\n87\n\nUniversitätsverlag Dresden.", "Unveröffentlichte Dissertation.\n87\n\nTechnische Universität Dresden."])
+@pytest.mark.parametrize("last", ["Dresden:\n87\n\nUniversitätsverlag Dresden.", "Unveröffentlichte Dissertation.\n87\n\nTechnische Universität Dresden.", "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden"])
 def test_a_university_on_the_next_page_belongs_to_the_entry(checker, last):
     entry = f"Muster, Bernd (2023): Räder des Barock. {last}"
     found = section(checker, "Literaturverzeichnis", after=f"{entry}\nEidesstattliche Erklärung\nHiermit erkläre ich.\n")
-    assert found.strip().endswith("Dresden.") and "Hiermit" not in found
+    assert found.strip().endswith(last.splitlines()[-1]) and "Hiermit" not in found
 
 
 def test_a_title_below_its_author_and_year_does_not_end_the_list(checker):
     entries = "Ministerium für Beispiele. (2022).\nAnlage 1: Vorgaben zum Rad\nauf Straßen. Amtsblatt 7, S. 18.\nMuster, Bernd (2021). Bericht zu Hebeln. Bonn: Musterverlag."
     assert checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}").strip() == entries
+
+
+@pytest.mark.parametrize("heading", ["Literaturverzeichnis", "Literatur"])
+def test_the_year_can_stand_in_the_second_line_of_an_entry(checker, heading):
+    entries = "\n".join(f"Muster, {name}. Was ist ein Rad, und wie wird es benutzt? Räder\nin der Stadt und auf dem Land. Berlin: Campus, {year}." for name, year in (("Ada", 2019), ("Bernd", 2020), ("Carla", 2021)))
+    assert checker.find_bibliography_section(f"{BODY}\n{heading}\n{entries}").strip() == entries
+
+
+def test_a_running_heading_below_an_author_and_a_year_is_removed(checker):
+    entries = "Ministerium für Beispiele. (2022).\n87 Literaturverzeichnis\nBericht zur Lage. Bonn: Musterverlag.\nMuster, Bernd (2021). Hebel. Bonn: Musterverlag."
+    assert "Literaturverzeichnis" not in checker.find_bibliography_section(f"{BODY}\nLiteraturverzeichnis\n{entries}")
