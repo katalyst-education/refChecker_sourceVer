@@ -1,6 +1,8 @@
 """Correction marks lie on the text, also on cropped and turned pages."""
 
 import io
+import os
+import signal
 
 import pytest
 from PIL import ImageChops, ImageOps
@@ -51,6 +53,57 @@ def test_note_keeps_title_and_text(tmp_path):
 
     assert strike["/Subtype"] == "/StrikeOut" and len(strike["/QuadPoints"]) == 8
     assert (note["/Subtype"], note["/T"], note["/Contents"]) == ("/Text", "Title", "Should be: Nadel → ü")
+
+
+def test_stopped_annotation_never_publishes_partial_pdf(tmp_path, monkeypatch):
+    source, target = tmp_path / 'a.pdf', tmp_path / 'marked.pdf'
+    data = pdf(text_at(150, 600, 'Needle'))
+    source.write_bytes(data)
+    target.write_bytes(b'previous result')
+    marks = CorrectionMarks(source)
+    marks.strike_out(0, (0.25, 0.25, 0.32, 0.28))
+    marks.note(0, (0.25, 0.25, 0.32, 0.28), 'Title', 'Nadel')
+    calls = []
+
+    def stop(name, arguments):
+        calls.append(name)
+        worker_source, output, commands = arguments
+        assert worker_source == source
+        assert output != target
+        assert len(commands) == 2
+        output.write_bytes(b'partial result')
+        raise pdfium.PdfiumStopped('simulated time limit')
+
+    monkeypatch.setattr(pdfium, '_ask_worker', stop)
+    with pytest.raises(pdfium.PdfiumStopped, match='simulated time limit'):
+        marks.save(target)
+
+    assert calls == ['write_corrections']
+    assert source.read_bytes() == data
+    assert target.read_bytes() == b'previous result'
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
+@pytest.mark.skipif(not hasattr(signal, 'SIGSTOP'), reason='needs POSIX signals')
+def test_annotation_can_retry_after_the_worker_times_out(tmp_path, monkeypatch):
+    source, target = tmp_path / 'a.pdf', tmp_path / 'marked.pdf'
+    source.write_bytes(pdf(text_at(150, 600, 'Needle')))
+    target.write_bytes(b'previous result')
+    marks = CorrectionMarks(source)
+    marks.strike_out(0, (0.25, 0.25, 0.32, 0.28))
+    assert pdfium.page_count(source) == 1
+    worker = pdfium._worker
+    with monkeypatch.context() as settings:
+        settings.setattr(pdfium, 'TIMEOUT_SECONDS', 0.5)
+        os.kill(worker.pid, signal.SIGSTOP)
+        with pytest.raises(pdfium.PdfiumStopped):
+            marks.save(target)
+
+    assert worker.poll() is not None
+    assert target.read_bytes() == b'previous result'
+    assert set(tmp_path.iterdir()) == {source, target}
+    marks.save(target)
+    assert [entry['/Subtype'] for _, entry in annotations(target)] == ['/StrikeOut']
 
 
 def test_original_bytes_stay_untouched(tmp_path):

@@ -3,7 +3,7 @@
 A PDF of a few KB can keep PDFium busy forever and fill the memory, and PDFium offers no way to stop it.
 So it runs in its own process, which can be ended without harm to the server.
 
-This file is run by its path and imports nothing from refchecker, whose import takes much longer.
+This file is run by its path; imports specific to PDF annotations are deferred until needed.
 """
 
 import ctypes
@@ -203,6 +203,13 @@ def _turned(x0, y0, x1, y1, rotation):
 # ---- process -------------------------------------------------------------
 
 
+def write_corrections(source, output, commands):
+    # pypdf can also use significant memory. Do not parse the input in the server.
+    from backend.pdf_annotations import _write_corrections
+
+    _write_corrections(source, output, commands, page_view=page_view, repair=with_new_end)
+
+
 def _memory():
     """Memory of this process in bytes; on macOS the highest so far."""
     if sys.platform == "linux":
@@ -236,7 +243,7 @@ def main():
     call = {}
     threading.Thread(target=_watch, args=(call,), daemon=True).start()
     operations = {function.__name__: function for function in (
-        page_count, page_view, render_page, read_pages, with_new_end)}
+        page_count, page_view, render_page, read_pages, with_new_end, write_corrections)}
     while True:
         try:
             name, arguments = pickle.load(sys.stdin.buffer)

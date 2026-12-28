@@ -1,5 +1,6 @@
 """The PyInstaller spec of the desktop app collects the files that are opened by their path."""
 
+import io
 import pickle
 import runpy
 import shutil
@@ -9,7 +10,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from tests.unit.pdf_page_samples import pdf, text_at
+from tests.unit.pdf_page_samples import annotations, pdf, text_at
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,9 +49,15 @@ def test_report_fonts_are_bundled(bundle):
 def test_pdfium_worker_starts_from_the_bundle(bundle):
     start = ("import runpy, sys; sys._MEIPASS, entry = sys.argv.pop(1), sys.argv.pop(1); "
              "runpy.run_path(entry, run_name='__main__')")
-    call = pickle.dumps(("page_count", (pdf(text_at(72, 700, "One"), ""),)))
+    source, target = bundle / 'source.pdf', bundle / 'annotated.pdf'
+    source.write_bytes(pdf(text_at(72, 700, 'One'), ''))
+    calls = pickle.dumps(('page_count', (source,))) + pickle.dumps((
+        'write_corrections', (source, target, (('strike_out', 0, (0.12, 0.1, 0.16, 0.12)),))))
 
-    done = subprocess.run([sys.executable, "-c", start, str(bundle), str(_ROOT / "tauri-app/python/server_entry.py"),
-                           "--pdfium-worker"], input=call, capture_output=True, timeout=60)
+    done = subprocess.run([sys.executable, '-c', start, str(bundle), str(_ROOT / 'tauri-app/python/server_entry.py'),
+                           '--pdfium-worker'], input=calls, capture_output=True, timeout=60, check=True)
 
-    assert pickle.loads(done.stdout)[:2] == (True, 2), done.stderr.decode()
+    replies = io.BytesIO(done.stdout)
+    assert pickle.load(replies)[:2] == (True, 2), done.stderr.decode()
+    assert pickle.load(replies)[:2] == (True, None), done.stderr.decode()
+    assert [entry['/Subtype'] for _, entry in annotations(target)] == ['/StrikeOut']

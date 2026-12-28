@@ -1,6 +1,8 @@
 """Correction marks as real PDF annotations: struck-out text and notes."""
 
 import io
+import os
+import tempfile
 from functools import cached_property
 from math import dist
 from pathlib import Path
@@ -20,7 +22,41 @@ class CorrectionMarks:
 
     def __init__(self, path):
         self._path = path
+        self._commands = []
+
+    def strike_out(self, page, rect):
+        self._commands.append(('strike_out', page, tuple(rect)))
+
+    def note(self, page, rect, title, text):
+        self._commands.append(('note', page, tuple(rect), title, text))
+
+    def save(self, path):
+        target = Path(path)
+        fd, scratch = tempfile.mkstemp(prefix='.corrections-', suffix='.pdf', dir=target.parent)
+        temporary = Path(scratch)
+        try:
+            os.close(fd)
+            pdfium.write_corrections(self._path, temporary, tuple(self._commands))
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _write_corrections(source, output, commands, *, page_view, repair):
+    """Called in the PDF worker. Resolve the page coordinates in that same process."""
+    writer = _CorrectionWriter(source, page_view, repair)
+    methods = {'strike_out': writer.strike_out, 'note': writer.note}
+    for kind, *args in commands:
+        methods[kind](*args)
+    writer.save(output)
+
+
+class _CorrectionWriter:
+    def __init__(self, path, page_view, repair):
+        self._path = path
         self._views = {}
+        self._page_view = page_view
+        self._repair = repair
 
     @cached_property
     def _writer(self):
@@ -31,7 +67,7 @@ class CorrectionMarks:
                 return PdfWriter(self._path, incremental=True)
             reader.decrypt("")
         except Exception:  # noqa: BLE001 - The table of objects is missing or wrong; pypdf then fails in many ways.
-            data = pdfium.with_new_end(self._path) or Path(self._path).read_bytes()
+            data = self._repair(self._path) or Path(self._path).read_bytes()
             reader = PdfReader(io.BytesIO(data))
         return PdfWriter(clone_from=reader)
 
@@ -61,7 +97,7 @@ class CorrectionMarks:
 
     def _point(self, page, x, y):
         if page not in self._views:
-            self._views[page] = pdfium.page_view(self._path, page)
+            self._views[page] = pdfium.PageView(*self._page_view(self._path, page))
         return self._views[page].to_page(x, y)
 
     def _drawing(self, content, box):

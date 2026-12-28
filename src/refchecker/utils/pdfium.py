@@ -93,8 +93,13 @@ def with_new_end(source):
     return _call("with_new_end", source)
 
 
-def _call(name, source, *arguments):
-    file, call = _identity(source), (name, *arguments)
+def write_corrections(source, output, commands):
+    # The temporary filename changes each time. Do not retain note text in the retry table.
+    return _call('write_corrections', source, output, commands, stop_args=())
+
+
+def _call(name, source, *arguments, stop_args=None):
+    file, call = _identity(source), (name, *(arguments if stop_args is None else stop_args))
     if not _LOCK.acquire(timeout=_QUEUE_SECONDS):
         raise PdfiumUnavailable("PDFium is busy")
     try:
