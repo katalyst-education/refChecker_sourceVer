@@ -729,3 +729,14 @@ def test_the_ending_of_a_web_address_is_no_part_of_the_doi(tmp_path, ending):
     page = pdf(WIDGETS_PAGE, subject="doi:10.5555/widgets.21")
     result = match(tmp_path, page, references=[reference])
     assert state(result) == ("assigned", ["widgets"]) and "DOI" in result["reason"]
+
+
+def test_a_doi_of_repeated_endings_does_not_take_long(tmp_path):
+    started = time.perf_counter()
+    match(tmp_path, pdf(WIDGETS_PAGE, ["ISBN 978-3-16-148410-0", "10.5555/a" + "/pdf" * 25_000 + "x"], ["10.5555/a" + "/pdf" * 25_000]))
+    assert time.perf_counter() - started < 2
+
+
+def test_an_ending_that_is_the_whole_doi_stays(tmp_path):
+    reference = {**WIDGETS, "doi": "10.5555/html"}
+    assert match(tmp_path, pdf(WIDGETS_PAGE, subject="doi:10.5555/pdf"), references=[reference])["state"] == "uncertain"

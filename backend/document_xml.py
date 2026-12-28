@@ -16,7 +16,9 @@ def unpacks_in_steps(member: ZipInfo) -> bool:
 
 def read_unpacked_xml(archive: ZipFile, part: str, limit: int, *, format_name: str) -> bytes:
     member = archive.getinfo(part)
-    if member.file_size <= limit and unpacks_in_steps(member):
+    if not unpacks_in_steps(member):
+        raise DocumentXmlBudgetExceeded(f"The {format_name} file is compressed in a way that is not supported ({part}).")
+    if member.file_size <= limit:
         # Metadata can reject early but does not replace a bounded read.
         with archive.open(member) as xml:
             data = xml.read(limit + 1)

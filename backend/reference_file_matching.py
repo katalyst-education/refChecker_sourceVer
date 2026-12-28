@@ -40,7 +40,7 @@ _COMPARED_LETTERS = 500
 _LINES_ABOVE = 5  # On a web page.
 _READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
-_PAGE_OF_DOI = re.compile(r"(?:/(?:full|html?|e?pdf|abstract|meta))+$")  # Publishers' addresses continue after the DOI.
+_PAGES_OF_DOI = {"full", "htm", "html", "pdf", "epdf", "abstract", "meta"}  # Publishers' addresses continue after the DOI.
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
 _ARXIV_STAMP = re.compile(r"arxiv:\S+\s*\[[a-z-]+(?:\.[a-z-]+)?\]", re.IGNORECASE)  # Printed on the first page of a preprint.
 _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
@@ -258,9 +258,18 @@ def _contains(words: List[str], part: List[str]) -> bool:
     return bool(part) and any(words[start:start + len(part)] == part for start in range(len(words) - len(part) + 1))
 
 
+def _without_page(doi: str) -> str:
+    for _ in range(3):
+        start, _, end = doi.rpartition("/")
+        if end not in _PAGES_OF_DOI or "/" not in start:
+            break
+        doi = start
+    return doi
+
+
 def _dois(text: str) -> set:
     """DOIs in a text. An arXiv DOI names a preprint, whose published version has another one."""
-    found = {_PAGE_OF_DOI.sub("", doi.casefold().rstrip(".,;:)]'")) for doi in _DOI.findall(text)}
+    found = {_without_page(doi.casefold().rstrip(".,;:)]'")) for doi in _DOI.findall(text)}
     return {doi for doi in found if not doi.startswith("10.48550/")}
 
 

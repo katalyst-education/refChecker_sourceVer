@@ -27,5 +27,5 @@ def test_xml_reader_refuses_a_compression_that_unpacks_without_a_limit(compressi
     content = BytesIO()
     with ZipFile(content, 'w', compression) as archive:
         archive.writestr('content.xml', '<p>Hello</p>')
-    with ZipFile(content) as archive, pytest.raises(DocumentXmlBudgetExceeded):
+    with ZipFile(content) as archive, pytest.raises(DocumentXmlBudgetExceeded, match='compressed in a way'):
         read_unpacked_xml(archive, 'content.xml', 100, format_name='ODT')
