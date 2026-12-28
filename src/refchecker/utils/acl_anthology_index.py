@@ -2,14 +2,14 @@
 
 The Anthology's website search is Google Custom Search, drawn by the browser:
 a program that downloads the search page receives no results. The Anthology
-names its Python library ``acl-anthology`` as the way to access its data from
-programs. That library keeps a copy of the Anthology's metadata on disk (a Git
-checkout of about 300 MB); this module builds a compact title index from it
-once, stores the index next to the checkout, and answers title lookups from
-memory. No request is sent per reference.
+publishes its metadata as XML files instead (see ``acl_anthology_reader``). This
+module downloads them once (about 70 MB), stores a compact title index, and
+answers title lookups from memory. No request is sent per reference. The ``git``
+folder of earlier versions is only read when there is no index and no network;
+it can be deleted.
 
 Environment:
-    REFCHECKER_ACL_ANTHOLOGY_DIR           where the checkout and the index live
+    REFCHECKER_ACL_ANTHOLOGY_DIR           where the index lives
     REFCHECKER_ACL_ANTHOLOGY_REFRESH_DAYS  age after which the data is updated (default 7)
 """
 from __future__ import annotations
@@ -18,11 +18,16 @@ import json
 import logging
 import os
 import re
+import tarfile
+import tempfile
 import threading
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from refchecker.utils import acl_anthology_reader
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +43,7 @@ _FIELDS = ('id', 'title', 'authors', 'year', 'venue', 'url', 'doi')
 
 
 class AnthologyUnavailable(RuntimeError):
-    """The Anthology data cannot be used: library missing or download failed."""
+    """The Anthology data cannot be used: the download failed and there is no copy."""
 
 
 def title_words(text: Any) -> List[str]:
@@ -66,45 +71,22 @@ def _refresh_seconds() -> float:
         return DEFAULT_REFRESH_DAYS * 86400
 
 
-def _records_from_library(directory: Path) -> List[List[Any]]:
-    """Read every paper through the acl-anthology library (clones or updates the data)."""
+def _downloaded_records(directory: Path) -> List[List[Any]]:
+    """Every paper of the current Anthology data. Raises AnthologyUnavailable."""
     try:
-        from acl_anthology import Anthology
-    except ImportError as exc:
-        raise AnthologyUnavailable(
-            'the "acl-anthology" package is not installed (pip install acl-anthology)') from exc
-    checkout = directory / 'git'
+        with tempfile.TemporaryFile(dir=directory) as archive:
+            acl_anthology_reader.download_archive(archive)
+            return acl_anthology_reader.read_archive(archive)
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as exc:
+        raise AnthologyUnavailable(f'the Anthology data could not be downloaded: {exc}') from exc
+
+
+def _checkout_records(directory: Path) -> List[List[Any]]:
+    """Every paper of the Git checkout that earlier versions kept. Raises AnthologyUnavailable."""
     try:
-        anthology = Anthology.from_repo(path=checkout, verbose=False)
-    except Exception as exc:
-        if not (checkout / 'data').is_dir():
-            raise AnthologyUnavailable(f'the Anthology data could not be downloaded: {exc}') from exc
-        logger.warning('ACL Anthology: update failed (%s); using the existing copy', exc)
-        anthology = Anthology(datadir=checkout / 'data', verbose=False)
-    records: List[List[Any]] = []
-    for paper in anthology.papers():
-        try:
-            if paper.is_frontmatter or paper.is_deleted:
-                continue
-            volume = paper.parent
-            venue = paper.journal_title if getattr(volume.type, 'value', '') == 'journal' else None
-            venue = venue or volume.title.as_text()
-            try:
-                year = int(str(paper.year)[:4])
-            except (TypeError, ValueError):
-                year = None
-            records.append([
-                paper.full_id,
-                paper.title.as_text(),
-                [author.name.as_first_last() for author in paper.authors],
-                year,
-                venue,
-                paper.web_url,
-                paper.doi,
-            ])
-        except Exception as exc:  # one malformed entry must not cost the index
-            logger.debug('ACL Anthology: skipped %s: %s', getattr(paper, 'full_id', '?'), exc)
-    return records
+        return acl_anthology_reader.read_checkout(directory / 'git')
+    except (OSError, ValueError) as exc:
+        raise AnthologyUnavailable(f'there is no usable earlier copy: {exc}') from exc
 
 
 class AnthologyIndex:
@@ -175,17 +157,21 @@ class AnthologyIndex:
             logger.info('ACL Anthology: loaded %d papers from %s', len(stored), index_path)
             return cls(stored)
         started = time.monotonic()
-        logger.info('ACL Anthology: %s the metadata in %s (first time: about 300 MB)',
+        logger.info('ACL Anthology: %s the metadata in %s (about 70 MB)',
                     'updating' if stored is not None else 'downloading', directory)
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            records = _records_from_library(directory)
-        except AnthologyUnavailable:
-            if stored is None:
-                raise
-            logger.warning('ACL Anthology: update failed; using the index of %s',
-                           time.strftime('%Y-%m-%d', time.localtime(index_path.stat().st_mtime)))
-            return cls(stored)
+            records = _downloaded_records(directory)
+        except AnthologyUnavailable as exc:
+            if stored is not None:
+                logger.warning('ACL Anthology: update failed (%s); using the index of %s', exc,
+                               time.strftime('%Y-%m-%d', time.localtime(index_path.stat().st_mtime)))
+                return cls(stored)
+            try:
+                records = _checkout_records(directory)
+            except AnthologyUnavailable:
+                raise exc
+            logger.warning('ACL Anthology: %s; using the existing copy', exc)
         except OSError as exc:
             raise AnthologyUnavailable(f'the data directory {directory} cannot be used: {exc}') from exc
         try:

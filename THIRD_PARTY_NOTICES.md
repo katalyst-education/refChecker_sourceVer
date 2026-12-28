@@ -13,16 +13,6 @@ components and selected other shipped or build dependencies; it is not an SBOM.
 | tqdm and optional pikepdf | MPL-2.0 AND MIT, and MPL-2.0 respectively. See the distributions' licenses, including pikepdf's notices for bundled native libraries. pikepdf is declared in the full requirements, not the standard Docker or desktop dependency sets. |
 | axe-core, @axe-core/playwright and lightningcss | MPL-2.0; development/test/build tools in the npm lockfile, not shipped as tools in the runtime image. |
 
-**Known strong-copyleft transitive dependency:** `acl-anthology` (Apache-2.0)
-requires `python-slugify[unidecode]`, which requires Unidecode (GPL-2.0-or-later).
-The supported upstream ACL Anthology versions cannot be resolved without this
-extra; the normal installations therefore still include Unidecode. SourceVerifier
-does not import it directly. The separate `text-unidecode` dependency is available
-under the Artistic License as an alternative to GPL. Changing slugify's extras
-or ACL Anthology's data access requires an upstream change or an explicit
-replacement decision. Do not remove the required dependency from an installed
-environment as a substitute for solving it.
-
 The report fonts cover Latin (including umlauts), Greek, Cyrillic and report
 symbols. Characters outside the bundled font coverage (including most Chinese
 and Japanese characters) are rendered as `�`, not silently omitted. Use HTML or
