@@ -105,6 +105,17 @@ DOI_LINE = "https://doi.org/10.5555/widgets.21"
     ["Review of", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Compte rendu", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Synthetic widgets in everyday practice", "By Ada Example. 2021. Example Press.", "Reviewed by Someone Else"],
+    ["Synthetic widgets in everyday practice", "By Ada Example. Example Press. 2021", "£10.99 (pb). 238 pp. ISBN 978-3-16-148410-0"],
+    ["Synthetic widgets in everyday practice", "By Ada Example. Example Press. 2021", "Hardcover, US$ 45.00"],
+    ["Synthetic widgets in everyday practice", "Ada Example, 2021, 238 pages, ISBN 978-3-16-148410-0", "This book describes widgets."],
+    ["Synthetic widgets in everyday practice", "Bibliographical details: Ada Example, Example Press, 2021"],
+    ["Synthetic widgets in everyday practice", "Bibliografische Angaben", "Ada Example, Example Press, 2021"],
+    ["Synthetic widgets in everyday practice", "Written and directed by Ada Example, 2021"],
+    ["Synthetic widgets in everyday practice", "Hosted by Ada Example, 2021"],
+    ["Synthetic widgets in everyday practice", "Ada Example", "2021", "Peer review", "Review Timeline: Submission Date: 18th Mar 21"],
+    ["Synthetic widgets in everyday practice", "Ada Example", "2021", "Reviewer #1 (Remarks to the Author):"],
+    ["Hinges in theory and practice", "Someone Else", "Linked article", "Synthetic widgets in everyday practice", "Ada Example", DOI_LINE],
+    ["Hinges in theory and practice", "Someone Else", "Refers to:", "Synthetic widgets in everyday practice", "Ada Example", DOI_LINE],
     ["Addition to \"Synthetic widgets in", "everyday practice\"", "Ada Example", "2021"],
     ["Synthetic widgets in everyday practice", "Edited by Ada Example", "Chapter 3", "Hinges between widgets", "Someone Else", "2021"],
     ["Repository Press", "Hinges in theory", "Someone Else", "You may also like", "Synthetic widgets in everyday practice", "Ada Example 2021"],
@@ -281,6 +292,24 @@ def test_a_sentence_with_correction_on_a_web_page_is_no_correction(tmp_path):
     assert state(match(tmp_path, page, "html")) == ("assigned", ["widgets"])
 
 
+@pytest.mark.parametrize("heading", [
+    "Zusatzmaterial", "Zusätzliches Material", "Anhang", "Korrektur zu:", "Berichtigung", "Stellungnahme zu", "Rezensionen", "Inhaltsverzeichnis", "Contents",
+    "Matériel supplémentaire", "Annexe", "Rectificatif", "Comptes rendus", "Réponse à",
+    "Material suplementario", "Anexo", "Corrección", "Respuesta a", "Reseñas",
+    "Online Resource 1", "Internet Appendix for", "PRISMA 2020 Checklist", "Withdrawn", "Corrections", "In reply",
+])
+def test_headings_in_other_languages_and_forms(tmp_path, heading):
+    page = [heading, "Synthetic widgets in everyday practice", "Ada Example", "2021", "Zusammenfassung", *FILLER]
+    assert state(match(tmp_path, docx(*page), "docx")) == ("uncertain", ["widgets"])
+
+
+def test_a_web_page_with_a_correction_is_not_the_work(tmp_path):
+    head = f'<meta name="citation_title" content="{WIDGETS["title"]}">'
+    page = html(f"<p>Correction</p><p>Open access</p><p>Share</p><p>Cite</p><h1>{WIDGETS['title']}</h1><p>Ada Example</p><p>2021</p>"
+                "<p>In the originally published article there was an error in Figure 2.</p>", head)
+    assert state(match(tmp_path, page, "html")) == ("uncertain", ["widgets"])
+
+
 def test_an_arxiv_number_in_the_text_can_belong_to_another_work(tmp_path):
     page = ["Sprockets beyond memory limits", "Someone Else", "Abstract. We extend",
             "Counting sprockets with limited memory (arXiv:2005.01234) by D. Muller to larger settings."]
@@ -371,6 +400,8 @@ def test_a_preprint_with_its_arxiv_doi_belongs_to_the_journal_version(tmp_path):
     ["Synthetic widgets in everyday practice", "Ada Example", "Electronic supplementary material is available", "online at https://example.org.", "2021"],
     ["Example Congress 2021 Abstracts", "S7", "Synthetic widgets in everyday practice", "Ada Example"],
     ["Commentary", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Contents lists available at Example Direct", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
+    ["Synthetic widgets in everyday practice", "Ada Example", "Example Press 2021", "ISBN 978-3-16-148410-0"],
     ["Citation: Example A (2021)", "Peer Review History: The journal recognizes the benefits of", "transparency.", "Synthetic widgets in everyday practice", "Ada Example", "Abstract"],
 ])
 def test_ordinary_lines_around_the_title_raise_no_doubt(tmp_path, page):
@@ -393,7 +424,7 @@ def test_repeated_words_do_not_take_long(tmp_path, words):
 
 @pytest.mark.parametrize("line", ["12", "", "S", "supplement", "original version", "- 1 -"])
 def test_pages_of_repeated_lines_do_not_take_long(tmp_path, line):
-    many = [{**WIDGETS, "ref_uid": f"r{n}", "doi": None} for n in range(100)]
+    many = [{**WIDGETS, "ref_uid": f"r{n}", "doi": None} for n in range(300)]
     page = html("".join(f"<p>{line}&nbsp;</p>" for _ in range(1500)) + f"<p>{WIDGETS['title']}</p>")
     path = tmp_path / "stored"
     path.write_bytes(page)

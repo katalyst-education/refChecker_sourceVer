@@ -31,7 +31,7 @@ _SHORT_TITLE = 20  # Letters and digits; shorter titles are often mere terms.
 _SHORT_TITLE_LINES = 4
 _COMPARED_WORDS = 40
 _COMPARED_LETTERS = 500
-_LINES_ABOVE = 3  # On a web page.
+_LINES_ABOVE = 5  # On a web page.
 _READABLE = 40  # Letters; with fewer the file is a scan or empty.
 _DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>{}|\\^]+", re.IGNORECASE)
 _ARXIV = re.compile(r"(?:arxiv[:.]\s*|arxiv\.org/(?:abs|pdf|html)/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})", re.IGNORECASE)
@@ -40,25 +40,29 @@ _ARXIV_FILE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 _YEAR = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?!\d|\.\d)")
 # At the beginning of a line, as a heading or in front of the title it is about.
 _ABOUT_ANOTHER_WORK = re.compile(
-    r"^[^\w\n]*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|additions? (?:to|and corrections?)|correction|retraction|retract and replace|expression of concern"
-    r"|supplement(?:ary|al)? (?:materials?|information|data)|comment(?:s|ary)? (?:on|to)|reply|response to|rejoinder|book reviews?|letters? to the editor"
+    r"^[^\w\n]*(?:(?:publisher'?s?|author'?s?|editorial) )?(?:errat(?:um|a)|corrigend(?:um|a)|addend(?:um|a)|additions? (?:to|and corrections?)|corrections?|withdraw(?:n|al)|retraction|retract and replace|expression of concern"
+    r"|supplement(?:ary|al)? (?:materials?|information|data)|comment(?:s|ary)? (?:on|to)|(?:in )?reply|response to|rejoinder|book reviews?|letters? to the editor"
     r"|(?:reviews?|discussion) of(?=[^\w\n]*$)"  # Followed by more, it is a journal: "Review of Scientific Instruments".
-    r"|berichtigung|rezension|buchbesprechung|kommentar|erwiderung|fe de erratas|resena|compte rendu|recensione)\b", re.IGNORECASE | re.MULTILINE)
+    r"|berichtigung|richtigstellung|korrektur|rezension(?:en)?|buchbesprechung(?:en)?|kommentar|erwiderung|stellungnahme zu"
+    r"|rectificatif|comptes? rendus?|reponse a|correccion(?:es)?|fe de erratas|respuesta a|resenas?|recensioni?|recensione)\b", re.IGNORECASE | re.MULTILINE)
 _SUPPLEMENT_WORDS = (
     r"(?:supplement(?:ary|al)?\s*(?:online\s*)?(?:materials?|information|data|appendi(?:x|ces)|figures?|tables?|texts?|notes?|methods?|files?|results?|contents?)\b"
-    r"|supporting\s*(?:online\s*)?(?:information|materials?)\b|\bSI\s*appendix\b)(?!\s+(?:is|are|can|may|contains?|accompan\w+|for this|associated)\b)")  # Not where an article mentions its supplement.
+    r"|supporting\s*(?:online\s*)?(?:information|materials?)\b|\bSI\s*appendix\b"
+    r"|zusatz(?:liches\s*)?material(?:ien)?\b|erganzende[sn]?\s*(?:material(?:ien)?|informationen|angaben)\b"
+    r"|(?:materiel|informations?)\s*supplementaires?\b|(?:material|informacion)\s*(?:suplementari[ao]|complementari[ao]|adicional)\b)(?!\s+(?:is|are|can|may|contains?|accompan\w+|for this|associated)\b)")  # Not where an article mentions its supplement.
+_APPENDIX_WORDS = r"(?:(?:internet|web)\s*)?appendi(?:x|ces)|anhang|annexe?s?|anexos?|online\s*resource\s*\d+|prisma\b[^\n]{0,20}\bchecklist"
 _SUPPLEMENT_NAMED = re.compile(_SUPPLEMENT_WORDS, re.IGNORECASE)
 # PDF text can lack the spaces between words.
 _SUPPLEMENT = re.compile(
-    rf"^[^\w\n]*\d{{0,4}}[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplements?\s*(?:to\b|for\b|:|$)|appendi(?:x|ces)\b|additional\s*files?\b)"
+    rf"^[^\w\n]*\d{{0,4}}[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplements?\s*(?:to\b|for\b|:|$)|(?:{_APPENDIX_WORDS})\b|additional\s*files?\b)"
     r"|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)  # Page "S1".
 # After the title, articles say where their supplement is; a supplement has a heading or shows its content.
 _SUPPLEMENT_BELOW = re.compile(
-    rf"^[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplement|appendi(?:x|ces))[^\w\n]*\d{{0,4}}[^\w\n]*$|\blegends?\s*(?:for|to|of)\s*supp"
+    rf"^[^\w\n]*(?:(?:on-?line|electronic|web|data)\s*)*(?:{_SUPPLEMENT_WORDS}|supplement|{_APPENDIX_WORDS})[^\w\n]*\d{{0,4}}[^\w\n]*$|\blegends?\s*(?:for|to|of)\s*supp"
     r"|^[^\w\n]*(?:supplement\w*\s*)?(?:fig(?:ure|\.)?|table|text|movie)\s*S\s?\d+\s*[.:|]|^[^\w\n]*S-?1[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _PEER_REVIEW_WORDS = r"(?:peer\s*)?review[\s_]*(?:file|history|timeline|form)|peer\s*review\s*(?:reports?|comments?)|(?:reviewers?|referees?)[’']?s?[’']?[\s_]*(?:comments?|reports?)"
 _PEER_REVIEW = re.compile(
-    rf"^[^\w\n]*(?:(?:{_PEER_REVIEW_WORDS})\b(?!: *\w)|decision letter\b|author'?s?'? response\b|(?:response|reply) to (?:the )?(?:reviewers?|referees?)\b|reporting summary\b)",
+    rf"^[^\w\n]*(?:(?:{_PEER_REVIEW_WORDS})\b(?!: *\w)|review\s*timeline\b|(?:reviewers?|referees?)\s*#?\s*\d+\b|decision letter\b|author'?s?'? response\b|(?:response|reply) to (?:the )?(?:reviewers?|referees?)\b|reporting summary\b)",
     re.IGNORECASE | re.MULTILINE)
 _PEER_REVIEW_FILE = re.compile(rf"{_PEER_REVIEW_WORDS}|reporting.?summary", re.IGNORECASE)
 # Names that publishers give to supplements: MOESM1_ESM, mmc1, x.sapp, x_si_001, x-s001, DataSheet1, sj-pdf-1-x.
@@ -71,11 +75,17 @@ _CORRECTS = re.compile(
     r"|\bauthors?\s+(?:would\s+like\s+to\s+|wish\s+to\s+|sincerely\s+)?(?:apologi[sz]e|regret)\b|\bapologi[sz]e\s+for\s+(?:the|this|these|any)\s+(?:errors?|mistakes?|inconvenience|oversight|confusion)"
     r"|\b(?:publisher|editors?|authors?|journal)\s+(?:has|have)\s+retracted\b|\bnow\s+been\s+corrected\b", re.IGNORECASE)
 _REVIEWED_BY = re.compile(r"\b(?:[Rr]eviewed by|REVIEWED BY)\W+[^\W\d_a-z]")  # A name follows.
+# What a review tells about the book or film below its title.
+_REVIEWED_PRODUCT = re.compile(
+    r"[£$€]\s?\d|\b(?:EUR|USD|GBP|CHF)\s?\d|\b\d{3,4}\s*(?:pp|pages|seiten)\b|\b(?:bibliographical details|bibliogra(?:f|ph)ische angaben|written and directed by|hosted by)\b",
+    re.IGNORECASE)
 _EDITED_BY = re.compile(r"\bedited by\b", re.IGNORECASE)
 _CHAPTER = re.compile(r"^[^\w\n]*(?:chapter|kapitel)\s+(?:\d+|[ivx]+)\b", re.IGNORECASE | re.MULTILINE)
 _CONTENTS = re.compile(r"^[^\w\n]*(?:table of )?contents\b|^[^\w\n]*inhalt(?:sverzeichnis)?\b", re.IGNORECASE | re.MULTILINE)  # Of a whole book.
+_CONTENTS_ALONE = re.compile(r"^[^\w\n]*(?:(?:table of )?contents|inhalt(?:sverzeichnis)?|table des matieres|indice)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
+_BLANK_LINES = re.compile(r"\n\s+")
 # What follows such a line are other works.
-_OTHER_WORKS = re.compile(r"^[^\w\n]*(?:you may also like|(?:related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
+_OTHER_WORKS = re.compile(r"^[^\w\n]*(?:you may also like|see also|refers to|(?:linked|related|similar|recommended) (?:articles?|content|papers?|works?)|recommended for you|more from"
                           r"|references|bibliography|literatur(?:verzeichnis)?)[^\w\n]*$", re.IGNORECASE | re.MULTILINE)
 _BODY_BEGINS = re.compile(r"\b(?:abstract|summary|zusammenfassung|keywords|introduction|einleitung)\b", re.IGNORECASE)
 # A supplement often repeats title and authors of the article, but not these.
@@ -266,15 +276,15 @@ class _Text:
 
 class _File:
     def __init__(self, evidence: Dict[str, Any]):
-        first = evidence["first"]
+        first = _BLANK_LINES.sub("\n", evidence["first"])
         self.first = _Text(first)
         self.is_page = evidence["kind"] == "html"
         self.name = evidence["name"]
-        self.titles = "\n".join(evidence["titles"])
+        self.titles = _plain("\n".join(evidence["titles"]))
         # The metadata of a PDF or DOCX often still describe the document it was made from.
         self.declared = [title for title in (_Text(title.replace("\n", " ")) for title in evidence["titles"])
                          if self.is_page or len(self.first.letters) < _READABLE or title.letters in self.first.letters]
-        self.second = _Text(evidence["second"])
+        self.second = _Text(_BLANK_LINES.sub("\n", evidence["second"]))
         # A web page names its title; what stands in its text are mostly links to other articles.
         self.text_has_title = not (self.is_page and self.declared)
         self.has_text = len(self.first.letters) >= _READABLE
@@ -407,9 +417,12 @@ def _not_the_work(file: _File, reference: _Reference, place: Optional[_Place]) -
         return "This looks like a supplement to this reference."
     # Some journals name editor and reviewers of the paper itself.
     reviewed = _REVIEWED_BY.search(after[:_BYLINE]) and not _EDITED_BY.search(after[:_BYLINE])
-    corrects = not file.is_page and _CORRECTS.search(file.first.plain + "\n" + file.second.plain)
+    reviewed = reviewed or not file.is_page and _REVIEWED_PRODUCT.search(after[:_BYLINE])  # A shop also sells the book itself.
+    corrects = _CORRECTS.search(file.first.plain + "\n" + file.second.plain)
     if says(_ABOUT_ANOTHER_WORK, before, declared) or corrects or reviewed:
         return "This looks like a comment, a correction or a review about this reference."
+    if _CONTENTS_ALONE.search(before):
+        return "This looks like the table of contents of this reference."
     contents = _CONTENTS.search(after[:_BYLINE])
     if _CHAPTER.search(after[:contents.start() if contents else _BYLINE]):
         return "This looks like a chapter of this reference."

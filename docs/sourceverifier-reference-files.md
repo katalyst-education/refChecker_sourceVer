@@ -18,7 +18,7 @@ Nutzer hängen die Quellen, die ihr Dokument zitiert, an den Check an: einzelne 
 | „Match uncertain“, gilt erst nach Bestätigung | nur die Kennung passt; Titel ohne Autor; Titel mit anderem Jahr oder anderer DOI; der Titel geht weiter („…: a replication“), ist nur ähnlich oder steht erst auf Seite 2, und ein Autor der Referenz kommt vor; die Datei sieht nach Supplement, Gutachten, Korrektur, Retraktion, Kommentar, Rezension oder einzelnem Kapitel aus |
 | nicht zugeordnet | keine Referenz passt, mehrere passen, die Datei hat keinen lesbaren Text oder ist beschädigt; der Grund steht an der Datei |
 
-**Eine Datei wird nur zugeordnet, wenn sie die zitierte Arbeit selbst ist.** Supplemente, Gutachten und Korrekturen tragen denselben Titel und dieselben Autoren. Erkannt werden sie an Zeilen über dem Titel und im Titelblock („Supporting Information“, „Peer Review File“, „Correction“), an Sätzen wie „In the originally published version …“, an Metadaten und an den Dateinamen der Verlage (`…MOESM1_ESM`, `mmc1`, `….sapp`, `…_si_001`, `…-s001`, `DataSheet1`). Steht das Wort im Titel der Referenz selbst, zählt es nicht.
+**Eine Datei wird nur zugeordnet, wenn sie die zitierte Arbeit selbst ist.** Supplemente, Gutachten, Korrekturen, Buchrezensionen und Inhaltsverzeichnisse tragen denselben Titel und oft dieselben Autoren. Erkannt werden sie an Zeilen über dem Titel und im Titelblock („Supporting Information“, „Peer Review File“, „Correction“, auch deutsch, französisch und spanisch), an Preis und Seitenzahl unter dem Titel (Rezension), an Sätzen wie „In the originally published version …“, an Metadaten und an den Dateinamen der Verlage (`…MOESM1_ESM`, `mmc1`, `….sapp`, `…_si_001`, `…-s001`, `DataSheet1`). Steht das Wort im Titel der Referenz selbst, zählt es nicht.
 
 Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Titel unter 20 Zeichen: in den ersten vier). Passt die DOI oder arXiv-ID, darf der Titel irgendwo auf der ersten Seite stehen, denn der Text eines PDFs beginnt oft mit Lizenz und Randspalte. Titel in PDF- und DOCX-Metadaten zählen nur, wenn sie auch auf der ersten Seite stehen, denn sie sind oft veraltet. Bei Webseiten zählen Metadaten und Überschrift, nicht verlinkte Artikel. Steht dieselbe Arbeit in mehreren Fassungen in der Liste (etwa Konferenz und Zeitschrift) und nennt die Datei keine passende DOI oder arXiv-ID, entscheidet der Nutzer. Eine passende DOI allein genügt nicht: Sie kann in der Referenz falsch sein oder zu einer Arbeit gehören, die die Datei nur zitiert. Nennen die Metadaten der Datei eine andere eigene DOI, bleibt sie unsicher.
 
@@ -26,10 +26,11 @@ Als eigener Titel zählt, was in den ersten zehn Zeilen ganze Zeilen füllt (Tit
 
 | Dateien | Anzahl | automatisch zugeordnet |
 |---|---|---|
-| Artikel, Referenz mit DOI | 1.685 | 1.540 (91 %), keine an eine falsche Referenz |
-| Artikel, Referenz ohne DOI | 1.685 | 1.366 (81 %), keine an eine falsche Referenz |
+| Artikel, Referenz mit DOI | 1.685 | 1.539 (91 %), keine an eine falsche Referenz |
+| Artikel, Referenz ohne DOI | 1.685 | 1.365 (81 %), keine an eine falsche Referenz |
 | Supplemente und Gutachten | 1.293 | 0 |
 | Korrekturen und Retraktionen | 325 | 0 (eine Referenz zitierte den Hinweis selbst und bekam ihn) |
+| Buchrezensionen und Inhaltsverzeichnisse von Büchern | 142 | 0 |
 
 Die Regeln sind an einem Teil dieser Dateien entwickelt; etwa 1.000 Artikel mit ihren Zusatzdateien kamen erst danach dazu. Tragen die Zusatzdateien keinen sprechenden Namen mehr, werden rund 1,5 % zugeordnet, meist Kopien des Artikels selbst.
 
