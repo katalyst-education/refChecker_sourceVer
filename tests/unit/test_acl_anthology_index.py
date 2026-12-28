@@ -69,7 +69,7 @@ def _directory(monkeypatch, tmp_path):
 def test_first_use_builds_the_index_and_stores_it(monkeypatch, tmp_path):
     directory = _directory(monkeypatch, tmp_path)
     calls = []
-    monkeypatch.setattr(index_module, '_records_from_library',
+    monkeypatch.setattr(index_module, '_downloaded_records',
                         lambda path: calls.append(path) or [list(paper) for paper in PAPERS])
     assert len(AnthologyIndex.get()) == len(PAPERS)
     stored = json.loads((directory / index_module.INDEX_FILE).read_text(encoding='utf-8'))
@@ -85,7 +85,7 @@ def test_old_index_is_updated_and_kept_when_the_update_fails(monkeypatch, tmp_pa
     path.write_text(json.dumps({'format': index_module.INDEX_FORMAT, 'papers': PAPERS[:1]}), encoding='utf-8')
     month_ago = time.time() - 30 * 86400
     os.utime(path, (month_ago, month_ago))
-    monkeypatch.setattr(index_module, '_records_from_library', lambda _path: [list(p) for p in PAPERS])
+    monkeypatch.setattr(index_module, '_downloaded_records', lambda _path: [list(p) for p in PAPERS])
     assert len(AnthologyIndex.get()) == len(PAPERS)  # older than a week: updated
 
     os.utime(path, (month_ago, month_ago))
@@ -94,7 +94,7 @@ def test_old_index_is_updated_and_kept_when_the_update_fails(monkeypatch, tmp_pa
     def offline(_path):
         raise AnthologyUnavailable('no network')
 
-    monkeypatch.setattr(index_module, '_records_from_library', offline)
+    monkeypatch.setattr(index_module, '_downloaded_records', offline)
     assert len(AnthologyIndex.get()) == len(PAPERS)  # update failed: the stored index still serves
 
 
@@ -104,9 +104,9 @@ def test_failed_first_load_is_not_repeated_for_every_reference(monkeypatch, tmp_
 
     def unavailable(_path):
         attempts.append(1)
-        raise AnthologyUnavailable('the "acl-anthology" package is not installed')
+        raise AnthologyUnavailable('the data is not installed')
 
-    monkeypatch.setattr(index_module, '_records_from_library', unavailable)
+    monkeypatch.setattr(index_module, '_downloaded_records', unavailable)
     for _ in range(3):
         with pytest.raises(AnthologyUnavailable, match='not installed'):
             AnthologyIndex.get()

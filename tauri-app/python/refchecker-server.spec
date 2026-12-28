@@ -60,7 +60,7 @@ binaries = collect_dynamic_libs("pypdfium2_raw")
 datas += [(str(path), "backend/report_fonts")
           for path in (REPO_ROOT / "backend" / "report_fonts").iterdir() if path.is_file()]
 datas += [(str(REPO_ROOT / name), ".") for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")]
-for package in ("reportlab", "pypdfium2", "pypdf", "RapidFuzz", "Pillow", "tqdm", "Unidecode", "text-unidecode"):
+for package in ("reportlab", "pypdfium2", "pypdf", "RapidFuzz", "Pillow", "tqdm"):
     datas += copy_metadata(package)
 
 hiddenimports = []

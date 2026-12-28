@@ -12,7 +12,6 @@ from packaging.utils import canonicalize_name
 _ROOT = Path(__file__).resolve().parents[2]
 _BLOCKED = {"fitz", "mupdf", "libmupdf", "pymupdf", "pymupdf-layout", "pymupdf4llm",
             "fuzzywuzzy", "python-levenshtein", "levenshtein", "unidecode"}
-_ACL_EXCEPTION = ("acl-anthology", "python-slugify", "unidecode")  # THIRD_PARTY_NOTICES.md
 _STRONG_COPYLEFT = re.compile(
     r"\bA?GPL(?:v?\d|\b)|(?:Affero|GNU) General Public License", re.IGNORECASE,
 )
@@ -37,9 +36,6 @@ def _strong_copyleft(dist):
     if expression:
         return bool(_STRONG_COPYLEFT.search(expression))
     declared = info.get("License") or ""
-    if canonicalize_name(info["Name"]) == "text-unidecode" and declared == "Artistic License":
-        # This data package is offered under Artistic OR GPL; choose Artistic.
-        return False
     classifiers = info.get_all("Classifier") or ()
     return any(_STRONG_COPYLEFT.search(value) for value in [declared, *classifiers])
 
@@ -59,13 +55,10 @@ def test_installed_dependencies_have_no_new_gpl_or_agpl_packages():
             continue
         name = canonicalize_name(requirement.name)
         path = (*parents, name)
-        if path == _ACL_EXCEPTION:
-            continue
         if name in _BLOCKED:
             violations.add(" -> ".join(path))
             continue
-        on_exception_path = _ACL_EXCEPTION[:len(path)] == path
-        key = (name, frozenset(requirement.extras), on_exception_path)
+        key = (name, frozenset(requirement.extras))
         if key in seen:
             continue
         seen.add(key)
