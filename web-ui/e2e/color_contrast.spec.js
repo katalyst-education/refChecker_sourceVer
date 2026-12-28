@@ -28,6 +28,13 @@ const responses = {
   '/api/history/401': check,
   '/api/history/401/reextract-errors': { operations: [] },
   '/api/folders': [],
+  '/api/check/401/attachments': { limits: { files: 100, file_bytes: 26214400, total_bytes: 524288000 }, files: [
+    ['assigned', 'Title and author match.', reference.ref_uid], ['uncertain', 'The title matches, but the year does not.', null],
+    ['none', 'No reference with this title or identifier was found.', null], ['reading', 'The file is being read.', null],
+  ].map(([state, reason, own], index) => ({
+    id: index + 1, name: 'fixture-' + state + '.pdf', type: 'PDF', size: 2048, archive: null, reference: own,
+    match: { state, reason, candidates: ['assigned', 'uncertain'].includes(state) ? [reference.ref_uid] : [] },
+  })) },
   '/api/llm-configs': [],
   '/api/references/seen/checks': { checks: [{ id: check.id, title: check.paper_title, timestamp: '2026-01-01 12:00:00' }] },
   '/api/references/seen': { total: 1, check: { removed: 0, kept: 1 }, items: [{
@@ -77,10 +84,22 @@ for (const colorScheme of ['light', 'dark']) {
     if (colorScheme === 'dark') await expect(root).toHaveClass(/\bdark\b/);
     else await expect(root).not.toHaveClass(/\bdark\b/);
     await checkContrast(page, 'Start and recent checks');
+    const files = page.getByRole('dialog', { name: 'Reference files' });
+    await page.getByRole('button', { name: 'Attach files' }).click();
+    await files.getByLabel('Choose reference files').setInputFiles([
+      { name: 'fixture.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-') }, { name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }]);
+    await expect(files.getByRole('alert')).toBeVisible();
+    await checkContrast(page, 'Reference files of a new check');
+    await files.getByRole('button', { name: 'Done' }).click();
 
     await openRecentCheck(page, check.paper_title);
     await expect(page.getByRole('article', { name: reference.title })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Reference files of [1]' })).toBeVisible();
     await checkContrast(page, 'Check detail');
+    await page.getByRole('button', { name: 'Reference files (4)' }).click();
+    await expect(files.getByText('Match uncertain:')).toBeVisible();
+    await checkContrast(page, 'Reference files of a check');
+    await files.getByRole('button', { name: 'Done' }).click();
     await page.getByRole('button', { name: 'More views' }).click();
     await page.getByRole('menuitem', { name: 'Check details' }).click();
     await expect(page.getByRole('region', { name: 'Reference counts' })).toBeVisible();
