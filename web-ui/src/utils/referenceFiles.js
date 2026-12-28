@@ -52,6 +52,7 @@ export async function readZipEntries(file) {
     })
     position += 46 + nameLength + view.getUint16(position + 30, true) + view.getUint16(position + 32, true)
   }
+  if (position !== size) throw new Error('Damaged ZIP archive')
   return entries
 }
 

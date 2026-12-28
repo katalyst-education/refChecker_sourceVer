@@ -50,6 +50,13 @@ describe('reference files before the start', () => {
       expect([added, rejected]).toEqual([[], [{ name: 'x.zip', archive: null, reason }]])
     })
 
+  it('does not trust a ZIP that has more entries than it says', async () => {
+    const zip = zipFile('x.zip', { 'a.pdf': 'a', 'secret.pdf': 'b' })
+    const bytes = new Uint8Array(await zip.arrayBuffer())
+    bytes[bytes.length - 12] = 1
+    expect((await draftReferenceFiles([new File([bytes], 'x.zip')])).rejected[0].reason).toBe('The ZIP archive could not be read.')
+  })
+
   it('reads names, a comment and password protection', async () => {
     const zip = zipFile('x.zip', { 'Größe.pdf': 'a', 'b.pdf': 'b' }, { comment: 'a comment', encrypted: ['b.pdf'] })
     expect(await readZipEntries(zip)).toEqual([

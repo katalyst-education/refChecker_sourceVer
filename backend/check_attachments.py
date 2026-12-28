@@ -35,10 +35,12 @@ MAX_FILES = int(os.environ.get("MAX_REFERENCE_FILES_PER_CHECK", "100"))
 MAX_TOTAL_BYTES = int(os.environ.get("MAX_REFERENCE_UPLOAD_TOTAL_BYTES", str(500 * _MB)))
 MAX_ARCHIVE_BYTES = int(os.environ.get("MAX_REFERENCE_ARCHIVE_BYTES", str(250 * _MB)))
 MAX_ARCHIVE_ENTRIES = 2000
+MAX_DIRECTORY_BYTES = 2 * _MB
 KINDS = {".pdf": "pdf", ".docx": "docx", ".html": "html", ".htm": "html"}
 
 _CHUNK = _MB
 _READ_SECONDS = 60
+_TURN_SECONDS = 600
 _ABANDONED_SECONDS = 24 * 3600
 _STAGED = ".part"
 _SNAPSHOT_FIELDS = ("title", "authors", "year", "doi", "cited_url")
@@ -152,7 +154,7 @@ def parse_skip(value: Optional[str]) -> Dict[int, set]:
     try:
         parsed = json.loads(value)
         return {int(upload): {int(entry) for entry in entries} for upload, entries in parsed.items()}
-    except (AttributeError, TypeError, ValueError) as exc:
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise ValueError("The selection of files could not be read.") from exc
 
 
@@ -163,6 +165,13 @@ def _display_name(name: Optional[str]) -> str:
 
 def _kind(name: str) -> Optional[str]:
     return KINDS.get(Path(name).suffix.lower())
+
+
+def _has_huge_directory(path: Path) -> bool:
+    """ZipFile() reads the whole directory into memory, which takes far more than its size in the file."""
+    with open(path, "rb") as source:
+        end = zipfile._EndRecData(source)  # As ZipFile() itself finds it, including ZIP64.
+    return bool(end) and end[zipfile._ECD_SIZE] > MAX_DIRECTORY_BYTES
 
 
 def _require_valid(path: Path, kind: str) -> None:
@@ -176,6 +185,8 @@ def _require_valid(path: Path, kind: str) -> None:
         valid = b"\0" not in start or start[:2] in (b"\xff\xfe", b"\xfe\xff")
     else:
         try:
+            if _has_huge_directory(path):
+                raise zipfile.BadZipFile("Too many entries")
             with zipfile.ZipFile(path) as document:
                 valid = "word/document.xml" in document.namelist()
         except (zipfile.BadZipFile, NotImplementedError, ValueError, OSError):
@@ -187,6 +198,7 @@ def _require_valid(path: Path, kind: str) -> None:
 async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: int) -> Received:
     """Write the uploaded files to disk. The caller attaches them or discards them."""
     received = Received(folder, room)
+    path = None
     try:
         for number, upload in enumerate(uploads):
             name = _display_name(upload.filename)
@@ -204,12 +216,14 @@ async def receive(uploads: List[Any], skip: Dict[int, set], folder: Path, room: 
                 received.require_room()
                 path = received.new_path()
                 size = await _write(upload, path, received.require_size)
-                received.keep(path, name, kind, size, None)
+                await asyncio.to_thread(received.keep, path, name, kind, size, None)
             except _Refused as exc:
                 if path:
                     path.unlink(missing_ok=True)
                 received.refuse(name, str(exc))
     except BaseException:
+        if path:
+            path.unlink(missing_ok=True)
         received.discard()
         raise
     return received
@@ -232,6 +246,8 @@ async def _write(upload: Any, path: Path, require_size) -> int:
 
 def _unpack(received: Received, path: Path, archive: str, skip: set) -> None:
     try:
+        if _has_huge_directory(path):
+            raise _Refused("The ZIP archive has too many entries.")
         with zipfile.ZipFile(path) as source:
             members = source.infolist()
             if len(members) > MAX_ARCHIVE_ENTRIES:
@@ -344,7 +360,10 @@ async def remove(db_path: str, folder: Path, check_id: int, attachment_id: int) 
         cursor = await db.execute("DELETE FROM check_attachment WHERE id = ? AND check_id = ?", (attachment_id, check_id))
         removed = cursor.rowcount > 0
     if removed:
-        await remove_unused_files(db_path, folder)
+        try:
+            await remove_unused_files(db_path, folder)
+        except (OSError, aiosqlite.Error) as exc:
+            logger.warning("The file is removed from the check, but not deleted yet: %s", exc)
     return removed
 
 
@@ -365,7 +384,13 @@ async def remove_unused_files(db_path: str, folder: Path) -> None:
 
 # ---- reading the files -------------------------------------------------
 
-_reader = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-file")
+
+def _new_reader() -> ThreadPoolExecutor:
+    # One at a time: a small DOCX can need hundreds of MB while it is read.
+    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-file")
+
+
+_reader = _new_reader()
 _reading: Dict[tuple, asyncio.Task] = {}
 
 
@@ -391,15 +416,24 @@ async def _read_files(db_path: str, folder: Path, check_id: int) -> None:
 
 
 async def _evidence(path: Path, kind: str, filename: str) -> Dict[str, Any]:
+    """Read one file. Raises TimeoutError if it did not get its turn; it is then read another time."""
     global _reader
+    loop, begun, pool = asyncio.get_running_loop(), asyncio.Event(), _reader
+
+    def read() -> Dict[str, Any]:
+        loop.call_soon_threadsafe(begun.set)
+        return file_evidence(path, kind, filename)
+
+    result = loop.run_in_executor(pool, read)
+    await asyncio.wait_for(begun.wait(), _TURN_SECONDS)
     try:
-        return await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(_reader, file_evidence, path, kind, filename), _READ_SECONDS)
+        return await asyncio.wait_for(result, _READ_SECONDS)
     except TimeoutError:
         # The thread cannot be stopped; a new pool keeps the next files going.
         logger.warning("A reference file took longer than %s s to read", _READ_SECONDS)
-        _reader.shutdown(wait=False)
-        _reader = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-file")
+        if _reader is pool:
+            pool.shutdown(wait=False)
+            _reader = _new_reader()
         return unreadable_evidence(kind)
 
 

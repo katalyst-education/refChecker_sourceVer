@@ -141,7 +141,7 @@ async def test_files_removed_from_a_zip_before_the_start_are_not_stored(api):
     assert [item["name"] for item in await api.files(response.json()["check_id"])] == ["one.pdf", "b.docx"]
 
 
-@pytest.mark.parametrize("skip", ["{", "[1]", '{"0": "x"}', '{"x": [1]}'])
+@pytest.mark.parametrize("skip", ["{", "[1]", '{"0": "x"}', '{"x": [1]}', '{"0": [1e999]}', "[" * 100_000])
 async def test_an_unusable_selection_is_refused(api, skip):
     assert (await api.start(("a.pdf", WIDGETS_PDF), reference_skip=skip)).status_code == 422
     assert api.scans == [] and api.stored() == []
@@ -222,6 +222,39 @@ async def test_an_unusable_archive_is_reported_as_a_whole(api, monkeypatch, cont
     monkeypatch.setattr(check_attachments, "MAX_ARCHIVE_ENTRIES", 20)
     response = await api.add(await api.check(), ("sources.zip", content))
     assert response.json() == {"added": 0, "rejected": [{"name": "sources.zip", "archive": None, "reason": reason}]}
+    assert api.stored() == []
+
+
+@pytest.mark.parametrize("name, reason", [("sources.zip", "The ZIP archive has too many entries."), ("sources.docx", "The file is not a valid DOCX file.")])
+async def test_a_huge_directory_is_refused_before_it_is_read(api, monkeypatch, name, reason):
+    import zipfile
+
+    from backend import check_attachments
+
+    content = archive({"word/document.xml": b"x", **{f"{number}.pdf": b"" for number in range(200)}})
+    check_id = await api.check()
+    monkeypatch.setattr(check_attachments, "MAX_DIRECTORY_BYTES", 5000)
+    monkeypatch.setattr(zipfile.ZipFile, "_RealGetContents", lambda self: pytest.fail("The directory was read"))
+    response = await api.add(check_id, (name, content))
+    assert response.json() == {"added": 0, "rejected": [{"name": name, "archive": None, "reason": reason}]}
+    assert api.stored() == []
+
+
+@pytest.mark.parametrize("name", ["a.pdf", "a.zip"])
+async def test_a_full_disk_leaves_nothing_behind(api, monkeypatch, name):
+    from backend import check_attachments
+
+    check_id = await api.check()
+    monkeypatch.setattr(check_attachments, "_CHUNK", 100)
+
+    def full(received, size):
+        if size > 200:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(check_attachments.Received, "require_size", full)
+    monkeypatch.setattr(check_attachments, "_require_archive_size", lambda size: full(None, size))
+    with pytest.raises(OSError):
+        await api.add(check_id, (name, WIDGETS_PDF))
     assert api.stored() == []
 
 
@@ -408,6 +441,59 @@ async def test_reading_resumes_after_a_restart(api):
 
 
 # ---- access and download -----------------------------------------------
+
+
+async def test_waiting_for_other_files_is_not_reading(api, monkeypatch):
+    """Only the time a file itself takes counts; one that never got its turn is tried again later."""
+    import time
+
+    from backend import check_attachments
+
+    def slow(path, kind, filename):
+        time.sleep(0.1)
+        return original(path, kind, filename)
+
+    original = check_attachments.file_evidence
+    monkeypatch.setattr(check_attachments, "file_evidence", slow)
+    monkeypatch.setattr(check_attachments, "_READ_SECONDS", 0.25)
+    checks = [await api.check() for _ in range(5)]
+    for check_id in checks:
+        await api.add(check_id, ("a.pdf", WIDGETS_PDF))
+    found = await asyncio.gather(*[api.files(check_id) for check_id in checks])
+    assert [item["match"]["state"] for [item] in found] == ["assigned"] * 5
+
+
+async def test_a_file_that_takes_too_long_does_not_stop_the_next(api, monkeypatch):
+    import threading
+
+    from backend import check_attachments
+
+    release = threading.Event()
+    original = check_attachments.file_evidence
+    monkeypatch.setattr(check_attachments, "file_evidence",
+                        lambda path, kind, filename: release.wait(20) if filename == "slow.pdf" else original(path, kind, filename))
+    monkeypatch.setattr(check_attachments, "_READ_SECONDS", 0.2)
+    check_id = await api.check()
+    await api.add(check_id, ("slow.pdf", WIDGETS_PDF), ("a.pdf", WIDGETS_PDF))
+    try:
+        assert [item["match"]["state"] for item in await api.files(check_id)] == ["none", "assigned"]
+    finally:
+        release.set()
+
+
+async def test_a_file_is_removed_even_if_the_cleanup_fails(api, monkeypatch):
+    from backend import check_attachments
+
+    check_id = await api.check()
+    await api.add(check_id, ("a.pdf", WIDGETS_PDF))
+    [item] = await api.files(check_id)
+
+    async def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(check_attachments, "remove_unused_files", locked)
+    assert (await api.request("DELETE", f"/api/check/{check_id}/attachments/{item['id']}")).status_code == 204
+    assert await api.files(check_id) == []
 
 
 async def test_only_the_owner_and_admins_reach_the_files(api):

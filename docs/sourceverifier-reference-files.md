@@ -25,7 +25,7 @@ Gespeichert wird nur, was der Nutzer selbst wählt oder leert; das hat immer Vor
 ## Speicherung
 
 - Dateien liegen unter zufälligen Namen in `<Datenordner>/uploads/attachments`, alles andere in der Tabelle `check_attachment`.
-- Ein Re-Check übernimmt Dateien und eigene Zuordnungen, ohne die Dateien zu kopieren. Eine eigene Zuordnung gilt weiter, wenn die neue Liste dieselbe Referenz eindeutig enthält (gleicher Titel und kein anderer Autor, oder gleiche DOI und ähnlicher Titel); sonst ist die Datei nicht zugeordnet. Eine Datei wird gelöscht, sobald kein Check sie mehr verwendet; Reste abgebrochener Uploads entfernt der nächste Start.
+- Ein Re-Check übernimmt Dateien und eigene Zuordnungen, ohne die Dateien zu kopieren. Eine eigene Zuordnung gilt weiter, wenn die neue Liste dieselbe Referenz eindeutig enthält (gleicher Titel und kein anderer Autor, oder gleiche DOI und ähnlicher Titel); sonst ist die Datei nicht zugeordnet. Eine Datei wird gelöscht, sobald kein Check sie mehr verwendet; Reste abgebrochener Uploads verschwinden nach 24 Stunden, beim nächsten Start oder Löschen.
 - Zugriff haben nur der Besitzer des Checks und Admins. Wird ein Check mit einem Team geteilt, bleiben die Dateien privat.
 
 ## Grenzen
