@@ -43,8 +43,11 @@ $reference-column: 392px;
 .sv-attach__refused .sv-attach__tool { margin-block: -6px; }
 
 .sv-reffile { display: flex; flex-direction: column; gap: 10px; font-family: var(--sv-font); margin-block-start: 16px; padding-block-start: 14px; border-block-start: 1px solid var(--sv-border-subtle-00); }
+// The debug and "Scroll to top" buttons float over the last 56px of the window; the block and its scroll bar end before them.
+// Its shadow continues the background and the line above it to the edge.
+$floating-buttons: 64px;
 // "Right below" also next to a long list: at the end of the window until the page is scrolled there.
-.sv-side .sv-reffile { position: sticky; inset-block-end: 0; z-index: 1; box-sizing: border-box; flex: none; max-block-size: 40dvh; overflow-y: auto; margin-inline: -16px; padding: 14px 16px 16px; background: var(--sv-layer-01); }
+.sv-side .sv-reffile { position: sticky; inset-block-end: 0; z-index: 1; box-sizing: border-box; flex: none; max-block-size: 40dvh; overflow-y: auto; margin-inline: -16px (-16px + $floating-buttons); padding: 14px 0 16px 16px; background: var(--sv-layer-01); box-shadow: $floating-buttons 1px var(--sv-layer-01), $floating-buttons 0 var(--sv-border-subtle-00); }
 .sv-reffile p { margin: 0; }
 .sv-reffile__file { display: flex; align-items: flex-start; gap: 10px; }
 .sv-reffile__file > svg { flex-shrink: 0; margin-block-start: 1px; color: var(--sv-primary); }
@@ -53,7 +56,7 @@ $reference-column: 392px;
 .sv-reffile__meta { font-size: 12.5px; line-height: 18px; color: var(--sv-text-secondary); }
 .sv-reffile .sv-reffile__links { display: flex; gap: 16px; margin-block-start: 4px; }
 // Narrow pages have no sidebar; the block follows the card of the reference.
-.sv-detail-slot > .sv-reffile { margin-block-start: 0; padding: 14px 16px; border: 0; background: var(--sv-layer-01); box-shadow: var(--sv-shadow-card); text-indent: 0; }
+.sv-detail-slot > .sv-reffile { margin-block-start: 0; padding: 14px 40px 14px 16px; border: 0; background: var(--sv-layer-01); box-shadow: var(--sv-shadow-card); text-indent: 0; }
 
 @media (max-width: 671px) {
   .sv-attach-row { flex-wrap: wrap; }

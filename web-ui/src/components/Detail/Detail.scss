@@ -378,6 +378,8 @@
 // ---- §5 side panel -----------------------------------------------------
 .sv-side { box-sizing: border-box; flex: 0 0 var(--sv-legend-width, 272px); inline-size: var(--sv-legend-width, 272px); padding: 16px; background: var(--sv-layer-01); border-inline-start: 1px solid var(--sv-border-subtle-00); }
 .sv-side__inner { position: sticky; inset-block-start: 16px; }
+// The open debug panel starts next to the rail, so that it does not lie on the sidebar.
+@media (width >= 1100px) { .sv-shell:has(.sv-side) .sv-debug-panel { inset-inline: 64px auto; } }
 // A long grid scrolls by itself, so that legend and files (about 500px with the header) fit below it.
 .sv-side__inner > .sv-grid { max-block-size: max(98px, calc(100dvh - 500px)); overflow-y: auto; }
 .sv-dremoved { margin-block-start: 16px; font-size: 12px; line-height: 18px; }
