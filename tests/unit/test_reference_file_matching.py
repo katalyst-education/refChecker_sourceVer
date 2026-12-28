@@ -252,7 +252,7 @@ def test_title_and_authors_alone_do_not_show_that_it_is_the_work(tmp_path, kind)
 
 
 @pytest.mark.parametrize("sign", [
-    "Abstract. A short text.", "Keywords: widgets", "1. Introduction", "Received 4 May 2021", "Published by Example Press", "ISBN 978-3-16-148410-0", "Copyright The Authors",
+    "Abstract. A short text.", "Keywords: widgets", "1. Introduction", "Received 4 May 2021", "Published by Example Press", "Copyright The Authors",
 ])
 def test_signs_of_a_publication_confirm_title_and_author(tmp_path, sign):
     assert state(match(tmp_path, pdf(["Synthetic widgets in everyday practice", *BY, sign]))) == ("assigned", ["widgets"])
@@ -412,7 +412,6 @@ def test_a_preprint_with_its_arxiv_doi_belongs_to_the_journal_version(tmp_path):
     ["Example Congress 2021 Abstracts", "S7", "Synthetic widgets in everyday practice", "Ada Example"],
     ["Commentary", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
     ["Contents lists available at Example Direct", "Synthetic widgets in everyday practice", "Ada Example", "2021"],
-    ["Synthetic widgets in everyday practice", "Ada Example", "Example Press 2021", "ISBN 978-3-16-148410-0"],
     ["Citation: Example A (2021)", "Peer Review History: The journal recognizes the benefits of", "transparency.", "Synthetic widgets in everyday practice", "Ada Example", "Abstract"],
 ])
 def test_ordinary_lines_around_the_title_raise_no_doubt(tmp_path, page):
@@ -491,7 +490,7 @@ def test_the_doi_in_the_imprint_is_the_one_of_the_book(tmp_path):
     book = [{**WIDGETS, "title": "Widgets: foundations, applications and exercises"}]
     pages = [[], ["Widgets"], ["Widgets", "Ada Example", "Foundations, applications", "and exercises"]]
     imprint = ["Ada Example, Town", "ISBN 978-3-16-148410-0", "DOI 10.5555/widgets.21", *FILLER * 6]
-    assert state(match(tmp_path, pdf(*pages, imprint), references=book)) == ("assigned", ["widgets"])
+    assert state(match(tmp_path, pdf(*pages, imprint, *[FILLER] * 60), references=book)) == ("assigned", ["widgets"])
     assert match(tmp_path, pdf(*pages, FILLER * 8, ["See https://doi.org/10.5555/widgets.21"]), references=book)["state"] != "assigned"
 
 
@@ -549,39 +548,45 @@ def test_a_corrected_original_is_the_work(tmp_path):
     assert state(match(tmp_path, pdf(page))) == ("assigned", ["widgets"])
 
 
+SITE = "https://www.example.org/lexikon/"
 NAMED = [
-    {"ref_uid": "element", "title": "Chemisches Element", "authors": ["Example AG"], "year": 2020},
-    {"ref_uid": "molecule", "title": "Molekül", "authors": ["Example AG"], "year": 2020},
-    {"ref_uid": "forces", "title": "Zwischenmolekulare Kräfte", "authors": ["Example AG"], "year": 2020},
+    {"ref_uid": "element", "title": "Chemisches Element", "authors": ["Example AG"], "year": 2020, "cited_url": SITE + "Chemisches_Element.html"},
+    {"ref_uid": "molecule", "title": "Molekül", "authors": ["Example AG"], "year": 2020, "cited_url": SITE + "Molek%C3%BCl.html"},
+    {"ref_uid": "forces", "title": "Zwischenmolekulare Kräfte", "authors": ["Example AG"], "year": 2020, "url": SITE + "Kraefte.html"},
     {"ref_uid": "theory", "title": "Molekulare Theorie: Eine Einführung", "authors": ["Müller, Lutz"], "year": 2015, "doi": "10.5555/theory"},
     {"ref_uid": "old", "title": "Chemie: Grundlagen und Aufbauwissen", "authors": ["Tester, Peter"], "year": 2015},
-    {"ref_uid": "new", "title": "Chemie: Grundlagen, technische Anwendungen", "authors": ["Tester, Peter"], "year": 2020},
 ]
-MENU = ["About us", "Inhaltsverzeichnis", "Read everything about our portal.", "Copyright 1995-2022 Example AG", *FILLER]
-ELEMENT = [*MENU, "This page is about Chemisches Element"]
+MENU = ["Über example.org", "Inhaltsverzeichnis", "Read everything about our portal.", "Copyright 1995-2022 Example AG", *FILLER]
+ELEMENT = [*MENU, "Home", "Search", "Menu", "Shop", "News", "Jobs", "Help", "Chemisches Element", "This page explains it."]
 
 
 @pytest.mark.parametrize("name, uid", [
     ("Example_2020_Chemisches_Element", "element"), ("Example_2020_Molekuel", "molecule"), ("Example 2020 Zwischenmolekulare Kräfte", "forces"),
-    ("Mueller_Lutz_Molekulare_Theorie_2015", "theory"), ("Müller - 2015 - Molekulare Theorie Eine Einführung", "theory"),
-    ("Tester_Peter_Chemie_2015", "old"), ("Tester_Peter_Chemie_2020", "new"),
 ])
-def test_author_year_and_title_in_the_file_name_assign_it(tmp_path, name, uid):
-    title = next(reference["title"] for reference in NAMED if reference["ref_uid"] == uid).split(":")[0]
-    result = match(tmp_path, docx(*MENU, "Home", "Search", "Menu", "Shop", "News", "Jobs", "Help", f"All about {title}"), "docx", NAMED, name)
+def test_a_printed_web_page_is_known_by_its_file_name_and_its_site(tmp_path, name, uid):
+    title = next(reference["title"] for reference in NAMED if reference["ref_uid"] == uid)
+    page = [title if line == "Chemisches Element" else line for line in ELEMENT]
+    result = match(tmp_path, docx(*page), "docx", NAMED, name)
     assert state(result) == ("assigned", [uid])
-    assert "file name" in result["reason"]
-    for page in ([], MENU):  # A scan, or the table of a supplement.
-        result = match(tmp_path, pdf(page), references=NAMED, name=name)
-        assert state(result) == ("uncertain", [uid])
-        assert "file name" in result["reason"]
+    assert "web page" in result["reason"]
+    for other in ([], MENU, [line.replace("example.org", "another site") for line in page], [*MENU, *FILLER * 4, f"All about {title}."]):
+        assert match(tmp_path, docx(*other), "docx", NAMED, name)["state"] != "assigned"
+
+
+@pytest.mark.parametrize("name", [
+    "Mueller_Lutz_Molekulare_Theorie_2015", "Müller - 2015 - Molekulare Theorie Eine Einführung", "Mueller_2015_Molekulare_Theorie_Kapitel_3", "Tester_Peter_Chemie_2015",
+])
+def test_the_file_name_of_a_book_is_only_a_hint(tmp_path, name):
+    """Chapters, samples and reviews are named like the book, and carry its title in their running heads."""
+    page = ["Molekulare Theorie", "3 Bindungen", "Chemie", "Copyright 2015 Example Press", *FILLER]
+    assert match(tmp_path, pdf(page, FILLER * 9), references=NAMED, name=name)["state"] == "uncertain"
 
 
 @pytest.mark.parametrize("name, page", [
-    ("Chemisches_Element", ELEMENT), ("Example_Chemisches_Element", MENU), ("2020_Chemisches_Element", ELEMENT), ("Example_2019_Chemisches_Element", ELEMENT),
+    ("Chemisches_Element", ELEMENT), ("Example_Chemisches_Element", ELEMENT), ("2020_Chemisches_Element", ELEMENT), ("Example_2019_Chemisches_Element", ELEMENT),
     ("Example_2020", ELEMENT), ("Example_2020_Chemisches", ELEMENT), ("Example_2020_Chemisches_Element_Supplement", ELEMENT),
     ("Example_2020_Chemisches_Element_SI", ELEMENT), ("Example_2020_Chemisches_Element", ["Correction", *ELEMENT]),
-    ("Example_2020_Chemisches_Element", ["Supporting Information", *ELEMENT]), ("Example_2020_Chemisches_Element", [*FILLER, ELEMENT[-1]]),
+    ("Example_2020_Chemisches_Element", ["Supporting Information", *ELEMENT]),
     ("Review_of_Example_2020_Chemisches_Element", ELEMENT), ("Example_2020_Chemisches_Element_Rezension", ELEMENT),
 ])
 def test_an_incomplete_or_contradicted_file_name_does_not_assign(tmp_path, name, page):
@@ -594,15 +599,34 @@ def test_a_file_name_does_not_outweigh_what_the_file_says(tmp_path):
     assert state(match(tmp_path, pdf(WIDGETS_PAGE), references=[*NAMED, WIDGETS], name=named)) == ("assigned", ["widgets"])
 
 
-def test_a_file_name_does_not_choose_between_editions(tmp_path):
-    editions = [{"ref_uid": year, "title": "Widget handbook for beginners", "authors": ["Ada Example"], "year": int(year)} for year in ("2021", "2024")]
-    page = [*MENU, "Home", "Search", "Menu", "Shop", "News", "Jobs", "Help", "All about the Widget handbook for beginners"]
-    assert state(match(tmp_path, pdf(page), references=editions, name="Example_2021_Widget_handbook_for_beginners")) == ("several", ["2021", "2024"])
-
-
 def test_a_web_page_with_its_own_title_is_not_what_its_file_name_says(tmp_path):
-    page = html("<h1>Our summer reading list</h1><p>Copyright 2021</p><p>We like Chemisches Element by Example.</p>", "<title>Reading list</title>")
+    page = html("<h1>Our summer reading list</h1><p>Copyright 2021 example.org</p><p>Chemisches Element</p>", "<title>Reading list</title>")
     assert match(tmp_path, page, "html", NAMED, "Example_2020_Chemisches_Element")["state"] != "assigned"
+
+
+@pytest.mark.parametrize("count, listed, expected", [(9, 212, "uncertain"), (60, 212, "uncertain"), (60, 58, "assigned"), (220, 212, "assigned")])
+def test_the_front_matter_of_a_book_is_not_the_book(tmp_path, count, listed, expected):
+    pages = [["Synthetic widgets in everyday practice"], ["Synthetic widgets in everyday practice", "Ada Example", "Example Press"],
+             ["Example Press 2021", "ISBN 978-3-16-148410-0", "DOI 10.5555/widgets.21"],
+             ["Contents", "1 Introduction . . . 1", *(f"{n} More about widgets . . . {listed - 20 + n}" for n in range(2, 20))]]
+    result = match(tmp_path, pdf(*pages, *[FILLER] * (count - len(pages))))
+    assert state(result) == (expected, ["widgets"]), result
+
+
+@pytest.mark.parametrize("head, body", [
+    ('<meta name="citation_isbn" content="978-3-16-148410-0">', ""), ('<meta property="og:type" content="book">', ""), ("", "<p>ISBN (print): 978-3-16-148410-0</p>"),
+])
+def test_the_page_of_a_publisher_about_a_book_is_not_the_book(tmp_path, head, body):
+    page = html(f"<h1>{WIDGETS['title']}</h1><p>Ada Example</p><p>2021</p>{body}",
+                f'<meta name="citation_title" content="{WIDGETS["title"]}"><meta name="citation_doi" content="10.5555/widgets.21">{head}')
+    assert state(match(tmp_path, page, "html")) == ("uncertain", ["widgets"])
+
+
+@pytest.mark.parametrize("line", ["Chapter 3", "Kapitel 3", "Related research article", "See related article", "Notice of retraction", "Leserbrief zu",
+                                  "Commentaire sur", "Invited commentary", "Statistical analysis plan"])
+def test_more_lines_above_the_title_raise_doubt(tmp_path, line):
+    page = [line, "Synthetic widgets in everyday practice", "Ada Example", "2021", "Abstract", *FILLER, DOI_LINE]
+    assert match(tmp_path, pdf(page))["state"] != "assigned"
 
 
 def test_two_references_that_a_file_name_fits_are_left_to_the_user(tmp_path):

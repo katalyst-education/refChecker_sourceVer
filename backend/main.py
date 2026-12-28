@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic.fields import FieldInfo
 from pydantic import BaseModel, Field
 import logging
+import math
 
 # Source checkouts are commonly launched as ``python -m uvicorn
 # backend.main:app`` (including start_webui.bat and web-ui/start.js).  In that
@@ -2941,7 +2942,7 @@ async def start_check(
         )
 
         if reference_files:
-            received = await check_attachments.receive(reference_files, skip, get_attachments_dir(), check_attachments.MAX_FILES)
+            received = await check_attachments.receive(reference_files, skip, get_attachments_dir(), check_attachments.MAX_FILES or math.inf)
 
         # Rate limiting: enforce per-user concurrent check limit
         if not await _acquire_user_check_slot(user_id):

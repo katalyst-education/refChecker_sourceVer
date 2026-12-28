@@ -109,7 +109,7 @@ export default function AttachmentDialog({ files, refused = [], limits = DEFAULT
       onDrop={drag(event => { setOver(false); add([...event.dataTransfer.files]) })}>
       <h2 id={titleId} className="sv-dialog__title">Reference files</h2>
       <div className="sv-dialog__body">
-        <p>{'Attach the sources your document cites. ' + limitsText(limits)}</p>
+        <p>{('Attach the sources your document cites. ' + limitsText(limits)).trim()}</p>
         <div className={'sv-dropzone sv-dropzone--bulk sv-attach__zone' + (over ? ' sv-dropzone--active' : '')} aria-busy={busy || undefined}
           onClick={() => { if (!busy) input.current.click() }}>
           <input ref={input} type="file" multiple accept={ACCEPTED_FILES} className="sv-visually-hidden" tabIndex={-1} aria-label="Choose reference files" disabled={busy}
