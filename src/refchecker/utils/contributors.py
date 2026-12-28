@@ -330,6 +330,8 @@ def assess_contributors(reference, record, findings):
            and 'update' in str(issue.get('warning_type') or '').lower() for issue in findings or []):
         difference.update(status='uncertain', reason='author_list_version_difference')
         return dict(normalized, _author_list_diff=difference), list(findings or [])
+    if difference['reason'] == 'institutional_authorship_unverified' and normalized.get('_institutional_pdf_unavailable'):
+        difference['pdf_evidence_pending'] = True
     normalized = dict(normalized, _author_list_diff=difference)
     assessment = normalized.get('_contributor_assessment') or normalize_contributors(normalized)['assessment']
     retained = [finding for finding in findings or [] if not (

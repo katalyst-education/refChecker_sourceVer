@@ -24,7 +24,7 @@ from refchecker.core.retraction import check_retractions, retraction_reference, 
 from refchecker.llm.base import incomplete_extraction, incomplete_extraction_summary
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.arxiv_versions import has_unchecked_versions
-from refchecker.utils.verification_cache import build_verification_cache_key
+from refchecker.utils.verification_cache import build_verification_cache_key, has_pending_pdf_evidence
 from refchecker.utils.reference_suggestions import should_suggest_arxiv_url
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -102,7 +102,7 @@ class BulkVerificationCache:
 
     def put(self, reference: Dict[str, Any], result: Any) -> None:
         key = _normalize_cache_key(reference)
-        if key is None or has_unchecked_versions(result[0]):
+        if key is None or has_unchecked_versions(result[0]) or has_pending_pdf_evidence(result[2]):
             return
         with self._lock:
             self._cache[key] = result

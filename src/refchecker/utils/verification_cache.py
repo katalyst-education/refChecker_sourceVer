@@ -210,6 +210,14 @@ def _json_value(value):
     return json.dumps(_stable_value(value), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
 
 
+def has_pending_pdf_evidence(result):
+    """A temporary failure to read primary evidence is not a verified outcome."""
+    if not isinstance(result, Mapping):
+        return False
+    difference = result.get('_author_list_diff') or result.get('author_list_diff')
+    return isinstance(difference, Mapping) and difference.get('pdf_evidence_pending') is True
+
+
 def cached_verification_matches(reference, cached_result):
     """Require citation-specific evidence before replaying a saved judgment.
 
@@ -230,7 +238,7 @@ def cached_verification_matches(reference, cached_result):
     )):
         return False
     findings = [*(cached_result.get('errors') or []), *(cached_result.get('warnings') or [])]
-    if has_unchecked_versions(findings):
+    if has_unchecked_versions(findings) or has_pending_pdf_evidence(cached_result):
         return False
     if str(cached_result.get('matched_database') or cached_result.get('matched_db')).startswith('GitHub') and any(
             finding.get('error_type') == 'author' for finding in findings if isinstance(finding, Mapping)):
