@@ -58,6 +58,7 @@ pytest.ini
 docs/
 *.md
 !README.md
+!THIRD_PARTY_NOTICES.md
 paper/
 
 # Development files

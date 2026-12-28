@@ -1,6 +1,7 @@
 # Include important files
 include README.md
 include LICENSE
+include THIRD_PARTY_NOTICES.md
 include requirements.txt
 include STRUCTURE.md
 
@@ -12,6 +13,7 @@ recursive-include src *.py
 
 # Include backend code
 recursive-include backend *.py
+recursive-include backend/report_fonts *.ttf *.txt
 
 # Include web UI frontend (built assets)
 recursive-include backend/static *
