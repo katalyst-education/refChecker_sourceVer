@@ -76,6 +76,10 @@ def _is_openai_reasoning_model(model: str) -> bool:
 
 
 
+class _CutAnswer(str):
+    """An answer that ends at the output limit. References can be missing, so it is not cached."""
+
+
 class LLMProviderMixin:
     """Common functionality for all LLM providers"""
 
@@ -117,7 +121,9 @@ class LLMProviderMixin:
             logger.debug("Raw LLM extraction response (%d chars):\n%s",
                          len(result), result)
             _log_doi_trace("llm_output", self.model, result, "fresh")
-            if cache_predicate is None or cache_predicate(result):
+            if isinstance(result, _CutAnswer):
+                logger.info("Not caching LLM extraction response that was cut off")
+            elif cache_predicate is None or cache_predicate(result):
                 cache_llm_response(self.cache_dir, self.model, system, prompt, response={'text': result})
             else:
                 logger.info("Not caching LLM extraction response that parses to zero references")
@@ -1128,8 +1134,10 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
     def extract_references(self, bibliography_text: str) -> List[str]:
         return self.extract_references_with_chunking(bibliography_text)
     
-    # A model that reasons first can use up the limit before it answers, and
-    # then references would be missing without a word. Ask once more with room.
+    # A model that reasons first can use up the limit before it answers, and then
+    # references would be missing without a word. Ask once more, for a direct
+    # answer and with more room. Models without reasoning ignore the switches.
+    _DIRECT_ANSWER = {"extra_body": {"chat_template_kwargs": {"thinking": False, "enable_thinking": False}}}
     _MORE_ROOM = 4
 
     def _call_llm(self, prompt: str) -> str:
@@ -1139,15 +1147,19 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
         except Exception as e:
             logger.error(f"vLLM server API call failed: {e}")
             raise
-        if was_cut:
-            try:
-                longer, _ = self._complete(prompt, self.max_tokens * self._MORE_ROOM)
-                return longer or content
-            except Exception as e:  # For example more than the context of the model allows.
-                logger.warning("vLLM did not answer with a higher output limit: %s", e)
-        return content
+        if not was_cut:
+            return content
+        try:
+            again, was_cut = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
+            if again and not was_cut:
+                return again
+            content = again or content
+        except Exception as e:  # For example more than the context of the model allows.
+            logger.warning("vLLM did not answer when asked again: %s", e)
+        logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
+        return _CutAnswer(content)
 
-    def _complete(self, prompt: str, max_tokens: int) -> Tuple[str, bool]:
+    def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, bool]:
         """The answer and whether it was cut off at the limit."""
         logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
 
@@ -1160,7 +1172,8 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             ],
             max_tokens=max_tokens,
             temperature=self.temperature,
-            stop=None  # Let the model use its default stop tokens
+            stop=None,  # Let the model use its default stop tokens
+            **options,
         )
         choice = response.choices[0]
         content = choice.message.content or ""

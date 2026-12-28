@@ -17,7 +17,7 @@ const REFERENCE_PAGE_TOKEN_RANGE = [600, 900]
  * Modal for adding/editing LLM configurations
  */
 export default function LLMConfigModal({ isOpen, onClose, editConfig = null, prefillConfig = null, selectionMode = 'extraction' }) {
-  const { addConfig, updateConfig, configs, selectConfig } = useConfigStore()
+  const { addConfig, updateConfig, configs, selectConfig, selectReferencesConfig } = useConfigStore()
   const multiuser = useAuthStore(state => state.multiuser)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isValidating, setIsValidating] = useState(false)
@@ -403,10 +403,11 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
         savedConfig = await updateConfig(prefillConfig.id, configData)
         // Re-fetch configs to get updated has_key flags from backend
         await useConfigStore.getState().fetchConfigs()
-        await selectConfig(prefillConfig.id)
+        await (selectionMode === 'references' ? selectReferencesConfig : selectConfig)(prefillConfig.id)
         logger.info('LLMConfigModal', 'Keyless config updated with key')
       } else {
         savedConfig = await addConfig(configData, { selectFor: selectionMode })
+        if (selectionMode === 'references') selectReferencesConfig(savedConfig.id)
         logger.info('LLMConfigModal', 'Config created')
       }
 

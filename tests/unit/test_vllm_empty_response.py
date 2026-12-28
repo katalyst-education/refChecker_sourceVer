@@ -80,20 +80,42 @@ def answer(content, finish_reason):
 
 
 @pytest.mark.parametrize('cut', ['', 'A#First'])
-def test_an_answer_cut_off_at_the_limit_is_asked_for_again_with_more_room(cut):
+def test_an_answer_cut_off_at_the_limit_is_asked_for_again_without_reasoning(cut):
     provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
     provider.client = Mock()
     provider.client.chat.completions.create.side_effect = [answer(cut, 'length'), answer('A#First\nB#Second', 'stop')]
 
     assert provider._call_llm('Extract') == 'A#First\nB#Second'
-    assert [call.kwargs['max_tokens'] for call in provider.client.chat.completions.create.call_args_list] == [4000, 16000]
+    first, second = [call.kwargs for call in provider.client.chat.completions.create.call_args_list]
+    assert (first['max_tokens'], second['max_tokens']) == (4000, 16000)
+    # A model can go on reasoning at any length, so the second time it answers directly.
+    assert 'extra_body' not in first
+    assert second['extra_body'] == {'chat_template_kwargs': {'thinking': False, 'enable_thinking': False}}
 
 
 @pytest.mark.parametrize('second', [answer('', 'length'), RuntimeError('context length exceeded')])
-def test_the_first_answer_stays_if_more_room_does_not_help(second):
+def test_the_first_answer_stays_if_asking_again_does_not_help(second):
     provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
     provider.client = Mock()
     provider.client.chat.completions.create.side_effect = [answer('A#First', 'length'), second]
 
     assert provider._call_llm('Extract') == 'A#First'
     assert provider.client.chat.completions.create.call_count == 2
+
+
+ENTRY = 'A. Author#A solar cell article#Journal#2020#'
+
+
+@pytest.mark.parametrize('second', [answer(ENTRY, 'length'), answer('', 'length'), RuntimeError('not supported')])
+def test_an_incomplete_answer_is_not_cached(tmp_path, second):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.cache_dir = str(tmp_path)
+    provider.is_available = lambda: True
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = [answer(ENTRY, 'length'), second, answer(ENTRY + '\nB. Writer#Another article#Journal#2021#', 'stop')]
+    bibliography = '[1] A. Author, "A solar cell article," Journal, 2020.\n[2] B. Writer, "Another article," Journal, 2021.'
+
+    assert len(provider.extract_references(bibliography)) == 1
+    assert len(provider.extract_references(bibliography)) == 2
+    assert len(provider.extract_references(bibliography)) == 2  # Now from the cache.
+    assert provider.client.chat.completions.create.call_count == 3
