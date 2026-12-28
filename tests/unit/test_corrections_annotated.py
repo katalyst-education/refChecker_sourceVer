@@ -7,7 +7,7 @@ Two surfaces are exercised:
      strikeout + text-note annotations on the located cited text, plus annotated
      inline-renumber markers — or a clean 404 when there are no real corrections.
 
-  2. The export diff markup: HTML / Markdown / PDF-HTML corrected rows must show a
+  2. The export diff markup: HTML / Markdown / PDF corrected rows must show a
      token-level was→should-be diff (red struck deletions, green insertions), not
      the old flat "Suggested:" line.
 
@@ -22,6 +22,7 @@ import os
 import pytest
 
 from backend import export
+from refchecker.utils import pdfium
 from tests.unit.pdf_page_samples import annotations, pdf as make_pdf, text_at
 
 
@@ -264,16 +265,11 @@ def test_markdown_export_shows_tracked_change():
     assert "**Need.**" in md
 
 
-def test_pdf_html_model_shows_diff_markup():
-    m = export._model(_check_with_correction(), corrections=True)
-    pdf_html = export._pdf_html_for_model(m)
-    assert "was → should be" in pdf_html
-    assert "line-through" in pdf_html
-    assert "Suggested:" not in pdf_html
-
-
 def test_pdf_renders_with_diff(tmp_path):
     """The full PDF pipeline still produces a real %PDF with the diff rows."""
     data = export.render_check_to_pdf(_check_with_correction(), corrections=True)
     assert data[:5] == b"%PDF-"
-    assert len(data) > 800
+    text = " ".join(pdfium.extract_text(data).split())
+    assert "was → should be" in text
+    assert "Needed." in text and "Need." in text
+    assert "Suggested:" not in text
