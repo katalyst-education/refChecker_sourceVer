@@ -290,10 +290,10 @@ def load_paper_specs_from_file(list_path):
 
 
 _NOTES_HEADING = re.compile(
-    r'^[ \t]*(?:foot|end)?notes?[ \t]*:?[ \t]*$|^[ \t]*(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
+    r'^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:foot|end)?notes?[ \t]*:?[ \t]*$|^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
     r'anmerkungen|danksagung|anhang)\b.{0,40}$', re.IGNORECASE | re.MULTILINE)
 _LIST_HEADING = re.compile(
-    r'^[ \t]*(?:references|bibliography|works cited|literatur(?:verzeichnis)?|quellen(?:verzeichnis)?)[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
+    r'^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:references|bibliography|works cited|literatur(?:verzeichnis)?|quellen(?:verzeichnis)?)[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
 # A year and author names, followed either by a title or, anywhere, by one more part of a reference. A note such as
 # "J. Smith reports support in 2024" has only the first two.
 _NAME = r"(?:[A-Z]\.[\s-]*)+[A-Z][\w'’-]+"
@@ -5372,39 +5372,44 @@ class ArxivReferenceChecker:
 
     def _note_missing_entries(self, references, entries, bibliography_text):
         """Report the printed entries of a numbered list that have no row."""
-        every_entry = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
-        # Before the first and after the last extracted reference there can be other numbered text, such as footnotes.
-        start = max((index + 1 for index, entry in enumerate(every_entry[:-1]) if _LIST_HEADING.search(entry)), default=0)
-        every_entry = every_entry[start:]
-        notes = next((index for index, entry in enumerate(every_entry) if _NOTES_HEADING.search(entry)), len(every_entry))
-        printed = Counter(self._printed_entry_number(entry) for entry in every_entry)
+        section = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
+        start = max((index + 1 for index, entry in enumerate(section[:-1]) if _LIST_HEADING.search(entry)), default=0)
+        section = section[start:]
+        section = section[:next((index + 1 for index, entry in enumerate(section) if _NOTES_HEADING.search(entry)), None)]
+        printed = Counter(self._printed_entry_number(entry) for entry in section)
+        rows = Counter(ref.get('entry_number') for ref in references) & printed
         titles = defaultdict(list)
         for ref in references:
             titles[ref.get('entry_number')].append(self._numbered_source_words(ref.get('title') or ''))
 
-        def is_certain(index, entry):
+        def has_row(entry):
             number = self._printed_entry_number(entry)
-            if number in titles and (printed[number] == 1 or any(
-                    title and title in self._numbered_source_words(entry) for title in titles[number])):
-                return True
-            return index <= notes and bool(_CERTAIN_REFERENCE.search(entry) or _AUTHORS_AND_TITLE.search(entry))
+            return number in titles and (printed[number] == 1 or any(
+                title and title in self._numbered_source_words(entry) for title in titles[number]))
 
-        certain = [index for index, entry in enumerate(every_entry) if is_certain(index, entry)]
-        every_entry = every_entry[certain[0]:certain[-1] + 1] if certain else []
-        entries = [entry for entry in entries if entry in every_entry]
-        if not entries:
+        def missing(certain):
+            """Numbers of the entries between the certain ones, and of those without a row."""
+            between = section[certain[0]:certain[-1] + 1]
+            numbers = [self._printed_entry_number(entry) for entry in between]
+            if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+                # What does not look like a reference can be other text, unless the numbers run on.
+                numbers = [self._printed_entry_number(entry) for entry in between if entry in entries]
+            return numbers, list((Counter(numbers) - rows).elements())
+
+        certain = [index for index, entry in enumerate(section) if has_row(entry)]
+        if not certain or self.incomplete_extraction:
             return
-        numbers = [self._printed_entry_number(entry) for entry in every_entry]
-        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
-            # What does not look like a reference can be other text, unless the numbers run on.
-            numbers = [self._printed_entry_number(entry) for entry in entries]
-        if references and len(references) < len(numbers) and not self.incomplete_extraction:
-            missing = Counter(numbers) - Counter(ref.get('entry_number') for ref in references)
+        # Other numbered text, such as a note or a disclosure, can come before and after the list and look like an
+        # entry. So a gap there counts only if the list has another one, or if the LLM left out an evident reference.
+        patterns = [_CERTAIN_REFERENCE, _AUTHORS_AND_TITLE] if missing(certain)[1] else [_CERTAIN_REFERENCE] if self.llm_extractor else []
+        for index, entry in enumerate(section):
+            text = ' '.join(entry.split())[:600]
+            if any(pattern.search(text) for pattern in patterns):
+                certain.append(index)
+        numbers, gaps = missing(sorted(certain))
+        if gaps:
             self.incomplete_extraction = {
-                'missing_entries': len(numbers) - len(references),
-                'total_entries': len(numbers),
-                'missing_numbers': list(missing.elements()),
-            }
+                'missing_entries': len(gaps), 'total_entries': len(numbers), 'missing_numbers': gaps}
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """

@@ -553,9 +553,10 @@ NOTE = 'This article was originally submitted in 2024. The views expressed are t
     [*REFERENCES, '[4] J. Smith reports receiving research support from the Example Foundation in 2024.'],
     [*REFERENCES, '[4] J. Smith, A. Author and B. Writer were supported by a grant in 2024, see https://example.org/grant'],
     [*REFERENCES, '[4] J. Smith, Institute of Tests, received a grant in 2024.'],
+    [*REFERENCES, '[4] J. Müller, Universität Bonn, erhielt 2024 Fördermittel der DFG.'],
     [*REFERENCES, '[4] J. Smith and A. Author. Both authors are employees of the Example Foundation, 2024.'],
 ], ids=['note', 'footnote with a name', 'two notes', 'note before the list', 'same number twice', 'before the heading',
-        'disclosure', 'disclosure with a link', 'affiliation', 'two sentences'])
+        'disclosure', 'disclosure with a link', 'affiliation', 'German affiliation', 'two sentences'])
 def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
 
@@ -563,7 +564,7 @@ def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
     assert checker.incomplete_extraction is None
 
 
-@pytest.mark.parametrize('filler', ['\n', ' \n', 'A. Author, ', 'A. ', 'A. B. Author and ', '2020 was ', ' '])
+@pytest.mark.parametrize('filler', ['\n', ' \n', 'x', 'A. Author, ', 'A. ', 'A. B. Author and ', '2020 was ', ' '])
 def test_a_long_entry_is_judged_quickly(filler):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     text = '\n'.join([*REFERENCES, '[4] A. Author, 2024 ' + filler * 20_000 + 'x'])
@@ -575,19 +576,38 @@ def test_a_long_entry_is_judged_quickly(filler):
     assert time.process_time() - start < 2
 
 
+@pytest.mark.parametrize('llm, inner_gap, missing', [
+    (False, True, [2, 4]),
+    (True, True, [2, 4]),
+    (True, False, [4]),
+    (False, False, None),  # It could also be a note, and nothing else says that the list has gaps.
+])
 @pytest.mark.parametrize('entry', [
     'Author, A.: A last reference. In: Tests, 2024, pp. 1',
-    'A. Author, B. C. Writer and D.-E. Third, World-Consistent Tests of Everything, 2020.',
     'A. Author et al. "A quoted title," 2020.',
 ])
-def test_a_missing_last_entry_is_reported(entry):
+def test_a_missing_last_entry_is_reported_if_it_is_evident(entry, llm, inner_gap, missing):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    checker._numbered_regex_complete = lambda *_: False
-    checker._sound_numbered_row = lambda row: None if row and row.get('entry_number') == 3 else row
+    checker.llm_extractor = Mock() if llm else None
+    text = '\n'.join([*REFERENCES, f'[4] {entry}'])
+    references = [{'entry_number': index, 'title': f'Methods for observations {index}'} for index in (1, 2, 3)]
+    if inner_gap:
+        del references[1]
 
-    checker.parse_references('\n'.join([*REFERENCES[:2], f'[3] {entry}']))
+    checker._note_missing_entries(references, checker._split_numbered_reference_entries(text), text)
 
-    assert checker.incomplete_extraction == {'missing_entries': 1, 'total_entries': 3, 'missing_numbers': [3]}
+    assert (checker.incomplete_extraction or {}).get('missing_numbers') == missing
+
+
+@pytest.mark.parametrize('heading', ['Footnotes', '7. Footnotes', '7 Anmerkungen', '4.2 Acknowledgements'])
+def test_a_note_after_the_heading_is_not_compared_with_the_list(heading):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    text = '\n'.join([*REFERENCES, '', heading, '', '[4] The authors have no conflicts to declare.',
+                      '[5] J. Smith, declares no interests in the “Methods for All” project, 2024.'])
+
+    checker.parse_references(text)
+
+    assert checker.incomplete_extraction is None
 
 
 def test_the_offline_parser_completes_a_partial_answer():
