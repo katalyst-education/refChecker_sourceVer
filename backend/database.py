@@ -2120,7 +2120,7 @@ class Database:
     # LLM Configuration methods
 
     async def get_llm_configs(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Get all LLM configurations with has_key flag, optionally filtered by user."""
+        """Get all LLM configurations with has_key flag, optionally filtered by user, newest first."""
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             if user_id is not None:
@@ -2130,7 +2130,7 @@ class Database:
                            (api_key_encrypted IS NOT NULL AND api_key_encrypted != '') AS has_key
                     FROM llm_configs
                     WHERE user_id = ?
-                    ORDER BY created_at DESC
+                    ORDER BY id DESC
                 """
                 params = (user_id,)
             else:
@@ -2139,7 +2139,7 @@ class Database:
                            max_tokens, context_length, timeout_seconds, is_default, created_at,
                            (api_key_encrypted IS NOT NULL AND api_key_encrypted != '') AS has_key
                     FROM llm_configs
-                    ORDER BY created_at DESC
+                    ORDER BY id DESC
                 """
                 params = ()
             async with db.execute(query, params) as cursor:

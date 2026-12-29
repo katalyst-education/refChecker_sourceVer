@@ -201,6 +201,15 @@ describe('useConfigStore', () => {
     })
   })
 
+  it('puts a new entry where it is after a reload: first', async () => {
+    const api = await import('../utils/api')
+    api.createLLMConfig.mockResolvedValueOnce({ data: { id: 7, provider: 'vllm' } })
+    const { useConfigStore } = await import('./useConfigStore')
+    useConfigStore.setState({ configs: [{ id: 5, provider: 'vllm' }, { id: 'env:openai', provider: 'openai' }] })
+    await act(async () => { await useConfigStore.getState().addConfig({ name: 'new' }, { selectFor: 'chat' }) })
+    expect(useConfigStore.getState().configs.map(({ id }) => id)).toEqual([7, 5, 'env:openai'])
+  })
+
   describe('model for the reference texts', () => {
     const KEY = 'refchecker_selected_references_llm'
     const configs = [1, 2, 3].map(id => ({ id, provider: 'vllm', model: `model-${id}`, is_default: id === 1 }))

@@ -123,7 +123,7 @@ export const useConfigStore = create((set, get) => ({
       }
       
       set(state => ({
-        configs: [...state.configs, newConfig],
+        configs: [newConfig, ...state.configs], // newest first, like the server
         selectedConfigId: selectExtraction ? newConfig.id : state.selectedConfigId,
         selectedExtractionConfigId: selectExtraction ? newConfig.id : state.selectedExtractionConfigId,
         isLoading: false
