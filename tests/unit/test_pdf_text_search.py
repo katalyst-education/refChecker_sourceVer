@@ -96,6 +96,24 @@ def test_page_with_a_million_characters_is_searched_quickly(tmp_path):
     assert time.process_time() - start < 2
 
 
+def test_only_the_pages_up_to_the_text_are_read(tmp_path, monkeypatch):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(pdf(*(text_at(72, 700, f"Page number {n}") for n in range(40))))
+    read, calls = pdfium.read_pages, []
+
+    def count(source, start, stop):
+        batch, out_of_time = read(source, start, stop)
+        calls.append(len(batch))
+        return batch, out_of_time
+
+    monkeypatch.setattr(pdfium, "read_pages", count)
+
+    assert next(iter(PdfPages(path))).search("Page number 0")
+    assert calls == [1]
+    assert len(list(PdfPages(path))) == 40
+    assert sum(calls) == 41 and len(calls) < 9  # Every call opens the file again.
+
+
 def test_unreadable_page_ends_the_pages_quietly(tmp_path, monkeypatch):
     path = tmp_path / "a.pdf"
     path.write_bytes(pdf(text_at(72, 700, "One")))

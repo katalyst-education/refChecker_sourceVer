@@ -25,6 +25,7 @@ class PdfPages:
         self._count = count if max_pages is None else min(count, max_pages)
         self._seconds = _READING_SECONDS
         self._chars = 0
+        self._batch = 1  # Many texts are on the first pages, and reading the others takes time.
 
     def __iter__(self):
         index = 0
@@ -37,9 +38,11 @@ class PdfPages:
             return False
         start = time.monotonic()
         try:
-            batch, _out_of_time = pdfium.read_pages(self._path, len(self._pages), self._count)
+            stop = min(self._count, len(self._pages) + self._batch)
+            batch, _out_of_time = pdfium.read_pages(self._path, len(self._pages), stop)
         except pdfium.PdfiumError:
             batch = []
+        self._batch *= 2
         self._seconds -= time.monotonic() - start
         self._chars += sum(len(text or "") for text, _boxes in batch)
         self._pages += [PageText(text, boxes) for text, boxes in batch]
