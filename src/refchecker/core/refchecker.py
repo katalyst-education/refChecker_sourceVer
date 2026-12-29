@@ -96,7 +96,7 @@ from refchecker.database.local_database_updater import update_local_database
 # Import version
 from refchecker.__version__ import __version__
 from refchecker.llm.base import (
-    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
+    create_llm_provider, error_kind, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
 )
 
 _COMPACT_AUTHOR_YEAR = re.compile(
@@ -290,9 +290,21 @@ def load_paper_specs_from_file(list_path):
 
 
 _NOTES_HEADING = re.compile(
-    r'^\s*(?:foot|end)?notes?\s*:?\s*$|^\s*(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
+    r'^[ \t]*(?:foot|end)?notes?[ \t]*:?[ \t]*$|^[ \t]*(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
     r'anmerkungen|danksagung|anhang)\b.{0,40}$', re.IGNORECASE | re.MULTILINE)
-_AUTHOR_AND_YEAR = re.compile(r'(?s)^\s*\[\d+\]\s+(?=.*\b(?:19|20)\d{2}\b)(?=.{0,60}(?:\w,\s*[A-Z]\.|\b[A-Z]\.\s*[A-Z][a-z]))')
+_LIST_HEADING = re.compile(
+    r'^[ \t]*(?:references|bibliography|works cited|literatur(?:verzeichnis)?|quellen(?:verzeichnis)?)[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
+# A year and author names, followed either by a title or, anywhere, by one more part of a reference. A note such as
+# "J. Smith reports support in 2024" has only the first two.
+_NAME = r"(?:[A-Z]\.[\s-]*)+[A-Z][\w'’-]+"
+_AUTHORS_AND_TITLE = re.compile(
+    rf'(?s)^\s*\[\d+\]\s+{_NAME}(?:(?:\s*[,;]\s*(?:(?:and|und|&)\s+)?|\s+(?:and|und|&)\s+){_NAME})*(?:,?\s+et\s+al\.?)?'
+    rf'\s*[,;:.]\s+(?!{_NAME})[A-Z0-9"“„«](?!.*\b(?:is|are|was|were|has|have|had|received|reports?|thanks?|acknowledges?)\b)'
+    r'.*\b(?:19|20)\d{2}\b')
+_CERTAIN_REFERENCE = re.compile(
+    r'(?s)^\s*\[\d+\]\s+(?=.*\b(?:19|20)\d{2}\b)'
+    r'(?=.{0,60}(?:\w,\s*[A-Z]\.|\b[A-Z]\.\s*[A-Z][\w-]+\s*(?:[,.:;(&]|and\b|und\b|et\s+al)))'
+    r'(?=.*(?:["“”„«»]|\bpp?\.\s*\d|\bS\.\s*\d|\bvol\.|\bno\.\s*\d|\bIn:|\bdoi\b|\bISBN\b|\d\s*\(\d+\)))')
 
 
 class ArxivReferenceChecker:
@@ -4969,7 +4981,7 @@ class ArxivReferenceChecker:
                 if chunk_refs:
                     extracted.extend(chunk_refs)
             except Exception as exc:
-                logger.warning(f"Chunked LLM reference extraction failed: {exc}")
+                logger.warning(f"Chunked LLM reference extraction failed: {error_kind(exc)}")
         return extracted
 
     def parse_reference_entry(self, bibliography_text, reference_number, *, parsed_references=None):
@@ -5008,7 +5020,7 @@ class ArxivReferenceChecker:
             except Exception as exc:
                 if sound is None:
                     raise
-                logger.warning('Selected LLM reference extraction failed: %s', exc)
+                logger.warning('Selected LLM reference extraction failed: %s', error_kind(exc))
                 extracted = []
             candidates = self._process_llm_extracted_references(extracted)
             if len(candidates) == 1 and (sound is None or self._numbered_llm_source_matches(
@@ -5167,7 +5179,7 @@ class ArxivReferenceChecker:
             answer = self.llm_extractor.extract_references(text, **kwargs)
             extracted = list(answer or [])
         except Exception as exc:
-            logger.warning('Numbered LLM reference extraction failed: %s', exc)
+            logger.warning('Numbered LLM reference extraction failed: %s', error_kind(exc))
             return
         if isinstance(answer, PartialReferences) and not self.incomplete_extraction:
             self.incomplete_extraction = {'failed_chunks': answer.failed_chunks, 'total_chunks': answer.total_chunks}
@@ -5362,10 +5374,22 @@ class ArxivReferenceChecker:
         """Report the printed entries of a numbered list that have no row."""
         every_entry = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
         # Before the first and after the last extracted reference there can be other numbered text, such as footnotes.
-        extracted = {ref.get('entry_number') for ref in references}
-        heading = next((index for index, entry in enumerate(every_entry) if _NOTES_HEADING.search(entry)), len(every_entry))
-        certain = [index for index, entry in enumerate(every_entry)
-                   if self._printed_entry_number(entry) in extracted or index <= heading and _AUTHOR_AND_YEAR.search(entry)]
+        start = max((index + 1 for index, entry in enumerate(every_entry[:-1]) if _LIST_HEADING.search(entry)), default=0)
+        every_entry = every_entry[start:]
+        notes = next((index for index, entry in enumerate(every_entry) if _NOTES_HEADING.search(entry)), len(every_entry))
+        printed = Counter(self._printed_entry_number(entry) for entry in every_entry)
+        titles = defaultdict(list)
+        for ref in references:
+            titles[ref.get('entry_number')].append(self._numbered_source_words(ref.get('title') or ''))
+
+        def is_certain(index, entry):
+            number = self._printed_entry_number(entry)
+            if number in titles and (printed[number] == 1 or any(
+                    title and title in self._numbered_source_words(entry) for title in titles[number])):
+                return True
+            return index <= notes and bool(_CERTAIN_REFERENCE.search(entry) or _AUTHORS_AND_TITLE.search(entry))
+
+        certain = [index for index, entry in enumerate(every_entry) if is_certain(index, entry)]
         every_entry = every_entry[certain[0]:certain[-1] + 1] if certain else []
         entries = [entry for entry in entries if entry in every_entry]
         if not entries:
@@ -5441,7 +5465,7 @@ class ArxivReferenceChecker:
                 else:
                     logger.warning("LLM reference extraction returned no results")
             except Exception as e:
-                logger.warning(f"LLM reference extraction failed: {e}")
+                logger.warning(f"LLM reference extraction failed: {error_kind(e)}")
 
         if not self.llm_extractor:
             logger.warning("No LLM extractor configured for reference extraction")
@@ -7341,7 +7365,7 @@ class ArxivReferenceChecker:
                             else:
                                 logger.warning("LLM extraction returned no results")
                         except Exception as e:
-                            logger.error(f"LLM fallback failed: {e}")
+                            logger.error(f"LLM fallback failed: {error_kind(e)}")
                     else:
                         logger.warning("No LLM available for fallback, using original parsing results")
                 else:

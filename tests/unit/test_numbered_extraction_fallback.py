@@ -2,6 +2,7 @@
 
 from unittest.mock import Mock
 
+import time
 import pytest
 
 from backend.refchecker_wrapper import _make_cli_checker
@@ -547,7 +548,14 @@ NOTE = 'This article was originally submitted in 2024. The views expressed are t
     [*REFERENCES, '', 'Footnotes', '', '[4] A. Author, who is now at the Institute of Tests, wrote this in 2024.'],
     [*REFERENCES, '', 'Anmerkungen:', '[4] Data from 2024 are at https://example.org/data', f'[5] {NOTE}'],
     [f'[1] {NOTE}', *(f'[{index + 1}]{row[3:]}' for index, row in enumerate(REFERENCES, 1))],
-], ids=['note', 'footnote with a name', 'two notes', 'note before the list'])
+    ['[1] A. Author, now at the Institute of Tests, wrote this in 2024.', *REFERENCES],
+    ['[1] A. Author, "Not in the list," Tests, 2024, pp. 1-2.', '', 'References', '', *REFERENCES],
+    [*REFERENCES, '[4] J. Smith reports receiving research support from the Example Foundation in 2024.'],
+    [*REFERENCES, '[4] J. Smith, A. Author and B. Writer were supported by a grant in 2024, see https://example.org/grant'],
+    [*REFERENCES, '[4] J. Smith, Institute of Tests, received a grant in 2024.'],
+    [*REFERENCES, '[4] J. Smith and A. Author. Both authors are employees of the Example Foundation, 2024.'],
+], ids=['note', 'footnote with a name', 'two notes', 'note before the list', 'same number twice', 'before the heading',
+        'disclosure', 'disclosure with a link', 'affiliation', 'two sentences'])
 def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
 
@@ -555,12 +563,29 @@ def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
     assert checker.incomplete_extraction is None
 
 
-def test_a_missing_last_entry_is_reported():
+@pytest.mark.parametrize('filler', ['\n', ' \n', 'A. Author, ', 'A. ', 'A. B. Author and ', '2020 was ', ' '])
+def test_a_long_entry_is_judged_quickly(filler):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    text = '\n'.join([*REFERENCES, '[4] A. Author, 2024 ' + filler * 20_000 + 'x'])
+    entries = checker._split_numbered_reference_entries(text, include_invalid=True)
+    start = time.process_time()
+
+    checker._note_missing_entries([{'entry_number': 1, 'title': 'Methods for observations 1'}], entries, text)
+
+    assert time.process_time() - start < 2
+
+
+@pytest.mark.parametrize('entry', [
+    'Author, A.: A last reference. In: Tests, 2024, pp. 1',
+    'A. Author, B. C. Writer and D.-E. Third, World-Consistent Tests of Everything, 2020.',
+    'A. Author et al. "A quoted title," 2020.',
+])
+def test_a_missing_last_entry_is_reported(entry):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     checker._numbered_regex_complete = lambda *_: False
     checker._sound_numbered_row = lambda row: None if row and row.get('entry_number') == 3 else row
 
-    checker.parse_references('\n'.join([*REFERENCES[:2], '[3] Author, A.: A last reference. In: Tests, 2024, pp. 1']))
+    checker.parse_references('\n'.join([*REFERENCES[:2], f'[3] {entry}']))
 
     assert checker.incomplete_extraction == {'missing_entries': 1, 'total_entries': 3, 'missing_numbers': [3]}
 
