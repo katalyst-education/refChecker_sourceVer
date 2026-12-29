@@ -153,6 +153,25 @@ def test_the_fuller_answer_is_kept_and_an_incomplete_list_is_marked(tmp_path, mo
     assert isinstance(references, PartialReferences) is not complete
 
 
+@pytest.mark.parametrize('titles, count', [
+    (['Programming in C', 'Programming in C++'], 2),
+    (['Reading \u0915\u093f', 'Reading \u0915\u0940'], 2),  # Two vowel signs.
+    (['Caf\u00e9 culture', 'Cafe\u0301  Culture.'], 1),
+    (['Ef\ufb01cient cells', 'Efficient cells'], 1),
+])
+def test_entries_are_told_apart_by_letters_marks_digits_and_symbols(titles, count):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+
+    assert provider._count_entries('\n'.join(f'A. Author#{title}#Journal of Tests#2020#' for title in titles)) == count
+
+
+def test_entries_of_nothing_but_punctuation_are_told_apart(monkeypatch):
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    monkeypatch.setattr(provider, '_parse_llm_response', lambda answer: answer.splitlines())
+
+    assert provider._count_entries('#...#\n#!?#\n#!?#') == 2
+
+
 @pytest.mark.parametrize('second, complete', [(answer('', 'stop'), True), (answer('', 'length'), False)])
 def test_a_part_without_references_is_complete_when_the_direct_answer_is_empty(second, complete):
     provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})

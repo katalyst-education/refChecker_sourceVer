@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import threading
+import unicodedata
 from typing import List, Dict, Any, Optional, Tuple
 import logging
 
@@ -1171,7 +1172,10 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
 
     def _count_entries(self, answer: str) -> int:
         """Different references in an answer; case, spaces and punctuation make no difference."""
-        return len({re.sub(r'[\W_]+', '', entry).casefold() for entry in self._parse_llm_response(answer)})
+        def normalized(entry):  # Letters, marks, numbers and symbols: "C++" is not "C".
+            return ''.join(char for char in unicodedata.normalize('NFKC', entry).casefold()
+                           if unicodedata.category(char)[0] in 'LMNS') or entry
+        return len({normalized(entry) for entry in self._parse_llm_response(answer)})
 
     def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, Optional[str]]:
         """The answer and why it ends."""
