@@ -1,4 +1,4 @@
-"""Inline-citation numbering parser + checker (pure stdlib + ``re``).
+"""Inline-citation numbering parser + checker.
 
 Public API
 ----------
@@ -27,13 +27,16 @@ Design principles (a synthesis of four adversarial designs):
       plausibility bound (drops years / page-numbers / CIs), table/header noise
       filtering, and scheme-locking to a single dominant marker form.
 
-The module is self-contained (stdlib + ``re`` only) so it can be unit-tested in
+The module is self-contained (stdlib + the shared search for German headings) so it can be unit-tested in
 isolation and pushed to a thread without blocking the event loop.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
+
+from refchecker.utils.german_bibliography import german_bibliography
 
 __all__ = [
     "audit_citation_numbering",
@@ -893,10 +896,29 @@ class _AlphaOccurrence:
         self.marker = marker
 
 
+# An entry of the bibliography: '[Lum20a] Lumitos AG: …'. Prose goes on in lower case.
+_ALPHAKEY_LABEL = re.compile(rf"(?m)^[ \t]*\[({_ALPHAKEY_TOKEN})\]\s+(?![a-zß-öø-ÿ(,.;\[])")
+
+
 def _norm_alpha_key(stem, year2):
     """Canonical comparable form of an alpha-key token: lower-cased stem + year,
     disambiguating suffix dropped (so '[Sch04a]' and '[Sch04b]' share a base)."""
     return (stem.lower(), year2)
+
+
+def _alpha_keys_in(marker):
+    """The base and disambiguating suffix of every key in *marker*."""
+    for stem, _plus, year2, suffix in _ALPHAKEY_ONE.findall(marker):
+        yield _norm_alpha_key(stem, year2), suffix
+
+
+def _printed_alpha_keys(text):
+    """Count the keys that label the entries of the bibliography of *text*."""
+    headings = [m.end() for m in _BIB_HEADER_RE.finditer(text)]
+    entries = german_bibliography(text, headings)
+    if entries is None:
+        entries = text[headings[-1]:] if headings else ""
+    return Counter(key for label in _ALPHAKEY_LABEL.findall(entries) for key in _alpha_keys_in(label))
 
 
 def _extract_alpha_occurrences(body):
@@ -909,9 +931,8 @@ def _extract_alpha_occurrences(body):
         context = _line_for_offset(body, offset)
         if _is_header_noise(context) or _is_table_noise(context):
             continue
-        for tok in _ALPHAKEY_ONE.finditer(marker):
-            stem, _plus, yr, _suffix = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
-            occ.append(_AlphaOccurrence(_norm_alpha_key(stem, yr), offset, marker))
+        for key in _alpha_keys_in(marker):
+            occ.append(_AlphaOccurrence(key, offset, marker))
     return occ
 
 
@@ -934,8 +955,9 @@ def _build_alpha_key_map(references, index_by_pos):
     return key_to_positions, derivable
 
 
-def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_count):
-    """Validate an alphabetic-key paper against the author/year -> key map.
+def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_count, printed):
+    """Validate an alphabetic-key paper against the keys *printed* in its
+    bibliography and, for all others, against the author/year -> key map.
 
     Honesty discipline (ABSTAIN beats a wrong badge):
       * abstain when too few resolved keys, OR when the reference list cannot be
@@ -959,9 +981,13 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
         return _abstain_report(scheme, confidence * 0.6, ref_count,
                                "alpha-key reference list not derivable")
 
-    defined_keys = set(key_to_positions)
-    cited_defined = distinct_cited & defined_keys
-    undefined_keys = distinct_cited - defined_keys
+    cited_defined = {base for base, _suffix in distinct_cited} & set(key_to_positions)
+    # A printed key tells which suffixes exist; only without one the derived key decides.
+    printed_bases = {base for base, _suffix in printed}
+    undefined_keys = {
+        key for key in distinct_cited
+        if (key not in printed if key[0] in printed_bases else key[0] not in cited_defined)
+    }
     # Guard: if most cited keys are undefined, the derivation/reference list is
     # unreliable -> abstain rather than dump false errors.
     if undefined_keys and len(undefined_keys) > 0.5 * len(distinct_cited):
@@ -970,8 +996,9 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
 
     first_offset = {}
     for o in occurrences:
-        if o.key not in first_offset or o.offset < first_offset[o.key][0]:
-            first_offset[o.key] = (o.offset, o.marker)
+        for key in (o.key, o.key[0]):
+            if key not in first_offset or o.offset < first_offset[key][0]:
+                first_offset[key] = (o.offset, o.marker)
 
     issues = []
 
@@ -989,6 +1016,8 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
         positions = sorted(key_to_positions[key])
         if key not in cited_defined:
             continue  # only flag keys actually used in the body (ambiguous target)
+        if key in printed_bases and all(count == 1 for (base, _suffix), count in printed.items() if base == key):
+            continue  # each printed key names one entry
         ta = _short_title(_ref_title(references[positions[0]]))
         tb = _short_title(_ref_title(references[positions[1]]))
         marker = first_offset.get(key, (None, None))[1]
@@ -1176,7 +1205,7 @@ def inline_citation_report(paper_text, references):
         # numeric sequence; ordering is alphabetical so the ascending check is
         # skipped. Abstains on its own when keys are under-resolved.
         return _alpha_key_report(body, references, index_by_pos, scheme,
-                                 confidence, ref_count)
+                                 confidence, ref_count, _printed_alpha_keys(paper_text))
 
     # --- STEP 3: enumerate numeric occurrences -------------------------------
     occurrences, raw_out, range_errors = _extract_numeric_occurrences(

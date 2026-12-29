@@ -665,6 +665,74 @@ def test_alpha_key_duplicate_key():
     assert any("[Smi04]" == d["marker"] for d in dups)
 
 
+_ORGANISATION_BODY = (
+    "The bond [Exa20a] differs from the force [Exa20b], as [Knu97] and [AHU74] show.\n"
+    "Several authors [Cor09, Gra94] agree with [NLN10] on the matter in all chapters.\n"
+)
+_GERMAN_ORGANISATION_BODY = (
+    "Die Bindung [Exa20a] ist nicht die Kraft [Exa20b], wie [Knu97] und [AHU74] zeigen.\n"
+    "Mehrere Autoren [Cor09, Gra94] stimmen mit [NLN10] in der Sache überein.\n"
+)
+_ORGANISATION_TEXTS = pytest.mark.parametrize("body, heading", [
+    (_ORGANISATION_BODY, "References"), (_GERMAN_ORGANISATION_BODY, "Literaturverzeichnis"),
+], ids=["english", "german"])
+_ORGANISATION_LIST = (
+    "[AHU74] Aho, A.; Hopcroft, J.; Ullman, J.: Compilers. 1974.\n"
+    "[Cor09] Cormen, T.: Introduction to Algorithms. 2009.\n"
+    "[Exa20a] Example AG: First page. https://example.org/a. 2020.\n"
+    "[Exa20b] Example AG: Second page. https://example.org/b. 2020.\n"
+    "[Gra94] Graham, R.: Concrete Mathematics. 1994.\n"
+    "[Knu97] Knuth, D.: The Art of Computer Programming. 1997.\n"
+    "[NLN10]\nNinham, B.; Lo Nostro, P.: Synthetic forces. 2010.\n"
+)
+
+
+def _organisation_refs():
+    # The keys of these cannot be derived from the parsed names: "ag", "nn".
+    return _alpha_refs() + [
+        {"index": 5, "title": "First page", "authors": ["Example AG"], "year": 2020},
+        {"index": 6, "title": "Second page", "authors": ["Example AG"], "year": 2020},
+        {"index": 7, "title": "Synthetic forces", "authors": ["B. Ninham", "P. Lo Nostro"], "year": 2010},
+    ]
+
+
+@_ORGANISATION_TEXTS
+def test_alpha_key_printed_in_the_bibliography_is_defined(body, heading):
+    rep = inline_citation_report(f"{body}\n{heading}\n{_ORGANISATION_LIST}", _organisation_refs())
+    assert (rep["scheme"], rep["abstained"]) == ("alpha-key", False)
+    assert _issues_of(rep, "undefined") == _issues_of(rep, "duplicate") == []
+
+
+@_ORGANISATION_TEXTS
+@pytest.mark.parametrize("missing", ["[Exa20c]", "[Exa20]", "[Xyz99]"])
+def test_alpha_key_missing_from_the_bibliography_is_undefined(body, heading, missing):
+    # Also at the start of a line of the body, where only an entry of the list would count.
+    body = f"{body}{missing} Synthetic Example AG.\n"
+    rep = inline_citation_report(f"{body}\n{heading}\n{_ORGANISATION_LIST}", _organisation_refs())
+    assert [issue["marker"] for issue in _issues_of(rep, "undefined")] == [missing]
+
+
+def test_alpha_key_at_a_line_start_after_the_list_is_not_an_entry():
+    text = (f"{_ORGANISATION_BODY}As [Xyz99] says.\n\nReferences\n{_ORGANISATION_LIST}"
+            "\nAppendix\nThe proof follows\n[Xyz99] and needs no further steps.\n")
+    rep = inline_citation_report(text, _organisation_refs())
+    assert [issue["marker"] for issue in _issues_of(rep, "undefined")] == ["[Xyz99]"]
+
+
+def test_alpha_keys_of_one_author_and_year_are_told_apart_by_the_printed_letter():
+    refs = _alpha_refs() + [
+        {"index": 5, "title": "First Smith paper", "authors": ["Smith, A"], "year": 2004},
+        {"index": 6, "title": "Second Smith paper", "authors": ["Smith, A"], "year": 2004},
+    ]
+    body = "We cite [Knu97], [AHU74], [Cor09] and [Gra94], then [Smi04a] and [Smi04b] in the text.\n\nReferences\n"
+    entries = "[Smi04a] Smith, A.: First Smith paper. 2004.\n[Smi04b] Smith, A.: Second Smith paper. 2004.\n"
+    assert inline_citation_report(body + entries, refs)["issues"] == []
+
+    same = inline_citation_report(body.replace("04a", "04").replace("04b", "04")
+                                  + entries.replace("04a", "04").replace("04b", "04"), refs)
+    assert _types(same) == {"duplicate"}
+
+
 def test_alpha_letter_form_abstains():
     # Lone '[a]'/'[b]' single-letter footnote markers are AMBIGUOUS -> ABSTAIN,
     # never mis-classified as a numeric / author-year / alpha-key scheme.
