@@ -99,8 +99,12 @@ History:
         inside a venue was read as part of the author list.
    38 - keep all deposited Crossref container titles and accept a citation
         that names both its proceedings and its series.
+   39 - check a chapter or paper cited with the DOI of its book or
+        proceedings against its own record instead of the editors, report it
+        as unverified when only the book is found, and repair OpenAlex author
+        names whose UTF-8 was read as Latin-1.
 """
 
-VERIFICATION_LOGIC_VERSION = 38
+VERIFICATION_LOGIC_VERSION = 39
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

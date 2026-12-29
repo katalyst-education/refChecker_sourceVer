@@ -36,6 +36,7 @@ from refchecker.utils.doi_utils import doi_request_path, extract_doi_from_url
 from refchecker.utils.text_utils import normalize_author_name, normalize_text, clean_title_basic, find_best_match, is_name_match, compare_authors, clean_title_for_search
 from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch
 from refchecker.config.settings import get_config
+from refchecker.utils.unicode_utils import repair_utf8_read_as_latin1
 from refchecker.utils.provider_diagnostics import note_exception, note_response
 from refchecker.utils import provider_http
 
@@ -50,6 +51,19 @@ OPENALEX_WORK_FIELDS = (
     "primary_location,locations,referenced_works,ids,cited_by_count,concepts,"
     "awards,funders,biblio,abstract_inverted_index,publication_date"
 )
+
+
+def _with_repaired_names(work: Dict[str, Any]) -> Dict[str, Any]:
+    """OpenAlex stores some author names with a broken encoding ("DÃ¶rner")."""
+    def repaired(record, field):
+        value = record.get(field)
+        return {**record, field: repair_utf8_read_as_latin1(value)} if isinstance(value, str) else record
+
+    return {**work, 'authorships': [
+        {**repaired(authorship, 'raw_author_name'), 'author': repaired(authorship.get('author') or {}, 'display_name')}
+        for authorship in work.get('authorships') or []
+    ]}
+
 
 class OpenAlexReferenceChecker:
     """
@@ -378,6 +392,7 @@ class OpenAlexReferenceChecker:
             work_data = self.get_work_by_doi(doi, **({'raise_failure': True} if only_identifier else {}))
             
             if work_data:
+                work_data = _with_repaired_names(work_data)
                 logger.debug(f"Found work by DOI in OpenAlex: {doi}")
             else:
                 logger.debug(f"Could not find work with DOI in OpenAlex: {doi}")
@@ -388,7 +403,7 @@ class OpenAlexReferenceChecker:
             cleaned_title = clean_title_for_search(title)
             
             # Search for the work
-            search_results = self.search_works(cleaned_title, year)
+            search_results = [_with_repaired_names(work) for work in self.search_works(cleaned_title, year)]
             
             if search_results:
                 best_match, best_score = find_best_match(search_results, cleaned_title, year, authors)

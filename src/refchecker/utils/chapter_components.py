@@ -11,9 +11,10 @@ from refchecker.utils.book_editions import (
 )
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.contributors import contributor_name
-from refchecker.utils.doi_utils import normalize_doi
+from refchecker.utils.doi_utils import extract_cited_doi, normalize_doi
 from refchecker.utils.text_normalization import normalize_wrapped_hyphens
-from refchecker.utils.venue_utils import crossref_container_titles, resolve_publication_type
+from refchecker.utils.venue_abbreviations import container_title_candidate, venues_identity_match
+from refchecker.utils.venue_utils import crossref_container_titles, record_venue_names, resolve_publication_type
 
 
 _HOST_ALIASES = {
@@ -32,6 +33,7 @@ _CHAPTER_DOI = re.compile(r'(?:\.ch\d+(?:\b|$)|/b978[-.])', re.I)
 _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
+_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
 _CONFERENCE_HOST = re.compile(r'\b(?:proceedings|conference|symposium|workshop|congress)\b|\bproc\.', re.I)
 
 
@@ -197,6 +199,82 @@ def normalize_citation_components(record, *, chapter_context=False):
     }
 
 
+def _record_doi(record):
+    return extract_cited_doi(record) or normalize_doi((record.get('externalIds') or {}).get('DOI') or '')
+
+
+def _same_title(left, right):
+    """Whether two titles can name one book: a subtitle, volume or edition may be missing on one side."""
+    from refchecker.utils.text_utils import titles_match_with_typo_tolerance as match
+
+    return any(match(a, b) or match(a.split(':')[0], b) or match(a, b.split(':')[0])
+               for a in (left, _TITLE_END.split(left)[0]) for b in (right, _TITLE_END.split(right)[0]))
+
+
+def _names_book(cited, title):
+    # matches_cited_venue also accepts "Title Quarterly" for "Title", which is another work.
+    return _same_title(cited, title) or venues_identity_match(cited, title)
+
+
+def containing_book(reference, record):
+    """Return the book or proceedings volume whose DOI was cited for one of its parts, else None.
+
+    Three facts are needed: the record carries the cited DOI, it is a book or
+    a proceedings volume, and its title is the cited container and not the
+    cited title. Without them the DOI stands for the cited work itself.
+    """
+    if not isinstance(record, dict) or not isinstance(reference, dict):
+        return None
+    doi = extract_cited_doi(reference)
+    if not doi or doi != _record_doi(record):
+        return None
+    kind = resolve_publication_type({}, record)
+    if kind.publication_type != 'whole-book' and str(kind.raw_type).casefold() != 'proceedings':
+        return None
+    from refchecker.utils.text_utils import titles_match_with_typo_tolerance
+
+    title = _text(reference.get('title')) or ''
+    book_title = _text(record.get('title')) or ''
+    if not title or not book_title or titles_match_with_typo_tolerance(title, book_title):
+        return None
+    host = normalize_citation_components(reference)['host_book'].get('title')
+    for cited in (host, *(_text(reference.get(key)) for key in ('venue', 'journal', *_HOST_ALIASES['title']))):
+        cited = container_title_candidate(_IN_PREFIX.sub('', cited)) if isinstance(cited, str) else ''
+        if cited and not _same_title(title, cited) and _names_book(cited, book_title):
+            return {'dois': [doi], 'title': book_title, 'cited_title': cited,
+                    'isbn': _values(record, _HOST_ALIASES['isbn'])}
+    return None
+
+
+def cited_part(reference, book):
+    """The citation of a part without the DOIs that identify its whole book."""
+    part = deepcopy(reference)
+    earlier = (part.get('_containing_book') or {}).get('dois') or []
+    book = dict(book, dois=list(dict.fromkeys([*earlier, *book['dois']])))
+    for record in (part, part.get('chapter')):
+        for field in ('doi', 'DOI', 'url', 'cited_url') if isinstance(record, dict) else ():
+            if extract_cited_doi({field: record.get(field)}) in book['dois']:
+                record[field] = None
+    return dict(part, _containing_book=book)
+
+
+def record_in_book(record, book):
+    """Whether a record is a part of this book; None when it names no book."""
+    doi = _record_doi(record)
+    if doi in book['dois']:
+        return False  # the book itself
+    if any(doi.startswith(prefix) and re.match(r'[^a-z0-9]', doi[len(prefix):]) for prefix in book['dois']):
+        return True
+    if {isbn_key(value) for value in _values(record, _HOST_ALIASES['isbn'])} & {isbn_key(value) for value in book['isbn']}:
+        return True
+    names = record_venue_names(record)
+    if any(_names_book(title, name) for title in (book['title'], book['cited_title']) for name in names):
+        return True
+    # OpenAlex names the platform or series of most chapters, not their book.
+    source = (record.get('primary_location') or {}).get('source') or {}
+    return False if names and source.get('type') not in {'ebook platform', 'book series', 'repository', 'other'} else None
+
+
 def _components(reference, evidence):
     cited = normalize_citation_components(reference)
     actual = normalize_citation_components(evidence)
@@ -302,8 +380,10 @@ def compare_host_book_fields(reference, evidence):
     if not (isinstance(explicit_host, dict) and explicit_host.get('title')):
         deposited_titles = list(dict.fromkeys(deposited_titles + crossref_container_titles(evidence)))
     cited_title = _text(left.get('title')) or ''
+    book = reference.get('_containing_book')  # the cited DOI already identified the host
     titles_agree = bool(cited_title and (
-        any(host_titles_match(cited_title, choice) for choice in deposited_titles)
+        book and record_in_book(evidence, book)
+        or any(host_titles_match(cited_title, choice) for choice in deposited_titles)
         or (len(deposited_titles) > 1 and matches_cited_venue(cited_title, deposited_titles))
     ))
     host_identity = titles_agree or book_identifiers_agree(left, right)

@@ -32,6 +32,7 @@ import re
 import threading
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
+from refchecker.utils.chapter_components import record_in_book
 from refchecker.utils.doi_utils import (
     compare_dois, doi_request_path, extract_doi_from_url, normalize_doi, validate_doi_resolves,
 )
@@ -400,6 +401,9 @@ class CrossRefReferenceChecker:
     def _search_candidates(self, results, reference):
         """Normalize search results for the shared title and author comparators."""
         works = [work for work in map(_normalize_crossref_work, results) if work and work.get('title')]
+        if book := reference.get('_containing_book'):
+            # "Introduction" exists in countless books; this one is known.
+            works = [work for work in works if record_in_book(work, book) is not False]
         for work in _without_notices(works, reference):
             work['publication_year'] = self.extract_best_publication_year(work)
             work['authors'] = self._crossref_author_names(work.get('author', []))
@@ -925,11 +929,12 @@ class CrossRefReferenceChecker:
                     best_match, best_score = find_best_match(list(candidates), cmp_title, year, authors)
                     if best_match and best_score >= threshold:
                         candidate_authors = best_match.get('authors', [])
+                        book = reference.get('_containing_book')
                         if not (
                             authors
                             and candidate_authors
                             and not self._has_any_author_match(authors, candidate_authors)
-                        ):
+                        ) or book and record_in_book(best_match, book):
                             work_data = best_match
                             logger.info(
                                 "[DOI_TRACE] stage=crossref_bibliographic_fallback "

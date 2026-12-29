@@ -4186,6 +4186,9 @@ class Database:
         differences without enumerating fuzzy distances. Identity-key
         equal-DOI / equal-arXiv matches are skipped — those go through
         the regular cache-hit path with no need to flag a discrepancy.
+
+        A generic title ("Introduction") names no work by itself. It needs
+        the same full title and the same first author, or the same year and venue.
         """
         import re as _re
         title = (ref.get("title") or "").strip().lower()
@@ -4219,6 +4222,7 @@ class Database:
         ref_author_names = self._author_names(ref.get("authors"))
         ref_authors_str = ", ".join(ref_author_names)
         ref_first_surname = self._first_author_surname(ref_author_names)
+        generic_title = len(norm.split()) <= 3
         ref_doi = (ref.get("doi") or "").strip().lower()
         ref_arxiv = (ref.get("arxiv_id") or "").strip().lower()
         ref_year = str(ref.get("year") or "").strip()
@@ -4233,6 +4237,15 @@ class Database:
             if ident_self and cached_ident == ident_self and not version_pair:
                 # Same identity — handled by the regular cache-hit
                 # path, not a discrepancy.
+                continue
+            cached_author_names = self._author_names(r["authors"])
+            cached_first_surname = self._first_author_surname(cached_author_names)
+            same_author = bool(ref_first_surname) and cached_first_surname == ref_first_surname
+            same_place = bool(ref_year and ref_venue) and (ref_year, ref_venue) == (
+                str(r["year"] or "").strip(), (r["venue"] or "").strip().lower())
+            if generic_title and (
+                self._normalize_title(r["title"]) != self._normalize_title(title) or not (same_author or same_place)
+            ):
                 continue
             # DOI, year and venue can legitimately differ by version;
             # an author or conflicting explicit arXiv IDs still matter.
@@ -4253,9 +4266,7 @@ class Database:
             # et-al truncation and formatting differences shouldn't trigger
             # noise. Both sides are normalized first: cached rows hold JSON,
             # live refs hold a list or a joined string.
-            cached_author_names = self._author_names(r["authors"])
             if cached_author_names and ref_author_names:
-                cached_first_surname = self._first_author_surname(cached_author_names)
                 if (
                     cached_first_surname
                     and ref_first_surname
@@ -4269,7 +4280,7 @@ class Database:
             cached_venue = (r["venue"] or "").strip().lower()
             if not version_pair and cached_venue and ref_venue and cached_venue != ref_venue:
                 diffs.append({"field": "venue", "cached": r["venue"], "cited": ref.get("venue")})
-            if diffs:
+            if diffs and all(diffs != entry["diffs"] for entry in out):
                 from refchecker.utils.citation_choices import citation_snapshot, citation_signature, choice_key
                 previous = dict(r)
                 previous['authors'] = cached_author_names
