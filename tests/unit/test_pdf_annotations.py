@@ -58,6 +58,33 @@ def test_note_keeps_title_and_text(tmp_path):
     assert (note["/Subtype"], note["/T"], note["/Contents"]) == ("/Text", "Title", "Should be: Nadel → ü")
 
 
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_note_stands_at_the_end_of_the_text_on_a_turned_page(tmp_path, rotate):
+    rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle in a haystack"), rotate=rotate))
+    view = pdfium.page_view(target, 0)
+    end = max(view.to_page(rect[0], rect[1])[0], view.to_page(rect[2], rect[3])[0])
+
+    note = annotations(target)[1][1]
+
+    assert note["/Rect"][0] == pytest.approx(end, abs=0.1)
+
+
+def test_note_stands_at_the_end_of_text_that_is_turned_with_the_page(tmp_path):
+    upright = "q 0 1 -1 0 300 200 cm " + text_at(0, 0, "Needle in a haystack") + "Q"
+    rect, target = _marked(tmp_path, pdf(upright, rotate=90))
+    assert rect[2] - rect[0] > rect[3] - rect[1]
+
+    note = annotations(target)[1][1]
+
+    assert (note["/Rect"][0], note["/Rect"][3]) == pytest.approx(pdfium.page_view(target, 0).to_page(rect[2], rect[1]), abs=0.1)
+
+
+def test_result_has_the_permissions_of_other_new_files(tmp_path):
+    _rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle")))
+
+    assert target.stat().st_mode == (tmp_path / "a.pdf").stat().st_mode
+
+
 def test_stopped_annotation_never_publishes_partial_pdf(tmp_path, monkeypatch):
     source, target = tmp_path / 'a.pdf', tmp_path / 'marked.pdf'
     data = pdf(text_at(150, 600, 'Needle'))

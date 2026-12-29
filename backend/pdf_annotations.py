@@ -1,11 +1,10 @@
 """Correction marks as real PDF annotations: struck-out text and notes."""
 
 import io
-import os
-import tempfile
 from functools import cached_property
 from math import dist
 from pathlib import Path
+from uuid import uuid4
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
@@ -32,10 +31,8 @@ class CorrectionMarks:
 
     def save(self, path):
         target = Path(path)
-        fd, scratch = tempfile.mkstemp(prefix='.corrections-', suffix='.pdf', dir=target.parent)
-        temporary = Path(scratch)
+        temporary = target.with_name(f'.corrections-{uuid4().hex}.pdf')
         try:
-            os.close(fd)
             pdfium.write_corrections(self._path, temporary, tuple(self._commands))
             temporary.replace(target)
         finally:
@@ -87,7 +84,12 @@ class _CorrectionWriter:
 
     def note(self, page, rect, title, text):
         """A note at the end of the marked text."""
-        x, y = self._point(page, rect[2], rect[1])
+        x0, y0, x1, y1 = rect
+        end = x1, y0
+        left, bottom, right, top = _box([self._point(page, x0, y0), self._point(page, x1, y1)])
+        if right - left > top - bottom:  # The text is not turned itself, so it turns with the page.
+            end = {90: (x1, y1), 180: (x0, y1)}.get(self._views[page].rotation, end)
+        x, y = self._point(page, *end)
         self._add(page, "/Text", (x, y - _NOTE_SIZE, x + _NOTE_SIZE, y), (1, 1, 0), _PRINT | _FIXED_SIZE_AND_DIRECTION,
                   self._drawing(_NOTE_ICON, (0, 0, _NOTE_SIZE, _NOTE_SIZE)), {
                       "/Name": NameObject("/Note"), "/T": TextStringObject(title), "/Contents": TextStringObject(text)})
