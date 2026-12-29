@@ -113,6 +113,19 @@ def test_parse_llm_response_wrapped_line_does_not_hit_local_re_shadowing():
     ]
 
 
+def test_structured_organization_author_is_not_discarded_as_prose():
+    provider = DummyLLMProvider()
+    rows = [
+        'The Example Tools Team#Synthetic logo##n.d.#https://example.org/logo',
+        'The Example Standards Board#Unpublished draft##o. J.#',
+        'The Example Library#Undated electronic edition#n.d.#https://example.org/book',
+    ]
+    prose = ['The formatted answer follows # here.', 'The Output Format is Author#Title#Venue#Year#URL']
+    answer = '\n\n'.join([*prose, '\n'.join(rows)])
+
+    assert provider._parse_llm_response(answer) == rows
+
+
 def test_empty_extraction_response_is_not_cached(tmp_path):
     provider = StaticResponseProvider("I found no valid references in this text.")
     provider.cache_dir = str(tmp_path)

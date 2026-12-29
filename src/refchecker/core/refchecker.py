@@ -96,7 +96,7 @@ from refchecker.database.local_database_updater import update_local_database
 # Import version
 from refchecker.__version__ import __version__
 from refchecker.llm.base import (
-    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, ReferenceExtractor,
+    create_llm_provider, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
 )
 
 _COMPACT_AUTHOR_YEAR = re.compile(
@@ -290,8 +290,8 @@ def load_paper_specs_from_file(list_path):
 
 
 class ArxivReferenceChecker:
-    # {'failed_chunks': n, 'total_chunks': m} if LLM chunks of the last parsed
-    # bibliography were lost and its reference list has gaps, else None.
+    # Counts of lost LLM chunks or missing printed entries in the last parsed
+    # bibliography, else None.
     # Callers must not cache such a list as complete.
     incomplete_extraction = None
 
@@ -5158,10 +5158,13 @@ class ArxivReferenceChecker:
     def _fill_numbered_llm_rows(self, slots, positions, *, text, **kwargs):
         """Request LLM rows for 'text' and assign them to pending 'positions'."""
         try:
-            extracted = list(self.llm_extractor.extract_references(text, **kwargs) or [])
+            answer = self.llm_extractor.extract_references(text, **kwargs)
+            extracted = list(answer or [])
         except Exception as exc:
             logger.warning('Numbered LLM reference extraction failed: %s', exc)
             return
+        if isinstance(answer, PartialReferences) and not self.incomplete_extraction:
+            self.incomplete_extraction = {'failed_chunks': answer.failed_chunks, 'total_chunks': answer.total_chunks}
         sources = self._numbered_sources(slots.entries, positions)
         consumed = set()
         for raw_ref in extracted:
@@ -5339,12 +5342,20 @@ class ArxivReferenceChecker:
         self._extract_numbered_rows_with_llm(slots, bibliography_text, progress_callback, repair_positions)
         if len(slots.pending) == len(entries):
             logger.warning('LLM returned no assignable numbered references; using deterministic extraction')
-            return self._parse_numbered_regex(deterministic, entries)
-
-        for index in slots.pending:
-            slots.rows[index] = fallback[index]
-        hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
-        return self._finish_numbered_rows(slots.rows, entries, hinted)
+            references = self._parse_numbered_regex(deterministic, entries)
+        else:
+            for index in slots.pending:
+                slots.rows[index] = fallback[index]
+            hinted = sum(1 for index in slots.pending & slots.flagged if fallback[index] is not None)
+            references = self._finish_numbered_rows(slots.rows, entries, hinted)
+        if len(references) == len(entries):
+            self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
+        elif references and not self.incomplete_extraction:
+            self.incomplete_extraction = {
+                'missing_entries': len(entries) - len(references),
+                'total_entries': len(entries),
+            }
+        return references
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """

@@ -109,6 +109,7 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
   // Fall back to checkStore only if selectedCheck isn't loaded yet for current check
   const isCurrentCheck = selectedCheckId === currentCheckId
   const hasSelectedCheckData = selectedCheck && selectedCheck.id === selectedCheckId
+  const incompleteExtraction = hasSelectedCheckData ? selectedCheck.incomplete_extraction : null
   const referenceLists = hasSelectedCheckData ? selectedCheck.reference_lists || [] : []
   const canReviewDocument = hasSelectedCheckData && selectedCheckId > 0 && selectedCheck.status === 'completed'
   const useLiveCheckStore = isCurrentCheck && (
@@ -286,10 +287,11 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
               </button>
             )}
             <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
-            {hasSelectedCheckData && selectedCheck.incomplete_extraction && (
+            {incompleteExtraction && (
               <p role="status">
-                The reference list may be incomplete: {selectedCheck.incomplete_extraction.failed_chunks} of {selectedCheck.incomplete_extraction.total_chunks} parts
-                of the bibliography could not be read by the language model. Check the document again to retry.
+                The reference list may be incomplete: {incompleteExtraction.missing_entries
+                  ? `${incompleteExtraction.missing_entries} of ${incompleteExtraction.total_entries} printed entries could not be extracted.`
+                  : `${incompleteExtraction.failed_chunks} of ${incompleteExtraction.total_chunks} parts of the bibliography could not be read by the language model. Check the document again to retry.`}
               </p>
             )}
             {hasSelectedCheckData && displayStatus === 'completed' && (
