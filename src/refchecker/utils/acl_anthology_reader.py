@@ -10,6 +10,7 @@ A record is a list: Anthology ID, title, authors, year, venue, URL, DOI.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import re
@@ -180,7 +181,10 @@ def _records(names: Iterable[str], read: Callable[[str], bytes]) -> List[List[An
     names = set(names)
     venue_names: Dict[str, str] = {}
     if VENUES_FILE in names:
-        venue_names = {key: venue.get('name') for key, venue in json.loads(read(VENUES_FILE)).items()}
+        venues = json.loads(read(VENUES_FILE))
+        if not isinstance(venues, dict) or not all(isinstance(venue, dict) for venue in venues.values()):
+            raise ValueError(f'{VENUES_FILE} does not have the expected form')
+        venue_names = {key: venue.get('name') for key, venue in venues.items()}
     records: List[List[Any]] = []
     for name in sorted(filter(_is_collection, names)):
         data = read(name)
@@ -215,9 +219,9 @@ def download_archive(target: BinaryIO) -> None:
 
 
 def read_archive(source: BinaryIO) -> List[List[Any]]:
-    """Every paper of a downloaded archive."""
+    """Every paper of a downloaded archive. Raises an error if a part of the archive is missing."""
     source.seek(0)
-    with tarfile.open(fileobj=source, mode='r:gz') as archive:
+    with gzip.open(source) as unpacked, tarfile.open(fileobj=unpacked, mode='r:') as archive:
         members: Dict[str, tarfile.TarInfo] = {}
         size = 0
         for member in archive:
@@ -227,6 +231,13 @@ def read_archive(source: BinaryIO) -> List[List[Any]]:
             name = member.name.partition('/')[2]  # below the archive's top folder
             if member.isfile() and (name == VENUES_FILE or _is_collection(name)):
                 members[name] = member
+        # tarfile takes any end for the end of the archive. A complete one has two empty blocks there.
+        unpacked.seek(archive.offset)
+        if unpacked.read(2 * tarfile.BLOCKSIZE) != bytes(2 * tarfile.BLOCKSIZE):
+            raise ValueError('the archive is incomplete')
+        while unpacked.read(1024 * 1024):  # At its end, gzip compares the length and the checksum.
+            if unpacked.tell() > MAX_UNPACKED_BYTES:
+                raise ValueError('the unpacked archive is larger than expected')
         return _records(members, lambda name: archive.extractfile(members[name]).read())
 
 

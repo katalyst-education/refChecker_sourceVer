@@ -1,4 +1,5 @@
 """The reader of the ACL Anthology's XML files (small made-up collections, no network)."""
+import gzip
 import io
 import json
 import os
@@ -223,6 +224,42 @@ def test_a_failed_download_is_unavailable_or_falls_back_to_the_old_checkout(monk
     AnthologyIndex.reset()
     old_checkout(directory)
     assert [record[0] for record in AnthologyIndex.get().records] == ['P05-1007']
+
+
+def incomplete(end):
+    """An archive of two collections whose unpacked form ends early, packed without a fault."""
+    unpacked = gzip.decompress(archive({'data/xml/a.xml': volume('P01'), 'data/xml/b.xml': volume('P02')}).getvalue())
+    return gzip.compress(unpacked[:end])
+
+
+COMPLETE = archive({'data/xml/a.xml': volume('P01'), 'data/xml/b.xml': volume('P02')}).getvalue()
+
+
+@pytest.mark.parametrize('content', [
+    COMPLETE[:-1], COMPLETE[:-8], COMPLETE[:-12], COMPLETE[:-8] + bytes(8),
+    incomplete(1024), incomplete(1024 + 100), incomplete(1536 + 50), incomplete(2048), incomplete(2560),
+    archive({'data/xml/a.xml': volume('P01'), 'data/json/venues.json': '[]'}).getvalue(),
+    archive({'data/xml/a.xml': volume('P01'), 'data/json/venues.json': '{"cl": []}'}).getvalue(),
+], ids=['gzip length', 'gzip checksum', 'gzip data', 'wrong checksum', 'after an entry', 'in a header', 'in a file',
+        'no end mark', 'half an end mark', 'venues are a list', 'a venue is a list'])
+def test_an_incomplete_archive_never_replaces_the_index(monkeypatch, directory, content):
+    serve(monkeypatch, Response(content))
+    with pytest.raises(AnthologyUnavailable, match='could not be downloaded'):
+        AnthologyIndex.get()
+    assert list(directory.iterdir()) == []
+
+    AnthologyIndex.reset()
+    path = directory / index_module.INDEX_FILE
+    stored = [['P09-1001', 'Complete', [], 2009, 'ACL', 'https://aclanthology.org/P09-1001/', None]]
+    path.write_text(json.dumps({'format': index_module.INDEX_FORMAT, 'papers': stored}), encoding='utf-8')
+    os.utime(path, (time.time() - 30 * 86400,) * 2)
+    before = path.read_bytes()
+    assert AnthologyIndex.get().records == stored
+    assert path.read_bytes() == before
+
+
+def test_the_complete_archive_is_accepted():
+    assert [record[0] for record in reader.read_archive(io.BytesIO(COMPLETE))] == ['P01-1007', 'P02-1007']
 
 
 def test_a_half_finished_checkout_is_no_data(monkeypatch, directory):
