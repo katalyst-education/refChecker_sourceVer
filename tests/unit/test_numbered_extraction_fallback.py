@@ -522,6 +522,25 @@ def test_a_missing_entry_is_reported_with_its_number():
     assert _missing_numbers(REFERENCES, [1, 3], llm=False) is None  # Only the LLM is expected to read every entry.
 
 
+@pytest.mark.parametrize('short', ['[2] 王小明. 示例学习. 示例大学出版社, 北京, 2016.', '[2] A. Li. Ice. ACM, 2016.'])
+def test_a_short_entry_inside_a_numbered_list_is_extracted_or_reported(short):
+    lines = [REFERENCES[0], short, REFERENCES[2], REFERENCES[0].replace('[1]', '[4]')]
+
+    assert ArxivReferenceChecker(llm_config={'disabled': True})._split_numbered_reference_entries('\n'.join(lines)) == lines
+    assert _missing_numbers(lines, [1, 3, 4]) == [2]
+
+
+@pytest.mark.parametrize('lines, kept', [
+    ([*REFERENCES, '[4] Appendix B, 2016.'], [0, 1, 2]),  # After the list.
+    ([REFERENCES[0], '[2] See the appendix.', REFERENCES[2], REFERENCES[0].replace('[1]', '[4]')], [0, 2, 3]),  # No year.
+    ([REFERENCES[0], '[9] Appendix B, 2016.', *REFERENCES[1:]], [0, 2, 3]),  # Another numbering.
+])
+def test_other_short_numbered_text_is_not_an_entry(lines, kept):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+
+    assert checker._split_numbered_reference_entries('\n'.join(lines)) == [lines[index] for index in kept]
+
+
 @pytest.mark.parametrize('note', [
     'This article was originally submitted in 2024. The views expressed are those of the authors.',
     'A. Author, now at the Institute of Tests, wrote this in 2024.',

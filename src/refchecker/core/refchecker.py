@@ -4937,17 +4937,22 @@ class ArxivReferenceChecker:
         if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
             return []
 
-        entries = []
-        for index, match in enumerate(matches):
-            end = matches[index + 1].start() if index + 1 < len(matches) else len(bibliography_text)
-            entry = bibliography_text[match.start():end].strip()
-            if include_invalid or self._is_likely_reference(entry):
-                entries.append(entry)
+        ends = [match.start() for match in matches[1:]] + [len(bibliography_text)]
+        entries = [bibliography_text[match.start():end].strip() for match, end in zip(matches, ends)]
+        likely = [include_invalid or self._is_likely_reference(entry) for entry in entries]
 
         # Short or offset lists are accepted only when the text starts with an
         # entry and every numbered line is bibliography-like.
         minimum_count = 3 if full_run else len(matches)
-        return entries if len(entries) >= minimum_count else []
+        if sum(likely) < minimum_count:
+            return []
+
+        # A dated entry too short to look like a reference still is one if the numbering runs through it.
+        numbers = [int(match.group(1)) for match in matches]
+        return [entry for index, entry in enumerate(entries) if likely[index] or (
+            0 < index < len(entries) - 1 and likely[index - 1] and likely[index + 1]
+            and numbers[index - 1] + 1 == numbers[index] == numbers[index + 1] - 1
+            and re.search(r'(?<!\d)(?:19|20)\d{2}(?!\d)', entry))]
 
     @staticmethod
     def _numbered_reference_chunks(numbered_entries):

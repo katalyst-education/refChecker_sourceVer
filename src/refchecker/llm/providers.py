@@ -361,7 +361,9 @@ class LLMProviderMixin:
             current_ref = ' '.join(current_parts)
             current_has_delimiter = '#' in current_ref
             current_is_complete = looks_like_complete_reference(current_ref)
-            line_looks_like_new_ref = '#' in line and len(line) > 30
+            # A short line may be the wrapped end of a reference, but not if both are complete.
+            line_looks_like_new_ref = '#' in line and (
+                len(line) > 30 or current_is_complete and looks_like_complete_reference(line))
 
             if line_looks_like_new_ref and (current_is_complete or not current_has_delimiter):
                 flush_current_parts()
