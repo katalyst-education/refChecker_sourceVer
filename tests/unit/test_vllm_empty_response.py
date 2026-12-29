@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from refchecker.llm.base import CutAnswer, PartialReferences
+from refchecker.llm.base import CutAnswer, PartialReferences, ReferenceExtractor
 from refchecker.llm.providers import vLLMProvider
 
 
@@ -52,6 +52,23 @@ def test_empty_vllm_response_is_not_cached_or_replaced_with_reasoning(tmp_path):
 
     # Asked again each time, and once more with a higher limit.
     assert provider.client.chat.completions.create.call_count == 4
+
+
+def test_error_of_the_server_is_logged_without_its_text(tmp_path, caplog):
+    class BadRequestError(Exception):
+        status_code = 400
+
+    provider = vLLMProvider({'model': 'ds41', 'skip_initialization': True, 'auto_start_server': False})
+    provider.cache_dir = str(tmp_path)
+    provider.is_available = lambda: True
+    provider.client = Mock()
+    provider.client.chat.completions.create.side_effect = BadRequestError('cannot answer "Private title"')
+
+    with caplog.at_level(logging.INFO):
+        ReferenceExtractor(provider).extract_references('[1] A. Author, "Private title," Journal, 2020.')
+
+    assert 'BadRequestError (HTTP 400)' in caplog.text
+    assert 'Private' not in caplog.text
 
 
 def test_vllm_final_answer_is_preserved():

@@ -11,7 +11,7 @@ import unicodedata
 from typing import List, Dict, Any, Optional, Tuple
 import logging
 
-from .base import CutAnswer, LLMProvider
+from .base import CutAnswer, LLMProvider, error_kind
 from .google_retry import call_google_with_retry, extract_google_response_text, is_google_retryable_error
 from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
@@ -517,7 +517,7 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
             return response.choices[0].message.content or ""
 
         except Exception as e:
-            logger.error(f"OpenAI API call failed: {e}")
+            logger.error(f"OpenAI API call failed: {error_kind(e)}")
             raise
 
 
@@ -586,7 +586,7 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
             return content
             
         except Exception as e:
-            logger.error(f"Anthropic API call failed: {e}")
+            logger.error(f"Anthropic API call failed: {error_kind(e)}")
             raise
 
 
@@ -643,7 +643,7 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
             return extract_google_response_text(response)
             
         except Exception as e:
-            logger.error(f"Google API call failed: {e}")
+            logger.error(f"Google API call failed: {error_kind(e)}")
             raise
 
 
@@ -699,7 +699,7 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
             return response.choices[0].message.content or ""
 
         except Exception as e:
-            logger.error(f"Azure API call failed: {e}")
+            logger.error(f"Azure API call failed: {error_kind(e)}")
             raise
 
 class vLLMProvider(LLMProviderMixin, LLMProvider):
@@ -1162,7 +1162,7 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
         try:
             content, finish_reason = self._complete(prompt, self.max_tokens)
         except Exception as e:
-            logger.error(f"vLLM server API call failed: {e}")
+            logger.error(f"vLLM server API call failed: {error_kind(e)}")
             raise
         if finish_reason != "length":
             return content
@@ -1173,7 +1173,7 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
                     return again
                 content = again or content
         except Exception as e:  # For example more than the context of the model allows.
-            logger.warning("vLLM did not answer when asked again: %s", e)
+            logger.warning("vLLM did not answer when asked again: %s", error_kind(e))
         logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
         return CutAnswer(content)
 

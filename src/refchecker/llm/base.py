@@ -26,6 +26,12 @@ class PartialReferences(list):
         self.total_chunks = total_chunks
 
 
+def error_kind(exc: BaseException) -> str:
+    """What failed, for the log. The text of the error can contain the prompt, and so a private document."""
+    status = getattr(exc, 'status_code', None) or getattr(exc, 'code', None)
+    return type(exc).__name__ + (f' (HTTP {status})' if isinstance(status, int) else '')
+
+
 class CutAnswer(str):
     """An LLM answer that ends before all references were written."""
 
@@ -416,9 +422,9 @@ class LLMProvider(ABC):
                 return PartialReferences(references, 1, 1) if isinstance(response_text, CutAnswer) else references
             except Exception as e:
                 if last_attempt or self._call_was_retried(e):
-                    logger.error(f"Failed to process chunk {number}/{total}: {e}")
+                    logger.error(f"Failed to process chunk {number}/{total}: {error_kind(e)}")
                     return None
-                logger.warning(f"Chunk {number}/{total} failed, trying once more: {e}")
+                logger.warning(f"Chunk {number}/{total} failed, trying once more: {error_kind(e)}")
 
     def _process_chunks_parallel(self, chunks: List[str]) -> List[Optional[List[str]]]:
         """
@@ -537,7 +543,7 @@ class ReferenceExtractor:
                 else:
                     self.logger.warning("LLM returned no references")
             except Exception as e:
-                self.logger.error(f"LLM reference extraction failed: {e}")
+                self.logger.error(f"LLM reference extraction failed: {error_kind(e)}")
         
         # If LLM was specified but failed, check if fallback is allowed
         if not self.fallback_enabled:
