@@ -18,7 +18,6 @@ import time
 from array import array
 from collections import Counter
 from contextlib import closing, contextmanager
-from functools import cached_property
 from pathlib import Path
 
 import pypdfium2
@@ -43,11 +42,13 @@ _END_OF_STREAM = re.compile(rb"endstream" + _SPACE + rb"(?=endobj|\d+\s+\d+\s+ob
 
 
 class _Document:
-    """A PDF. A page that PDFium cannot load, because it only knows one of the two tables of a hybrid file, comes from pypdf."""
+    """A PDF. One that PDFium cannot open is completed first, see with_new_end.
+
+    A hybrid file can have pages that PDFium does not find. They stay missing: none of 83,000 pages of real papers
+    was such a page, and any attempt to find them showed a wrong page for some file.
+    """
 
     def __init__(self, source, repair=True):
-        self._source = source
-        self._repair = repair
         if _is_cut_off_with_attachment(source):
             raise ValueError("The file is cut off. Its pages cannot be told from those of an attached PDF.")
         try:
@@ -57,70 +58,30 @@ class _Document:
             if not completed:
                 raise
             self._document = pypdfium2.PdfDocument(completed)
-            self._repair = False
 
     def __len__(self):
         return len(self._document)
 
     @contextmanager
     def page(self, index, forms=False):
-        copy = None
-        try:
-            page = _load_page(self._document, index, forms)
-        except pypdfium2.PdfiumError:
-            copy = self._copy_of_page(index) if self._repair else None
-            if not copy:
-                raise
-            page = _load_page(copy, 0, forms)
-        try:
-            with closing(page):
-                if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
-                    page.set_cropbox(*page.get_mediabox())
-                yield page
-        finally:
-            if copy:
-                copy.close()
-
-    def _copy_of_page(self, index):
-        """A document with only this page; None if pypdf cannot read it either."""
-        try:
-            from pypdf import PdfWriter
-
-            if self._reader is None or len(self._reader.pages) != len(self):
-                return None
-            writer, out = PdfWriter(), io.BytesIO()
-            writer.add_page(self._reader.pages[index])
-            writer.write(out)
-            return pypdfium2.PdfDocument(out.getvalue())
-        except Exception:  # noqa: BLE001 - pypdf reports in many ways what it cannot use.
-            return None
-
-    @cached_property
-    def _reader(self):
-        from pypdf import PdfReader
-
-        # From the open file, so that a large one does not have to fit into the memory.
-        self._file = io.BytesIO(self._source) if isinstance(self._source, bytes) else open(self._source, "rb")
-        reader = PdfReader(self._file, strict=True)
-        return None if reader.is_encrypted else reader
+        if forms:
+            self._document.init_forms()  # Only then filled form fields can be drawn.
+        with closing(self._document[index]) as page:
+            if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
+                page.set_cropbox(*page.get_mediabox())
+            yield page
 
     def close(self):
         self._document.close()
-        if "_file" in self.__dict__:
-            self._file.close()
-
-
-def _load_page(document, index, forms):
-    if forms:
-        document.init_forms()  # Only then filled form fields can be drawn.
-    return document[index]
 
 
 def _is_cut_off_with_attachment(source):
     with io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb") as file:
         file.seek(max(0, file.seek(0, os.SEEK_END) - 2048))
-        if re.search(rb"startxref\s+\d+\s+%%EOF", file.read()):
-            return False
+        for place in re.findall(rb"startxref\s+(\d{1,18})\s+%%EOF", file.read())[-1:]:
+            file.seek(int(place))
+            if re.match(rb"\s*(?:xref|\d+\s+\d+\s+obj)", file.read(64)):  # Else it is the end of the attached PDF.
+                return False
         file.seek(0)
         return file.read().count(b"%PDF-") > 1
 

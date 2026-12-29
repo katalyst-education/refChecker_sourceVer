@@ -239,7 +239,6 @@ _OTHER = {
     "wrong previous table": _PLAIN["table"].replace(b"trailer\n<<", b"trailer\n<<\n/Prev 1"),
     "circular tables": re.sub(rb"trailer\n<<(.*startxref\s(\d+))", rb"trailer\n<<\n/Prev \2\1", _PLAIN["table"], flags=re.S),
     "wrong place of an object": re.sub(rb"0000000015 (?=00000 n)", b"0000000016 ", _PLAIN["table"]),
-    "hybrid": with_object_stream(*_TWO_PAGES, hybrid=True),
     "end is missing": _PLAIN["stream"][:-60],
 }
 

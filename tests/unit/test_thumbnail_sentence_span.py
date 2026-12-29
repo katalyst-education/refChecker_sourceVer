@@ -194,12 +194,12 @@ def test_page_that_cannot_be_read_may_have_the_first_occurrence(tmp_path, text, 
     assert found["found"] is found["ref_found"] is (expected is not None)
 
 
-def test_text_is_found_on_a_page_that_only_a_repaired_copy_shows(tmp_path):
+def test_text_is_not_taken_from_the_page_after_a_missing_one(tmp_path):
     pdf = tmp_path / "paper.pdf"
     page = text_at(72, 700, "Short title")
     pdf.write_bytes(with_object_stream(page, page, hybrid=True))
 
-    assert locate_text_spans_in_pdf(str(pdf), [{"text": "Short title"}])[0]["page"] == 0
+    assert locate_text_spans_in_pdf(str(pdf), [{"text": "Short title"}])[0]["page"] is None
 
 
 def test_texts_count_as_not_found_when_time_is_up(tmp_path, monkeypatch):

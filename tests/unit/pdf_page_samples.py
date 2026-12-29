@@ -48,7 +48,7 @@ def without_page(data, index):
     return out.getvalue()
 
 
-def with_object_stream(first, second, hybrid=False, edit=bytes):
+def with_object_stream(first, second, hybrid=False):
     """Two pages, the first one in an object stream, and an XRef stream.
 
     A hybrid file also has a table without the first page, for readers of PDF 1.4. PDFium then does not find that page.
@@ -64,12 +64,12 @@ def with_object_stream(first, second, hybrid=False, edit=bytes):
     data, places = b"%PDF-1.5\n", {}
     for number, item in objects.items():
         places[number] = len(data)
-        data += edit(b"%d 0 obj\n%s\nendobj\n" % (number, item))
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, item)
     hidden = places[8] = len(data)
     entries = [struct.pack(">BIH", *((1, places[n], 0) if n in places else (2, 7, 0))) for n in range(1, 9)]
-    data += edit(b"8 0 obj\n%s\nendobj\n" % stream(
+    data += b"8 0 obj\n%s\nendobj\n" % stream(
         b"/Type/XRef/Size 9/W[1 4 2]/Root 1 0 R/Index" + (b"[3 1]" if hybrid else b"[1 8]"),
-        entries[2] if hybrid else b"".join(entries)))
+        entries[2] if hybrid else b"".join(entries))
     if not hybrid:
         return data + b"startxref\n%d\n%%%%EOF\n" % hidden
     table = len(data)

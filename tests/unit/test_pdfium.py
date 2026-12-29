@@ -138,12 +138,12 @@ def test_file_with_a_missing_end_is_still_read(tmp_path, missing):
         assert pdfium.render_page(source, 1, 612).size == (612, 792)
 
 
-def test_page_that_pdfium_cannot_load_is_taken_from_a_repaired_copy():
+def test_page_that_pdfium_cannot_load_stays_missing():
     data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, "Second"), hybrid=True)
 
-    assert pdfium.extract_text(data) == "First\nSecond"
-    assert pdfium.render_page(data, 0, 612).size == (612, 792)
-    assert pdfium.page_view(data, 0) == ((0, 0, 612, 792), 0)
+    assert [text for text, _boxes in pdfium.read_pages(data)[0]] == [None, "Second"]
+    with pytest.raises(pdfium.PdfiumError):
+        pdfium.render_page(data, 0, 612)
 
 
 def test_page_that_cannot_be_read_is_not_an_empty_page(monkeypatch):
@@ -162,32 +162,17 @@ def test_text_about_encryption_does_not_make_a_file_protected(line):
     page = text_at(72, 700, line)
 
     whole = pdf(page, page)
-    for data in (with_object_stream(page, page, hybrid=True), whole[:-40], whole[:whole.rfind(b"trailer")]):
+    for data in (whole[:-40], whole[:whole.rfind(b"trailer")]):
         assert pdfium.extract_text(data) == f"{line}\n{line}"
 
 
 def test_comments_after_a_stream_do_not_matter():
     page = text_at(72, 700, "about /Encrypt 5 0 R")
     comments = b"endstream % a comment\n% another one\nendobj"
-    data = with_object_stream(page, page, hybrid=True, edit=lambda part: part.replace(b"endstream\nendobj", comments))
+    data = pdf(page, page).replace(b"endstream\nendobj", comments)[:-40]
+    assert comments in data
 
     assert pdfium.extract_text(data) == "about /Encrypt 5 0 R\nabout /Encrypt 5 0 R"
-
-
-@pytest.mark.parametrize("mention, first", [
-    (b"% before: /Root 9 0 R\n", "First"),
-    (b"<</Size 11/Root 1 0 R>> % before: /Root 9 0 R\n", "First"),
-    (b"11 0 obj\n(before: /Root 9 0 R)\nendobj\n", "First"),
-    (b"/Root 9 0 R\n", "First"),
-], ids=["comment", "comment behind a trailer", "text", "no object"])
-@pytest.mark.parametrize("second", ["Second", ""])  # The page that PDFium can load may be a scan without text.
-def test_missing_page_is_never_taken_from_an_older_catalog(mention, first, second):
-    data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, second), hybrid=True)
-    older = b"9 0 obj\n<</Type/Catalog/Pages 10 0 R>>\nendobj\n10 0 obj\n<</Type/Pages/Count 2/Kids[4 0 R 3 0 R]>>\nendobj\n"
-    table = data.rfind(b"\nxref\n") + 1
-    data = data[:table] + older + data[table:data.rfind(b"startxref")] + mention + b"startxref\n%d\n%%%%EOF\n" % (table + len(older))
-
-    assert [text for text, _boxes in pdfium.read_pages(data)[0]] == [first, second]
 
 
 @pytest.mark.parametrize("cut", [7, 40, 150, 0.02, 0.05, 0.1, 0.3, 0.5])
