@@ -289,6 +289,12 @@ def load_paper_specs_from_file(list_path):
     return specs
 
 
+_NOTES_HEADING = re.compile(
+    r'^\s*(?:foot|end)?notes?\s*:?\s*$|^\s*(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
+    r'anmerkungen|danksagung|anhang)\b.{0,40}$', re.IGNORECASE | re.MULTILINE)
+_AUTHOR_AND_YEAR = re.compile(r'(?s)^\s*\[\d+\]\s+(?=.*\b(?:19|20)\d{2}\b)(?=.{0,60}(?:\w,\s*[A-Z]\.|\b[A-Z]\.\s*[A-Z][a-z]))')
+
+
 class ArxivReferenceChecker:
     # Counts of lost LLM chunks or missing printed entries in the last parsed
     # bibliography, else None.
@@ -5355,9 +5361,16 @@ class ArxivReferenceChecker:
     def _note_missing_entries(self, references, entries, bibliography_text):
         """Report the printed entries of a numbered list that have no row."""
         every_entry = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
-        # Before the first and after the last reference there can be other numbered text, such as footnotes.
-        likely = [index for index, entry in enumerate(every_entry) if self._is_likely_reference(entry)]
-        numbers = [self._printed_entry_number(entry) for entry in every_entry[likely[0]:likely[-1] + 1]]
+        # Before the first and after the last extracted reference there can be other numbered text, such as footnotes.
+        extracted = {ref.get('entry_number') for ref in references}
+        heading = next((index for index, entry in enumerate(every_entry) if _NOTES_HEADING.search(entry)), len(every_entry))
+        certain = [index for index, entry in enumerate(every_entry)
+                   if self._printed_entry_number(entry) in extracted or index <= heading and _AUTHOR_AND_YEAR.search(entry)]
+        every_entry = every_entry[certain[0]:certain[-1] + 1] if certain else []
+        entries = [entry for entry in entries if entry in every_entry]
+        if not entries:
+            return
+        numbers = [self._printed_entry_number(entry) for entry in every_entry]
         if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
             # What does not look like a reference can be other text, unless the numbers run on.
             numbers = [self._printed_entry_number(entry) for entry in entries]

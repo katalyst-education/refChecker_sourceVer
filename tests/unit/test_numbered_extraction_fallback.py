@@ -538,6 +538,33 @@ def test_a_printed_entry_that_does_not_look_like_a_reference_is_reported(llm, po
         {'missing_entries': 1, 'total_entries': 4, 'missing_numbers': missing} if missing else None)
 
 
+REFERENCES = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in (1, 2, 3)]
+NOTE = 'This article was originally submitted in 2024. The views expressed are those of the authors.'
+
+
+@pytest.mark.parametrize('lines', [
+    [*REFERENCES, f'[4] {NOTE}'],
+    [*REFERENCES, '', 'Footnotes', '', '[4] A. Author, who is now at the Institute of Tests, wrote this in 2024.'],
+    [*REFERENCES, '', 'Anmerkungen:', '[4] Data from 2024 are at https://example.org/data', f'[5] {NOTE}'],
+    [f'[1] {NOTE}', *(f'[{index + 1}]{row[3:]}' for index, row in enumerate(REFERENCES, 1))],
+], ids=['note', 'footnote with a name', 'two notes', 'note before the list'])
+def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+
+    assert len(checker.parse_references('\n'.join(lines))) >= 3
+    assert checker.incomplete_extraction is None
+
+
+def test_a_missing_last_entry_is_reported():
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    checker._numbered_regex_complete = lambda *_: False
+    checker._sound_numbered_row = lambda row: None if row and row.get('entry_number') == 3 else row
+
+    checker.parse_references('\n'.join([*REFERENCES[:2], '[3] Author, A.: A last reference. In: Tests, 2024, pp. 1']))
+
+    assert checker.incomplete_extraction == {'missing_entries': 1, 'total_entries': 3, 'missing_numbers': [3]}
+
+
 def test_the_offline_parser_completes_a_partial_answer():
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     checker.llm_extractor = Mock()
