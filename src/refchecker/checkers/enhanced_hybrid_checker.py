@@ -30,7 +30,6 @@ Usage:
 import json
 import hashlib
 import logging
-import math
 import os
 import random
 import re
@@ -1145,10 +1144,10 @@ class EnhancedHybridReferenceChecker:
                 'metadata_conflict', 'unresolved',
             }:
                 raise ValueError('unknown decision')
-            confidence = float(decision.get('confidence') or 0.0)
-            if math.isnan(confidence):
-                raise ValueError('confidence is not a number')
-            decision['confidence'] = max(0.0, min(1.0, confidence))
+            confidence = decision.get('confidence') or 0.0
+            if isinstance(confidence, bool) or not 0.0 <= float(confidence) <= 1.0:  # Also not NaN.
+                raise ValueError('unusable confidence')
+            decision['confidence'] = float(confidence)
             return decision
         except Exception as exc:
             # The text of the error can contain the answer, and so the content of a private document.

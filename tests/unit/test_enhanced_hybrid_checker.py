@@ -915,6 +915,10 @@ def test_llm_only_adjudicates_unresolved_candidates_that_pass_identity_gate():
 @pytest.mark.parametrize('answer', [
     '{"decision": "accept_cited_authors", "confidence": "high, as in Private title"}',
     '{"decision": "accept_cited_authors", "confidence": NaN}',
+    '{"decision": "accept_cited_authors", "confidence": Infinity}',
+    '{"decision": "accept_cited_authors", "confidence": 1e999}',
+    '{"decision": "accept_cited_authors", "confidence": true}',
+    '{"decision": "accept_cited_authors", "confidence": 95}',
     '{"decision": "Private title", "confidence": 0.9}',
     'Private title',
     '["Private title"]',
