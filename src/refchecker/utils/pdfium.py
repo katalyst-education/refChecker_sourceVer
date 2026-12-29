@@ -87,6 +87,7 @@ def read_pages(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize, seconds
     The second value tells whether pages are missing because time was up.
 
     boxes has four numbers per character: x0, y0, x1, y1 as a share of the page image, from the top left.
+    The text of a page that cannot be read is None.
     """
     return _call("read_pages", source, start, stop, max_chars, seconds)
 
@@ -94,7 +95,7 @@ def read_pages(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize, seconds
 def extract_text(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize):
     """Text of the pages, or a little more than max_chars of it. PdfiumUnavailable has the text read until time was up."""
     pages, out_of_time = read_pages(source, start, stop, max_chars, seconds=TIMEOUT_SECONDS / 2)
-    text = "\n".join(text.strip() for text, _boxes in pages).strip()
+    text = "\n".join((text or "").strip() for text, _boxes in pages).strip()
     if out_of_time:
         raise PdfiumUnavailable(f"only {len(pages)} pages were read in time", text)
     return text

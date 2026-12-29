@@ -4796,6 +4796,8 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
             if not old_m or not new_m or old_m == new_m:
                 continue
             for number, page in enumerate(pages):
+                if not page.readable:  # The first occurrence may be there.
+                    break
                 hits = page.search(old_m)
                 if hits:  # annotate the first occurrence only (the marker's offset)
                     marks.strike_out(number, hits[0])

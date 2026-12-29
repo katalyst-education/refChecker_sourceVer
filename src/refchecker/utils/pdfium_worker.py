@@ -16,6 +16,7 @@ import threading
 import time
 from array import array
 from contextlib import closing, contextmanager
+from functools import cached_property
 from pathlib import Path
 
 import pypdfium2
@@ -28,20 +29,62 @@ LONGEST_CALL_SECONDS = 60
 RETIRE_ABOVE = 256 * 1024 * 1024
 MAX_CHARS_PER_PAGE = 100_000  # The fullest of 11,000 real pages has 77,000.
 MAX_OBJECTS_PER_PAGE = 100_000  # Whether text beyond them is cut off is not checked.
+MAX_REPAIR_BYTES = 128 * 1024 * 1024  # A repair needs two copies of the file in memory.
 _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break follows.
 
 
 # ---- operations; a source is a path or the bytes of a file ---------------
 
 
-def _open(source):
-    try:
-        return pypdfium2.PdfDocument(source)
-    except pypdfium2.PdfiumError:
-        completed = with_new_end(source)
-        if not completed:
-            raise
-        return pypdfium2.PdfDocument(completed)
+class _Document:
+    """A PDF. What PDFium cannot load is taken from a copy with a new trailer, see with_new_end."""
+
+    def __init__(self, source):
+        self._source = source
+        try:
+            self._document = pypdfium2.PdfDocument(source)
+        except pypdfium2.PdfiumError:
+            completed = with_new_end(source)
+            if not completed:
+                raise
+            self._document = pypdfium2.PdfDocument(completed)
+
+    def __len__(self):
+        return len(self._document)
+
+    @cached_property
+    def _repaired(self):
+        size = len(self._source) if isinstance(self._source, bytes) else os.path.getsize(self._source)
+        completed = with_new_end(self._source) if size <= MAX_REPAIR_BYTES else None
+        try:
+            document = pypdfium2.PdfDocument(completed) if completed else None
+        except pypdfium2.PdfiumError:
+            return None
+        return document if document and len(document) == len(self) else None
+
+    @contextmanager
+    def page(self, index, forms=False):
+        try:
+            page = _load_page(self._document, index, forms)
+        except pypdfium2.PdfiumError:
+            if not self._repaired:
+                raise
+            page = _load_page(self._repaired, index, forms)
+        with closing(page):
+            if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
+                page.set_cropbox(*page.get_mediabox())
+            yield page
+
+    def close(self):
+        self._document.close()
+        if self.__dict__.get("_repaired"):
+            self._repaired.close()
+
+
+def _load_page(document, index, forms):
+    if forms:
+        document.init_forms()  # Only then filled form fields can be drawn.
+    return document[index]
 
 
 def with_new_end(source):
@@ -60,32 +103,23 @@ def with_new_end(source):
     return data[:end] + b"\ntrailer\n<</Size 1/Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
 
 
-@contextmanager
-def _open_page(document, index):
-    with closing(document[index]) as page:
-        if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
-            page.set_cropbox(*page.get_mediabox())
-        yield page
-
-
 def page_count(source):
-    with closing(_open(source)) as document:
+    with closing(_Document(source)) as document:
         return len(document)
 
 
 def page_view(source, index):
     """Visible box (left, bottom, right, top) and clockwise rotation of a page."""
-    with closing(_open(source)) as document, _open_page(document, index) as page:
+    with closing(_Document(source)) as document, document.page(index) as page:
         return page.get_bbox(), page.get_rotation()
 
 
 def render_page(source, index, width, max_pixels):
     """Width, height, bytes per row and BGR pixels of a page; None if there is no such page."""
-    with closing(_open(source)) as document:
+    with closing(_Document(source)) as document:
         if not 0 <= index < len(document):
             return None
-        document.init_forms()  # Only then filled form fields can be drawn.
-        with _open_page(document, index) as page:
+        with document.page(index, forms=True) as page:
             page_width, page_height = page.get_size()
             height = max(1, math.ceil(width * page_height / page_width - 0.001))
             shrink = min(1, math.sqrt(max_pixels / (width * height)))
@@ -93,23 +127,25 @@ def render_page(source, index, width, max_pixels):
             with closing(pypdfium2.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)) as bitmap:
                 bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
                 raw.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, raw.FPDF_ANNOT)
-                if document.formenv:
-                    raw.FPDF_FFLDraw(document.formenv, bitmap, page, 0, 0, width, height, 0, raw.FPDF_ANNOT)
+                if page.formenv:
+                    raw.FPDF_FFLDraw(page.formenv, bitmap, page, 0, 0, width, height, 0, raw.FPDF_ANNOT)
                 return width, height, bitmap.stride, bytes(bitmap.buffer)
 
 
 def read_pages(source, start, stop, max_chars, seconds):
-    """Text and character boxes of pages, and whether time was up before there was enough text."""
+    """Text (None if unknown) and character boxes of pages, and whether time was up before there was enough text."""
     pages, chars, end = [], 0, time.monotonic() + seconds
-    with closing(_open(source)) as document:
+    with closing(_Document(source)) as document:
         stop = min(stop, len(document))
         for index in range(start, stop):
             try:
-                with _open_page(document, index) as page, closing(page.get_textpage()) as textpage:
+                with document.page(index) as page, closing(page.get_textpage()) as textpage:
                     pages.append(_characters(textpage, page.get_bbox(), page.get_rotation(), _clipped_texts(page)))
-            except (pypdfium2.PdfiumError, ZeroDivisionError):  # One damaged page does not hide the others.
+            except pypdfium2.PdfiumError:  # One damaged page does not hide the others.
+                pages.append((None, array("f")))
+            except ZeroDivisionError:  # The page has no area.
                 pages.append(("", array("f")))
-            chars += len(pages[-1][0].strip())
+            chars += len((pages[-1][0] or "").strip())
             if chars >= max_chars:
                 break
             if time.monotonic() > end and index + 1 < stop:

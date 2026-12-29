@@ -7,6 +7,7 @@ Thumbnails are cached on disk to avoid regeneration.
 import os
 import logging
 from functools import cached_property, lru_cache
+from itertools import takewhile
 import tempfile
 import time
 from pathlib import Path
@@ -33,6 +34,7 @@ PREVIEW_WIDTH = 1600  # Target width in pixels for preview/overlay
 
 # Texts that could not be looked up in this time count as not found.
 LOCATE_SECONDS = 30
+_LONG_TEXT = 40  # letters and digits
 
 
 def get_thumbnail_cache_path(
@@ -962,13 +964,33 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
     return [_rounded(rect) for rect in page.rects(words[start_i][1], words[end_i][2])[:max_rects]]
 
 
+def _find_full_text(pages, text):
+    """(page_index, rects) of the first occurrence of the text; None if no page has it, (None, []) if the place is unsure.
+
+    A page that cannot be read may have an earlier occurrence. After such a page only a long text that occurs once
+    counts: a whole reference or sentence is hardly ever repeated, but a title, a name or a number often is.
+    """
+    unsure, places = False, []
+    for pno, page in enumerate(pages):
+        unsure = unsure or not page.readable
+        rects = page.search(text)
+        if rects and not unsure:
+            return pno, rects
+        if rects:
+            places += [(pno, rects)] * len(page.find(text))
+    if not places:
+        return None
+    return places[0] if len(places) == 1 and sum(map(str.isalnum, text)) >= _LONG_TEXT else (None, [])
+
+
 def _search_pages_for_text(pages, text, max_rects=12):
     """Return (page_index, [normalized rects]) for the first page on which the
     text is found, else (None, []). Never fabricates a position. Rects are 0..1
     page-normalized so they overlay at any display size.
 
     The full text on any page comes first: a shorter part of it often occurs
-    on earlier pages, too. Match order per page after that (R13):
+    on earlier pages, too. Parts are not searched after a page that cannot be
+    read. Match order per page after that (R13):
       1. ``search`` for the first sentence (contiguous match).
       2. If that fails, a TOKEN-ANCHORED whole-sentence span (union of word
          rects between the fuzzy-aligned first + last words) — so a sentence
@@ -983,12 +1005,15 @@ def _search_pages_for_text(pages, text, max_rects=12):
     has_prefix_fallback = len(words) > 5
     full, *contiguous = cands[:-1] if has_prefix_fallback else cands
 
-    for pno, page in enumerate(pages):
-        hits = page.search(full)
-        if hits:
-            return pno, [_rounded(rect) for rect in hits[:max_rects]]
+    place = _find_full_text(pages, full)
+    if place:
+        pno, hits = place
+        return pno, [_rounded(rect) for rect in hits[:max_rects]]
 
-    for pno, page in enumerate(pages):
+    def pages_before_damage():
+        return enumerate(takewhile(lambda page: page.readable, pages))
+
+    for pno, page in pages_before_damage():
         rects = []
         # 1) contiguous search for the first sentence.
         for needle in contiguous:
@@ -1008,7 +1033,7 @@ def _search_pages_for_text(pages, text, max_rects=12):
     #    on every page), so a short prefix highlight is better than nothing.
     if has_prefix_fallback:
         prefix = cands[-1]
-        for pno, page in enumerate(pages):
+        for pno, page in pages_before_damage():
             if len(prefix) < 8:
                 break
             hits = page.search(prefix)

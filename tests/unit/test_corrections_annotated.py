@@ -23,7 +23,7 @@ import pytest
 
 from backend import export
 from refchecker.utils import pdfium
-from tests.unit.pdf_page_samples import annotations, pdf as make_pdf, text_at
+from tests.unit.pdf_page_samples import annotations, pdf as make_pdf, text_at, without_page
 
 
 # --------------------------------------------------------------------------- #
@@ -122,6 +122,20 @@ def test_annotate_renumber_markers(tmp_path):
 
     contents = [entry.get("/Contents", "") for _, entry in annotations(out)]
     assert any("[9]" in c and "[10]" in c for c in contents), contents
+
+
+def test_marker_after_an_unreadable_page_is_not_annotated(tmp_path, monkeypatch):
+    """The first [9] may be on the page that cannot be read."""
+    from backend import main as backend_main
+    from backend.pdf_annotations import CorrectionMarks
+
+    monkeypatch.setattr(CorrectionMarks, "save", lambda self, path: None)
+
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(without_page(make_pdf("", text_at(40, 740, "Shown [9]"), text_at(40, 740, "Shown [9]")), 1))
+
+    shifts = [{"offset": 0, "marker": "[9]", "new_marker": "[10]", "numbers": [9]}]
+    assert backend_main._annotate_pdf_corrections(str(pdf), [], shifts, str(tmp_path), check_id=7) is None
 
 
 def test_annotate_returns_none_when_no_corrections(tmp_path):

@@ -41,7 +41,7 @@ class PdfPages:
         except pdfium.PdfiumError:
             batch = []
         self._seconds -= time.monotonic() - start
-        self._chars += sum(len(text) for text, _boxes in batch)
+        self._chars += sum(len(text or "") for text, _boxes in batch)
         self._pages += [PageText(text, boxes) for text, boxes in batch]
         if not batch:
             self._count = len(self._pages)
@@ -50,12 +50,17 @@ class PdfPages:
 
 class PageText:
     def __init__(self, text, boxes):
-        self._text = text
+        self.readable = text is not None  # Nothing is known about the text of a damaged page.
+        self._text = text or ""
         self._boxes = boxes
         self._searchable = None
 
     def search(self, needle):
         """Rectangles of all occurrences, one per line of text."""
+        return [rect for start, end in self.find(needle) for rect in self.rects(start, end)]
+
+    def find(self, needle):
+        """(start, end) of all occurrences; the positions are for rects."""
         if self._searchable is None:
             self._searchable = _searchable(self._text)
         text, positions = self._searchable
@@ -64,13 +69,13 @@ class PageText:
             if len(needle) < _MIN_PART:
                 return []
         needle = _searchable(needle)[0]
-        rects = []
+        found = []
         start = text.find(needle) if needle else -1
         while start >= 0:
             end = start + len(needle)
-            rects += self.rects(positions[start], positions[end - 1] + 1)
+            found.append((positions[start], positions[end - 1] + 1))
             start = text.find(needle, end)
-        return rects
+        return found
 
     @cached_property
     def words(self):

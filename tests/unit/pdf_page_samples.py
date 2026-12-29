@@ -1,6 +1,7 @@
 """Small PDFs with exact geometry, for the tests of page images, search and annotations."""
 
 import io
+import struct
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject,
@@ -37,6 +38,36 @@ def pdf(*contents, size=(612, 792), rotate=0, cropbox=None):
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+def without_page(data, index):
+    """The page tree still lists the page, but its object is missing."""
+    writer, out = PdfWriter(io.BytesIO(data)), io.BytesIO()
+    writer._objects[writer.pages[index].indirect_reference.idnum - 1] = None
+    writer.write(out)
+    return out.getvalue()
+
+
+def hybrid(first, second):
+    """Two pages. Only /XRefStm, for readers of PDF 1.5 and later, tells where the first one is; PDFium does not find it."""
+    def stream(entries, data):
+        return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
+
+    page = (b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1"
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>")
+    objects = {1: b"<</Type/Catalog/Pages 2 0 R>>", 2: b"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>", 4: page % 6,
+               5: stream(b"", first.encode()), 6: stream(b"", second.encode()),
+               7: stream(b"/Type/ObjStm/N 1/First 4", b"3 0 " + page % 5)}
+    data, places = b"%PDF-1.5\n", {}
+    for number, item in objects.items():
+        places[number] = len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, item)
+    hidden = places[8] = len(data)
+    data += b"8 0 obj\n%s\nendobj\n" % stream(b"/Type/XRef/Size 9/W[1 4 2]/Index[3 1]/Root 1 0 R", struct.pack(">BIH", 2, 7, 0))
+    table = len(data)
+    rows = {number: b"%010d 00000 n \n" % place for number, place in places.items()}
+    data += b"xref\n0 3\n0000000000 65535 f \n" + rows[1] + rows[2] + b"4 5\n" + b"".join(rows[n] for n in range(4, 9))
+    return data + b"trailer\n<</Size 9/Root 1 0 R/XRefStm %d>>\nstartxref\n%d\n%%%%EOF\n" % (hidden, table)
 
 
 def filled_form(rect=(100, 400, 200, 450)):

@@ -10,6 +10,8 @@ also fails. Rects stay normalized 0..1 and a position is never fabricated.
 
 import textwrap
 
+import pytest
+
 from backend import thumbnail
 from backend.pdf_text import PdfPages
 from backend.thumbnail import (
@@ -17,7 +19,7 @@ from backend.thumbnail import (
     _search_pages_for_text,
     _token_anchored_span_on_page,
 )
-from tests.unit.pdf_page_samples import pdf as make_pdf, text_at
+from tests.unit.pdf_page_samples import hybrid, pdf as make_pdf, text_at, without_page
 
 # A sentence laid into the PDF with a HARD line break + hyphenation ("bench-\nmark").
 # The needle below is the clean extracted form (no break).
@@ -165,6 +167,38 @@ def test_full_title_on_a_later_page_beats_its_beginning_on_an_earlier_one(tmp_pa
                              text_at(72, 700, title)))
 
     assert locate_text_spans_in_pdf(str(pdf), [{"text": title}])[0]["page"] == 1
+
+
+_LONG = "Papineni, K.: Bleu, a method for the automatic evaluation of translations"
+
+
+@pytest.mark.parametrize("text, pages, expected", [
+    ("Short title", ["Short title", None, "Short title"], 0),
+    ("Short title", ["", None, "Short title"], None),
+    (_LONG, ["", None, _LONG], 2),
+    (_LONG, ["", None, _LONG, _LONG], None),
+    (_LONG, ["", None, f"{_LONG} {_LONG}"], None),
+    (_LONG, ["", None, "", _LONG[:-2]], None),
+    (_LONG, [_LONG[:-2], None, _LONG, _LONG], None),
+    (_LONG, [_LONG[:-2], None], 0),
+], ids=["before", "short", "long", "long on two pages", "long twice on a page", "only its beginning",
+        "its beginning before", "its beginning before, nowhere complete"])
+def test_page_that_cannot_be_read_may_have_the_first_occurrence(tmp_path, text, pages, expected):
+    pdf = tmp_path / "paper.pdf"
+    data = make_pdf(*(text_at(20, 700, page or "", size=6) for page in pages))
+    pdf.write_bytes(without_page(data, pages.index(None)))
+
+    found = locate_text_spans_in_pdf(str(pdf), [{"text": text, "ref_text": text}])[0]
+
+    assert (found["page"], found["ref_page"]) == (expected, expected)
+    assert found["found"] is found["ref_found"] is (expected is not None)
+
+
+def test_text_is_found_on_a_page_that_only_a_repaired_copy_shows(tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(hybrid(text_at(72, 700, "Short title"), text_at(72, 700, "Short title")))
+
+    assert locate_text_spans_in_pdf(str(pdf), [{"text": "Short title"}])[0]["page"] == 0
 
 
 def test_texts_count_as_not_found_when_time_is_up(tmp_path, monkeypatch):
