@@ -64,11 +64,14 @@ def test_note_keeps_title_and_text(tmp_path):
 def test_note_stands_at_the_end_of_the_text_on_a_turned_page(tmp_path, rotate):
     rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle in a haystack"), rotate=rotate))
     view = pdfium.page_view(target, 0)
-    end = max(view.to_page(rect[0], rect[1])[0], view.to_page(rect[2], rect[3])[0])
+    top_right = [max(values) for values in zip(view.to_page(rect[0], rect[1]), view.to_page(rect[2], rect[3]))]
+
+    if rotate == 270:  # The note is drawn upright, down from its corner. It must not cover the end of the text.
+        top_right[0] += 16
 
     note = annotations(target)[1][1]
 
-    assert note["/Rect"][0] == pytest.approx(end, abs=0.1)
+    assert (note["/Rect"][0], note["/Rect"][3]) == pytest.approx(top_right, abs=0.1)
 
 
 def test_note_stands_at_the_end_of_text_that_is_turned_with_the_page(tmp_path):

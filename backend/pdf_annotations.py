@@ -89,8 +89,10 @@ class _CorrectionWriter:
         end = x1, y0
         left, bottom, right, top = _box([self._point(page, x0, y0), self._point(page, x1, y1)])
         if right - left > top - bottom:  # The text is not turned itself, so it turns with the page.
-            end = {90: (x1, y1), 180: (x0, y1)}.get(self._views[page].rotation, end)
+            end = {90: (x1, y1), 180: (x0, y1), 270: (x0, y0)}.get(self._views[page].rotation, end)
         x, y = self._point(page, *end)
+        if end == (x0, y0):  # Here the note, which is not turned, would cover the end of the text.
+            x += _NOTE_SIZE
         self._add(page, "/Text", (x, y - _NOTE_SIZE, x + _NOTE_SIZE, y), (1, 1, 0), _PRINT | _FIXED_SIZE_AND_DIRECTION,
                   self._drawing(_NOTE_ICON, (0, 0, _NOTE_SIZE, _NOTE_SIZE)), {
                       "/Name": NameObject("/Note"), "/T": TextStringObject(title), "/Contents": TextStringObject(text)})
