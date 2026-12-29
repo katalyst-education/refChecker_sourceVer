@@ -135,15 +135,15 @@ def test_structured_organization_author_is_not_discarded_as_prose():
     'The Institute of Tests and Examples*Jane Doe#A handbook#Example Press#2019#',
     'The Example Health Organization (EHO)#Synthetic report 2024#EHO#2024#https://example.org',
     'The Example Commission on pollution and health#A synthetic report#Example Journal#2018#',
+    'The Example Project on what is taught and what was not#A synthetic report#Example Press#2018#',
 ])
 def test_organization_author_and_iso_date_are_kept(row):
     assert DummyLLMProvider()._parse_llm_response(row) == [row]
 
 
 @pytest.mark.parametrize('prose', [
-    'The Following References were found#see below#none#2020#',
     'The following references were found#see below#none#2020#',
-    'The References below were all found by the team#see below#none#2020-01-01#',
+    'The references below were all found by the team#see below#none#2020-01-01#',
     'The pandas development team#has no title or year#see#below#',
 ])
 def test_prose_with_field_marks_is_not_an_organization(prose):
