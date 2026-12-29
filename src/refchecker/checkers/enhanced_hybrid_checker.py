@@ -1145,6 +1145,8 @@ class EnhancedHybridReferenceChecker:
             }:
                 raise ValueError('unknown decision')
             confidence = decision.get('confidence')
+            if isinstance(confidence, str) and not re.fullmatch(r'\s*\d?\.?\d+\s*', confidence):
+                raise ValueError('unusable confidence')
             if isinstance(confidence, bool) or not 0.0 <= float(confidence) <= 1.0:  # Also not NaN.
                 raise ValueError('unusable confidence')
             decision['confidence'] = float(confidence)

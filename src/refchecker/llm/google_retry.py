@@ -73,7 +73,7 @@ def extract_google_response_text(response: Any) -> str:
     try:
         text = getattr(response, 'text', None)
     except (AttributeError, TypeError, ValueError) as exc:
-        logger.debug('Google response.text accessor failed: %s', exc)
+        logger.debug('Google response.text accessor failed: %s', error_kind(exc))
         return ''
     return text if isinstance(text, str) else ''
 

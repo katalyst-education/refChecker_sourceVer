@@ -921,6 +921,7 @@ def test_llm_only_adjudicates_unresolved_candidates_that_pass_identity_gate():
     '{"decision": "accept_cited_authors", "confidence": 95}',
     '{"decision": "accept_cited_authors", "confidence": false}',
     '{"decision": "accept_cited_authors", "confidence": ""}',
+    '{"decision": "accept_cited_authors", "confidence": "0_1"}',
     '{"decision": "accept_cited_authors", "confidence": null}',
     '{"decision": "accept_cited_authors", "confidence": []}',
     '{"decision": "Private title", "confidence": 0.9}',

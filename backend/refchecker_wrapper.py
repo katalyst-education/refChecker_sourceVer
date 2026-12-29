@@ -60,7 +60,7 @@ from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceC
 from refchecker.checkers.webpage_checker import WebPageChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.inline_citation_checker import audit_citation_numbering, audit_converted_document_citations
-from refchecker.llm.base import incomplete_extraction
+from refchecker.llm.base import error_kind, incomplete_extraction
 from refchecker.core.issue_policy import count_raw_errors
 from backend.reference_status import effective_reference_status, is_source_unavailable
 from refchecker.utils.arxiv_utils import download_arxiv_paper_pdf, get_arxiv_paper_by_id, get_bibtex_content
@@ -1843,7 +1843,7 @@ class ProgressRefChecker:
         try:
             raw = await asyncio.to_thread(self.llm._call_llm, prompt)
         except Exception as e:
-            logger.debug("LLM context call failed: %s", e)
+            logger.debug("LLM context call failed: %s", error_kind(e))
             return 0
 
         if not raw:
