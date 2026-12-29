@@ -77,6 +77,17 @@ def test_note_stands_at_the_end_of_the_text_on_a_turned_page(tmp_path, rotate):
     assert (note["/Rect"][0], note["/Rect"][3]) == pytest.approx(top_right, abs=0.1)
 
 
+@pytest.mark.parametrize("cropbox", [(148, 590, 192, 640), (120, 590, 192, 612), (148, 560, 230, 612)])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_note_is_visible_at_the_edge_of_the_page(tmp_path, rotate, cropbox):
+    def yellow(box):
+        _rect, target = _marked(tmp_path, pdf(text_at(150, 600, "Needle"), rotate=rotate, cropbox=box))
+        image = pdfium.render_page(target, 0, 4 * (box[3] - box[1] if rotate % 180 else box[2] - box[0]))
+        return sum(red > 200 and green > 200 and blue < 100 for red, green, blue in image.getdata())
+
+    assert yellow(cropbox) > 0.9 * yellow((100, 550, 250, 650)) > 0
+
+
 def test_note_stands_at_the_end_of_text_that_is_turned_with_the_page(tmp_path):
     upright = "q 0 1 -1 0 300 200 cm " + text_at(0, 0, "Needle in a haystack") + "Q"
     rect, target = _marked(tmp_path, pdf(upright, rotate=90))

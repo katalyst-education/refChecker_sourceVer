@@ -90,12 +90,23 @@ class _CorrectionWriter:
         x, y = self._point(page, *end)
         if end == (x0, y0):  # Here the note, which is not turned, would cover the end of the text.
             x += _NOTE_SIZE
+        x, y = self._within_page(page, x, y)
         self._add(page, "/Text", (x, y - _NOTE_SIZE, x + _NOTE_SIZE, y), (1, 1, 0), _PRINT | _FIXED_SIZE_AND_DIRECTION,
                   self._drawing(_NOTE_ICON, (0, 0, _NOTE_SIZE, _NOTE_SIZE)), {
                       "/Name": NameObject("/Note"), "/T": TextStringObject(title), "/Contents": TextStringObject(text)})
 
     def save(self, path):
         self._writer.write(path)
+
+    def _within_page(self, page, x, y):
+        """The corner of a note moved so that all of it is visible, also at the edge of the page.
+
+        The note goes right and down from its corner, as the page is seen. Some readers turn it with the page, however.
+        """
+        (left, bottom, right, top), rotation = self._views[page]
+        left += _NOTE_SIZE * (rotation in (180, 270))
+        top -= _NOTE_SIZE * (rotation in (90, 180))
+        return max(left, min(x, right - _NOTE_SIZE)), min(top, max(y, bottom + _NOTE_SIZE))
 
     def _point(self, page, x, y):
         return self._views[page].to_page(x, y)
