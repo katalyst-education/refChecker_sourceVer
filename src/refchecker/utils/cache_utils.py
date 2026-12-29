@@ -50,9 +50,8 @@ logger = logging.getLogger(__name__)
 
 # Re-extract cached rows for the venue, locator/date and wrapped-hyphen fixes. v15 also drops
 # rows cached under v14 while the thesis/report typing and the print variants still changed.
-# v16 drops lists cached although LLM blocks of them were lost, v17 those with omitted entries.
-# v18 reads more rows with an organization as the author.
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v18'
+# v16 drops lists cached although LLM blocks of them were lost.
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v17'
 
 
 # The cache is shared, so the entry of a paper may only be filled with that paper.

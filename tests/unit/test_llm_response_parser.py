@@ -3,8 +3,6 @@ import os
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
 
 from refchecker.llm.base import LLMProvider
@@ -126,28 +124,6 @@ def test_structured_organization_author_is_not_discarded_as_prose():
     answer = '\n\n'.join([*prose, '\n'.join(rows)])
 
     assert provider._parse_llm_response(answer) == rows
-
-
-@pytest.mark.parametrize('row', [
-    'The pandas development team#pandas-dev/pandas: Pandas#Zenodo#2020#https://doi.org/10.5281/zenodo.0000000',
-    'The scikit-learn developers#User guide#scikit-learn.org#2019-06#',
-    'The Unicode Consortium#The Unicode Standard#Unicode, Inc.#2019-06-12#https://example.org',
-    'The Institute of Tests and Examples*Jane Doe#A handbook#Example Press#2019#',
-    'The Example Health Organization (EHO)#Synthetic report 2024#EHO#2024#https://example.org',
-    'The Example Commission on pollution and health#A synthetic report#Example Journal#2018#',
-    'The Example Project on what is taught and what was not#A synthetic report#Example Press#2018#',
-])
-def test_organization_author_and_iso_date_are_kept(row):
-    assert DummyLLMProvider()._parse_llm_response(row) == [row]
-
-
-@pytest.mark.parametrize('prose', [
-    'The following references were found#see below#none#2020#',
-    'The references below were all found by the team#see below#none#2020-01-01#',
-    'The pandas development team#has no title or year#see#below#',
-])
-def test_prose_with_field_marks_is_not_an_organization(prose):
-    assert DummyLLMProvider()._parse_llm_response(prose) == []
 
 
 def test_empty_extraction_response_is_not_cached(tmp_path):

@@ -324,9 +324,7 @@ class LLMProviderMixin:
             ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
             return [part.strip() for part in ref_text.splitlines() if part.strip()]
 
-        date_field = re.compile(r'(?:[12]\d{3}(?:[a-z]|-\d{2}(?:-\d{2})?)?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
-        group_words = {'collaboration', 'community', 'consortium', 'contributors', 'developers',
-                       'foundation', 'group', 'press', 'project', 'team'}
+        date_field = re.compile(r'(?:[12]\d{3}[a-z]?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
 
         def looks_like_complete_reference(ref_text: str) -> bool:
             segments = [segment.strip() for segment in ref_text.split('#') if segment.strip()]
@@ -341,13 +339,10 @@ class LLMProviderMixin:
 
         def looks_like_organization_row(ref: str) -> bool:
             # "The Example Team" looks like prose unless its metadata is structured.
+            if not (ref.startswith('The ') and ref[4:5].isupper()):
+                return False
             fields = [part.strip() for part in ref.split('#', 4)]
             if len(fields) < 4 or not fields[1]:
-                return False
-            article, *words = fields[0].split('*')[0].split() or ['']
-            if article != 'The' or not words:
-                return False
-            if not words[0][0].isupper() and not (len(words) <= 4 and words[-1].lower() in group_words):
                 return False
             date = fields[2] if len(fields) == 4 and fields[3].startswith(('http://', 'https://')) else fields[3]
             return bool(date_field.fullmatch(date))
@@ -1519,5 +1514,5 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
             )
             return content
         except Exception as exc:
-            logger.error("LM Studio API call failed: %s", exc)
+            logger.error("LM Studio API call failed: %s", error_kind(exc))
             raise

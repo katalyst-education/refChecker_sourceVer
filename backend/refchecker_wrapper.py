@@ -3439,7 +3439,7 @@ class ProgressRefChecker:
                         self._incomplete_extraction = incomplete_extraction(llm_refs)
                         return processed, 'llm'
                 except Exception as e:
-                    logger.warning(f"llm-only extraction failed: {e}")
+                    logger.warning(f"llm-only extraction failed: {error_kind(e)}")
                 return [], 'llm'
             if extraction_mode == 'llm-only':
                 logger.warning("extraction_mode=llm-only but no LLM is configured")
@@ -3484,7 +3484,7 @@ class ProgressRefChecker:
                         except Exception as e:
                             error_msg = str(e)
                             error_lower = error_msg.lower()
-                            logger.warning(f"LLM fallback failed: {e}")
+                            logger.warning(f"LLM fallback failed: {error_kind(e)}")
                             # Surface quota/auth errors so the user knows
                             if "429" in error_msg or "quota" in error_lower or "rate" in error_lower or "exceeded" in error_lower:
                                 await self.emit_progress("extracting", {
