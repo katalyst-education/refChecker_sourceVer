@@ -38,7 +38,8 @@ The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plai
 Deleting a check also deletes its uploaded file or pasted text, its saved source
 bibliography, and the text, images, and PDFs made from the document for display. A file that another check uses, such as a re-check, stays
 until that check is deleted too. With a cache folder outside the data folder, the text and PDFs
-made for display stay there until the cache is cleared. The extraction, LLM, and source caches and the debug run
+made for display stay there until the cache is cleared. Do not point the cache of another
+installation into this data folder: files made for display are named by the number of the check. The extraction, LLM, and source caches and the debug run
 folders are not touched, nor are files left behind by checks deleted in earlier versions.
 
 ## Extraction

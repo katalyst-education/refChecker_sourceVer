@@ -10,7 +10,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import aiosqlite
 
@@ -37,16 +37,19 @@ def _upload(path: str) -> str:
     return stem if suffix.lower() == ".txt" and _is_converted(stem) else path
 
 
+def _real(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return ""
+
+
 def _identity(path: str) -> set:
     """Two paths that share an entry are taken for the same document.
 
     Stored names are unique, so the name alone is enough, wherever the folder was.
     """
-    try:
-        real = os.path.realpath(path)
-    except (OSError, ValueError):
-        real = path
-    return {unicodedata.normalize("NFC", _upload(name)).casefold() for name in (os.path.basename(path), real)}
+    return {unicodedata.normalize("NFC", _upload(name)).casefold() for name in (os.path.basename(path), _real(path) or path)}
 
 
 def _stored_file(path: str, source_type: str) -> Optional[Path]:
@@ -107,10 +110,10 @@ def _delete(checks: List[Mapping[str, Any]], named: List[str], protected: List[P
 
 async def delete_unused(
     db_path: str, checks: List[Mapping[str, Any]], protected: List[Path], own_cache: bool,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], List[Path]]:
     """Delete the stored documents of these deleted checks that no check uses any more.
 
-    Returns the texts and images made from them, as a layout for scan_cache_dir().
+    Returns the texts and images made from them, as a layout for scan_cache_dir(), and the documents still used.
     """
     async with aiosqlite.connect(db_path) as db:
         await db.execute("PRAGMA busy_timeout=5000")
@@ -121,4 +124,5 @@ async def delete_unused(
             "UNION SELECT bibliography_source_path FROM check_history WHERE bibliography_source_path <> ''"
         ) as cursor:
             named = [row[0] for row in await cursor.fetchall()]
-    return await asyncio.to_thread(_delete, checks, named, protected, own_cache)
+    made = await asyncio.to_thread(_delete, checks, named, protected, own_cache)
+    return made, [Path(real) for real in map(_real, named) if real]

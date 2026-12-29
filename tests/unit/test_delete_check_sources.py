@@ -358,6 +358,31 @@ async def test_a_local_database_named_like_a_cache_file_stays(api, tmp_path, mon
     assert database.exists() and Path(f"{database}{ending}").exists()
 
 
+async def test_the_files_beside_a_linked_database_stay(api, tmp_path, monkeypatch):
+    database = tmp_path / "cache" / "openalex.db"
+    database.parent.mkdir()
+    log = Path(f"{database}-wal")
+    for path in (database, log):
+        path.write_bytes(b"Synthetic database")
+    (tmp_path / "linked.db").symlink_to(database)
+    monkeypatch.setenv("REFCHECKER_OPENALEX_DB_PATH", str(tmp_path / "linked.db"))
+    monkeypatch.setattr(api.main, "scan_cache_dir", lambda *_: ([str(database), str(log)], [], False))
+    await delete(api, (await start(api))[0])
+    assert database.exists() and log.exists()
+
+
+async def test_a_document_named_like_a_file_made_for_the_deleted_check_stays(api, tmp_path, monkeypatch):
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("REFCHECKER_CACHE_DIR", str(tmp_path))
+    check_id, _ = await start(api)
+    document = tmp_path / "paper_text" / f"{check_id}.txt"
+    document.parent.mkdir()
+    document.write_text("Synthetic")
+    await add(api, document)
+    await delete(api, check_id)
+    assert document.exists()
+
+
 async def test_a_local_database_among_the_uploads_stays(api, monkeypatch):
     database = stored(api, "openalex.db")
     monkeypatch.setenv("REFCHECKER_OPENALEX_DB_PATH", str(database))
