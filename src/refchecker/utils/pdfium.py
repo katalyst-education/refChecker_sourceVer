@@ -178,8 +178,13 @@ def _start_worker():
         command = [sys.executable, "--pdfium-worker"]
     else:  # -P: modules next to the script must not hide others.
         command = [sys.executable, "-P", str(Path(__file__).with_name("pdfium_worker.py"))]
-        # The start scripts add the source folders to sys.path. The worker has to find the same packages.
-        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(map(os.path.abspath, sys.path))}
+        # The start scripts add the source folders to sys.path. The worker has to find the same packages,
+        # but no other modules that happen to lie in the current folder.
+        current = os.path.abspath("")
+        paths = [path for path in map(os.path.abspath, sys.path) if path != current]
+        if os.path.isdir("backend"):
+            paths.append(current)
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
     return subprocess.Popen(command, env=environment,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -138,8 +138,13 @@ def test_annotation_can_retry_after_the_worker_times_out(tmp_path, monkeypatch):
     assert [entry['/Subtype'] for _, entry in annotations(target)] == ['/StrikeOut']
 
 
-def test_marks_are_written_from_a_source_tree_without_pythonpath(tmp_path):
-    """The start scripts add the source folders to sys.path; the PDF worker must find the same packages."""
+@pytest.mark.parametrize("current", [[], ["", os.curdir]], ids=["no current folder", "current folder"])
+def test_marks_are_written_from_a_source_tree_without_pythonpath(tmp_path, current):
+    """The start scripts add the source folders to sys.path; the PDF worker must find the same packages.
+
+    A module in the current folder must not replace one of them.
+    """
+    (tmp_path / "pypdfium2.py").write_text("raise ImportError('another module')")
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "a.pdf").write_bytes(pdf(text_at(150, 600, "Needle")))
     libraries = [os.path.abspath(path) for path in sys.path if Path(path).resolve() not in (root, root / "src")]
@@ -147,7 +152,7 @@ def test_marks_are_written_from_a_source_tree_without_pythonpath(tmp_path):
               "from backend.pdf_annotations import CorrectionMarks\n"
               "marks = CorrectionMarks('a.pdf'); marks.strike_out(0, (0.25, 0.2, 0.3, 0.25)); marks.save('marked.pdf')")
 
-    done = subprocess.run([sys.executable, "-c", server, str(root), *libraries], cwd=tmp_path, capture_output=True,
+    done = subprocess.run([sys.executable, "-c", server, *current, str(root), *libraries], cwd=tmp_path, capture_output=True,
                           env={**os.environ, "PYTHONPATH": os.pathsep.join(libraries)}, text=True, timeout=60)
 
     assert done.returncode == 0, done.stderr
