@@ -34,7 +34,6 @@ PREVIEW_WIDTH = 1600  # Target width in pixels for preview/overlay
 
 # Texts that could not be looked up in this time count as not found.
 LOCATE_SECONDS = 30
-_LONG_TEXT = 40  # letters and digits
 
 
 def get_thumbnail_cache_path(
@@ -967,20 +966,15 @@ def _token_anchored_span_on_page(page, text, max_rects=24, anchor_n=3):
 def _find_full_text(pages, text):
     """(page_index, rects) of the first occurrence of the text; None if no page has it, (None, []) if the place is unsure.
 
-    A page that cannot be read may have an earlier occurrence. After such a page only a long text that occurs once
-    counts: a whole reference or sentence is hardly ever repeated, but a title, a name or a number often is.
+    The place is unsure after a page that cannot be read, as that page may have an earlier occurrence.
     """
-    unsure, places = False, []
+    unsure = False
     for pno, page in enumerate(pages):
         unsure = unsure or not page.readable
         rects = page.search(text)
-        if rects and not unsure:
-            return pno, rects
         if rects:
-            places += [(pno, rects)] * len(page.find(text))
-    if not places:
-        return None
-    return places[0] if len(places) == 1 and sum(map(str.isalnum, text)) >= _LONG_TEXT else (None, [])
+            return (None, []) if unsure else (pno, rects)
+    return None
 
 
 def _search_pages_for_text(pages, text, max_rects=12):

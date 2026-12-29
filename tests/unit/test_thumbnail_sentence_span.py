@@ -175,7 +175,7 @@ _LONG = "Papineni, K.: Bleu, a method for the automatic evaluation of translatio
 @pytest.mark.parametrize("text, pages, expected", [
     ("Short title", ["Short title", None, "Short title"], 0),
     ("Short title", ["", None, "Short title"], None),
-    (_LONG, ["", None, _LONG], 2),
+    (_LONG, ["", None, _LONG], None),  # The same reference can be on the page that cannot be read.
     (_LONG, ["", None, _LONG, _LONG], None),
     (_LONG, ["", None, f"{_LONG} {_LONG}"], None),
     (_LONG, ["", None, "", _LONG[:-2]], None),
