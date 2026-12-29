@@ -75,6 +75,25 @@ describe('Citation numbering results', () => {
     expect(recheckCitationIntegrity).not.toHaveBeenCalled()
   })
 
+  it.each(['undefined', 'uncited', 'duplicate', 'gap'])('offers the action for a saved %s finding, whatever the order says', async type => {
+    const issue = { type, marker: '[Lum20a]', severity: 'high', detail: 'No matching reference.' }
+    recheckCitationIntegrity.mockResolvedValue({ data: clean })
+    render(<CitationIntegrity checkId={12} report={{
+      ...clean, scheme: 'alpha-key', ordering: { convention: 'alphabetical', consistent: true }, issues: [issue],
+    }} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check' }))
+    expect(await screen.findByText(/No numbering issues found/)).toBeVisible()
+    expect(screen.queryByText(issue.detail)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Re-check' })).toBeNull()
+  })
+
+  it('offers no action for a check that is not saved yet', () => {
+    render(<CitationIntegrity checkId={-1} report={inconsistent} />)
+
+    expect(screen.queryByRole('button', { name: 'Re-check' })).toBeNull()
+  })
+
   it('re-checks the same saved check and replaces the verdict with the server report', async () => {
     let resolve
     recheckCitationIntegrity.mockReturnValue(new Promise(done => { resolve = done }))

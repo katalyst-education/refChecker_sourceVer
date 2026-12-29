@@ -89,7 +89,7 @@ export default function CitationIntegrity({ checkId, report, onRechecked }) {
             {badge.label}
           </span>
         )}
-        {inconsistent && checkId > 0 && (
+        {(inconsistent || issues.length > 0) && checkId > 0 && (
           <Button type="button" size="sm" variant="secondary" disabled={checking} onClick={handleRecheck}>
             Re-check
           </Button>
