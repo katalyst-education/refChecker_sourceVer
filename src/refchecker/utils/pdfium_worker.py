@@ -68,7 +68,18 @@ class _Document:
             document = pypdfium2.PdfDocument(completed) if completed else None
         except pypdfium2.PdfiumError:
             return None
-        return document if document and len(document) == len(self) else None
+        return document if document and self._has_the_same_pages(document) else None
+
+    def _has_the_same_pages(self, other):
+        """Whether a repair found the pages of this file, not those of an earlier version of it."""
+        if len(other) != len(self):
+            return False
+        for index in range(len(self)):
+            try:
+                return _page_text(self._document, index) == _page_text(other, index)
+            except pypdfium2.PdfiumError:  # Try the next page.
+                continue
+        return True
 
     @contextmanager
     def page(self, index, forms=False):
@@ -87,6 +98,11 @@ class _Document:
         self._document.close()
         if self.__dict__.get("_repaired"):
             self._repaired.close()
+
+
+def _page_text(document, index):
+    with closing(document[index]) as page, closing(page.get_textpage()) as textpage:
+        return textpage.get_text_range()
 
 
 def _load_page(document, index, forms):
@@ -117,14 +133,14 @@ def with_new_end(source, protected=None):
 
 
 def _without_streams(data):
-    """The objects and trailers of a file. Its streams can contain any text, also about PDF files."""
+    """The objects and trailers of a file. Its streams and comments can contain any text, also about PDF files."""
     parts, start = [], 0
     for stream in _START_OF_STREAM.finditer(data):
         if stream.start() >= start:
             parts.append(data[start:stream.start() + 2])
             end = _END_OF_STREAM.search(data, stream.end())
             start = end.end() if end else len(data)
-    return b"\n".join([*parts, data[start:]])
+    return re.sub(rb"([\r\n][^(%\r\n]*)%[^\r\n]*", rb"\1", b"\n".join([*parts, data[start:]]))
 
 
 def page_count(source):

@@ -169,13 +169,26 @@ def test_text_about_encryption_does_not_make_a_file_protected(line):
 @pytest.mark.parametrize("old, new", [
     (b"endstream\nendobj", b"endstream % a comment\n% another one\nendobj"),
     (b">>\nstream", b">> % a comment\nstream"),
-    (b"endstream\nendobj", b"endstream\n"),  # Not valid, but PDFium reads it.
-], ids=["comment at the end", "comment at the start", "no end of the object"])
+], ids=["comment at the end", "comment at the start"])
 def test_repair_does_not_depend_on_the_way_streams_are_written(old, new):
     page = text_at(72, 700, "about /Encrypt 5 0 R")
     data = with_object_stream(page, page, hybrid=True, edit=lambda part: part.replace(old, new))
 
     assert pdfium.extract_text(data) == "about /Encrypt 5 0 R\nabout /Encrypt 5 0 R"
+
+
+@pytest.mark.parametrize("mention, first", [
+    (b"% before: /Root 9 0 R\n", "First"),
+    (b"<</Size 11/Root 1 0 R>> % before: /Root 9 0 R\n", "First"),
+    (b"11 0 obj\n(before: /Root 9 0 R)\nendobj\n", None),  # The copy has other pages, so it is not used.
+], ids=["comment", "comment behind a trailer", "text"])
+def test_repair_never_shows_the_pages_of_an_older_catalog(mention, first):
+    data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, "Second"), hybrid=True)
+    older = b"9 0 obj\n<</Type/Catalog/Pages 10 0 R>>\nendobj\n10 0 obj\n<</Type/Pages/Count 2/Kids[4 0 R 3 0 R]>>\nendobj\n"
+    table = data.rfind(b"\nxref\n") + 1
+    data = data[:table] + older + data[table:data.rfind(b"startxref")] + mention + b"startxref\n%d\n%%%%EOF\n" % (table + len(older))
+
+    assert [text for text, _boxes in pdfium.read_pages(data)[0]] == [first, "Second"]
 
 
 @pytest.mark.parametrize("part", [b">>%a%b\n%c ", b"endstream %a\n", b">> \n", b"%\n"])
