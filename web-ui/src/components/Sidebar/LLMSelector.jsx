@@ -146,8 +146,8 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
       const viewportPadding = 16
       const availableBelow = window.innerHeight - rect.bottom - viewportPadding
       const availableAbove = rect.top - viewportPadding
-      const menuMaxHeight = Math.min(320, Math.max(180, Math.max(availableBelow, availableAbove)))
       const openAbove = availableBelow < 220 && availableAbove > availableBelow
+      const menuMaxHeight = Math.min(320, openAbove ? availableAbove : availableBelow)
 
       setMenuStyle({
         position: 'fixed',
@@ -298,7 +298,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
           role="group"
           aria-labelledby={labelledBy}
           tabIndex={-1}
-          className="rounded-lg border shadow-lg overflow-hidden"
+          className="flex flex-col rounded-lg border shadow-lg overflow-hidden"
           style={{
             backgroundColor: 'var(--color-bg-primary)',
             borderColor: 'var(--color-border)',
@@ -306,7 +306,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
           }}
         >
           {/* Existing configs */}
-          <ul className="overflow-y-auto" style={{ maxHeight: `calc(${menuStyle.maxHeight} - 41px)` }}>
+          <ul className="min-h-0 overflow-y-auto">
             {visibleConfigs.length === 0 ? (
               <li
                 className="px-3 py-2 text-sm"
@@ -452,7 +452,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
 
           {/* Add new config button */}
           <div 
-            className="border-t"
+            className="shrink-0 border-t"
             style={{ borderColor: 'var(--color-border)' }}
           >
             <button

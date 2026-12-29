@@ -99,6 +99,38 @@ test('edit, add and delete with the keyboard', async ({ page }) => {
   await expect(button).toHaveText('ds41');
 });
 
+test.describe('with many entries', () => {
+  const many = [...entries, ...Array.from({ length: 9 }, (_, index) => (
+    { id: index + 4, name: 'model-' + (index + 4), provider: 'vllm', model: 'model-' + (index + 4), endpoint: 'http://gpu01:8000', is_default: false, has_key: false }))];
+
+  for (const [width, height] of [[1440, 900], [1366, 768], [390, 844], [1280, 420]]) {
+    test('the menu stays in the window and keeps "Add" in view (' + width + 'x' + height + ')', async ({ page }) => {
+      await page.route('**/api/llm-configs', route => route.fulfill({ json: many }));
+      await openModels(page);
+      await page.setViewportSize({ width, height });
+      for (const heading of selectors) {
+        const button = trigger(page, heading);
+        // Every place in the window that the trigger can be scrolled to.
+        for (const block of ['start', 'center', 'end']) {
+          await button.evaluate((element, position) => element.scrollIntoView({ block: position }), block);
+          await button.click();
+          const box = await menu(page, heading).boundingBox();
+          const add = await menu(page, heading).getByRole('button', { name: 'Add LLM Configuration' }).boundingBox();
+          const where = [heading, block].join(' ');
+          expect(box.y, where).toBeGreaterThanOrEqual(0);
+          expect(box.y + box.height, where).toBeLessThanOrEqual(height);
+          expect(add.y, where).toBeGreaterThanOrEqual(box.y);
+          expect(add.y + add.height, where).toBeLessThanOrEqual(box.y + box.height);
+          await page.keyboard.press('ArrowUp');
+          await page.keyboard.press('ArrowUp');
+          await expect(menu(page, heading).getByRole('button', { name: /^model-12/ })).toBeInViewport({ ratio: 0.9 });
+          await page.keyboard.press('Escape');
+        }
+      }
+    });
+  }
+});
+
 for (const colorScheme of ['light', 'dark']) {
   test('an open selector has no axe violations (' + colorScheme + ')', async ({ page }) => {
     await page.emulateMedia({ colorScheme });
