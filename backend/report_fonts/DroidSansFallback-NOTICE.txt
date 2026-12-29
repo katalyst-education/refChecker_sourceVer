@@ -197,4 +197,3 @@ Upstream NOTICE, as distributed in the Debian package:
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
-
