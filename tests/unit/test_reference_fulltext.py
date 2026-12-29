@@ -185,7 +185,33 @@ def test_negative_cache_avoids_refetch(monkeypatch):
     assert resolves["n"] == 1  # miss is cached; not re-resolved
 
 
+def test_reopening_after_a_time_stop_does_not_download_again_at_once(monkeypatch):
+    now, urls, full = [1000.0], [], "G" * rf._MIN_FULLTEXT_CHARS
+    answers = iter([pdfium.PdfiumStopped("slow"), pdfium.PdfiumStopped("still slow"), full])
+
+    def extract(*_args, **_kwargs):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rf.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: urls.append(url) or b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+
+    for attempt in (1, 2):
+        for _ in range(3):
+            assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+        assert len(urls) == attempt
+        now[0] += rf._RETRY_SECONDS
+
+    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
+    assert rf._RETRY_SECONDS < rf._FULLTEXT_TTL_SECONDS / 100
+
+
 def test_document_read_too_slowly_is_read_again(monkeypatch):
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
     document = pdf(*(text_at(72, 700, *["Forty characters of ordinary body text.."] * 20) for _ in range(3)))
     monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
     monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: document)
@@ -217,7 +243,9 @@ def test_text_cut_off_by_the_time_limit_is_used_but_not_remembered(monkeypatch, 
     monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: b"%PDF")
     monkeypatch.setattr(pdfium, "extract_text", extract)
 
-    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == expected
+    for _ in range(2):  # The second answer comes without another try.
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == expected
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
     assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
 
 
@@ -235,6 +263,7 @@ def test_only_a_lasting_failure_is_remembered(monkeypatch, error, downloads):
     monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
     monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: urls.append(url) or b"%PDF")
     monkeypatch.setattr(pdfium, "extract_text", extract)
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
 
     for _ in range(2):
         assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")

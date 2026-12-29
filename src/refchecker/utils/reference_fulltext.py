@@ -62,6 +62,12 @@ _FULLTEXT_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
 _FULLTEXT_TTL_SECONDS = 12 * 60 * 60  # 12 hours
 _FULLTEXT_CACHE_LOCK = threading.Lock()
 
+# When reading a PDF ran out of time, the next try may work, but not at once:
+# until then its result (the text read so far, or None) is used, without a new
+# download. {identity_key: (monotonic_ts, text_or_None)}
+_UNFINISHED: Dict[str, Tuple[float, Optional[str]]] = {}
+_RETRY_SECONDS = 5 * 60
+
 # Bound simultaneous OA-PDF downloads. Acquired around the network portion
 # only; cache hits never touch it.
 _FULLTEXT_MAX_CONCURRENCY = 4
@@ -297,26 +303,29 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
 
     now = time.monotonic()
     with _FULLTEXT_CACHE_LOCK:
-        cached = _FULLTEXT_CACHE.get(key)
-        if cached and (now - cached[0]) < _FULLTEXT_TTL_SECONDS:
-            text = cached[1]
-            return (text, "pdf") if text else (None, "tldr")
+        for cache, seconds in ((_FULLTEXT_CACHE, _FULLTEXT_TTL_SECONDS), (_UNFINISHED, _RETRY_SECONDS)):
+            cached = cache.get(key)
+            if cached and (now - cached[0]) < seconds:
+                text = cached[1]
+                return (text, "pdf") if text else (None, "tldr")
 
     text: Optional[str] = None
+    cache = _FULLTEXT_CACHE
     try:
         url = _resolve_oa_pdf_url(reference)
         if url:
             text = _download_and_extract(url)
-    except pdfium.PdfiumUnavailable as exc:  # The next try may work.
+    except pdfium.PdfiumUnavailable as exc:
         logger.debug("reference-fulltext not read for %s: %s", key, exc)
         text = _usable_text(exc.text)
-        return (text, "pdf") if text else (None, "tldr")
+        cache = _UNFINISHED
+        now = time.monotonic()  # The pause begins after the attempt, which can take minutes.
     except Exception as exc:  # belt-and-braces: retrieval must never raise
         logger.debug("reference-fulltext retrieval errored for %s: %s", key, exc)
         text = None
 
     with _FULLTEXT_CACHE_LOCK:
-        _FULLTEXT_CACHE[key] = (now, text)
+        cache[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")
 
@@ -325,3 +334,4 @@ def clear_cache() -> None:
     """Drop the full-text cache (used by tests to isolate runs)."""
     with _FULLTEXT_CACHE_LOCK:
         _FULLTEXT_CACHE.clear()
+        _UNFINISHED.clear()
