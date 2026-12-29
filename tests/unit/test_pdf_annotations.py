@@ -5,13 +5,15 @@ import os
 import signal
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import pytest
 from PIL import ImageChops, ImageOps
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, NameObject, NullObject
 
-from backend.pdf_annotations import CorrectionMarks
+from backend.pdf_annotations import CorrectionMarks, _write_corrections
 from backend.pdf_text import PdfPages
 from refchecker.utils import pdfium
 from tests.unit.pdf_page_samples import annotations, pdf, text_at
@@ -149,6 +151,35 @@ def test_marks_are_written_from_a_source_tree_without_pythonpath(tmp_path):
                           env={**os.environ, "PYTHONPATH": os.pathsep.join(libraries)}, text=True, timeout=60)
 
     assert done.returncode == 0, done.stderr
+    assert len(annotations(tmp_path / "marked.pdf")) == 1
+
+
+def _with_other_objects(data):
+    """A document with a large structure that has nothing to do with its pages."""
+    writer, out = PdfWriter(io.BytesIO(data)), io.BytesIO()
+    writer._root_object[NameObject("/Other")] = ArrayObject(
+        writer._add_object(ArrayObject([NullObject() for _ in range(50_000)])) for _ in range(6))
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("data", [
+    pdf(text_at(150, 600, "Needle") + "%" + "x" * 20_000_000),
+    _with_other_objects(pdf(text_at(150, 600, "Needle"))),
+], ids=["large file", "many objects"])
+def test_marks_need_little_more_memory_than_the_file(tmp_path, data):
+    source = tmp_path / "a.pdf"
+    source.write_bytes(data)
+    marks = [("strike_out", 0, (0.25, 0.2, 0.3, 0.25))]
+
+    tracemalloc.start()
+    try:
+        _write_corrections(source, tmp_path / "marked.pdf", marks, page_view=lambda *_: ((0, 0, 612, 792), 0), repair=None)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 1.5 * len(data) + 1_000_000
     assert len(annotations(tmp_path / "marked.pdf")) == 1
 
 

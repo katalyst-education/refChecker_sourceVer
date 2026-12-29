@@ -1,13 +1,15 @@
 """Correction marks as real PDF annotations: struck-out text and notes."""
 
 import io
+import struct
 from functools import cached_property
 from math import dist
 from pathlib import Path
 from uuid import uuid4
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, IndirectObject, NameObject,
+                           NumberObject, TextStringObject)
 
 from refchecker.utils import pdfium
 
@@ -60,8 +62,7 @@ class _CorrectionWriter:
         try:
             reader = PdfReader(self._path)
             if not reader.is_encrypted:
-                # Appends to the original file, so damage elsewhere in it does not matter.
-                return PdfWriter(self._path, incremental=True)
+                return _Increment(reader)
             reader.decrypt("")
         except Exception:  # noqa: BLE001 - The table of objects is missing or wrong; pypdf then fails in many ways.
             data = self._repair(self._path) or Path(self._path).read_bytes()
@@ -116,6 +117,58 @@ class _CorrectionWriter:
             NameObject("/AP"): DictionaryObject({NameObject("/N"): drawing})})
         annotation.update({NameObject(key): value for key, value in entries.items()})
         self._writer.add_annotation(page, annotation)
+
+
+class _Increment:
+    """Appends new objects and changed pages to the original file, so damage elsewhere in it does not matter.
+
+    The incremental mode of pypdf loads all objects first. That takes more than 1 GB for a tagged book of 7 MB.
+    """
+
+    def __init__(self, reader):
+        self._pages = list(reader.pages)
+        self._original = reader.stream.getvalue()
+        self._trailer = {key: reader.trailer.raw_get(key) for key in ("/Root", "/Info", "/ID") if key in reader.trailer}
+        self._trailer["/Prev"] = NumberObject(self._original[self._original.rfind(b"startxref"):].split()[1])
+        self._size = max(reader.trailer["/Size"], *(number + 1 for table in reader.xref.values() for number in table),
+                         *(number + 1 for number in reader.xref_objStm))
+        self._objects = {}  # (number, generation): object
+
+    def _add_object(self, item):
+        reference = IndirectObject(self._size, 0, self)
+        self._objects[self._size, 0] = item
+        self._size += 1
+        return reference
+
+    def add_annotation(self, index, annotation):
+        page = self._pages[index]
+        reference = page.indirect_reference
+        if (reference.idnum, reference.generation) not in self._objects:
+            self._objects[reference.idnum, reference.generation] = page
+            page[NameObject("/Annots")] = ArrayObject(page.annotations or ())
+        annotation[NameObject("/P")] = reference
+        page.annotations.append(self._add_object(annotation))
+
+    def write(self, path):
+        numbers = [number for number, _ in self._objects] + [self._size]
+        table = DecodedStreamObject()
+        table.update({NameObject(key): value for key, value in self._trailer.items()})
+        table.update({NameObject("/Type"): NameObject("/XRef"), NameObject("/Size"): NumberObject(self._size + 1),
+                      NameObject("/W"): ArrayObject(map(NumberObject, (1, 4, 2))),
+                      NameObject("/Index"): ArrayObject(NumberObject(value) for number in numbers for value in (number, 1))})
+        entries = []
+        with open(path, "wb") as output:
+            output.write(self._original)
+            output.write(b"\n")
+            for (number, generation), item in [*self._objects.items(), ((self._size, 0), table)]:
+                start = output.tell()
+                entries.append(struct.pack(">BIH", 1, start, generation))
+                if item is table:
+                    table.set_data(b"".join(entries))
+                output.write(b"%d %d obj\n" % (number, generation))
+                item.write_to_stream(output)
+                output.write(b"\nendobj\n")
+            output.write(b"startxref\n%d\n%%%%EOF\n" % start)
 
 
 def _box(points):
