@@ -131,6 +131,28 @@ test.describe('with many entries', () => {
   }
 });
 
+for (const width of [1280, 390]) {
+  test('shows long names in full (' + width + ' px)', async ({ page }) => {
+    const model = 'deepseek-ai/DeepSeek-V4.1-Flash-Instruct';
+    const hosts = ['inference-cluster-a.example.org:8001', 'inference-cluster-b.example.org:8001'];
+    await page.route('**/api/llm-configs', route => route.fulfill({ json: hosts.map((host, index) => (
+      { id: index + 1, name: model, provider: 'vllm', model, endpoint: 'http://' + host + '/v1', is_default: index === 0, has_key: false })) }));
+    await page.goto('/');
+    await openSettings(page);
+    await settings(page).getByRole('button', { name: 'Language models', exact: true }).click();
+    await page.setViewportSize({ width, height: 844 });
+    const heading = 'Chat-with-PDF LLM';
+    const button = trigger(page, heading);
+    await expect(button).toHaveText(model + ' · ' + hosts[0]);
+    await button.click();
+    await expect(menu(page, heading).getByRole('listitem')).toHaveCount(2);
+    const cut = await button.locator('xpath=..').evaluate(element => [...element.querySelectorAll('span')]
+      .filter(span => span.scrollWidth > span.clientWidth + 1 && getComputedStyle(span).overflowX !== 'visible').map(span => span.textContent));
+    expect(cut).toEqual([]);
+    for (const host of hosts) await expect(menu(page, heading).getByText(host)).toBeInViewport({ ratio: 1 });
+  });
+}
+
 for (const colorScheme of ['light', 'dark']) {
   test('an open selector has no axe violations (' + colorScheme + ')', async ({ page }) => {
     await page.emulateMedia({ colorScheme });

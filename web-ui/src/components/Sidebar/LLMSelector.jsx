@@ -272,7 +272,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
         }}
         disabled={isLoading}
       >
-        <span id={valueId} className="truncate">
+        <span id={valueId} className="min-w-0 text-left [overflow-wrap:anywhere]">
           {selectedConfig ? (
             <span className="font-medium">{selectedLabel.hasTwin ? selectedLabel.text : modelName(selectedConfig)}</span>
           ) : (
@@ -282,7 +282,7 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
           )}
         </span>
         <svg 
-          className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
           fill="none" 
           viewBox="0 0 24 24" 
           stroke="currentColor"
@@ -340,13 +340,13 @@ export default function LLMSelector({ mode = 'extraction', labelledBy }) {
                     onClick={() => handleSelect(config)}
                   >
                     <span
-                      className="block font-medium truncate"
+                      className="block font-medium [overflow-wrap:anywhere]"
                       style={{ color: 'var(--color-text-primary)' }}
                     >
                       {label}
                     </span>
                     <span
-                      className="block text-xs truncate"
+                      className="block text-xs [overflow-wrap:anywhere]"
                       style={{ color: 'var(--color-text-secondary)' }}
                     >
                       {config.provider}{config.model ? ` / ${config.model}` : ''}
