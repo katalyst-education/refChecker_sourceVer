@@ -6,11 +6,13 @@ Real app, real SQLite and real files; only the scan itself is replaced.
 import asyncio
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
 
 from backend.auth import UserInfo
+from backend.database import Database
 from refchecker.utils.cache_utils import get_cached_artifact_path
 from tests.unit.reference_file_samples import archive, docx, pdf
 from tests.unit.test_check_attachments import api  # noqa: F401 (fixture)
@@ -19,6 +21,7 @@ pytestmark = pytest.mark.anyio
 
 PDF = pdf(["Synthetic widgets in everyday practice"])
 DOCX = docx("Synthetic widgets in everyday practice")
+PASTE = "pasted_12345678-1234-1234-1234-123456789abc.txt"
 
 
 def uploads(api):
@@ -78,15 +81,33 @@ async def test_the_pasted_text_goes_with_its_check(api):
     assert uploads(api) == []
 
 
-async def test_a_paste_in_the_former_temp_folder_goes_too(api, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name, source_type, stays", [
+    (PASTE, "text", False), (PASTE, "file", True), ("thesis.txt", "text", True), ("pasted_notes.txt", "text", True), (f"sub/{PASTE}", "text", True),
+])
+async def test_only_a_paste_in_the_former_temp_folder_goes_too(api, tmp_path, monkeypatch, name, source_type, stays):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
-    folder = tmp_path / "temp" / "refchecker_texts"
-    folder.mkdir(parents=True)
-    paste, other = folder / "pasted_a.txt", folder / "other.pdf"
-    for path in (paste, other):
-        path.write_text("Synthetic")
-        await delete(api, await add(api, path, "text"))
-    assert not paste.exists() and other.exists()
+    path = tmp_path / "temp" / "refchecker_texts" / name
+    path.parent.mkdir(parents=True)
+    path.write_text("Synthetic")
+    await delete(api, await add(api, path, source_type))
+    assert path.exists() == stays
+
+
+@pytest.mark.parametrize("stored_as", ["configured", "resolved"])
+async def test_the_data_folder_itself_may_be_a_link(api, tmp_path, monkeypatch, stored_as):
+    (tmp_path / "volume").mkdir()
+    (tmp_path / "data").symlink_to(tmp_path / "volume")
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "data"))
+    check_id, source = await start(api)
+    if stored_as == "resolved":
+        await delete(api, check_id)
+        source = tmp_path / "volume" / "uploads" / "7" / "0-1_paper.pdf"
+        source.parent.mkdir()
+        source.write_bytes(PDF)
+        check_id = await add(api, source)
+    assert source.exists()
+    await delete(api, check_id)
+    assert not source.exists()
 
 
 @pytest.mark.parametrize("files", [
@@ -219,10 +240,58 @@ async def test_a_recheck_started_meanwhile_does_not_lose_the_file(api, monkeypat
     assert source.exists()
 
 
+def test_requests_can_wait_for_each_other_in_every_event_loop():
+    from backend import main
+
+    running = []
+
+    @main._with_source_files
+    async def work():
+        running.append(1)
+        assert len(running) == 1
+        await asyncio.sleep(0.01)
+        running.pop()
+
+    async def together():
+        await asyncio.gather(work(), work(), work())
+
+    for _ in range(2):
+        asyncio.run(together())
+
+
+async def test_a_cancelled_request_first_finishes_its_files(api, monkeypatch):
+    from backend import check_sources
+
+    (first, first_source), (second, second_source) = await start(api), await start(api)
+    working, go_on = threading.Event(), threading.Event()
+    delete_files = check_sources._delete
+
+    def slow(checks, *args):
+        if checks[0]["id"] == first:
+            working.set()
+            assert go_on.wait(5)
+        return delete_files(checks, *args)
+
+    monkeypatch.setattr(check_sources, "_delete", slow)
+    cancelled = asyncio.create_task(delete(api, first))
+    assert await asyncio.to_thread(working.wait, 5)
+    waiting = asyncio.create_task(delete(api, second))
+    given_up = asyncio.create_task(delete(api, second))
+    await asyncio.sleep(0.1)
+    cancelled.cancel()
+    given_up.cancel()
+    await asyncio.sleep(0.2)
+    assert not waiting.done() and second_source.exists()
+    go_on.set()
+    await waiting
+    assert not first_source.exists() and not second_source.exists()
+    assert cancelled.cancelled() and given_up.cancelled()
+
+
 # ---- what is never deleted ---------------------------------------------
 
 
-@pytest.mark.parametrize("place", ["outside", "dots", "link", "link inside", "linked folder", "folder", "attachment", "data", "missing", "inline"])
+@pytest.mark.parametrize("place", ["outside", "dots", "link", "link inside", "linked folder", "dots inside", "folder linked inside", "folder linked from outside", "folder", "attachment", "data", "missing", "inline"])
 async def test_only_files_stored_by_the_server_are_deleted(api, tmp_path, place):
     outside = tmp_path / "home" / "thesis.pdf"
     outside.parent.mkdir()
@@ -234,11 +303,15 @@ async def test_only_files_stored_by_the_server_are_deleted(api, tmp_path, place)
     link.symlink_to(outside)
     link_inside = inside.parent / "link inside.pdf"
     link_inside.symlink_to(inside)
+    (inside.parent.parent / "other").symlink_to(inside.parent)
+    (tmp_path / "alias").symlink_to(inside.parent)
     if place == "attachment":
         await api.add(await api.check(), ("widgets.pdf", PDF))
     attached = api.stored()
     source = {
         "outside": outside, "dots": inside.parent / ".." / ".." / "home" / outside.name, "link": link, "link inside": link_inside, "linked folder": linked / outside.name,
+        "dots inside": inside.parent / ".." / inside.parent.name / inside.name, "folder linked inside": inside.parent.parent / "other" / inside.name,
+        "folder linked from outside": tmp_path / "alias" / inside.name,
         "folder": inside.parent, "attachment": api.folder / "".join(attached), "data": tmp_path / "history.db",
         "missing": inside.with_name("missing.pdf"), "inline": "Synthetic text, pasted long ago.\n" * 400,
     }[place]
@@ -258,10 +331,50 @@ async def test_a_linked_temp_folder_leads_nowhere(api, tmp_path, monkeypatch):
     (tmp_path / "home").mkdir()
     (tmp_path / "temp").mkdir()
     (tmp_path / "temp" / "refchecker_texts").symlink_to(tmp_path / "home")
-    text = tmp_path / "home" / "thesis.txt"
+    text = tmp_path / "home" / PASTE
     text.write_text("Synthetic")
-    await delete(api, await add(api, tmp_path / "temp" / "refchecker_texts" / "thesis.txt", "text"))
+    await delete(api, await add(api, tmp_path / "temp" / "refchecker_texts" / PASTE, "text"))
     assert text.exists()
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+async def test_a_local_database_named_like_a_cache_file_stays(api, tmp_path, monkeypatch, cleared):
+    check_id, source = await start(api)
+    database = tmp_path / "cache" / "paper_text" / f"{check_id}.txt"
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"Synthetic database")
+    monkeypatch.setenv("REFCHECKER_OPENALEX_DB_PATH", str(database))
+    if cleared:
+        api.user = UserInfo(id=0, provider="local", name="Admin", is_admin=True)
+        assert (await api.request("DELETE", "/api/admin/cache-files")).status_code == 200
+    else:
+        await delete(api, check_id)
+        assert not source.exists()
+    assert database.exists()
+
+
+async def test_two_profiles_with_one_cache_make_a_deleted_text_again(api, tmp_path, monkeypatch):
+    """Their checks have the same numbers, so they already share these files."""
+    monkeypatch.setenv("REFCHECKER_CACHE_DIR", str(tmp_path / "shared"))
+    first = (await api.start(document=None, source_type="text", source_text="[1] Synthetic text of the first.")).json()["check_id"]
+    made = [tmp_path / "shared" / "paper_text" / f"{first}{ending}" for ending in (".txt", ".gen.pdf")]
+
+    async def show():
+        assert "of the first" in (await api.request("GET", f"/api/paper-text/{first}")).json()["text"]
+        assert (await api.request("GET", f"/api/paper-pdf/{first}")).content.startswith(b"%PDF-")
+        assert all(path.exists() for path in made)
+
+    await show()
+    with monkeypatch.context() as other:
+        database = Database(str(tmp_path / "other.db"))
+        await database.init_db()
+        other.setattr(api.main, "db", database)
+        other.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "other"))
+        second, _ = await start(api)
+        assert second == first
+        await delete(api, second)
+    assert not any(path.exists() for path in made)
+    await show()
 
 
 async def test_the_file_stays_with_a_check_that_is_not_deleted(api, monkeypatch):

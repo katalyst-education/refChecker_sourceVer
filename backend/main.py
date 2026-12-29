@@ -572,6 +572,11 @@ def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None, 
     return removed
 
 
+async def _get_protected_cache_paths() -> List[Path]:
+    """Databases stay, even if one lies in the cache folder under the name of a cache file."""
+    return [Path(path) for path in (db.db_path, *(await _get_configured_database_paths()).values())]
+
+
 async def _run_semantic_scholar_refresh_subprocess(db_path: Path) -> None:
     """Refresh the configured local Semantic Scholar DB in a background subprocess."""
     await _run_database_refresh_subprocess('s2', db_path)
@@ -3093,14 +3098,24 @@ async def _delete_unused_attachments() -> None:
 
 
 # A re-check takes over the file of its original, which must not be deleted in between.
-_source_files_lock = asyncio.Lock()
+# A lock works in one event loop only, and an app can be started again in another.
+_source_files_locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 
 
 def _with_source_files(handler):
     @functools.wraps(handler)
     async def locked(*args, **kwargs):
-        async with _source_files_lock:
-            return await handler(*args, **kwargs)
+        loop = asyncio.get_running_loop()
+        if loop not in _source_files_locks:
+            for closed in [other for other in _source_files_locks if other.is_closed()]:
+                del _source_files_locks[closed]
+            _source_files_locks[loop] = asyncio.Lock()
+        lock = _source_files_locks[loop]
+        await lock.acquire()
+        # A cancelled request cannot stop a thread that already works on the files.
+        task = loop.create_task(handler(*args, **kwargs))
+        task.add_done_callback(lambda _: lock.release())
+        return await asyncio.shield(task)
     return locked
 
 
@@ -3108,7 +3123,8 @@ async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
     """The checks are gone in any case; a file that could not be deleted stays."""
     try:
         made_from_them = await check_sources.delete_unused(db.db_path, deleted)
-        await asyncio.to_thread(_clear_cache_directory, Path(await _get_configured_cache_dir()), layout=made_from_them)
+        await asyncio.to_thread(_clear_cache_directory, Path(await _get_configured_cache_dir()),
+                                await _get_protected_cache_paths(), made_from_them)
     except Exception as exc:  # Its text would name the file.
         logger.warning("Could not delete all files of deleted checks: %s", type(exc).__name__)
 
@@ -7938,7 +7954,7 @@ async def clear_cached_files(current_user: UserInfo = Depends(require_user)):
         disk_count = await asyncio.to_thread(
             _clear_cache_directory,
             cache_dir,
-            [Path(db.db_path)],
+            await _get_protected_cache_paths(),
         )
         database_counts = await db.clear_reference_caches()
         logger.info(

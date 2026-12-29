@@ -17,12 +17,13 @@ import aiosqlite
 from refchecker.utils.cache_utils import cache_key_for_spec
 
 from .database import get_data_dir
-from .pasted_text_title import is_former_paste
+from .pasted_text_title import former_paste_dir
 
 logger = logging.getLogger(__name__)
 
 # Uploads whose text is stored next to them, as "<upload>.<ext>.txt".
 CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
+_PASTE = re.compile(r"pasted_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.txt")
 _IMAGES = {r"(thumbnail|preview|page_\d{4,})\.png": None}
 
 
@@ -48,19 +49,30 @@ def _identity(path: str) -> set:
     return {unicodedata.normalize("NFC", _upload(name)).casefold() for name in (os.path.basename(path), real)}
 
 
-def _stored_file(path: str) -> Optional[Path]:
-    """The file if the server stored it: never a user's own file, a link or a folder."""
+def _stored_file(path: str, source_type: str) -> Optional[Path]:
+    """The file if the server stored it: never a user's own file or a folder.
+
+    The path must name it directly. Only the data or temp folder itself may be reached
+    through a link; below that, a link or ".." makes the resolved path differ.
+    """
     try:
-        resolved = Path(path).resolve(strict=True)
-        if Path(path).is_symlink() or not resolved.is_file():
-            return None
-        uploads = (get_data_dir() / "uploads").resolve()
-        if resolved.is_relative_to(uploads):
-            # Reference files are shared and deleted by check_attachments.
-            return None if resolved.relative_to(uploads).parts[0].casefold() == "attachments" else resolved
-        return resolved if is_former_paste(resolved) else None
+        for folder in (get_data_dir() / "uploads", former_paste_dir()):
+            root = folder.parent.resolve()
+            for spelling in (folder.parent, root):
+                if not Path(path).is_relative_to(spelling / folder.name):
+                    continue
+                inside = Path(path).relative_to(spelling)
+                if folder.name == "uploads":
+                    # Reference files are shared and deleted by check_attachments.
+                    ours = len(inside.parts) > 1 and inside.parts[1].casefold() != "attachments"
+                else:  # Anyone can put files here.
+                    ours = source_type == "text" and len(inside.parts) == 2 and _PASTE.fullmatch(inside.name)
+                stored = root / inside
+                if ours and stored.is_file() and Path(path).resolve(strict=True) == stored:
+                    return stored
     except (OSError, ValueError, RuntimeError):
-        return None
+        pass
+    return None
 
 
 def _delete(checks: List[Mapping[str, Any]], named: List[str]) -> Dict[str, Any]:
@@ -77,7 +89,7 @@ def _delete(checks: List[Mapping[str, Any]], named: List[str]) -> Dict[str, Any]
                 continue
             upload = _upload(source)
             for path in {source, upload, upload + ".txt"} if _is_converted(upload) else {source}:
-                stored = _stored_file(path)
+                stored = _stored_file(path, check["source_type"])
                 if not stored:
                     continue
                 entry = cache_key_for_spec(path)  # Differs once the file is gone.
