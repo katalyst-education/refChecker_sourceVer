@@ -118,6 +118,23 @@ def test_converted_docx_checks_only_the_document_body(tmp_path, monkeypatch, bod
         assert any(issue["type"] == "gap" and issue["ref_index"] == 3 for issue in report["issues"])
 
 
+@pytest.mark.parametrize("entry, issues", [
+    ("[Exa20] Example AG: First page. 2020.", []),
+    ("[Exa20] Example AG: Another page. 2020.", ["undefined", "uncited"]),
+])
+def test_docx_accepts_a_key_printed_in_its_bibliography(tmp_path, entry, issues):
+    body = "We cite [Knu97], [AHU74] and [Cor09] in this text, and [Exa20] as well. " * 2
+    entries = ["[AHU74] Aho, A.; Hopcroft, J.; Ullman, J.: Compilers. 1974.", "[Cor09] Cormen, T.: Algorithms. 2009.",
+               entry, "[Knu97] Knuth, D.: Art of Programming. 1997."]
+    references = [{"title": title, "authors": authors, "year": year} for title, authors, year in (
+        ("Compilers", ["A. Aho", "J. Hopcroft", "J. Ullman"], 1974), ("Algorithms", ["T. Cormen"], 2009),
+        ("First page", ["Example AG"], 2020), ("Art of Programming", ["Donald Knuth"], 1997))]
+
+    report = wrapper._audit_docx_citations(_docx(tmp_path, [body, "7. References", *entries]), references)
+
+    assert (report["scheme"], [issue["type"] for issue in report["issues"]]) == ("alpha-key", issues)
+
+
 def test_converted_docx_with_real_local_reference_extraction(tmp_path, monkeypatch):
     path = main._maybe_convert_to_text(_docx(tmp_path, BODY + ["References", *BIB]))
     report = _run_wrapper(path, monkeypatch, cached=False)

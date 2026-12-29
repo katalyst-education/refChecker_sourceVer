@@ -27,16 +27,16 @@ Design principles (a synthesis of four adversarial designs):
       plausibility bound (drops years / page-numbers / CIs), table/header noise
       filtering, and scheme-locking to a single dominant marker form.
 
-The module is self-contained (stdlib + the shared search for German headings) so it can be unit-tested in
+The module needs only the stdlib and the shared text normalization, so it can be unit-tested in
 isolation and pushed to a thread without blocking the event loop.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import defaultdict
 
-from refchecker.utils.german_bibliography import german_bibliography
+from refchecker.utils.text_normalization import compose_spacing_accents, normalize_pdf_typography
 
 __all__ = [
     "audit_citation_numbering",
@@ -888,37 +888,25 @@ def _badge_for(issues, abstained):
 # --------------------------------------------------------------------------- #
 
 class _AlphaOccurrence:
-    __slots__ = ("key", "offset", "marker")
+    __slots__ = ("key", "suffix", "offset", "marker")
 
-    def __init__(self, key, offset, marker):
+    def __init__(self, key, suffix, offset, marker):
         self.key = key
+        self.suffix = suffix
         self.offset = offset
         self.marker = marker
 
 
-# An entry of the bibliography: '[Lum20a] Lumitos AG: …'. Prose goes on in lower case.
-_ALPHAKEY_LABEL = re.compile(rf"(?m)^[ \t]*\[({_ALPHAKEY_TOKEN})\]\s+(?![a-zß-öø-ÿ(,.;\[])")
+# '[Lum20a]' at the start of a line, with the text up to the next key: perhaps an entry of the bibliography.
+_ALPHAKEY_LABEL = re.compile(rf"(?m)^[ \t]*\[({_ALPHAKEY_TOKEN})\]((?:(?!\[{_ALPHAKEY_TOKEN}\])[\s\S]){{1,500}})")
+# A title without a year to compare must be this long to tell references apart.
+_MIN_TITLE_LETTERS = 20
 
 
 def _norm_alpha_key(stem, year2):
     """Canonical comparable form of an alpha-key token: lower-cased stem + year,
     disambiguating suffix dropped (so '[Sch04a]' and '[Sch04b]' share a base)."""
     return (stem.lower(), year2)
-
-
-def _alpha_keys_in(marker):
-    """The base and disambiguating suffix of every key in *marker*."""
-    for stem, _plus, year2, suffix in _ALPHAKEY_ONE.findall(marker):
-        yield _norm_alpha_key(stem, year2), suffix
-
-
-def _printed_alpha_keys(text):
-    """Count the keys that label the entries of the bibliography of *text*."""
-    headings = [m.end() for m in _BIB_HEADER_RE.finditer(text)]
-    entries = german_bibliography(text, headings)
-    if entries is None:
-        entries = text[headings[-1]:] if headings else ""
-    return Counter(key for label in _ALPHAKEY_LABEL.findall(entries) for key in _alpha_keys_in(label))
 
 
 def _extract_alpha_occurrences(body):
@@ -931,9 +919,54 @@ def _extract_alpha_occurrences(body):
         context = _line_for_offset(body, offset)
         if _is_header_noise(context) or _is_table_noise(context):
             continue
-        for key in _alpha_keys_in(marker):
-            occ.append(_AlphaOccurrence(key, offset, marker))
+        for tok in _ALPHAKEY_ONE.finditer(marker):
+            stem, _plus, yr, suffix = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
+            occ.append(_AlphaOccurrence(_norm_alpha_key(stem, yr), suffix, offset, marker))
     return occ
+
+
+def _plain(text):
+    """*text* on one line, without the artifacts of a PDF text layer."""
+    return " ".join(compose_spacing_accents(normalize_pdf_typography(text)).casefold().split())
+
+
+def _letters(text):
+    return "".join(char for char in text if char.isalnum())
+
+
+def _prints_title(entry, letters):
+    """Whether *entry* has the title on its own, not as a part of a longer one. Its words may be wrapped."""
+    return letters in _letters(entry) and bool(re.search(
+        r"(?<![^\W\d_])(?<![^\W\d_] )" + r"[\W_]*".join(letters) + r"(?![- ]?[^\W\d_])", entry))
+
+
+def _printed_alpha_keys(text, references):
+    """Map each key that *text* prints before the title of a reference to the positions of these references.
+
+    A table or a sentence can start with a key as well, so only a title that was extracted confirms an entry.
+    A title found behind several keys confirms none, unless as many references share it.
+    """
+    entries = []
+    for label, entry in _ALPHAKEY_LABEL.findall(text):
+        stem, _plus, yr, suffix = _ALPHAKEY_ONE.fullmatch(label).groups()
+        entries.append(((_norm_alpha_key(stem, yr), suffix), _plain(entry)))
+    same_title = defaultdict(list)
+    for pos, ref in enumerate(references):
+        letters = _letters(_plain(_ref_title(ref)))
+        year2 = _ref_alpha_keys(ref, pos + 1)[1]
+        if len(letters) >= (3 if year2 else _MIN_TITLE_LETTERS):
+            same_title[letters, year2].append(pos)
+
+    printed = defaultdict(set)
+    for (letters, year2), positions in same_title.items():
+        keys = list(dict.fromkeys(
+            key for key, entry in entries if year2 in (None, key[0][1]) and _prints_title(entry, letters)))
+        if len(keys) == len(positions):
+            for key, pos in zip(keys, positions):
+                printed[key].add(pos)
+        elif len(keys) == 1:
+            printed[keys[0]].update(positions)
+    return printed
 
 
 def _build_alpha_key_map(references, index_by_pos):
@@ -956,8 +989,9 @@ def _build_alpha_key_map(references, index_by_pos):
 
 
 def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_count, printed):
-    """Validate an alphabetic-key paper against the keys *printed* in its
-    bibliography and, for all others, against the author/year -> key map.
+    """Validate an alphabetic-key paper against the author/year -> key map.
+
+    A key in *printed* (see ``_printed_alpha_keys``) needs no derivation.
 
     Honesty discipline (ABSTAIN beats a wrong badge):
       * abstain when too few resolved keys, OR when the reference list cannot be
@@ -981,24 +1015,21 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
         return _abstain_report(scheme, confidence * 0.6, ref_count,
                                "alpha-key reference list not derivable")
 
-    cited_defined = {base for base, _suffix in distinct_cited} & set(key_to_positions)
-    # A printed key tells which suffixes exist; only without one the derived key decides.
-    printed_bases = {base for base, _suffix in printed}
-    undefined_keys = {
-        key for key in distinct_cited
-        if (key not in printed if key[0] in printed_bases else key[0] not in cited_defined)
-    }
+    defined_keys = set(key_to_positions)
+    cited_defined = distinct_cited & defined_keys
+    undefined_keys = {o.key for o in occurrences if (o.key, o.suffix) not in printed} - defined_keys
     # Guard: if most cited keys are undefined, the derivation/reference list is
     # unreliable -> abstain rather than dump false errors.
     if undefined_keys and len(undefined_keys) > 0.5 * len(distinct_cited):
         return _abstain_report(scheme, confidence * 0.6, ref_count,
                                "alpha-key reference list likely incomplete")
 
-    first_offset = {}
+    first_offset = {}  # Of the markers that do not name exactly one reference.
     for o in occurrences:
-        for key in (o.key, o.key[0]):
-            if key not in first_offset or o.offset < first_offset[key][0]:
-                first_offset[key] = (o.offset, o.marker)
+        if len(printed.get((o.key, o.suffix), ())) == 1:
+            continue
+        if o.key not in first_offset or o.offset < first_offset[o.key][0]:
+            first_offset[o.key] = (o.offset, o.marker)
 
     issues = []
 
@@ -1014,10 +1045,8 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
     # --- DUPLICATE (medium): two references collapse to the same key ----------
     for key in sorted(k for k, ps in key_to_positions.items() if len(ps) >= 2):
         positions = sorted(key_to_positions[key])
-        if key not in cited_defined:
+        if key not in first_offset:
             continue  # only flag keys actually used in the body (ambiguous target)
-        if key in printed_bases and all(count == 1 for (base, _suffix), count in printed.items() if base == key):
-            continue  # each printed key names one entry
         ta = _short_title(_ref_title(references[positions[0]]))
         tb = _short_title(_ref_title(references[positions[1]]))
         marker = first_offset.get(key, (None, None))[1]
@@ -1037,6 +1066,8 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
     for key in cited_defined:
         cited_positions |= key_to_positions.get(key, set())
     coverage = (len(cited_positions) / float(derivable)) if derivable else 0.0
+    for o in occurrences:
+        cited_positions |= printed.get((o.key, o.suffix), set())
     if coverage >= 0.5:
         for pos, ref in enumerate(references):
             stems, year2 = _ref_alpha_keys(ref, index_by_pos.get(pos, pos + 1))
@@ -1092,11 +1123,11 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
 # Public API                                                                   #
 # --------------------------------------------------------------------------- #
 
-def audit_citation_numbering(paper_text, references):
+def audit_citation_numbering(paper_text, references, full_text=None):
     """Return the document-level numbering result for an initial check."""
     text = _coerce_text(paper_text)
     return {
-        **inline_citation_report(text, references),
+        **inline_citation_report(text, references, full_text),
         "has_text": bool(text.strip()),
     }
 
@@ -1114,7 +1145,7 @@ def audit_converted_document_citations(paper_text, references, *, styles_may_sup
     elif _CONVERTED_LIST_MARKER_RE.search(body):
         reason = "ambiguous numbered list before bibliography"
     else:
-        report = audit_citation_numbering(body, references)
+        report = audit_citation_numbering(body, references, full_text=text)
         if report["abstained"]:
             return report
         # Even a superscript verdict may omit markers after punctuation or
@@ -1144,7 +1175,7 @@ def citation_numbering_summary(report):
     return "Citation numbering: consistent"
 
 
-def inline_citation_report(paper_text, references):
+def inline_citation_report(paper_text, references, full_text=None):
     """Audit a paper's inline-citation numbering.
 
     Parameters
@@ -1154,6 +1185,9 @@ def inline_citation_report(paper_text, references):
     references : list[dict]
         Reference entries; each may carry ``ref_num``/``entry_number``/``index``, ``title``,
         ``authors``, ``year``. Missing indices are assigned positionally.
+    full_text : str, optional
+        The document with its bibliography if *paper_text* is only the body.
+        Read for the citation keys printed there, never for citations.
 
     Returns
     -------
@@ -1205,7 +1239,7 @@ def inline_citation_report(paper_text, references):
         # numeric sequence; ordering is alphabetical so the ascending check is
         # skipped. Abstains on its own when keys are under-resolved.
         return _alpha_key_report(body, references, index_by_pos, scheme,
-                                 confidence, ref_count, _printed_alpha_keys(paper_text))
+                                 confidence, ref_count, _printed_alpha_keys(full_text or paper_text, references))
 
     # --- STEP 3: enumerate numeric occurrences -------------------------------
     occurrences, raw_out, range_errors = _extract_numeric_occurrences(

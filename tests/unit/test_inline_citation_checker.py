@@ -665,72 +665,119 @@ def test_alpha_key_duplicate_key():
     assert any("[Smi04]" == d["marker"] for d in dups)
 
 
-_ORGANISATION_BODY = (
-    "The bond [Exa20a] differs from the force [Exa20b], as [Knu97] and [AHU74] show.\n"
-    "Several authors [Cor09, Gra94] agree with [NLN10] on the matter in all chapters.\n"
-)
-_GERMAN_ORGANISATION_BODY = (
-    "Die Bindung [Exa20a] ist nicht die Kraft [Exa20b], wie [Knu97] und [AHU74] zeigen.\n"
-    "Mehrere Autoren [Cor09, Gra94] stimmen mit [NLN10] in der Sache überein.\n"
-)
-_ORGANISATION_TEXTS = pytest.mark.parametrize("body, heading", [
-    (_ORGANISATION_BODY, "References"), (_GERMAN_ORGANISATION_BODY, "Literaturverzeichnis"),
-], ids=["english", "german"])
-_ORGANISATION_LIST = (
+_PRINTED_REFS = [
+    {"index": 1, "title": "Art of Programming", "authors": ["Donald Knuth"], "year": 1997},
+    {"index": 2, "title": "Compilers", "authors": ["A. Aho", "J. Hopcroft", "J. Ullman"], "year": 1974},
+    {"index": 3, "title": "Algorithms", "authors": ["T. Cormen"], "year": 2009},
+    {"index": 4, "title": "Concrete", "authors": ["R. Graham"], "year": 1994},
+]
+_SMITH_REFS = [
+    {"index": 5, "title": "First Smith paper", "authors": ["A. Smith"], "year": 2004},
+    {"index": 6, "title": "Second Smith paper", "authors": ["A. Smith"], "year": 2004},
+]
+# The keys of these cannot be derived from the parsed names: "ag", "nn".
+_EXAMPLE_REFS = [
+    {"index": 5, "title": "First page", "authors": ["Example AG"], "year": 2020},
+    {"index": 6, "title": "Second page", "authors": ["Example AG"], "year": 2020},
+    {"index": 7, "title": "Synthetic forces and self assembly", "authors": ["B. Ninham", "P. Lo Nostro"], "year": 2010},
+]
+_PRINTED = (
     "[AHU74] Aho, A.; Hopcroft, J.; Ullman, J.: Compilers. 1974.\n"
-    "[Cor09] Cormen, T.: Introduction to Algorithms. 2009.\n"
+    "[Cor09] Cormen, T.: Algorithms. 2009.\n"
+    "[Gra94] Graham, R.: Concrete. 1994.\n"
+    "[Knu97] Knuth, D.: Art of Programming. 1997.\n"
+)
+_SMITH_A = "[Smi04a] Smith, A.: First Smith paper. 2004.\n"
+_SMITH_B = "[Smi04b] Smith, A.: Second Smith paper. 2004.\n"
+_EXAMPLES = (
     "[Exa20a] Example AG: First page. https://example.org/a. 2020.\n"
-    "[Exa20b] Example AG: Second page. https://example.org/b. 2020.\n"
-    "[Gra94] Graham, R.: Concrete Mathematics. 1994.\n"
-    "[Knu97] Knuth, D.: The Art of Computer Programming. 1997.\n"
-    "[NLN10]\nNinham, B.; Lo Nostro, P.: Synthetic forces. 2010.\n"
+    "[Exa20b] Example AG: Second\npage. https://example.org/b. 2020.\n"
+    "[NLN10]\nNinham, B.; Lo Nostro, P.: Synthetic forces and self assem-\nbly. 2010.\n"
 )
 
 
-def _organisation_refs():
-    # The keys of these cannot be derived from the parsed names: "ag", "nn".
-    return _alpha_refs() + [
-        {"index": 5, "title": "First page", "authors": ["Example AG"], "year": 2020},
-        {"index": 6, "title": "Second page", "authors": ["Example AG"], "year": 2020},
-        {"index": 7, "title": "Synthetic forces", "authors": ["B. Ninham", "P. Lo Nostro"], "year": 2010},
-    ]
+def _printed_report(cited, printed, refs, heading="References"):
+    body = f"We cite [Knu97], [AHU74], [Cor09] and [Gra94] in the running text of this work, and {cited}."
+    return inline_citation_report(f"{body}\n\n{heading}\n{printed}", _PRINTED_REFS + refs)
 
 
-@_ORGANISATION_TEXTS
-def test_alpha_key_printed_in_the_bibliography_is_defined(body, heading):
-    rep = inline_citation_report(f"{body}\n{heading}\n{_ORGANISATION_LIST}", _organisation_refs())
-    assert (rep["scheme"], rep["abstained"]) == ("alpha-key", False)
-    assert _issues_of(rep, "undefined") == _issues_of(rep, "duplicate") == []
+def _found(report):
+    assert (report["scheme"], report["abstained"]) == ("alpha-key", False)
+    return [(issue["type"], issue["marker"] or issue["ref_index"]) for issue in report["issues"]]
 
 
-@_ORGANISATION_TEXTS
-@pytest.mark.parametrize("missing", ["[Exa20c]", "[Exa20]", "[Xyz99]"])
-def test_alpha_key_missing_from_the_bibliography_is_undefined(body, heading, missing):
-    # Also at the start of a line of the body, where only an entry of the list would count.
-    body = f"{body}{missing} Synthetic Example AG.\n"
-    rep = inline_citation_report(f"{body}\n{heading}\n{_ORGANISATION_LIST}", _organisation_refs())
-    assert [issue["marker"] for issue in _issues_of(rep, "undefined")] == [missing]
-
-
-def test_alpha_key_at_a_line_start_after_the_list_is_not_an_entry():
-    text = (f"{_ORGANISATION_BODY}As [Xyz99] says.\n\nReferences\n{_ORGANISATION_LIST}"
-            "\nAppendix\nThe proof follows\n[Xyz99] and needs no further steps.\n")
-    rep = inline_citation_report(text, _organisation_refs())
-    assert [issue["marker"] for issue in _issues_of(rep, "undefined")] == ["[Xyz99]"]
+@pytest.mark.parametrize("heading", ["References", "Literaturverzeichnis", "12 Sources used"])
+def test_alpha_key_printed_before_the_title_of_a_reference_is_defined(heading):
+    report = _printed_report("[Exa20a], [Exa20b] and [NLN10]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS, heading)
+    assert _found(report) == []
 
 
 def test_alpha_keys_of_one_author_and_year_are_told_apart_by_the_printed_letter():
-    refs = _alpha_refs() + [
-        {"index": 5, "title": "First Smith paper", "authors": ["Smith, A"], "year": 2004},
-        {"index": 6, "title": "Second Smith paper", "authors": ["Smith, A"], "year": 2004},
-    ]
-    body = "We cite [Knu97], [AHU74], [Cor09] and [Gra94], then [Smi04a] and [Smi04b] in the text.\n\nReferences\n"
-    entries = "[Smi04a] Smith, A.: First Smith paper. 2004.\n[Smi04b] Smith, A.: Second Smith paper. 2004.\n"
-    assert inline_citation_report(body + entries, refs)["issues"] == []
+    assert _found(_printed_report("[Smi04a] and [Smi04b]", _PRINTED + _SMITH_A + _SMITH_B, _SMITH_REFS)) == []
 
-    same = inline_citation_report(body.replace("04a", "04").replace("04b", "04")
-                                  + entries.replace("04a", "04").replace("04b", "04"), refs)
-    assert _types(same) == {"duplicate"}
+
+def test_alpha_keys_survive_a_running_head_between_the_entries():
+    printed = _PRINTED + _SMITH_A + "12\nReferences\n" + _SMITH_B
+    assert _found(_printed_report("[Smi04a] and [Smi04b]", printed, _SMITH_REFS)) == []
+
+
+@pytest.mark.parametrize("after", [
+    "\nAppendix A\nSource Energy Length\n[Xyz99] 12.5 1.3\n[Knu97] 11.0 1.2\n",
+    "\nA Messwerte\nQuelle Wert\n[Xyz99] 12,5 13,1\n",
+    "\nTabellen\n[Xyz99] Das ist ein Wert.\n",
+    "\nAppendix\nas in\n[Xyz99]  and more.\n",
+    "\nAppendix\n[Xyz99] The proof follows from this.\n",
+])
+@pytest.mark.parametrize("heading", ["References", "Literaturverzeichnis"])
+def test_alpha_key_missing_from_the_list_is_undefined_wherever_else_it_stands(heading, after):
+    assert _found(_printed_report("[Xyz99]", _PRINTED + after, [], heading)) == [("undefined", "[Xyz99]")]
+
+
+def test_alpha_key_at_a_line_start_of_the_body_is_not_an_entry():
+    report = _printed_report("more.\n[Xyz99] Another sentence starts with its source", _PRINTED, [])
+    assert _found(report) == [("undefined", "[Xyz99]")]
+
+
+def test_alpha_key_of_an_entry_that_was_not_extracted_stays_undefined():
+    report = _printed_report("[Exa20a] and [Exa20b]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS[:1])
+    assert _found(report) == [("undefined", "[Exa20b]")]
+
+
+@pytest.mark.parametrize("entry", [
+    "[Rev20] Example AG: First page revisited. 2020.\n",
+    "[Rev20] Example AG: Review of First page. 2020.\n",
+    "[Rev20] Example AG: Review of “First page”. 2020.\n",
+    "[Rev21] Example AG: First page. 2021.\n",
+])
+def test_a_title_inside_another_entry_does_not_define_its_key(entry):
+    key = entry.split()[0]
+    assert ("undefined", key) in _found(_printed_report(key, _PRINTED + _EXAMPLES + entry, _EXAMPLE_REFS))
+
+
+def test_a_short_title_without_a_year_does_not_define_a_key():
+    refs = [{"index": 5, "title": "Introduction", "authors": ["Example AG"]}]
+    report = _printed_report("[Exa20]", _PRINTED + "[Exa20] Example AG: Introduction. 2020.\n", refs)
+    assert _found(report) == [("undefined", "[Exa20]")]
+
+
+@pytest.mark.parametrize("printed", [
+    _SMITH_A + "[Smi04b]Smith, A.: Second. 2004.\n",
+    _SMITH_A.strip() + " [Smi04b] Smith, A.: Second. 2004.\n",
+    "",
+])
+def test_alpha_keys_without_a_confirmed_title_are_judged_by_author_and_year(printed):
+    found = _found(_printed_report("[Smi04a] and [Smi04b]", _PRINTED + printed, _SMITH_REFS))
+    assert [kind for kind, _marker in found] == ["duplicate"]
+
+
+def test_a_key_printed_for_two_references_is_ambiguous():
+    printed = _PRINTED + _SMITH_A.replace("04a", "04") + _SMITH_B.replace("04b", "04")
+    assert _found(_printed_report("[Smi04]", printed, _SMITH_REFS)) == [("duplicate", "[Smi04]")]
+
+
+def test_a_reference_cited_by_its_printed_key_is_not_reported_as_uncited():
+    report = _printed_report("[Exa20a] and [NLN10]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS)
+    assert _found(report) == [("uncited", 6)]
 
 
 def test_alpha_letter_form_abstains():
