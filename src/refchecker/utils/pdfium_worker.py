@@ -34,6 +34,9 @@ MAX_REPAIR_BYTES = 128 * 1024 * 1024  # A repair needs two copies of the file in
 _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break follows.
 
 
+_END_OF_STREAM = re.compile(rb"endstream\s*endobj\b")
+
+
 # ---- operations; a source is a path or the bytes of a file ---------------
 
 
@@ -95,22 +98,27 @@ def with_new_end(source):
     For files that were cut off: they lack the table of objects or the reference to it.
     """
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
-    roots = [found[1] for found in _entries(rb"/Root\s+(\d+\s+\d+)\s+R", data)]
+    structure = _without_streams(data)
+    roots = re.findall(rb"/Root\s+(\d+\s+\d+)\s+R", structure)
     if not roots:
-        catalog = data.rfind(b"/Catalog")
-        roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", data[max(0, catalog - 2000):max(0, catalog)])
-    if not roots or next(_entries(rb"/Encrypt\b|/Filter\s*/Standard\b", data), None):  # Its text would be garbage.
+        catalog = structure.rfind(b"/Catalog")
+        roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", structure[max(0, catalog - 2000):max(0, catalog)])
+    encrypted = rb"/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)|/Filter\s*/Standard\b"
+    if not roots or re.search(encrypted, structure):  # Its text would be garbage.
         return None
     end = data.rfind(b"endobj") + len(b"endobj")
     return data[:end] + b"\ntrailer\n<</Size 1/Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
 
 
-def _entries(pattern, data):
-    """Matches in the objects and trailers of a file, not in the streams, which can contain any text."""
-    for found in re.finditer(pattern, data):
-        before = data[max(0, found.start() - 4000):found.start()]
-        if max(before.rfind(b"obj"), before.rfind(b"trailer")) > before.rfind(b"stream"):
-            yield found
+def _without_streams(data):
+    """The objects and trailers of a file. Its streams can contain any text, also about PDF files."""
+    parts, start = [], 0
+    for stream in re.finditer(rb">>\s*stream\r?\n", data):
+        if stream.start() >= start:
+            parts.append(data[start:stream.start() + 2])
+            end = _END_OF_STREAM.search(data, stream.end())
+            start = end.end() if end else len(data)
+    return b"\n".join([*parts, data[start:]])
 
 
 def page_count(source):

@@ -153,11 +153,16 @@ def test_page_that_cannot_be_read_is_not_an_empty_page(monkeypatch):
     assert pdfium.extract_text(data) == "Third"
 
 
-@pytest.mark.parametrize("line", ["the /Encrypt entry", "/Encrypt 5 0 R", "/Filter /Standard"])
+@pytest.mark.parametrize("line", [
+    "the /Encrypt entry", "/Encrypt 5 0 R", "/Filter /Standard", "The object /Encrypt 5 0 R", "The trailer /Encrypt << >>",
+    "9 0 obj << /Filter /Standard >> endobj", "The catalog object /Root 90 0 R", "after endstream, trailer << /Root 90 0 R >>",
+    "90 0 obj << /Type /Catalog",
+])
 def test_text_about_encryption_does_not_make_a_file_protected(line):
     page = text_at(72, 700, line)
 
-    for data in (with_object_stream(page, page, hybrid=True), pdf(page, page)[:-40]):
+    whole = pdf(page, page)
+    for data in (with_object_stream(page, page, hybrid=True), whole[:-40], whole[:whole.rfind(b"trailer")]):
         assert pdfium.extract_text(data) == f"{line}\n{line}"
 
 
