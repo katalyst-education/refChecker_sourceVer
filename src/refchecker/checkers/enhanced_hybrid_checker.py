@@ -1130,7 +1130,8 @@ class EnhancedHybridReferenceChecker:
                 'Corporate contributors must not replace personal authors unless explicitly identified as '
                 'the primary corporate author. Return JSON only with keys decision, confidence, '
                 'supporting_sources, explanation. decision must be accept_cited_authors, '
-                'use_database_authors, metadata_conflict, or unresolved.\n\n'
+                'use_database_authors, metadata_conflict, or unresolved. '
+                'confidence is a number from 0 to 1, not a word.\n\n'
                 + json.dumps(payload, ensure_ascii=False, default=str)
             )
             response = provider._call_llm(prompt)
@@ -1146,7 +1147,7 @@ class EnhancedHybridReferenceChecker:
             decision['confidence'] = max(0.0, min(1.0, float(decision.get('confidence') or 0.0)))
             return decision
         except Exception as exc:
-            logger.debug('LLM metadata adjudication failed: %s', exc)
+            logger.warning('LLM metadata adjudication failed: %s', exc)
             return None
 
     def _reconcile_year_evidence(

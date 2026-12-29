@@ -912,6 +912,25 @@ def test_llm_only_adjudicates_unresolved_candidates_that_pass_identity_gate():
     assert any(event.get('status') == 'excluded_wrong_match' for event in events)
 
 
+@pytest.mark.parametrize('confidence, used', [('0.91', True), ('"high"', False)])
+def test_the_llm_is_asked_for_a_number_and_an_unusable_answer_is_logged(confidence, used, caplog):
+    prompts = []
+
+    class Provider:
+        def _call_llm(self, prompt):
+            prompts.append(prompt)
+            return f'{{"decision": "accept_cited_authors", "confidence": {confidence}, "supporting_sources": ["crossref"]}}'
+
+    checker = _catalogue_reconciliation_checker()
+    checker.llm_provider = Provider()
+
+    decision = checker._llm_adjudicate_evidence({'title': 'Synthetic feedback loops'}, [])
+
+    assert bool(decision) is used
+    assert 'confidence is a number from 0 to 1' in prompts[0]
+    assert ('LLM metadata adjudication failed' in caplog.text) is not used
+
+
 def test_econbiz_fulltext_evidence_is_verified(caplog):
     checker = _build_checker()
     checker.semantic_scholar = None
