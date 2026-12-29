@@ -323,6 +323,8 @@ class LLMProviderMixin:
             ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
             return [part.strip() for part in ref_text.splitlines() if part.strip()]
 
+        date_field = re.compile(r'(?:[12]\d{3}[a-z]?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
+
         def looks_like_complete_reference(ref_text: str) -> bool:
             segments = [segment.strip() for segment in ref_text.split('#') if segment.strip()]
             if len(segments) >= 4:
@@ -331,7 +333,18 @@ class LLMProviderMixin:
                 return False
 
             last_segment = segments[-1]
-            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http'))
+            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http')
+                        or looks_like_organization_row(ref_text))
+
+        def looks_like_organization_row(ref: str) -> bool:
+            # "The Example Team" looks like prose unless its metadata is structured.
+            if not (ref.startswith('The ') and ref[4:5].isupper()):
+                return False
+            fields = [part.strip() for part in ref.split('#', 4)]
+            if len(fields) < 4 or not fields[1]:
+                return False
+            date = fields[2] if len(fields) == 4 and fields[3].startswith(('http://', 'https://')) else fields[3]
+            return bool(date_field.fullmatch(date))
 
         for raw_line in content.splitlines():
             line = raw_line.strip()
@@ -418,7 +431,7 @@ class LLMProviderMixin:
                 continue
 
             # Skip lines starting with common prose patterns
-            if ref_lower.startswith(prose_starters):
+            if ref_lower.startswith(prose_starters) and not looks_like_organization_row(ref):
                 continue
             if ref_lower.startswith('looking at'):
                 continue
@@ -1147,14 +1160,18 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             return content
         try:
             again, finish_reason = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
-            if len(self._parse_llm_response(again)) >= len(self._parse_llm_response(content)):
-                if again and finish_reason == "stop":
+            if self._count_entries(again) >= self._count_entries(content):
+                if finish_reason == "stop" and (again or not content):
                     return again
                 content = again or content
         except Exception as e:  # For example more than the context of the model allows.
             logger.warning("vLLM did not answer when asked again: %s", e)
         logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
         return CutAnswer(content)
+
+    def _count_entries(self, answer: str) -> int:
+        """Different references in an answer; case, spaces and punctuation make no difference."""
+        return len({re.sub(r'[\W_]+', '', entry).casefold() for entry in self._parse_llm_response(answer)})
 
     def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, Optional[str]]:
         """The answer and why it ends."""

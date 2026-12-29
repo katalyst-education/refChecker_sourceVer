@@ -47,7 +47,7 @@ _ENGLISH = re.compile(r'\b(?:the|and|of|is|are|was|were|this|that|with|for|from|
 _PROSE = re.compile(
     r'\b(?:ist|sind|war|wird|werden|wurden?|nicht|auch|sich|dass|kann|können|hat|haben|is|are|were|be|been|that|this|which|we|have|has)\b', re.IGNORECASE)
 # The university and at least one more line, such as the faculty; a university alone can end an entry.
-_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n(?:[ \t]*\n)*[^\n]*\b(?:Universität|Hochschule)\b(?:[^\n]*[^\n.])?\n[^\n]*\S[^\n]*\n(?:[^\n]*\n){{0,7}}\Z')
+_LETTERHEAD = re.compile(rf'\n[ \t]*{_PAGE}[ \t]*\n(?:[ \t]*\n)*[^\n]*\b(?:Universität|Hochschule)\b(?:[^\n]*[^\n.])?\n(?:(?:[ \t]*\n)+(?=[ \t]*(?:Fakultät|Fachbereich)\b))?[^\n]*\S[^\n]*\n(?:[^\n]*\n){{0,7}}\Z')
 _BEGIN = 800  # Characters below a heading in which a source must appear.
 _SECTION = 2000  # Enough to tell a list from a text.
 _PER_SOURCE = 400

@@ -133,6 +133,12 @@ describe('reference review', () => {
     expect(screen.getByText(/reference list may be incomplete: 1 of 3 parts/i)).toBeVisible()
   })
 
+  it('reports the number of printed bibliography entries that could not be extracted', () => {
+    data.history.selectedCheck = { ...data.history.selectedCheck, incomplete_extraction: { missing_entries: 1, total_entries: 4 } }
+    render(<MainPanel />)
+    expect(screen.getByText(/reference list may be incomplete: 1 of 4 printed entries/i)).toBeVisible()
+  })
+
   it('keeps 36 rows and tiles for 36 UIDs from live through saved detail, including three unnumbered refs', () => {
     const total = 36
     const live = Array.from({ length: total }, (_, index) => ({

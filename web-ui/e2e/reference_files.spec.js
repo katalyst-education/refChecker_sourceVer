@@ -151,6 +151,56 @@ for (const [width, height, count] of [[1440, 900, 1], [1366, 768, 1], [1366, 768
   });
 }
 
+for (const [width, height] of [[1366, 768], [1440, 900], [1100, 700], [800, 768], [390, 844]]) {
+  test('no floating button lies on the files (' + width + '×' + height + ')', async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const [first] = detailReferences();
+    const results = Array.from({ length: 40 }, (_, index) => ({ ...first, ref_uid: 'r' + (index + 1), id: index + 1, index, entry_number: index + 1 }));
+    const files = Array.from({ length: 7 }, (_, index) => file(index + 1, 'heliyon-flipped-classroom-heutagogy-' + (index + 1) + '-2020.pdf', 'PDF', 'r20', match('assigned', 'Title and author match.', 'r20')));
+    await mockCheck(page, { check: { ...detailCheck(results), total_refs: 40, processed_refs: 40 }, files });
+    await page.goto('/');
+    await page.getByRole('button', { name: ordinary.paper_title, exact: true }).click();
+    await square(page, 20).click();
+    const inSidebar = width >= 1100;
+    const buttons = [page.getByRole('button', { name: 'Scroll to top' }), page.getByRole('button', { name: /Debug Panel$/ })];
+    const covers = (one, other) => one.x < other.x + other.width && other.x < one.x + one.width && one.y < other.y + other.height && other.y < one.y + one.height;
+    /** What can be read or clicked: the lines of text and the links, or in the sidebar the block with its scroll bar. */
+    const parts = () => block(page).evaluate((node, whole) => {
+      const visible = node.getBoundingClientRect();
+      if (whole) return [visible.toJSON()];
+      const range = document.createRange();
+      const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const found = [];
+      while (texts.nextNode()) { range.selectNodeContents(texts.currentNode); found.push(...range.getClientRects()); }
+      return [...found, ...[...node.querySelectorAll('a, svg')].map(item => item.getBoundingClientRect())].map(box => box.toJSON());
+    }, inSidebar);
+    const scroller = page.locator('main').filter({ has: page.locator('.sv-side') });
+
+    for (const panel of ['closed', 'open']) {
+      if (panel === 'open') await page.getByRole('button', { name: 'Show Debug Panel' }).click();
+      for (const offset of [0.1, 0.5, 0.9]) {
+        // Bring each part of the block to the height of the buttons; in the sidebar it stays there by itself.
+        await block(page).evaluate((node, part) => {
+          const main = node.closest('main'), box = node.getBoundingClientRect();
+          main.scrollTop = Math.max(320, main.scrollTop + box.top + box.height * part - (window.innerHeight - 60));
+        }, offset);
+        await expect(buttons[0]).toBeVisible();
+        const boxes = await parts();
+        for (const button of buttons) {
+          const box = await button.boundingBox();
+          expect(boxes.filter(item => covers(item, box)), (await button.getAttribute('title')) + ' at ' + offset + ', panel ' + panel).toEqual([]);
+        }
+        if (panel === 'open' && inSidebar) {
+          const logs = await page.getByRole('complementary', { name: 'Debug tools' }).locator('> div').boundingBox();
+          expect(boxes.filter(item => covers(item, logs)), 'the open debug panel').toEqual([]);
+          expect(logs.x, 'the panel stays in the window').toBeGreaterThanOrEqual(0);
+        }
+      }
+    }
+    expect(await scroller.evaluate(node => node.scrollWidth - node.clientWidth), 'no sideways scrolling').toBeLessThanOrEqual(0);
+  });
+}
+
 test('a ZIP of reference files starts one check with the document, not a batch', async ({ page }) => {
   await mockCheck(page);
   const started = [];

@@ -318,8 +318,9 @@ def test_titles_with_short_words_are_no_prose(checker, heading, titles):
     assert checker.find_bibliography_section(f"{PROSE}\n{heading}\n{entries}").strip() == entries
 
 
-def test_a_letterhead_can_follow_an_empty_line(checker):
-    after = "17\n \nUniversität Musterstadt\nFakultät für Beispiele\n\nEidesstattliche Erklärung\nHiermit erkläre ich.\n"
+@pytest.mark.parametrize("gap", ["", "\n", " \n\n"])
+def test_a_letterhead_can_have_and_follow_an_empty_line(checker, gap):
+    after = f"17\n \nUniversität Musterstadt\n{gap}Fakultät für Beispiele\n\nEidesstattliche Erklärung\nHiermit erkläre ich.\n"
     assert section(checker, "Literaturverzeichnis", after=after).strip() == ENTRIES.strip()
 
 
@@ -341,7 +342,10 @@ def test_a_chapter_that_cites_in_every_sentence_is_not_the_bibliography(checker)
     assert not checker.find_bibliography_section(f"{BODY}\nLiteratur\nForschungsstand: Vier Arbeiten liegen vor.\n{CITING * 8}")
 
 
-@pytest.mark.parametrize("last", ["Dresden:\n87\n\nUniversitätsverlag Dresden.", "Unveröffentlichte Dissertation.\n87\n\nTechnische Universität Dresden.", "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden"])
+@pytest.mark.parametrize("last", [
+    "Dresden:\n87\n\nUniversitätsverlag Dresden.", "Unveröffentlichte Dissertation.\n87\n\nTechnische Universität Dresden.", "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden",
+    "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden\n\nMuster, Clara: Hebel des Barock.", "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden.\n\nFakultät Bauwesen: Leitfaden.",
+    "Unveröffentlichte Dissertation.\n87\n\nUniversität Dresden\n\nFakultät Bauwesen (2019): Leitfaden."])
 def test_a_university_on_the_next_page_belongs_to_the_entry(checker, last):
     entry = f"Muster, Bernd (2023): Räder des Barock. {last}"
     found = section(checker, "Literaturverzeichnis", after=f"{entry}\nEidesstattliche Erklärung\nHiermit erkläre ich.\n")

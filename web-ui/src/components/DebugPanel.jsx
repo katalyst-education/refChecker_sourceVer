@@ -95,7 +95,7 @@ export default function DebugPanel() {
     <aside aria-label="Debug tools">
       {toggleButton}
       {isVisible && <div
-        className="fixed bottom-16 right-4 z-40 w-[600px] max-w-[90vw] rounded-lg shadow-xl border overflow-hidden"
+        className="sv-debug-panel fixed bottom-16 right-4 z-40 w-[600px] max-w-[90vw] rounded-lg shadow-xl border overflow-hidden"
         style={{
           backgroundColor: '#1f2937',
           borderColor: '#374151',

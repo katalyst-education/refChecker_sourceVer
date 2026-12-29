@@ -555,7 +555,7 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
     const handleEscape = (e) => {
       // Escape inside an open dialog closes that dialog, and inside a field it
       // belongs to the field (clear, close a list); neither closes the page.
-      if (document.querySelector('dialog[open]') || e.target?.closest?.('input, textarea, select')) return
+      if (document.querySelector('dialog[open], .sv-settings [aria-modal="true"]') || e.target?.closest?.('input, textarea, select')) return
       // Only the visible page reacts: Help above Settings closes itself with
       // Escape, and Settings below Statistics or Help stays open.
       if (e.key === 'Escape' && isSettingsOpen && appPageFromPath(window.location.pathname) === 'settings') {
@@ -1395,51 +1395,51 @@ export default function SettingsPanel({ mainId, theme, onThemeChange }) {
       </div>
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+        <div id="llm-extraction-heading" className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Extraction LLM
         </div>
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to extract references from PDFs, URLs, and pasted text. Local vLLM and LM Studio are available for extraction in single-user local deployments.
         </div>
         <div className="mt-3 max-w-sm">
-          <LLMSelector mode="extraction" />
+          <LLMSelector mode="extraction" labelledBy="llm-extraction-heading" />
         </div>
       </div>
 
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+        <div id="llm-chat-heading" className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Chat-with-PDF LLM
         </div>
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to answer questions about an article, grounded only in its own text. Works with any configured provider.
         </div>
         <div className="mt-3 max-w-sm">
-          <LLMSelector mode="chat" />
+          <LLMSelector mode="chat" labelledBy="llm-chat-heading" />
         </div>
       </div>
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+        <div id="llm-summarize-heading" className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Summarize LLM
         </div>
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to summarize an article, grounded only in its own text. Choose a different model from Chat if you prefer. Defaults to the Chat-with-PDF model until you pick one.
         </div>
         <div className="mt-3 max-w-sm">
-          <LLMSelector mode="summarize" />
+          <LLMSelector mode="summarize" labelledBy="llm-summarize-heading" />
         </div>
       </div>
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+        <div id="llm-references-heading" className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Reference texts LLM
         </div>
         <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Will read the texts of attached reference files. Not used yet: a check does not read these files so far, but you can already choose the model. Defaults to the Chat-with-PDF model until you pick one.
         </div>
         <div className="mt-3 max-w-sm">
-          <LLMSelector mode="references" />
+          <LLMSelector mode="references" labelledBy="llm-references-heading" />
         </div>
       </div>
 

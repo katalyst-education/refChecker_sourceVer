@@ -17,7 +17,7 @@ const REFERENCE_PAGE_TOKEN_RANGE = [600, 900]
  * Modal for adding/editing LLM configurations
  */
 export default function LLMConfigModal({ isOpen, onClose, editConfig = null, prefillConfig = null, selectionMode = 'extraction' }) {
-  const { addConfig, updateConfig, configs, selectConfig, selectReferencesConfig } = useConfigStore()
+  const { addConfig, updateConfig, configs, selectConfig, selectChatConfig, selectSummaryConfig, selectReferencesConfig } = useConfigStore()
   const multiuser = useAuthStore(state => state.multiuser)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isValidating, setIsValidating] = useState(false)
@@ -303,8 +303,10 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       const effectiveModel = formData.model.trim() || selectedProvider?.defaultModel || null
       const configData = {
         // Name is no longer user-editable; use the model identifier so it
-        // shows up consistently in selectors and history rows.
-        name: effectiveModel || formData.provider,
+        // shows up consistently in selectors and history rows. An entry keeps
+        // the name it has while its model stays the same.
+        name: (editConfig?.provider === formData.provider && editConfig.model === effectiveModel && editConfig.name)
+          || effectiveModel || formData.provider,
         provider: formData.provider,
         model: effectiveModel,
         endpoint: formData.endpoint.trim() || null,
@@ -407,7 +409,9 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
         logger.info('LLMConfigModal', 'Keyless config updated with key')
       } else {
         savedConfig = await addConfig(configData, { selectFor: selectionMode })
-        if (selectionMode === 'references') selectReferencesConfig(savedConfig.id)
+        // addConfig itself selects an entry only for extraction.
+        const selectForTask = { chat: selectChatConfig, summarize: selectSummaryConfig, references: selectReferencesConfig }[selectionMode]
+        selectForTask?.(savedConfig.id)
         logger.info('LLMConfigModal', 'Config created')
       }
 
