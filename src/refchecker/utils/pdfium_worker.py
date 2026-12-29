@@ -7,6 +7,7 @@ This file is run by its path; imports specific to PDF annotations are deferred u
 """
 
 import ctypes
+import io
 import math
 import os
 import pickle
@@ -30,7 +31,6 @@ LONGEST_CALL_SECONDS = 60
 RETIRE_ABOVE = 256 * 1024 * 1024
 MAX_CHARS_PER_PAGE = 100_000  # The fullest of 11,000 real pages has 77,000.
 MAX_OBJECTS_PER_PAGE = 100_000  # Whether text beyond them is cut off is not checked.
-MAX_REPAIR_BYTES = 128 * 1024 * 1024  # A repair needs two copies of the file in memory.
 _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break follows.
 
 
@@ -43,11 +43,13 @@ _END_OF_STREAM = re.compile(rb"endstream" + _SPACE + rb"(?=endobj|\d+\s+\d+\s+ob
 
 
 class _Document:
-    """A PDF. What PDFium cannot load is taken from a copy with a new trailer, see with_new_end."""
+    """A PDF. A page that PDFium cannot load, because it only knows one of the two tables of a hybrid file, comes from pypdf."""
 
     def __init__(self, source, repair=True):
         self._source = source
         self._repair = repair
+        if _is_cut_off_with_attachment(source):
+            raise ValueError("The file is cut off. Its pages cannot be told from those of an attached PDF.")
         try:
             self._document = pypdfium2.PdfDocument(source)
         except pypdfium2.PdfiumError:
@@ -55,54 +57,57 @@ class _Document:
             if not completed:
                 raise
             self._document = pypdfium2.PdfDocument(completed)
+            self._repair = False
 
     def __len__(self):
         return len(self._document)
 
-    @cached_property
-    def _repaired(self):
-        size = len(self._source) if isinstance(self._source, bytes) else os.path.getsize(self._source)
-        protected = raw.FPDF_GetSecurityHandlerRevision(self._document) != -1
-        completed = with_new_end(self._source, protected) if size <= MAX_REPAIR_BYTES else None
-        try:
-            document = pypdfium2.PdfDocument(completed) if completed else None
-        except pypdfium2.PdfiumError:
-            return None
-        return document if document and self._has_the_same_pages(document) else None
-
-    def _has_the_same_pages(self, other):
-        """Whether a repair found the pages of this file, not those of an earlier version of it."""
-        if len(other) != len(self):
-            return False
-        for index in range(len(self)):
-            try:
-                return _page_text(self._document, index) == _page_text(other, index)
-            except pypdfium2.PdfiumError:  # Try the next page.
-                continue
-        return True
-
     @contextmanager
     def page(self, index, forms=False):
+        copy = None
         try:
             page = _load_page(self._document, index, forms)
         except pypdfium2.PdfiumError:
-            if not self._repair or not self._repaired:
+            copy = self._copy_of_page(index) if self._repair else None
+            if not copy:
                 raise
-            page = _load_page(self._repaired, index, forms)
-        with closing(page):
-            if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
-                page.set_cropbox(*page.get_mediabox())
-            yield page
+            page = _load_page(copy, 0, forms)
+        try:
+            with closing(page):
+                if 0 in page.get_size():  # Nothing is visible: the CropBox lies outside the page.
+                    page.set_cropbox(*page.get_mediabox())
+                yield page
+        finally:
+            if copy:
+                copy.close()
+
+    def _copy_of_page(self, index):
+        """A document with only this page; None if pypdf cannot read it either."""
+        try:
+            from pypdf import PdfWriter
+
+            if self._reader is None or len(self._reader.pages) != len(self):
+                return None
+            writer, out = PdfWriter(), io.BytesIO()
+            writer.add_page(self._reader.pages[index])
+            writer.write(out)
+            return pypdfium2.PdfDocument(out.getvalue())
+        except Exception:  # noqa: BLE001 - pypdf reports in many ways what it cannot use.
+            return None
+
+    @cached_property
+    def _reader(self):
+        from pypdf import PdfReader
+
+        # From the open file, so that a large one does not have to fit into the memory.
+        self._file = io.BytesIO(self._source) if isinstance(self._source, bytes) else open(self._source, "rb")
+        reader = PdfReader(self._file, strict=True)
+        return None if reader.is_encrypted else reader
 
     def close(self):
         self._document.close()
-        if self.__dict__.get("_repaired"):
-            self._repaired.close()
-
-
-def _page_text(document, index):
-    with closing(document[index]) as page, closing(page.get_textpage()) as textpage:
-        return textpage.get_text_range()
+        if "_file" in self.__dict__:
+            self._file.close()
 
 
 def _load_page(document, index, forms):
@@ -111,12 +116,23 @@ def _load_page(document, index, forms):
     return document[index]
 
 
-def with_new_end(source, protected=None):
+def _is_cut_off_with_attachment(source):
+    with io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb") as file:
+        file.seek(max(0, file.seek(0, os.SEEK_END) - 2048))
+        if re.search(rb"startxref\s+\d+\s+%%EOF", file.read()):
+            return False
+        file.seek(0)
+        return file.read().count(b"%PDF-") > 1
+
+
+def with_new_end(source):
     """The file with a new trailer, so that a reader looks for the objects itself; None if that cannot help.
 
     For files that were cut off: they lack the table of objects or the reference to it. Whether such a file
-    is protected can only be guessed from its objects, unless PDFium could open it.
+    is protected can only be guessed from its objects.
     """
+    if _is_cut_off_with_attachment(source):
+        return None
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
     structure = _without_streams(data)
     root = rb"/Root\s+(\d+\s+\d+)\s+R"
@@ -124,8 +140,7 @@ def with_new_end(source, protected=None):
     if not roots:
         catalog = structure.rfind(b"/Catalog")
         roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", structure[max(0, catalog - 2000):max(0, catalog)]) or re.findall(root, data)
-    if protected is None:
-        protected = re.search(rb"/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)|/Filter\s*/Standard\b", structure)
+    protected = re.search(rb"/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)|/Filter\s*/Standard\b", structure)
     if not roots or protected:  # The text of a protected file would be garbage.
         return None
     end = max(data.rfind(word) + len(word) for word in (b"endobj", b"endstream"))

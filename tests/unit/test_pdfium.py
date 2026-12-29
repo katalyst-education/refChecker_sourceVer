@@ -166,13 +166,10 @@ def test_text_about_encryption_does_not_make_a_file_protected(line):
         assert pdfium.extract_text(data) == f"{line}\n{line}"
 
 
-@pytest.mark.parametrize("old, new", [
-    (b"endstream\nendobj", b"endstream % a comment\n% another one\nendobj"),
-    (b">>\nstream", b">> % a comment\nstream"),
-], ids=["comment at the end", "comment at the start"])
-def test_repair_does_not_depend_on_the_way_streams_are_written(old, new):
+def test_comments_after_a_stream_do_not_matter():
     page = text_at(72, 700, "about /Encrypt 5 0 R")
-    data = with_object_stream(page, page, hybrid=True, edit=lambda part: part.replace(old, new))
+    comments = b"endstream % a comment\n% another one\nendobj"
+    data = with_object_stream(page, page, hybrid=True, edit=lambda part: part.replace(b"endstream\nendobj", comments))
 
     assert pdfium.extract_text(data) == "about /Encrypt 5 0 R\nabout /Encrypt 5 0 R"
 
@@ -180,15 +177,34 @@ def test_repair_does_not_depend_on_the_way_streams_are_written(old, new):
 @pytest.mark.parametrize("mention, first", [
     (b"% before: /Root 9 0 R\n", "First"),
     (b"<</Size 11/Root 1 0 R>> % before: /Root 9 0 R\n", "First"),
-    (b"11 0 obj\n(before: /Root 9 0 R)\nendobj\n", None),  # The copy has other pages, so it is not used.
-], ids=["comment", "comment behind a trailer", "text"])
-def test_repair_never_shows_the_pages_of_an_older_catalog(mention, first):
-    data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, "Second"), hybrid=True)
+    (b"11 0 obj\n(before: /Root 9 0 R)\nendobj\n", "First"),
+    (b"/Root 9 0 R\n", "First"),
+], ids=["comment", "comment behind a trailer", "text", "no object"])
+@pytest.mark.parametrize("second", ["Second", ""])  # The page that PDFium can load may be a scan without text.
+def test_missing_page_is_never_taken_from_an_older_catalog(mention, first, second):
+    data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, second), hybrid=True)
     older = b"9 0 obj\n<</Type/Catalog/Pages 10 0 R>>\nendobj\n10 0 obj\n<</Type/Pages/Count 2/Kids[4 0 R 3 0 R]>>\nendobj\n"
     table = data.rfind(b"\nxref\n") + 1
     data = data[:table] + older + data[table:data.rfind(b"startxref")] + mention + b"startxref\n%d\n%%%%EOF\n" % (table + len(older))
 
-    assert [text for text, _boxes in pdfium.read_pages(data)[0]] == [first, "Second"]
+    assert [text for text, _boxes in pdfium.read_pages(data)[0]] == [first, second]
+
+
+@pytest.mark.parametrize("cut", [7, 40, 150, 0.02, 0.05, 0.1, 0.3, 0.5])
+def test_cut_off_file_never_shows_the_pages_of_an_attached_pdf(cut):
+    writer, out = PdfWriter(io.BytesIO(pdf(*(text_at(72, 700, f"Outer {n}") for n in range(3))))), io.BytesIO()
+    writer.add_attachment("supplement.pdf", pdf(*(text_at(72, 700, f"Attached {n} " + "x" * 80) for n in range(9))))
+    writer.write(out)
+    data = out.getvalue()
+    assert pdfium.extract_text(data) == "Outer 0\nOuter 1\nOuter 2"
+    data = data[:-cut] if cut >= 1 else data[:int(len(data) * (1 - cut))]
+
+    try:
+        text = pdfium.extract_text(data)
+    except pdfium.PdfiumError:
+        text = ""
+
+    assert "Attached" not in text
 
 
 @pytest.mark.parametrize("part", [b">>%a%b\n%c ", b"endstream %a\n", b">> \n", b"%\n"])
