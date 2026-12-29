@@ -1,6 +1,7 @@
 """Regression tests for verification-only report exports."""
 
 import io
+import re
 import zipfile
 
 import pytest
@@ -43,6 +44,15 @@ def test_html_and_markdown_render_verification_results():
     assert markdown.startswith("# A Study of Citation Verification")
     assert "Attention Is All You Need" in html
     assert "An unresolved reference" in markdown
+
+
+@pytest.mark.parametrize("html", [
+    lambda: export.serialize_check_to_html(_check()),
+    lambda: export.serialize_batch_to_html([_check()], label="Batch"),
+], ids=["check", "batch"])
+def test_html_report_header_names_the_product(html):
+    header = re.search(r'<span class="brand">.*?</header>', html(), re.DOTALL)[0]
+    assert re.sub(r"<[^>]+>", "", header).startswith("SourceVerifier")
 
 
 @pytest.mark.parametrize("separate_snapshot", [True, False])

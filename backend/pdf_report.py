@@ -85,7 +85,7 @@ class _ReportLayout:
                                                leading=size + 4, textColor=HexColor(color), **style))
 
     def header(self, subtitle):
-        brand = f'<b>{_color("✓ ", _TEAL)}Ref{_color("Checker", _TEAL)}</b>'
+        brand = f'<b>{_color("✓ ", _TEAL)}Source{_color("Verifier", _TEAL)}</b>'
         return [self.paragraph(f'{brand}  ·  {_color(self.text(subtitle), _MUTED)}', size=10),
                 _rule(_TEAL, thickness=1.5, before=3, after=7)]
 

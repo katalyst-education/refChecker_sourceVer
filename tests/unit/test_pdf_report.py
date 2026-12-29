@@ -43,7 +43,7 @@ def test_pdf_keeps_unicode_and_treats_report_data_as_text(batch, corrections):
         pages = _read(pdf)
         assert len(pages) == 1
         assert PdfReader(io.BytesIO(pdf)).metadata.title == check["paper_title"]
-    assert "✓ RefChecker" in pages[0]
+    assert "✓ SourceVerifier" in pages[0]
     text = " ".join(pages[-1].split())
     for expected in ["Größe & <a href=", "Αθήνα</a> Москва 繁體 한글", "● Verified", "● Error", "Checked Ελληνικά",
                      "Борис Müller", "<img src=", "<日本中文>", "✗ Expected <b>Besser</b>", "Minor note (minor)",
