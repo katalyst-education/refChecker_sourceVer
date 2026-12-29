@@ -912,6 +912,23 @@ def test_llm_only_adjudicates_unresolved_candidates_that_pass_identity_gate():
     assert any(event.get('status') == 'excluded_wrong_match' for event in events)
 
 
+@pytest.mark.parametrize('answer', [
+    '{"decision": "accept_cited_authors", "confidence": "high, as in Private title"}',
+    '{"decision": "accept_cited_authors", "confidence": NaN}',
+    '{"decision": "Private title", "confidence": 0.9}',
+    'Private title',
+    '["Private title"]',
+])
+def test_an_unusable_answer_is_logged_without_its_text(answer, caplog):
+    checker = _build_checker()
+    checker.llm_provider = Mock(_call_llm=Mock(return_value=answer))
+
+    assert checker._llm_adjudicate_evidence({'title': 'Private title'}, []) is None
+
+    assert 'LLM metadata adjudication failed' in caplog.text
+    assert 'Private' not in caplog.text
+
+
 @pytest.mark.parametrize('confidence, used', [('0.91', True), ('"high"', False)])
 def test_the_llm_is_asked_for_a_number_and_an_unusable_answer_is_logged(confidence, used, caplog):
     prompts = []

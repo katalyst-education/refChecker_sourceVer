@@ -30,6 +30,7 @@ Usage:
 import json
 import hashlib
 import logging
+import math
 import os
 import random
 import re
@@ -1143,11 +1144,15 @@ class EnhancedHybridReferenceChecker:
                 'accept_cited_authors', 'use_database_authors',
                 'metadata_conflict', 'unresolved',
             }:
-                return None
-            decision['confidence'] = max(0.0, min(1.0, float(decision.get('confidence') or 0.0)))
+                raise ValueError('unknown decision')
+            confidence = float(decision.get('confidence') or 0.0)
+            if math.isnan(confidence):
+                raise ValueError('confidence is not a number')
+            decision['confidence'] = max(0.0, min(1.0, confidence))
             return decision
         except Exception as exc:
-            logger.warning('LLM metadata adjudication failed: %s', exc)
+            # The text of the error can contain the answer, and so the content of a private document.
+            logger.warning('LLM metadata adjudication failed: %s', type(exc).__name__)
             return None
 
     def _reconcile_year_evidence(
