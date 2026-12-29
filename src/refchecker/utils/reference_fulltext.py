@@ -325,6 +325,8 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
         text = None
 
     with _FULLTEXT_CACHE_LOCK:
+        for other in [other for other, (since, _) in _UNFINISHED.items() if other == key or now - since >= _RETRY_SECONDS]:
+            del _UNFINISHED[other]
         cache[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")

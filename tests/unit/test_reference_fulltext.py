@@ -208,6 +208,7 @@ def test_reopening_after_a_time_stop_does_not_download_again_at_once(monkeypatch
 
     assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
     assert rf._RETRY_SECONDS < rf._FULLTEXT_TTL_SECONDS / 100
+    assert not rf._UNFINISHED
 
 
 def test_document_read_too_slowly_is_read_again(monkeypatch):
