@@ -153,6 +153,14 @@ def test_page_that_cannot_be_read_is_not_an_empty_page(monkeypatch):
     assert pdfium.extract_text(data) == "Third"
 
 
+@pytest.mark.parametrize("line", ["the /Encrypt entry", "/Encrypt 5 0 R", "/Filter /Standard"])
+def test_text_about_encryption_does_not_make_a_file_protected(line):
+    page = text_at(72, 700, line)
+
+    for data in (with_object_stream(page, page, hybrid=True), pdf(page, page)[:-40]):
+        assert pdfium.extract_text(data) == f"{line}\n{line}"
+
+
 def test_protected_file_with_a_missing_end_is_an_error():
     writer, out = PdfWriter(io.BytesIO(pdf(text_at(72, 700, "First")))), io.BytesIO()
     writer.encrypt("", "owner", algorithm="RC4-128")

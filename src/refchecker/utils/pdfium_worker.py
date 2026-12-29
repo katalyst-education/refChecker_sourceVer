@@ -95,14 +95,22 @@ def with_new_end(source):
     For files that were cut off: they lack the table of objects or the reference to it.
     """
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
-    roots = re.findall(rb"/Root\s+(\d+\s+\d+)\s+R", data)
+    roots = [found[1] for found in _entries(rb"/Root\s+(\d+\s+\d+)\s+R", data)]
     if not roots:
         catalog = data.rfind(b"/Catalog")
         roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", data[max(0, catalog - 2000):max(0, catalog)])
-    if not roots or re.search(rb"/Encrypt\b|/Filter\s*/Standard\b", data):  # Its text would be garbage.
+    if not roots or next(_entries(rb"/Encrypt\b|/Filter\s*/Standard\b", data), None):  # Its text would be garbage.
         return None
     end = data.rfind(b"endobj") + len(b"endobj")
     return data[:end] + b"\ntrailer\n<</Size 1/Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
+
+
+def _entries(pattern, data):
+    """Matches in the objects and trailers of a file, not in the streams, which can contain any text."""
+    for found in re.finditer(pattern, data):
+        before = data[max(0, found.start() - 4000):found.start()]
+        if max(before.rfind(b"obj"), before.rfind(b"trailer")) > before.rfind(b"stream"):
+            yield found
 
 
 def page_count(source):
