@@ -37,7 +37,7 @@ class PdfPages:
             return False
         start = time.monotonic()
         try:
-            batch = pdfium.read_pages(self._path, len(self._pages), self._count)
+            batch, _out_of_time = pdfium.read_pages(self._path, len(self._pages), self._count)
         except pdfium.PdfiumError:
             batch = []
         self._seconds -= time.monotonic() - start

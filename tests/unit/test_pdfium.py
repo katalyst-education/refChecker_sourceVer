@@ -189,6 +189,19 @@ def test_text_of_the_first_pages_and_up_to_a_length():
     assert pdfium.extract_text(data, max_chars=7) == "Page 0\nPage 1"
 
 
+def test_text_that_ends_early_for_lack_of_time_is_reported(monkeypatch):
+    data = pdf(*(text_at(72, 700, f"Page {n}") for n in range(3)))
+    call = pdfium._call
+    monkeypatch.setattr(pdfium, "_call", lambda *arguments: call(*arguments[:-1], 0))  # No seconds to read.
+
+    with pytest.raises(pdfium.PdfiumUnavailable) as stopped:
+        pdfium.extract_text(data)
+
+    assert stopped.value.text == "Page 0"
+    assert pdfium.extract_text(data, stop=1) == "Page 0", "the last page was read"
+    assert pdfium.extract_text(data, max_chars=5) == "Page 0", "enough text was read"
+
+
 @pytest.mark.parametrize("size, rotate, cropbox, expected", [
     ((612, 792), 0, None, (1600, 2071)),
     ((595.276, 841.89), 0, None, (1600, 2263)),

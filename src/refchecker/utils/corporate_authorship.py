@@ -132,9 +132,9 @@ def resolve_institutional_authorship(reference, record):
     for url in dict.fromkeys(value for value in urls if isinstance(value, str) and value):
         try:
             text = _frontmatter(url)
-        except pdfium.PdfiumUnavailable:
+        except pdfium.PdfiumUnavailable as error:
             unavailable = True
-            continue
+            text = error.text[:32000]
         evidence = recommended_citation_evidence(reference, record, text, url) if text else None
         if evidence:
             return {**record, '_institutional_author_evidence': deepcopy(evidence)}

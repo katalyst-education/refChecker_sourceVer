@@ -271,14 +271,11 @@ def _download_and_extract(url: str) -> Optional[str]:
     finally:
         _FULLTEXT_SEMAPHORE.release()
 
-    if not data:
-        return None
-    text = _extract_pdf_text(data)
-    if len(text) < _MIN_FULLTEXT_CHARS:
-        return None
-    if len(text) > _MAX_FULLTEXT_CHARS:
-        text = text[:_MAX_FULLTEXT_CHARS]
-    return text
+    return _usable_text(_extract_pdf_text(data)) if data else None
+
+
+def _usable_text(text: str) -> Optional[str]:
+    return text[:_MAX_FULLTEXT_CHARS] if len(text) >= _MIN_FULLTEXT_CHARS else None
 
 
 def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], str]:
@@ -312,7 +309,8 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
             text = _download_and_extract(url)
     except pdfium.PdfiumUnavailable as exc:  # The next try may work.
         logger.debug("reference-fulltext not read for %s: %s", key, exc)
-        return None, "tldr"
+        text = _usable_text(exc.text)
+        return (text, "pdf") if text else (None, "tldr")
     except Exception as exc:  # belt-and-braces: retrieval must never raise
         logger.debug("reference-fulltext retrieval errored for %s: %s", key, exc)
         text = None

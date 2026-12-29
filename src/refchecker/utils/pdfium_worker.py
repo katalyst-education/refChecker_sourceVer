@@ -99,19 +99,22 @@ def render_page(source, index, width, max_pixels):
 
 
 def read_pages(source, start, stop, max_chars, seconds):
-    """Text and character boxes of pages; fewer than asked for once there is enough text or time is up."""
+    """Text and character boxes of pages, and whether time was up before there was enough text."""
     pages, chars, end = [], 0, time.monotonic() + seconds
     with closing(_open(source)) as document:
-        for index in range(start, min(stop, len(document))):
+        stop = min(stop, len(document))
+        for index in range(start, stop):
             try:
                 with _open_page(document, index) as page, closing(page.get_textpage()) as textpage:
                     pages.append(_characters(textpage, page.get_bbox(), page.get_rotation(), _clipped_texts(page)))
             except (pypdfium2.PdfiumError, ZeroDivisionError):  # One damaged page does not hide the others.
                 pages.append(("", array("f")))
             chars += len(pages[-1][0].strip())
-            if chars >= max_chars or time.monotonic() > end:
+            if chars >= max_chars:
                 break
-    return pages
+            if time.monotonic() > end and index + 1 < stop:
+                return pages, True
+    return pages, False
 
 
 def _clipped_texts(page):

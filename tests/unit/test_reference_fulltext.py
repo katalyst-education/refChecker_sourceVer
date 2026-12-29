@@ -15,6 +15,7 @@ honesty contract:
 import pytest
 
 from refchecker.utils import pdfium, reference_fulltext as rf
+from tests.unit.pdf_page_samples import pdf, text_at
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +183,42 @@ def test_negative_cache_avoids_refetch(monkeypatch):
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert resolves["n"] == 1  # miss is cached; not re-resolved
+
+
+def test_document_read_too_slowly_is_read_again(monkeypatch):
+    document = pdf(*(text_at(72, 700, *["Forty characters of ordinary body text.."] * 20) for _ in range(3)))
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: document)
+    call = pdfium._call
+    with monkeypatch.context() as slow:
+        slow.setattr(pdfium, "_call", lambda *arguments: call(*arguments[:-1], 0))  # No seconds to read.
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+
+    text, source = rf.get_reference_fulltext({"doi": "10.1/slow"})
+
+    assert source == "pdf" and text.count("Forty") == 60
+
+
+@pytest.mark.parametrize("start, expected", [
+    ("tiny", (None, "tldr")),
+    ("F" * rf._MIN_FULLTEXT_CHARS, ("F" * rf._MIN_FULLTEXT_CHARS, "pdf")),
+    ("F" * (rf._MAX_FULLTEXT_CHARS + 1), ("F" * rf._MAX_FULLTEXT_CHARS, "pdf")),
+])
+def test_text_cut_off_by_the_time_limit_is_used_but_not_remembered(monkeypatch, start, expected):
+    full, answers = "G" * rf._MIN_FULLTEXT_CHARS, []
+
+    def extract(*_args, **_kwargs):
+        answers.append(1)
+        if len(answers) == 1:
+            raise pdfium.PdfiumUnavailable("out of time", start)
+        return full
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+
+    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == expected
+    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
 
 
 @pytest.mark.parametrize("error, downloads", [

@@ -36,7 +36,14 @@ class PdfiumError(Exception):
 
 
 class PdfiumUnavailable(PdfiumError):
-    """No answer this time. It says nothing about the file and must not be remembered."""
+    """No answer this time. It says nothing about the file and must not be remembered.
+
+    text is the beginning of the asked text if there was only time for that.
+    """
+
+    def __init__(self, message, text=""):
+        super().__init__(message)
+        self.text = text
 
 
 class PdfiumStopped(PdfiumUnavailable):
@@ -77,15 +84,20 @@ def render_page(source, index, width):
 def read_pages(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize, seconds=2):
     """(text, boxes) per page from start on, at least one page, then as many as fit into the limits.
 
+    The second value tells whether pages are missing because time was up.
+
     boxes has four numbers per character: x0, y0, x1, y1 as a share of the page image, from the top left.
     """
     return _call("read_pages", source, start, stop, max_chars, seconds)
 
 
 def extract_text(source, start=0, stop=sys.maxsize, max_chars=sys.maxsize):
-    """Text of the pages, a little longer than max_chars or cut off after some seconds."""
-    pages = read_pages(source, start, stop, max_chars, seconds=TIMEOUT_SECONDS / 2)
-    return "\n".join(text.strip() for text, _boxes in pages).strip()
+    """Text of the pages, or a little more than max_chars of it. PdfiumUnavailable has the text read until time was up."""
+    pages, out_of_time = read_pages(source, start, stop, max_chars, seconds=TIMEOUT_SECONDS / 2)
+    text = "\n".join(text.strip() for text, _boxes in pages).strip()
+    if out_of_time:
+        raise PdfiumUnavailable(f"only {len(pages)} pages were read in time", text)
+    return text
 
 
 def with_new_end(source):
