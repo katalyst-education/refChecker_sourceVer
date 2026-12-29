@@ -1018,9 +1018,9 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
     defined_keys = set(key_to_positions)
     cited_defined = distinct_cited & defined_keys
     undefined_keys = {o.key for o in occurrences if (o.key, o.suffix) not in printed} - defined_keys
-    # Guard: if most cited keys are undefined, the derivation/reference list is
-    # unreliable -> abstain rather than dump false errors.
-    if undefined_keys and len(undefined_keys) > 0.5 * len(distinct_cited):
+    # Guard: if most cited keys cannot be derived, the derivation/reference list is
+    # unreliable -> abstain rather than dump false errors for those not confirmed in print.
+    if undefined_keys and len(distinct_cited - defined_keys) > 0.5 * len(distinct_cited):
         return _abstain_report(scheme, confidence * 0.6, ref_count,
                                "alpha-key reference list likely incomplete")
 

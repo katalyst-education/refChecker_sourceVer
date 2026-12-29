@@ -780,6 +780,18 @@ def test_a_reference_cited_by_its_printed_key_is_not_reported_as_uncited():
     assert _found(report) == [("uncited", 6)]
 
 
+def test_printed_keys_do_not_turn_an_abstention_into_errors():
+    """Most keys of this list cannot be derived, so one that is not confirmed may just be read differently."""
+    refs = [{"index": 5 + n, "title": f"{word} page about widgets", "authors": ["Example AG"], "year": 2020}
+            for n, word in enumerate(("First", "Second", "Third", "Fourth", "Fifth", "Sixth"))]
+    keys = [f"[Exa20{letter}]" for letter in "abcdef"]
+    keys = [key.replace("Exa", stem) for key, stem in zip(keys, ("Exa", "Web", "Net", "Org", "Std", "Doc"))]
+    printed = "".join(f"{key} Example AG: {ref['title']}. 2020.\n" for key, ref in zip(keys, refs))
+    assert _found(_printed_report(", ".join(keys), _PRINTED + printed, refs)) == []
+    refs[5] = {**refs[5], "title": "A title that was read differently"}
+    assert _printed_report(", ".join(keys), _PRINTED + printed, refs)["abstained"]
+
+
 def test_alpha_letter_form_abstains():
     # Lone '[a]'/'[b]' single-letter footnote markers are AMBIGUOUS -> ABSTAIN,
     # never mis-classified as a numeric / author-year / alpha-key scheme.
