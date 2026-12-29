@@ -203,20 +203,13 @@ def _openalex_chapter(authors, source, doi='10.1000/unrelated'):
     }
 
 
-@pytest.mark.parametrize('authors', [['Dora Irrtum'], ['Anna Probe', 'Bernd Test']])
-def test_chapter_of_another_book_is_no_evidence_in_any_database(check, authors):
-    chapter = _openalex_chapter(authors, {'display_name': 'Gadget Theory', 'type': 'conference'})
-    result = check(_reference(), [BOOK], openalex={'search': [chapter]})
-    assert (result['status'], _kinds(result)) == ('unverified', ['unverified'])
-
-
+@pytest.mark.parametrize('source', ['Gadget Theory', 'Example Press eBooks'])
 @pytest.mark.parametrize('authors, status', [(['Dora Irrtum'], 'unverified'), (['Anna Probe', 'Bernd Test'], 'warning')])
-def test_record_that_names_no_book_needs_a_shared_author(check, authors, status):
+def test_part_without_proof_needs_a_shared_author_and_keeps_the_doi_finding(check, source, authors, status):
     """OpenAlex often names only the platform of a chapter ("Example Press eBooks")."""
-    chapter = _openalex_chapter(authors, {'display_name': 'Example Press eBooks', 'type': 'ebook platform'})
-    result = check(_reference(), [BOOK], openalex={'search': [chapter]})
+    result = check(_reference(), [BOOK], openalex={'search': [_openalex_chapter(authors, {'display_name': source})]})
     assert result['status'] == status
-    assert _kinds(result) == (['unverified'] if status == 'unverified' else ['host_book_title'])  # the book stays open
+    assert ('doi' if status == 'warning' else 'unverified') in _kinds(result) and 'author' not in _kinds(result)
 
 
 @pytest.mark.parametrize('force_all', [False, True])
@@ -235,3 +228,104 @@ def test_book_doi_that_only_a_database_gives_is_not_treated_as_cited(check):
     result = check(reference, [BOOK], [CHAPTER], openalex={'search': [chapter]})
     assert result['verified_title'] == CHAPTER['title'][0]
     assert not result['infos'] or 'containing_book_doi' not in {info['info_type'] for info in result['infos']}
+
+
+def _volume(year):
+    return f'Proceedings of the {year} Conference on Human Factors in Widget Systems'
+
+
+HANDBOOK = 'Handbook of Applied Widget Research'
+OTHER_DOI, OTHER_ISBN = '10.1000/978-3-000-00002-8', '9783000000028'
+
+
+@pytest.mark.parametrize('cited, other', [
+    (_volume(2017), _volume(2016)),
+    (HANDBOOK + ', Volume 1', HANDBOOK + ', Volume 2'),
+    (HANDBOOK + ', Volume I', HANDBOOK + ', Volume II'),
+    (HANDBOOK + ', Part A', HANDBOOK + ', Part B'),
+    (HANDBOOK + '. First Edition', HANDBOOK + '. Second Edition'),
+    (HANDBOOK, HANDBOOK),
+])
+@pytest.mark.parametrize('with_isbn', [True, False])
+def test_doi_of_another_volume_edition_or_namesake_is_never_verified(check, cited, other, with_isbn):
+    """The part and its authors are right, but the cited DOI names a different book."""
+    isbns = (['9783000000011'], [OTHER_ISBN]) if with_isbn else ([], [])
+    book = _work(BOOK_DOI, cited, 'edited-book', editors=['Erika Muster'], ISBN=isbns[0])
+    part = _work(OTHER_DOI + '_4', CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],
+                 container=other, ISBN=isbns[1])
+    result = check(_reference(venue=other), [book], [part])
+    assert (result['status'], result['verified_url']) == ('warning', part['URL'])
+    assert 'doi' in _kinds(result) and 'author' not in _kinds(result)
+    assert 'Muster' not in str(result['warnings'])
+    assert result['corrected_reference']['doi'] == part['DOI'].lower()
+    assert 'containing_book_doi' not in [info['info_type'] for info in result['infos']]
+
+
+@pytest.mark.parametrize('changes', [
+    {'container-title': [HANDBOOK, 'Widget Studies'], 'ISBN': [OTHER_ISBN]},
+    {'container-title': ['Widget Studies'], 'ISBN': [OTHER_ISBN]},
+    {'container-title': ['Widget Studies'], 'type': 'book'},
+    {'container-title': ['Widget Studies'], 'type': 'journal-article'},
+    {'container-title': [HANDBOOK], 'DOI': BOOK_DOI + '-revision'},
+])
+@pytest.mark.parametrize('author', ['Anna Probe', 'Dora Irrtum'])
+def test_generic_title_without_firm_evidence_counts_as_not_found(check, changes, author):
+    other = {**_work(OTHER_DOI + '_1', 'Introduction', 'book-chapter', authors=[author]), **changes}
+    result = check(_reference(title='Introduction', authors=['Anna Probe']), [BOOK], [other])
+    assert (result['status'], _kinds(result)) == ('unverified', ['unverified'])
+    assert result['errors'][0]['verification_reason'] == 'containing_book_only'
+
+
+@pytest.mark.parametrize('suffix', ['_11', '.3025912', '.ch004', '-011', '_12-1', '.003.0001'])
+def test_part_doi_built_on_the_book_doi_is_firm_evidence(check, suffix):
+    chapter = _work(BOOK_DOI + suffix, 'Introduction', 'book-chapter', authors=['Anna Probe'], container='Other Name')
+    result = check(_reference(title='Introduction', authors=['Anna Probe']),
+                   [{**BOOK, 'ISBN': []}], [chapter])
+    assert result['verified_url'] == chapter['URL']
+    assert 'doi' not in _kinds(result)
+
+
+def test_shared_isbn_of_a_set_does_not_hide_another_volume(check):
+    book = _work(BOOK_DOI, HANDBOOK + ', Volume 1', 'edited-book', ISBN=['9783000000011', '9783000000035'])
+    part = _work(OTHER_DOI + '_4', CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],
+                 container=HANDBOOK + ', Volume 2', ISBN=[OTHER_ISBN, '9783000000035'])
+    result = check(_reference(venue=HANDBOOK + ', Volume 1'), [book], [part])
+    assert result['status'] == 'warning' and 'doi' in _kinds(result)
+
+
+def test_each_cited_book_doi_needs_its_own_evidence(check):
+    """doi names the right book, the link a different one of the same title."""
+    second = '10.1000/b98765'
+    reference = _reference(url=f'https://doi.org/{second}', cited_url=f'https://doi.org/{second}')
+    result = check(reference, [BOOK, {**BOOK, 'DOI': second, 'ISBN': [OTHER_ISBN]}], [CHAPTER])
+    assert result['status'] == 'warning' and 'doi' in _kinds(result)
+    assert second in str(result['warnings']) and 'containing_book_doi' in str(result['infos'])
+
+
+@pytest.mark.parametrize('title, venue, book', [
+    ('Widget Conference', 'Proceedings of the Widget Conference',
+     _work(BOOK_DOI, 'Proceedings of the Widget Conference', 'proceedings', authors=['Erika Muster'])),
+    ('Methods and Practice', 'Widget Studies',
+     _work(BOOK_DOI, 'Widget Studies', 'book', authors=['Erika Muster'], subtitle=['Methods and Practice'])),
+    ('Methods and Practice', 'Widget Studies', _work(BOOK_DOI, HOST, 'book', authors=['Erika Muster'])),
+    ('Methods and Practice', HOST, _work(BOOK_DOI, 'Widget Studies', 'book', authors=['Erika Muster'])),
+])
+def test_a_whole_volume_is_not_a_part_of_itself(check, title, venue, book):
+    result = check(_reference(title=title, venue=venue, authors=['Erika Muster']), [book])
+    assert 'containing_book_only' not in str(result['errors'])
+    assert result['status'] != 'unverified'
+
+
+@pytest.mark.parametrize('cited, named', [
+    (HANDBOOK + ', Volume 2', HANDBOOK + ', Volume 1'),
+    (HANDBOOK + '. Second Edition', HANDBOOK + '. First Edition'),
+    (_volume(2016), _volume(2017)),
+])
+@pytest.mark.parametrize('title', ['Introduction', CHAPTER['title'][0]])
+def test_part_of_the_named_book_does_not_confirm_another_cited_volume(check, cited, named, title):
+    """The DOI and the part agree with each other, but the citation prints another volume."""
+    book = _work(BOOK_DOI, named, 'edited-book', ISBN=['9783000000011'])
+    part = _work(BOOK_DOI + '_1', title, 'book-chapter', authors=['Anna Probe'], container=named, ISBN=['9783000000011'])
+    result = check(_reference(title=title, venue=cited, authors=['Anna Probe']), [book], [part])
+    assert result['status'] == 'unverified' if title == 'Introduction' else 'doi' in _kinds(result)
+    assert result['status'] != 'verified'

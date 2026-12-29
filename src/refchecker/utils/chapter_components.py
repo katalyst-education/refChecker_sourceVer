@@ -4,15 +4,16 @@ from copy import deepcopy
 import re
 
 from refchecker.utils.book_editions import (
-    EDITION_LABEL, bibliographic_text_values, book_edition_identity, book_edition_status, book_identifiers_agree,
-    book_identifiers_conflict,
-    book_publication_dates, editions_agree, isbn_key,
+    EDITION_LABEL, _volume_key, bibliographic_text_values, book_edition_identity, book_edition_status,
+    book_identifiers_agree, book_identifiers_conflict,
+    book_publication_dates, edition_key, edition_label, editions_agree, isbn_key,
     publisher_key, series_key,
 )
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.contributors import contributor_name
 from refchecker.utils.doi_utils import extract_cited_doi, normalize_doi
 from refchecker.utils.text_normalization import normalize_wrapped_hyphens
+from refchecker.utils.text_utils import titles_match_with_typo_tolerance
 from refchecker.utils.venue_abbreviations import container_title_candidate, venues_identity_match
 from refchecker.utils.venue_utils import crossref_container_titles, record_venue_names, resolve_publication_type
 
@@ -34,6 +35,8 @@ _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
 _TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
+_VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band|teil|part)\b\.?\s*(\d+|[ivxlcdm]+|[a-z])\b', re.I)
+_PART_DOI_SUFFIX = re.compile(r'[._/-](?:ch(?:ap(?:ter)?)?)?\d', re.I)  # "_11", ".3025912", ".ch004"
 _CONFERENCE_HOST = re.compile(r'\b(?:proceedings|conference|symposium|workshop|congress)\b|\bproc\.', re.I)
 
 
@@ -205,23 +208,28 @@ def _record_doi(record):
 
 def _same_title(left, right):
     """Whether two titles can name one book: a subtitle, volume or edition may be missing on one side."""
-    from refchecker.utils.text_utils import titles_match_with_typo_tolerance as match
-
+    match = titles_match_with_typo_tolerance
     return any(match(a, b) or match(a.split(':')[0], b) or match(a, b.split(':')[0])
                for a in (left, _TITLE_END.split(left)[0]) for b in (right, _TITLE_END.split(right)[0]))
 
 
-def _names_book(cited, title):
-    # matches_cited_venue also accepts "Title Quarterly" for "Title", which is another work.
-    return _same_title(cited, title) or venues_identity_match(cited, title)
+def _numbering(title):
+    """Volume, edition, year and meeting number printed in a book title."""
+    return {
+        'volume': {_volume_key(value) for value in _VOLUME.findall(title)},
+        'edition': {edition_key(edition_label(title))} - {''},
+        'year': set(re.findall(r'\b(?:19|20)\d{2}\b', title)),
+        'meeting': set(re.findall(r'\b(\d+)(?:st|nd|rd|th)\b', title, re.I)),
+    }
 
 
 def containing_book(reference, record):
     """Return the book or proceedings volume whose DOI was cited for one of its parts, else None.
 
-    Three facts are needed: the record carries the cited DOI, it is a book or
-    a proceedings volume, and its title is the cited container and not the
-    cited title. Without them the DOI stands for the cited work itself.
+    Titles only decide that the part is looked up on its own: the record with
+    the cited DOI is a book, it is titled like the cited container, and the
+    citation does not name that book as a whole. Whether the DOI belongs to
+    the part that is found is decided by record_in_book.
     """
     if not isinstance(record, dict) or not isinstance(reference, dict):
         return None
@@ -231,48 +239,59 @@ def containing_book(reference, record):
     kind = resolve_publication_type({}, record)
     if kind.publication_type != 'whole-book' and str(kind.raw_type).casefold() != 'proceedings':
         return None
-    from refchecker.utils.text_utils import titles_match_with_typo_tolerance
-
     title = _text(reference.get('title')) or ''
     book_title = _text(record.get('title')) or ''
-    if not title or not book_title or titles_match_with_typo_tolerance(title, book_title):
-        return None
     host = normalize_citation_components(reference)['host_book'].get('title')
     for cited in (host, *(_text(reference.get(key)) for key in ('venue', 'journal', *_HOST_ALIASES['title']))):
         cited = container_title_candidate(_IN_PREFIX.sub('', cited)) if isinstance(cited, str) else ''
-        if cited and not _same_title(title, cited) and _names_book(cited, book_title):
-            return {'dois': [doi], 'title': book_title, 'cited_title': cited,
-                    'isbn': _values(record, _HOST_ALIASES['isbn'])}
+        if not title or not cited or not (_same_title(cited, book_title) or venues_identity_match(cited, book_title)):
+            continue
+        # The title can name the whole volume without its wrapper, or by its subtitle.
+        subtitles = [_text(record.get('subtitle')) or '', *(name.partition(':')[2].strip() for name in (cited, book_title))]
+        whole_book = (_same_title(title, cited) or venues_identity_match(title, cited)
+                      or titles_match_with_typo_tolerance(title, book_title)
+                      or any(titles_match_with_typo_tolerance(title, subtitle) for subtitle in subtitles))
+        return None if whole_book else {
+            'doi': doi, 'title': book_title, 'cited_title': cited, 'isbn': _values(record, _HOST_ALIASES['isbn'])}
     return None
 
 
 def cited_part(reference, book):
-    """The citation of a part without the DOIs that identify its whole book."""
+    """The citation of a part without the DOI of the book; the book is kept beside it."""
     part = deepcopy(reference)
-    earlier = (part.get('_containing_book') or {}).get('dois') or []
-    book = dict(book, dois=list(dict.fromkeys([*earlier, *book['dois']])))
     for record in (part, part.get('chapter')):
         for field in ('doi', 'DOI', 'url', 'cited_url') if isinstance(record, dict) else ():
-            if extract_cited_doi({field: record.get(field)}) in book['dois']:
+            if extract_cited_doi({field: record.get(field)}) == book['doi']:
                 record[field] = None
-    return dict(part, _containing_book=book)
+    return dict(part, _containing_books=[*(part.get('_containing_books') or []), book])
 
 
 def record_in_book(record, book):
-    """Whether a record is a part of this book; None when it names no book."""
+    """Whether identifiers prove that a record is a part of exactly this book.
+
+    The proof is a shared ISBN or a DOI built on the DOI of the book. A record
+    of a whole book or an article, another ISBN, and another volume, edition
+    or year in the title of the record or the citation rule it out. A matching
+    title alone proves nothing.
+    """
+    kind = resolve_publication_type({}, record)
+    if kind.publication_type in {'whole-book', 'book-review'} or str(kind.raw_type).casefold() in {
+            'proceedings', 'journal-article'}:
+        return False
+    isbns, book_isbns = ({isbn_key(value) for value in values} - {''}
+                         for values in (_values(record, _HOST_ALIASES['isbn']), book['isbn']))
+    if isbns and book_isbns and not isbns & book_isbns:
+        return False
+    printed = _numbering(book['title'])
+    for name in (book['cited_title'], *record_venue_names(record)):
+        if _same_title(name, book['title']) and any(
+                printed[key] and values and not printed[key] & values for key, values in _numbering(name).items()):
+            return False
     doi = _record_doi(record)
-    if doi in book['dois']:
-        return False  # the book itself
-    if any(doi.startswith(prefix) and re.match(r'[^a-z0-9]', doi[len(prefix):]) for prefix in book['dois']):
-        return True
-    if {isbn_key(value) for value in _values(record, _HOST_ALIASES['isbn'])} & {isbn_key(value) for value in book['isbn']}:
-        return True
-    names = record_venue_names(record)
-    if any(_names_book(title, name) for title in (book['title'], book['cited_title']) for name in names):
-        return True
-    # OpenAlex names the platform or series of most chapters, not their book.
-    source = (record.get('primary_location') or {}).get('source') or {}
-    return False if names and source.get('type') not in {'ebook platform', 'book series', 'repository', 'other'} else None
+    if doi == book['doi']:  # a database can file the part under the DOI of its book
+        return kind.publication_type in {'book-chapter', 'conference-paper'}
+    return bool(isbns & book_isbns) or (
+        doi.startswith(book['doi']) and bool(_PART_DOI_SUFFIX.match(doi[len(book['doi']):])))
 
 
 def _components(reference, evidence):
@@ -380,9 +399,9 @@ def compare_host_book_fields(reference, evidence):
     if not (isinstance(explicit_host, dict) and explicit_host.get('title')):
         deposited_titles = list(dict.fromkeys(deposited_titles + crossref_container_titles(evidence)))
     cited_title = _text(left.get('title')) or ''
-    book = reference.get('_containing_book')  # the cited DOI already identified the host
+    books = reference.get('_containing_books') or ()  # the cited DOI already identified the host
     titles_agree = bool(cited_title and (
-        book and record_in_book(evidence, book)
+        any(record_in_book(evidence, book) for book in books)
         or any(host_titles_match(cited_title, choice) for choice in deposited_titles)
         or (len(deposited_titles) > 1 and matches_cited_venue(cited_title, deposited_titles))
     ))

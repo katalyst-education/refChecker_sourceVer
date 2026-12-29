@@ -52,6 +52,7 @@ from refchecker.utils.chapter_components import cited_part, containing_book, rec
 from refchecker.utils.contributors import assess_contributors, author_names, normalize_contributor_record
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, normalize_doi
+from refchecker.utils.error_utils import format_doi_mismatch
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
@@ -980,8 +981,8 @@ class EnhancedHybridReferenceChecker:
         elif weak_title:
             status = 'wrong_match'
             reason = f"title similarity is only {title_similarity:.2f}"
-        elif reference.get('_containing_book') and not in_cited_book and (
-            in_cited_book is False or has_author_overlap is not True
+        elif reference.get('_containing_books') and not in_cited_book and (
+            short_title or has_author_overlap is not True
         ):
             status = 'wrong_match'
             reason = 'not shown to be a part of the cited book'
@@ -1030,14 +1031,16 @@ class EnhancedHybridReferenceChecker:
     @staticmethod
     def _as_cited_part(reference, data):
         """Leave out the cited DOI when verification found that it names the containing book."""
-        book = data.get('_containing_book') if isinstance(data, dict) else None
-        return cited_part(reference, book) if book and '_containing_book' not in reference else reference
+        if isinstance(data, dict) and '_containing_books' not in reference:
+            for book in data.get('_containing_books') or ():
+                reference = cited_part(reference, book)
+        return reference
 
     @staticmethod
     def _in_cited_book(reference, data):
-        """Whether the candidate is a part of the cited book; None when that is not known."""
-        book = reference.get('_containing_book')
-        return record_in_book(data, book) if book and isinstance(data, dict) else None
+        """Whether identifiers prove that the candidate is a part of a book whose DOI was cited."""
+        return isinstance(data, dict) and any(
+            record_in_book(data, book) for book in reference.get('_containing_books') or ())
 
     def _admit_candidate(self, reference, data, findings, api_name=None):
         """Apply the shared identity gate to every provider and fallback result."""
@@ -3588,21 +3591,32 @@ class EnhancedHybridReferenceChecker:
                 # Ends: each round removes the cited DOI that named the book.
                 reference = cited_part(reference, cited.book)
                 logger.info("[DATABASE_TRACE] stage=containing_book_doi title=%r book=%r",
-                            reference.get('title'), reference['_containing_book'])
-        book = reference.get('_containing_book')
-        if not book:
+                            reference.get('title'), cited.book)
+        books = reference.get('_containing_books')
+        if not books:
             return data, findings, url
         if not isinstance(data, dict):
-            return None, self._only_containing_book_found(book, findings), url
-        note = {
-            'info_type': 'containing_book_doi',
-            'info_details': f"The cited DOI {', '.join(book['dois'])} identifies the whole book \"{book['title']}\". "
-                            'The cited part was checked against its own record.',
-            'metadata_classification': 'containing_book_doi',
-        }
+            return None, self._only_containing_book_found(books[0], findings), url
         # Crossref spells the key "DOI"; the retraction check reads "doi" and must not ask for the book.
-        data = dict(data, _containing_book=book, doi=data.get('doi') or data.get('DOI'))
-        return data, [*(findings or []), note], url
+        data = dict(data, _containing_books=books, doi=data.get('doi') or data.get('DOI'))
+        return data, [*(findings or []), *(self._book_doi_finding(book, data) for book in books)], url
+
+    def _book_doi_finding(self, book, data):
+        """Judge a cited DOI that names a book: a note when the part found is proven to be in it, else a mismatch."""
+        if record_in_book(data, book):
+            return {
+                'info_type': 'containing_book_doi',
+                'info_details': f"The cited DOI {book['doi']} identifies the whole book \"{book['title']}\". "
+                                'The cited part was checked against its own record.',
+                'metadata_classification': 'containing_book_doi',
+            }
+        doi = self._candidate_identifiers(data).get('doi')
+        return {
+            'warning_type': 'doi',
+            'warning_details': format_doi_mismatch(book['doi'], doi or 'not in the matched record'),
+            'cited_value': book['doi'], 'actual_value': doi,
+            **({'ref_doi_correct': doi} if doi else {'correction_supported': False}),
+        }
 
     @staticmethod
     def _only_containing_book_found(book, findings):
