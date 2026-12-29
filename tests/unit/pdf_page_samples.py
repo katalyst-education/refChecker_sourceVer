@@ -48,8 +48,11 @@ def without_page(data, index):
     return out.getvalue()
 
 
-def hybrid(first, second):
-    """Two pages. Only /XRefStm, for readers of PDF 1.5 and later, tells where the first one is; PDFium does not find it."""
+def with_object_stream(first, second, hybrid=False):
+    """Two pages, the first one in an object stream, and an XRef stream.
+
+    A hybrid file also has a table without the first page, for readers of PDF 1.4. PDFium then does not find that page.
+    """
     def stream(entries, data):
         return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
 
@@ -63,7 +66,11 @@ def hybrid(first, second):
         places[number] = len(data)
         data += b"%d 0 obj\n%s\nendobj\n" % (number, item)
     hidden = places[8] = len(data)
-    data += b"8 0 obj\n%s\nendobj\n" % stream(b"/Type/XRef/Size 9/W[1 4 2]/Index[3 1]/Root 1 0 R", struct.pack(">BIH", 2, 7, 0))
+    entries = [struct.pack(">BIH", *((1, places[n], 0) if n in places else (2, 7, 0))) for n in range(1, 9)]
+    data += b"8 0 obj\n%s\nendobj\n" % stream(b"/Type/XRef/Size 9/W[1 4 2]/Root 1 0 R/Index" + (b"[3 1]" if hybrid else b"[1 8]"),
+                                             entries[2] if hybrid else b"".join(entries))
+    if not hybrid:
+        return data + b"startxref\n%d\n%%%%EOF\n" % hidden
     table = len(data)
     rows = {number: b"%010d 00000 n \n" % place for number, place in places.items()}
     data += b"xref\n0 3\n0000000000 65535 f \n" + rows[1] + rows[2] + b"4 5\n" + b"".join(rows[n] for n in range(4, 9))

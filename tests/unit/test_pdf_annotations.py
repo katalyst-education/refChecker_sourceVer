@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -10,13 +11,15 @@ from pathlib import Path
 
 import pytest
 from PIL import ImageChops, ImageOps
+from pypdfium2 import PdfiumError
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, NameObject, NullObject
+from pypdf.generic import ArrayObject, NameObject, NullObject, NumberObject
 
+from backend import pdf_annotations
 from backend.pdf_annotations import CorrectionMarks, _write_corrections
 from backend.pdf_text import PdfPages
-from refchecker.utils import pdfium
-from tests.unit.pdf_page_samples import annotations, pdf, text_at
+from refchecker.utils import pdfium, pdfium_worker
+from tests.unit.pdf_page_samples import annotations, pdf, text_at, with_object_stream
 
 
 def _marked(tmp_path, data):
@@ -182,7 +185,8 @@ def test_marks_need_little_more_memory_than_the_file(tmp_path, data):
 
     tracemalloc.start()
     try:
-        _write_corrections(source, tmp_path / "marked.pdf", marks, page_view=lambda *_: ((0, 0, 612, 792), 0), repair=None)
+        _write_corrections(source, tmp_path / "marked.pdf", marks, page_view=lambda *_: ((0, 0, 612, 792), 0), repair=None,
+                           check=lambda: None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -191,10 +195,93 @@ def test_marks_need_little_more_memory_than_the_file(tmp_path, data):
     assert len(annotations(tmp_path / "marked.pdf")) == 1
 
 
-def test_original_bytes_stay_untouched(tmp_path):
-    data = pdf(text_at(150, 600, "Needle"))
+_TWO_PAGES = text_at(150, 600, "Needle"), text_at(72, 700, "Second")
 
-    assert _marked(tmp_path, data)[1].read_bytes().startswith(data)
+
+def _with_shared_annotations():
+    writer, out = PdfWriter(io.BytesIO(pdf(*_TWO_PAGES))), io.BytesIO()
+    shared = writer._add_object(ArrayObject())
+    for page in writer.pages:
+        page[NameObject("/Annots")] = shared
+    writer.write(out)
+    return out.getvalue()
+
+
+def _changed_twice(data):
+    """pypdf gives both new XRef streams the same number."""
+    for value in range(2):
+        writer, out = PdfWriter(io.BytesIO(data), incremental=True), io.BytesIO()
+        writer.pages[1][NameObject("/Other")] = NumberObject(value)
+        writer.write(out)
+        data = out.getvalue()
+    return data
+
+
+_PLAIN = {"table": pdf(*_TWO_PAGES), "stream": with_object_stream(*_TWO_PAGES), "shared list": _with_shared_annotations(),
+          "changed twice": _changed_twice(with_object_stream(*_TWO_PAGES))}
+_OTHER = {
+    "words behind the end": _PLAIN["table"] + b"trailing words\n",
+    "another startxref": _PLAIN["table"] + b"startxref\n1\n",
+    "another end": _PLAIN["stream"] + b"startxref\n999999\n%%EOF\n",
+    "bytes before the header": b"%PREFACE\n" + _PLAIN["table"],
+    "shared list and bytes before the header": b"%PREFACE\n" + _PLAIN["shared list"],
+    "wrong previous table": _PLAIN["table"].replace(b"trailer\n<<", b"trailer\n<<\n/Prev 1"),
+    "circular tables": re.sub(rb"trailer\n<<(.*startxref\s(\d+))", rb"trailer\n<<\n/Prev \2\1", _PLAIN["table"], flags=re.S),
+    "wrong place of an object": re.sub(rb"0000000015 (?=00000 n)", b"0000000016 ", _PLAIN["table"]),
+    "hybrid": with_object_stream(*_TWO_PAGES, hybrid=True),
+    "end is missing": _PLAIN["stream"][:-60],
+}
+
+
+@pytest.mark.parametrize("data", [*_PLAIN.values(), *_OTHER.values()], ids=[*_PLAIN, *_OTHER])
+def test_result_needs_no_repair(tmp_path, caplog, data):
+    target = _marked(tmp_path, data)[1]
+    if data in _PLAIN.values():
+        assert target.read_bytes().startswith(data)
+        target = _marked(tmp_path, target.read_bytes())[1]
+
+    caplog.clear()
+    pages = PdfReader(target).pages
+    marks = [[entry.get_object()["/Subtype"] for entry in page.annotations or ()] for page in pages]
+
+    assert marks == [["/StrikeOut", "/Text"] * (2 if data in _PLAIN.values() else 1), []]
+    assert target.read_bytes().startswith(b"%PDF-")
+    repairs = [message for message in caplog.messages if "Overwriting cache" not in message]  # See _changed_twice.
+    assert not repairs
+    assert pdfium.extract_text(target) == "Needle\nSecond"
+
+
+@pytest.mark.parametrize("kind", ["table", "stream"])
+def test_objects_are_appended_in_the_way_of_the_file(tmp_path, kind):
+    added = _marked(tmp_path, _PLAIN[kind])[1].read_bytes()[len(_PLAIN[kind]):]
+
+    if kind == "table":
+        assert b"/XRef" not in added, "unknown before PDF 1.5"
+        numbers = [int(number) for number in re.findall(rb"^(\d+) 1$", added, re.M)]
+    else:
+        index = re.search(rb"/Index \[([\d\s]+)\]", added)[1].split()
+        numbers = [int(number) for number in index[::2]]
+    assert len(numbers) >= 5 and numbers == sorted(numbers)
+
+
+def test_result_has_its_own_id(tmp_path):
+    data = _PLAIN["table"].replace(b"trailer\n<<", b"trailer\n<<\n/ID [<aa11><bb22>]")
+
+    ids = [[part.original_bytes for part in PdfReader(_marked(tmp_path, data)[1]).trailer["/ID"]] for _ in range(2)]
+
+    assert ids[0][0] == ids[1][0] == b"\xaa\x11"
+    assert len({ids[0][1], ids[1][1], b"\xbb\x22"}) == 3
+
+
+@pytest.mark.parametrize("written", [_PLAIN["table"], pdf(_TWO_PAGES[0]), b"%PDF-1.7 broken"],
+                         ids=["no marks", "a page is missing", "not readable"])
+def test_wrong_result_is_an_error(tmp_path, monkeypatch, written):
+    source, target = tmp_path / "a.pdf", tmp_path / "marked.pdf"
+    source.write_bytes(_PLAIN["table"])
+    monkeypatch.setattr(pdf_annotations._CorrectionWriter, "save", lambda _self, output: output.write_bytes(written))
+
+    with pytest.raises((ValueError, PdfiumError)):
+        pdfium_worker.write_corrections(source, target, [("strike_out", 0, (0.25, 0.2, 0.3, 0.25))])
 
 
 @pytest.mark.parametrize("damage", [

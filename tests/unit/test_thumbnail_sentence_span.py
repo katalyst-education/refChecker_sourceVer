@@ -19,7 +19,7 @@ from backend.thumbnail import (
     _search_pages_for_text,
     _token_anchored_span_on_page,
 )
-from tests.unit.pdf_page_samples import hybrid, pdf as make_pdf, text_at, without_page
+from tests.unit.pdf_page_samples import pdf as make_pdf, text_at, with_object_stream, without_page
 
 # A sentence laid into the PDF with a HARD line break + hyphenation ("bench-\nmark").
 # The needle below is the clean extracted form (no break).
@@ -196,7 +196,8 @@ def test_page_that_cannot_be_read_may_have_the_first_occurrence(tmp_path, text, 
 
 def test_text_is_found_on_a_page_that_only_a_repaired_copy_shows(tmp_path):
     pdf = tmp_path / "paper.pdf"
-    pdf.write_bytes(hybrid(text_at(72, 700, "Short title"), text_at(72, 700, "Short title")))
+    page = text_at(72, 700, "Short title")
+    pdf.write_bytes(with_object_stream(page, page, hybrid=True))
 
     assert locate_text_spans_in_pdf(str(pdf), [{"text": "Short title"}])[0]["page"] == 0
 

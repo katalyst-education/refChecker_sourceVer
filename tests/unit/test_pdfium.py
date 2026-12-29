@@ -8,7 +8,7 @@ import time
 
 import pytest
 from pypdf import PdfWriter
-from tests.unit.pdf_page_samples import filled_form, hybrid, in_form, nested_forms, pdf, text_at, without_page
+from tests.unit.pdf_page_samples import filled_form, in_form, nested_forms, pdf, text_at, with_object_stream, without_page
 
 from refchecker.utils import pdfium
 
@@ -139,7 +139,7 @@ def test_file_with_a_missing_end_is_still_read(tmp_path, missing):
 
 
 def test_page_that_pdfium_cannot_load_is_taken_from_a_repaired_copy():
-    data = hybrid(text_at(72, 700, "First"), text_at(72, 700, "Second"))
+    data = with_object_stream(text_at(72, 700, "First"), text_at(72, 700, "Second"), hybrid=True)
 
     assert pdfium.extract_text(data) == "First\nSecond"
     assert pdfium.render_page(data, 0, 612).size == (612, 792)

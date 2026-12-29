@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from array import array
+from collections import Counter
 from contextlib import closing, contextmanager
 from functools import cached_property
 from pathlib import Path
@@ -39,12 +40,13 @@ _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break fo
 class _Document:
     """A PDF. What PDFium cannot load is taken from a copy with a new trailer, see with_new_end."""
 
-    def __init__(self, source):
+    def __init__(self, source, repair=True):
         self._source = source
+        self._repair = repair
         try:
             self._document = pypdfium2.PdfDocument(source)
         except pypdfium2.PdfiumError:
-            completed = with_new_end(source)
+            completed = with_new_end(source) if repair else None
             if not completed:
                 raise
             self._document = pypdfium2.PdfDocument(completed)
@@ -67,7 +69,7 @@ class _Document:
         try:
             page = _load_page(self._document, index, forms)
         except pypdfium2.PdfiumError:
-            if not self._repaired:
+            if not self._repair or not self._repaired:
                 raise
             page = _load_page(self._repaired, index, forms)
         with closing(page):
@@ -246,7 +248,24 @@ def write_corrections(source, output, commands):
     # pypdf can also use significant memory. Do not parse the input in the server.
     from backend.pdf_annotations import _write_corrections
 
-    _write_corrections(source, output, commands, page_view=page_view, repair=with_new_end)
+    marks = Counter(page for _kind, page, *_ in commands)
+
+    def annotations(document):
+        counts = {}
+        for index in marks:
+            with document.page(index) as page:
+                counts[index] = raw.FPDFPage_GetAnnotCount(page)
+        return len(document), counts
+
+    with closing(_Document(source)) as document:
+        pages, before = annotations(document)
+
+    def check():
+        with closing(_Document(output, repair=False)) as document:
+            if annotations(document) != (pages, {index: before[index] + count for index, count in marks.items()}):
+                raise ValueError("the marked file does not have the pages and marks it should have")
+
+    _write_corrections(source, output, commands, page_view=page_view, repair=with_new_end, check=check)
 
 
 def _memory():
