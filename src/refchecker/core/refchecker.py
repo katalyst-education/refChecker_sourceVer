@@ -5350,14 +5350,22 @@ class ArxivReferenceChecker:
             references = self._finish_numbered_rows(slots.rows, entries, hinted)
         if len(references) == len(entries):
             self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
-        elif references and not self.incomplete_extraction:
-            printed = Counter(self._printed_entry_number(entry) for entry in entries)
-            self.incomplete_extraction = {
-                'missing_entries': len(entries) - len(references),
-                'total_entries': len(entries),
-                'missing_numbers': list((printed - Counter(ref.get('entry_number') for ref in references)).elements()),
-            }
         return references
+
+    def _note_missing_entries(self, references, entries, bibliography_text):
+        """Report the printed entries of a numbered list that have no row."""
+        every_entry = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
+        numbers = [self._printed_entry_number(entry) for entry in every_entry]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+            # What does not look like a reference can be other text, unless the numbers run on.
+            numbers = [self._printed_entry_number(entry) for entry in entries]
+        if references and len(references) < len(numbers) and not self.incomplete_extraction:
+            missing = Counter(numbers) - Counter(ref.get('entry_number') for ref in references)
+            self.incomplete_extraction = {
+                'missing_entries': len(numbers) - len(references),
+                'total_entries': len(numbers),
+                'missing_numbers': list(missing.elements()),
+            }
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
@@ -5386,7 +5394,9 @@ class ArxivReferenceChecker:
         expected_numbered_count = len(numbered_entries)
 
         if self.extraction_mode == 'cascade' and numbered_entries:
-            return self._parse_numbered_cascade(bibliography_text, numbered_entries, progress_callback)
+            references = self._parse_numbered_cascade(bibliography_text, numbered_entries, progress_callback)
+            self._note_missing_entries(references, numbered_entries, bibliography_text)
+            return references
 
         if self.llm_extractor:
             try:

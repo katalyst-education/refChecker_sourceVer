@@ -94,6 +94,14 @@ def test_lists_cached_with_gaps_are_read_again(tmp_path):
     assert cached_llm_response(str(tmp_path), 'gpt-4.1', 'prompt of one block') == {'text': 'answer'}
 
 
+def test_offline_lists_cached_with_gaps_are_read_again(tmp_path):
+    # Until refparse-v17 only the LLM path reported omitted entries.
+    cache_bibliography(str(tmp_path), 'thesis.pdf', [{'title': 'One of two'}], 'no_llm:refparse-v17:mode=cascade')
+
+    identity = llm_cache_identity_from_extractor(None, 'cascade')
+    assert identity.startswith('no_llm') and cached_bibliography(str(tmp_path), 'thesis.pdf', identity) is None
+
+
 def test_bibliography_cache_reextracts_after_unicode_and_ditto_author_fix(tmp_path):
     input_spec = 'dissertation.pdf'
     stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v5:mode=cascade'

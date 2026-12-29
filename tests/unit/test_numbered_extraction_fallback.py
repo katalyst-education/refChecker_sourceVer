@@ -503,6 +503,38 @@ def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, mi
     assert checker.incomplete_extraction == mark
 
 
+def test_the_offline_parser_reports_the_entries_it_omits():
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+
+    _assert_rows(checker.parse_references('\n'.join(ENTRIES)), TRUSTWORTHY)
+    assert checker.incomplete_extraction == {
+        'missing_entries': 4, 'total_entries': 8, 'missing_numbers': [8, 8, 3, 4]}
+
+    checker.parse_references('\n'.join(ENTRIES[index] for index in TRUSTWORTHY))
+    assert checker.incomplete_extraction is None
+
+
+STANDARD = 'DIN EN 99999: Examples of synthetic tests'  # No year, so it does not look like a reference.
+
+
+@pytest.mark.parametrize('llm', [False, True])
+@pytest.mark.parametrize('number, missing', [
+    (4, [4]),  # The printed numbers run on: an entry of the list.
+    (9, None),  # They do not: this can be other text.
+])
+def test_a_printed_entry_that_does_not_look_like_a_reference_is_reported(llm, number, missing):
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    rows = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in (1, 2, 3)]
+    if llm:
+        checker.llm_extractor = Mock()
+        checker.llm_extractor.extract_references.return_value = [
+            f'A. Author#Methods for observations {index}#Journal of Tests#2024#https://example.org/{index}' for index in (1, 2, 3)]
+
+    assert len(checker.parse_references('\n'.join([*rows, f'[{number}] {STANDARD}']))) == 3
+    assert checker.incomplete_extraction == (
+        {'missing_entries': 1, 'total_entries': 4, 'missing_numbers': missing} if missing else None)
+
+
 def test_the_offline_parser_completes_a_partial_answer():
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     checker.llm_extractor = Mock()
