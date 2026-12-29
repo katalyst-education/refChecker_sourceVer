@@ -10,7 +10,7 @@ import pytest
 from pypdf import PdfWriter
 from tests.unit.pdf_page_samples import filled_form, in_form, nested_forms, pdf, text_at, with_object_stream, without_page
 
-from refchecker.utils import pdfium
+from refchecker.utils import pdfium, pdfium_worker
 
 
 def test_threads_share_one_worker(tmp_path):
@@ -164,6 +164,38 @@ def test_text_about_encryption_does_not_make_a_file_protected(line):
     whole = pdf(page, page)
     for data in (with_object_stream(page, page, hybrid=True), whole[:-40], whole[:whole.rfind(b"trailer")]):
         assert pdfium.extract_text(data) == f"{line}\n{line}"
+
+
+@pytest.mark.parametrize("old, new", [
+    (b"endstream\nendobj", b"endstream % a comment\n% another one\nendobj"),
+    (b">>\nstream", b">> % a comment\nstream"),
+    (b"endstream\nendobj", b"endstream\n"),  # Not valid, but PDFium reads it.
+], ids=["comment at the end", "comment at the start", "no end of the object"])
+def test_repair_does_not_depend_on_the_way_streams_are_written(old, new):
+    page = text_at(72, 700, "about /Encrypt 5 0 R")
+    data = with_object_stream(page, page, hybrid=True, edit=lambda part: part.replace(old, new))
+
+    assert pdfium.extract_text(data) == "about /Encrypt 5 0 R\nabout /Encrypt 5 0 R"
+
+
+@pytest.mark.parametrize("part", [b">>%a%b\n%c ", b"endstream %a\n", b">> \n", b"%\n"])
+def test_structure_of_a_strange_file_is_found_quickly(part):
+    data = b"1 0 obj\n<</Type/Catalog>>\nstream\n" + part * 20_000
+    start = time.process_time()
+
+    pdfium_worker.with_new_end(data)
+
+    assert time.process_time() - start < 1
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-256"])
+def test_protected_file_is_not_repaired(tmp_path, algorithm):
+    writer, out = PdfWriter(io.BytesIO(pdf(text_at(72, 700, "First"), text_at(72, 700, "Second")))), io.BytesIO()
+    writer.encrypt("", "owner", algorithm=algorithm)
+    writer._objects[writer.pages[0].indirect_reference.idnum - 1] = None
+    writer.write(out)
+
+    assert [text for text, _boxes in pdfium.read_pages(out.getvalue())[0]] == [None, "Second"]
 
 
 def test_protected_file_with_a_missing_end_is_an_error():

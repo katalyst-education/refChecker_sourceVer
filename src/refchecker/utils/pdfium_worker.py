@@ -34,7 +34,9 @@ MAX_REPAIR_BYTES = 128 * 1024 * 1024  # A repair needs two copies of the file in
 _HYPHEN = 2  # PDFium's mark for a hyphen at the end of a line; no line break follows.
 
 
-_END_OF_STREAM = re.compile(rb"endstream\s*endobj\b")
+_SPACE = rb"(?:\s*%[^\r\n]{0,200}[\r\n]){0,5}\s*"  # Comments count as space. The limits keep the search fast.
+_START_OF_STREAM = re.compile(rb">>" + _SPACE + rb"stream[\r\n]")
+_END_OF_STREAM = re.compile(rb"endstream" + _SPACE + rb"(?=endobj|\d+\s+\d+\s+obj|xref|trailer|startxref)")
 
 
 # ---- operations; a source is a path or the bytes of a file ---------------
@@ -60,7 +62,8 @@ class _Document:
     @cached_property
     def _repaired(self):
         size = len(self._source) if isinstance(self._source, bytes) else os.path.getsize(self._source)
-        completed = with_new_end(self._source) if size <= MAX_REPAIR_BYTES else None
+        protected = raw.FPDF_GetSecurityHandlerRevision(self._document) != -1
+        completed = with_new_end(self._source, protected) if size <= MAX_REPAIR_BYTES else None
         try:
             document = pypdfium2.PdfDocument(completed) if completed else None
         except pypdfium2.PdfiumError:
@@ -92,28 +95,31 @@ def _load_page(document, index, forms):
     return document[index]
 
 
-def with_new_end(source):
+def with_new_end(source, protected=None):
     """The file with a new trailer, so that a reader looks for the objects itself; None if that cannot help.
 
-    For files that were cut off: they lack the table of objects or the reference to it.
+    For files that were cut off: they lack the table of objects or the reference to it. Whether such a file
+    is protected can only be guessed from its objects, unless PDFium could open it.
     """
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
     structure = _without_streams(data)
-    roots = re.findall(rb"/Root\s+(\d+\s+\d+)\s+R", structure)
+    root = rb"/Root\s+(\d+\s+\d+)\s+R"
+    roots = re.findall(root, structure)
     if not roots:
         catalog = structure.rfind(b"/Catalog")
-        roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", structure[max(0, catalog - 2000):max(0, catalog)])
-    encrypted = rb"/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)|/Filter\s*/Standard\b"
-    if not roots or re.search(encrypted, structure):  # Its text would be garbage.
+        roots = re.findall(rb"(\d+\s+\d+)\s+obj\b", structure[max(0, catalog - 2000):max(0, catalog)]) or re.findall(root, data)
+    if protected is None:
+        protected = re.search(rb"/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)|/Filter\s*/Standard\b", structure)
+    if not roots or protected:  # The text of a protected file would be garbage.
         return None
-    end = data.rfind(b"endobj") + len(b"endobj")
+    end = max(data.rfind(word) + len(word) for word in (b"endobj", b"endstream"))
     return data[:end] + b"\ntrailer\n<</Size 1/Root %s R>>\nstartxref\n0\n%%%%EOF\n" % roots[-1]
 
 
 def _without_streams(data):
     """The objects and trailers of a file. Its streams can contain any text, also about PDF files."""
     parts, start = [], 0
-    for stream in re.finditer(rb">>\s*stream\r?\n", data):
+    for stream in _START_OF_STREAM.finditer(data):
         if stream.start() >= start:
             parts.append(data[start:stream.start() + 2])
             end = _END_OF_STREAM.search(data, stream.end())
