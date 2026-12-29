@@ -1144,7 +1144,7 @@ class EnhancedHybridReferenceChecker:
                 'metadata_conflict', 'unresolved',
             }:
                 raise ValueError('unknown decision')
-            confidence = decision.get('confidence') or 0.0
+            confidence = decision.get('confidence')
             if isinstance(confidence, bool) or not 0.0 <= float(confidence) <= 1.0:  # Also not NaN.
                 raise ValueError('unusable confidence')
             decision['confidence'] = float(confidence)
