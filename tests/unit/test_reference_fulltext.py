@@ -227,6 +227,29 @@ def test_late_time_stop_is_not_kept_beside_the_whole_text(monkeypatch):
     assert rf.get_reference_fulltext(reference) == (full, "pdf")
 
 
+def test_expired_whole_text_is_not_used_after_a_time_stop(monkeypatch):
+    now, urls, reference = [1000.0], [], {"doi": "10.1/slow"}
+    answers = iter(["G" * rf._MIN_FULLTEXT_CHARS, pdfium.PdfiumStopped("slow")])
+
+    def download(url):
+        urls.append(url)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rf.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr(rf, "_download_and_extract", download)
+    assert rf.get_reference_fulltext(reference)[1] == "pdf"
+    now[0] += rf._FULLTEXT_TTL_SECONDS
+
+    for _ in range(2):
+        assert rf.get_reference_fulltext(reference) == (None, "tldr")
+
+    assert len(urls) == 2
+
+
 def test_document_read_too_slowly_is_read_again(monkeypatch):
     monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
     document = pdf(*(text_at(72, 700, *["Forty characters of ordinary body text.."] * 20) for _ in range(3)))

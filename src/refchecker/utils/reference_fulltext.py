@@ -329,8 +329,10 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
     with _FULLTEXT_CACHE_LOCK:
         if cache is _FULLTEXT_CACHE:
             _UNFINISHED.pop(key, None)
-        elif _FULLTEXT_CACHE.get(key, (0, None))[1]:  # Another request has read the whole text meanwhile.
-            return _FULLTEXT_CACHE[key][1], "pdf"
+        else:
+            since, whole = _FULLTEXT_CACHE.get(key, (0, None))
+            if whole and now - since < _FULLTEXT_TTL_SECONDS:  # Another request has read the whole text meanwhile.
+                return whole, "pdf"
         cache[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")
