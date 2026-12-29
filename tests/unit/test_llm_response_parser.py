@@ -84,6 +84,7 @@ def test_parse_llm_response_keeps_a_short_complete_reference_on_its_own_line():
         'Example Foundation#Example Manual##2023#https://example.org/manual/make.pdf',
         '王小明#示例学习#示例出版社, 北京#2016#',
         'A. Li#Ice#ACM#2016#',
+        '#Undated ice#ACM#2017#',
         '山田太郎#例題は人間を超えるか とても長い題名の例#例社, 東京#2015#',
     ]
 
@@ -95,6 +96,14 @@ def test_parse_llm_response_joins_a_short_line_to_an_incomplete_reference():
     content = 'Author One*Author Two*\nAuthor Three#Ice#ACM#2016#'
 
     assert provider._parse_llm_response(content) == ['Author One*Author Two* Author Three#Ice#ACM#2016#']
+
+
+def test_parse_llm_response_joins_the_end_of_a_title_wrapped_before_a_number():
+    provider = DummyLLMProvider()
+    content = '王小明#示例学习#示例出版社, 北京#1984#\nCarla Example#A study of ice\n38#ACM#1976#'
+
+    assert provider._parse_llm_response(content) == [
+        '王小明#示例学习#示例出版社, 北京#1984#', 'Carla Example#A study of ice 38#ACM#1976#']
 
 
 def test_parse_llm_response_splits_fused_same_line_references_after_year():
