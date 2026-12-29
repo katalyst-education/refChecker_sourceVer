@@ -337,12 +337,17 @@ async def test_a_linked_temp_folder_leads_nowhere(api, tmp_path, monkeypatch):
     assert text.exists()
 
 
+@pytest.mark.parametrize("ending", ["", "-wal", "-shm", "-journal"])
 @pytest.mark.parametrize("cleared", [False, True])
-async def test_a_local_database_named_like_a_cache_file_stays(api, tmp_path, monkeypatch, cleared):
+async def test_a_local_database_named_like_a_cache_file_stays(api, tmp_path, monkeypatch, cleared, ending):
     check_id, source = await start(api)
-    database = tmp_path / "cache" / "paper_text" / f"{check_id}.txt"
+    main_file = tmp_path / "cache" / "paper_text" / f"{check_id}.txt"
+    database = main_file if not ending else tmp_path / "cache" / "llm_responses" / f"{'0' * 64}.json"
+    if ending:  # Whatever the cache calls it, a file beside the database belongs to it.
+        monkeypatch.setattr(api.main, "scan_cache_dir", lambda *_: ([str(database), f"{database}{ending}"], [], False))
     database.parent.mkdir(parents=True)
-    database.write_bytes(b"Synthetic database")
+    for path in {database, Path(f"{database}{ending}")}:
+        path.write_bytes(b"Synthetic database")
     monkeypatch.setenv("REFCHECKER_OPENALEX_DB_PATH", str(database))
     if cleared:
         api.user = UserInfo(id=0, provider="local", name="Admin", is_admin=True)
@@ -350,31 +355,32 @@ async def test_a_local_database_named_like_a_cache_file_stays(api, tmp_path, mon
     else:
         await delete(api, check_id)
         assert not source.exists()
+    assert database.exists() and Path(f"{database}{ending}").exists()
+
+
+async def test_a_local_database_among_the_uploads_stays(api, monkeypatch):
+    database = stored(api, "openalex.db")
+    monkeypatch.setenv("REFCHECKER_OPENALEX_DB_PATH", str(database))
+    await delete(api, await add(api, database))
     assert database.exists()
 
 
-async def test_two_profiles_with_one_cache_make_a_deleted_text_again(api, tmp_path, monkeypatch):
-    """Their checks have the same numbers, so they already share these files."""
-    monkeypatch.setenv("REFCHECKER_CACHE_DIR", str(tmp_path / "shared"))
-    first = (await api.start(document=None, source_type="text", source_text="[1] Synthetic text of the first.")).json()["check_id"]
-    made = [tmp_path / "shared" / "paper_text" / f"{first}{ending}" for ending in (".txt", ".gen.pdf")]
-
-    async def show():
-        assert "of the first" in (await api.request("GET", f"/api/paper-text/{first}")).json()["text"]
-        assert (await api.request("GET", f"/api/paper-pdf/{first}")).content.startswith(b"%PDF-")
-        assert all(path.exists() for path in made)
-
-    await show()
-    with monkeypatch.context() as other:
-        database = Database(str(tmp_path / "other.db"))
-        await database.init_db()
-        other.setattr(api.main, "db", database)
-        other.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "other"))
-        second, _ = await start(api)
-        assert second == first
-        await delete(api, second)
-    assert not any(path.exists() for path in made)
-    await show()
+async def test_a_cache_outside_the_data_folder_keeps_files_named_by_number(api, tmp_path, monkeypatch):
+    """Another profile can use it as well, and its checks have the same numbers."""
+    shared = tmp_path / "elsewhere"
+    monkeypatch.setenv("REFCHECKER_CACHE_DIR", str(shared))
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "profile"))
+    check_id, source = await start(api)
+    image = Path(get_cached_artifact_path(str(shared), str(source), "thumbnail.png"))
+    others = [shared / "paper_text" / f"{check_id}.txt", shared / "llm_responses" / ("0" * 64 + ".json")]
+    for path in (image, *others):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Synthetic")
+    await delete(api, check_id)
+    assert not source.exists() and not image.exists()
+    # Nothing of this one was made, which must not mean everything.
+    await delete(api, await add(api, "https://example.org/paper", "url"))
+    assert all(path.exists() for path in others)
 
 
 async def test_the_file_stays_with_a_check_that_is_not_deleted(api, monkeypatch):

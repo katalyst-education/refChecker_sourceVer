@@ -573,8 +573,9 @@ def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None, 
 
 
 async def _get_protected_cache_paths() -> List[Path]:
-    """Databases stay, even if one lies in the cache folder under the name of a cache file."""
-    return [Path(path) for path in (db.db_path, *(await _get_configured_database_paths()).values())]
+    """Databases and SQLite's files beside them stay, even in the cache folder under the name of a cache file."""
+    databases = (db.db_path, *(await _get_configured_database_paths()).values())
+    return [Path(f"{path}{ending}") for path in databases for ending in ("", "-wal", "-shm", "-journal")]
 
 
 async def _run_semantic_scholar_refresh_subprocess(db_path: Path) -> None:
@@ -3122,9 +3123,12 @@ def _with_source_files(handler):
 async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
     """The checks are gone in any case; a file that could not be deleted stays."""
     try:
-        made_from_them = await check_sources.delete_unused(db.db_path, deleted)
-        await asyncio.to_thread(_clear_cache_directory, Path(await _get_configured_cache_dir()),
-                                await _get_protected_cache_paths(), made_from_them)
+        cache_dir, protected = Path(await _get_configured_cache_dir()), await _get_protected_cache_paths()
+        # Another profile can share a cache elsewhere, and its checks have the same numbers.
+        own_cache = cache_dir.resolve().is_relative_to(get_data_dir().resolve())
+        made_from_them = await check_sources.delete_unused(db.db_path, deleted, protected, own_cache)
+        if made_from_them:  # An empty layout would mean the whole cache.
+            await asyncio.to_thread(_clear_cache_directory, cache_dir, protected, made_from_them)
     except Exception as exc:  # Its text would name the file.
         logger.warning("Could not delete all files of deleted checks: %s", type(exc).__name__)
 

@@ -75,11 +75,12 @@ def _stored_file(path: str, source_type: str) -> Optional[Path]:
     return None
 
 
-def _delete(checks: List[Mapping[str, Any]], named: List[str]) -> Dict[str, Any]:
+def _delete(checks: List[Mapping[str, Any]], named: List[str], protected: List[Path], own_cache: bool) -> Dict[str, Any]:
     used = set().union(*map(_identity, named))
+    databases = {path.resolve() for path in protected}
     numbers = "|".join(str(check["id"]) for check in checks)
     made = {"paper_text": {rf"({numbers})(\.txt|\.txt\.tmp|\.gen\.pdf)": None},
-            "annotated": {rf"({numbers})-(corrections|highlighted)\.pdf": None}}
+            "annotated": {rf"({numbers})-(corrections|highlighted)\.pdf": None}} if own_cache else {}
     entries = []
     for check in checks:
         # A link never names a file of the server.
@@ -90,7 +91,7 @@ def _delete(checks: List[Mapping[str, Any]], named: List[str]) -> Dict[str, Any]
             upload = _upload(source)
             for path in {source, upload, upload + ".txt"} if _is_converted(upload) else {source}:
                 stored = _stored_file(path, check["source_type"])
-                if not stored:
+                if not stored or stored in databases:
                     continue
                 entry = cache_key_for_spec(path)  # Differs once the file is gone.
                 if entry.startswith("file_"):
@@ -104,7 +105,9 @@ def _delete(checks: List[Mapping[str, Any]], named: List[str]) -> Dict[str, Any]
     return made
 
 
-async def delete_unused(db_path: str, checks: List[Mapping[str, Any]]) -> Dict[str, Any]:
+async def delete_unused(
+    db_path: str, checks: List[Mapping[str, Any]], protected: List[Path], own_cache: bool,
+) -> Dict[str, Any]:
     """Delete the stored documents of these deleted checks that no check uses any more.
 
     Returns the texts and images made from them, as a layout for scan_cache_dir().
@@ -118,4 +121,4 @@ async def delete_unused(db_path: str, checks: List[Mapping[str, Any]]) -> Dict[s
             "UNION SELECT bibliography_source_path FROM check_history WHERE bibliography_source_path <> ''"
         ) as cursor:
             named = [row[0] for row in await cursor.fetchall()]
-    return await asyncio.to_thread(_delete, checks, named)
+    return await asyncio.to_thread(_delete, checks, named, protected, own_cache)
