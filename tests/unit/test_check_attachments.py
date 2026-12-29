@@ -85,7 +85,7 @@ async def api(tmp_path, monkeypatch):
     await database.init_db()
     found = Api(main, database, tmp_path / "uploads" / "attachments")
     monkeypatch.setattr(main, "db", database)
-    monkeypatch.setattr(main, "get_uploads_dir", lambda: tmp_path / "uploads")
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path))
 
     async def scan(*args, **options):
         found.scans.append((args, options))

@@ -19,6 +19,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from backend.database import get_data_dir
+
 PASTED_TEXT_TITLE = "Pasted Text"
 TITLE_MAX_LEN = 60
 
@@ -199,8 +201,14 @@ def derive_pasted_text_title(text: Optional[str], max_len: int = TITLE_MAX_LEN) 
     return _shorten(candidate, max_len)
 
 
-def _paste_dir() -> Path:
-    return (Path(tempfile.gettempdir()) / "refchecker_texts").resolve()
+def paste_dir() -> Path:
+    """Where pasted texts are stored: with the uploads, inside the persistent data folder."""
+    return get_data_dir() / "uploads" / "texts"
+
+
+def _former_paste_dir() -> Path:
+    """Checks from before the move still name a file in here."""
+    return Path(tempfile.gettempdir()) / "refchecker_texts"
 
 
 def _read_legacy_paste(paper_source: str) -> Optional[str]:
@@ -212,7 +220,8 @@ def _read_legacy_paste(paper_source: str) -> Optional[str]:
         try:
             resolved = Path(paper_source).resolve()
             # Only server-written paste files, never arbitrary paths.
-            if resolved.parent != _paste_dir() or resolved.suffix != ".txt":
+            folders = (paste_dir().resolve(), _former_paste_dir().resolve())
+            if resolved.parent not in folders or resolved.suffix != ".txt":
                 return None
             with open(resolved, "r", encoding="utf-8", errors="replace") as fh:
                 return fh.read(_SCAN_CHARS)

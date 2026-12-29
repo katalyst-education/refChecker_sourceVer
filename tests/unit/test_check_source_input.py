@@ -14,7 +14,7 @@ def client(monkeypatch, tmp_path):
     database = Database(str(tmp_path / 'checks.db'))
     asyncio.run(database.init_db())
     monkeypatch.setattr(main, 'db', database)
-    monkeypatch.setattr(main, 'get_uploads_dir', lambda: tmp_path / 'uploads')
+    monkeypatch.setenv('REFCHECKER_DATA_DIR', str(tmp_path))
     started = []
 
     async def run_check(*args, **kwargs):

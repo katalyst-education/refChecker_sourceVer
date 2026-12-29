@@ -14,7 +14,9 @@ import asyncio
 import importlib
 import json
 import re
+import shutil
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -154,11 +156,33 @@ def test_legacy_row_inline_body(texts_dir):
     assert display_pasted_text_title(row).startswith("Inline, I. Pasted body")
 
 
-def test_legacy_row_outside_paste_dir_is_not_read(texts_dir, tmp_path):
+def test_row_from_a_paste_file_in_the_data_folder(texts_dir, tmp_path, monkeypatch):
     from backend.pasted_text_title import display_pasted_text_title
 
-    other = tmp_path / "secret.txt"
-    other.write_text("Should never become a title", encoding="utf-8")
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "data"))
+    f = tmp_path / "data" / "uploads" / "texts" / "pasted_abc.txt"
+    f.parent.mkdir(parents=True)
+    f.write_text("Stored, S. (2024). Pasted entry.\n", encoding="utf-8")
+    row = {"source_type": "text", "paper_title": "Pasted Text", "paper_source": str(f)}
+    assert display_pasted_text_title(row) == "Stored, S. (2024). Pasted entry."
+
+
+@pytest.mark.parametrize("place", [
+    "secret.txt", "data/secret.txt", "data/uploads/1/upload.txt", "data/uploads/texts/more/secret.txt",
+    "data/uploads/texts/../1/upload.txt", "data/uploads/texts/link.txt",
+])
+def test_legacy_row_outside_paste_dir_is_not_read(texts_dir, tmp_path, monkeypatch, place):
+    from backend.pasted_text_title import display_pasted_text_title
+
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data" / "uploads" / "texts" / "more").mkdir(parents=True)
+    other = tmp_path / place
+    if other.name == "link.txt":
+        (tmp_path / "secret.txt").write_text("Should never become a title", encoding="utf-8")
+        other.symlink_to(tmp_path / "secret.txt")
+    else:
+        other.resolve().parent.mkdir(exist_ok=True)
+        other.write_text("Should never become a title", encoding="utf-8")
     row = {"source_type": "text", "paper_title": "Pasted Text", "paper_source": str(other)}
     assert display_pasted_text_title(row) == "Pasted Text"
 
@@ -195,6 +219,7 @@ def api_env(tmp_path, monkeypatch, texts_dir):
     monkeypatch.setenv("REFCHECKER_MULTIUSER", "true")
     usage_log = tmp_path / "usage-events.jsonl"
     monkeypatch.setenv("REFCHECKER_USAGE_LOG_PATH", str(usage_log))
+    monkeypatch.setenv("REFCHECKER_DATA_DIR", str(tmp_path / "data"))
     api_main = importlib.reload(importlib.import_module("backend.main"))
     temp_db = Database(str(tmp_path / "b12.db"))
     _run(temp_db.init_db())
@@ -318,6 +343,59 @@ def test_wrapper_missing_paste_file_never_becomes_title(monkeypatch, tmp_path):
 
     assert result["paper_title"] == "Pasted Text"
     assert "title_updated" not in [c.args[0] for c in checker.emit_progress.call_args_list]
+
+
+def test_pasted_text_outlives_the_temp_folder_and_a_cleared_cache(api_env, texts_dir, tmp_path, monkeypatch):
+    """A new container keeps the data folder only."""
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b89-keep"))
+    text = "Durable, D. (2024). Pasted entry.\n"
+    check_id = _start_text(api_main, owner, text)["check_id"]
+
+    shutil.rmtree(texts_dir)
+    _run(db.set_setting("cache_dir", str(tmp_path / "data")))  # Even next to the other data.
+    monkeypatch.setattr(api_main, "_require_admin", lambda user: None)
+    _run(api_main.clear_cached_files(owner))
+
+    stored = _run(db.get_check_by_id(check_id, user_id=owner.id))["paper_source"]
+    assert _run(api_main.get_pasted_text(check_id, owner)).path == stored
+    assert _run(api_main.get_paper_text(check_id, owner))["text"] == text
+    thumbnail = _run(api_main.get_thumbnail(check_id, owner)).path
+    placeholder = _run(api_main.get_text_thumbnail_async(0, source_identifier="none", cache_dir=str(tmp_path / "seed")))
+    assert Path(thumbnail).read_bytes() != Path(placeholder).read_bytes()
+
+    again = _run(api_main.recheck(check_id, owner, _make_request()))["check_id"]
+    source = _run(db.get_check_by_id(again, user_id=owner.id))["paper_source"]
+    result = _run(_bare_checker(monkeypatch, tmp_path).check_paper(source, "text"))
+    assert result["paper_title"] == "Durable, D. (2024). Pasted entry."
+
+
+def test_a_paste_in_the_former_temp_folder_stays_readable(api_env, texts_dir):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b89-old"))
+    old = texts_dir / "pasted_old.txt"
+    old.write_text("Former, F. (2023). Pasted entry.\n", encoding="utf-8")
+    check_id = _run(db.create_pending_check(
+        paper_title="Pasted Text", paper_source=str(old), source_type="text", user_id=owner.id))
+
+    assert _run(api_main.get_check_detail(check_id, owner))["paper_title"] == "Former, F. (2023). Pasted entry."
+    assert _run(api_main.get_paper_text(check_id, owner))["text"] == "Former, F. (2023). Pasted entry.\n"
+
+
+def test_a_placeholder_for_a_missing_paste_is_not_remembered(api_env, texts_dir):
+    api_main, db, _ = api_env
+    owner = _run(_user(api_main, db, "b89-gone"))
+    lost = texts_dir / "pasted_lost.txt"
+    check_id = _run(db.create_pending_check(
+        paper_title="Lost", paper_source=str(lost), source_type="text", user_id=owner.id))
+
+    placeholder = Path(_run(api_main.get_thumbnail(check_id, owner)).path).read_bytes()
+    assert not _run(db.get_check_by_id(check_id, user_id=owner.id))["thumbnail_path"]
+
+    lost.write_text("Restored, R. (2024). Pasted entry.\n", encoding="utf-8")
+    drawn = _run(api_main.get_thumbnail(check_id, owner)).path
+    assert Path(drawn).read_bytes() != placeholder
+    assert _run(db.get_check_by_id(check_id, user_id=owner.id))["thumbnail_path"] == drawn
 
 
 def test_run_check_does_not_overwrite_stored_text_title():

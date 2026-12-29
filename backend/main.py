@@ -88,6 +88,7 @@ from .pasted_text_title import (
     apply_display_titles,
     derive_pasted_text_title,
     display_pasted_text_title,
+    paste_dir,
 )
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
@@ -2905,7 +2906,7 @@ async def start_check(
             # Browser may send \r\n, and Windows file writing can add extra \r
             normalized_text = source_text.replace('\r\n', '\n').replace('\r', '\n')
             # Save pasted text to a file for later retrieval and thumbnail generation
-            text_dir = Path(tempfile.gettempdir()) / "refchecker_texts"
+            text_dir = paste_dir()
             text_dir.mkdir(parents=True, exist_ok=True)
             text_file_path = text_dir / f"pasted_{session_id}.txt"
             with open(text_file_path, "w", encoding="utf-8", newline='\n') as f:
@@ -4423,6 +4424,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 cache_dir=cache_dir,
                 require_text=refresh_text_thumbnail,
             )
+            # Without the text this is a placeholder.
+            remember_thumbnail = bool(text_preview) or os.path.isfile(paper_source)
         else:
             # Default placeholder for other sources
             thumbnail_path = await get_text_thumbnail_async(
