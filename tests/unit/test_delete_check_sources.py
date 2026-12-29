@@ -1,0 +1,332 @@
+"""Deleting a check also deletes its uploaded document or pasted text, unless another check uses it.
+
+Real app, real SQLite and real files; only the scan itself is replaced.
+"""
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from backend.auth import UserInfo
+from refchecker.utils.cache_utils import get_cached_artifact_path
+from tests.unit.reference_file_samples import archive, docx, pdf
+from tests.unit.test_check_attachments import api  # noqa: F401 (fixture)
+
+pytestmark = pytest.mark.anyio
+
+PDF = pdf(["Synthetic widgets in everyday practice"])
+DOCX = docx("Synthetic widgets in everyday practice")
+
+
+def uploads(api):
+    """Every document and pasted text on disk."""
+    root = api.folder.parent
+    return sorted(path.name.split("_", 1)[-1] for path in root.rglob("*") if path.is_file())
+
+
+async def start(api, name="paper.pdf", content=PDF):
+    response = await api.start(document=(name, content))
+    assert response.status_code == 200, response.text
+    return response.json()["check_id"], Path(response.json()["source"])
+
+
+async def add(api, source, source_type="file", owner=None, bibliography=None, **options):
+    """A stored check that names this source."""
+    check_id = await api.database.create_pending_check("Synthetic", str(source), source_type, user_id=owner, **options)
+    if bibliography:
+        await api.database.update_check_bibliography_source(check_id, str(bibliography))
+    await api.finish(check_id)
+    return check_id
+
+
+async def delete(api, check_id, status=200):
+    response = await api.request("DELETE", f"/api/history/{check_id}")
+    assert response.status_code == status, response.text
+
+
+def stored(api, name="0-1_paper.pdf", folder="7"):
+    path = api.folder.parent / folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"Synthetic")
+    return path
+
+
+# ---- what is deleted ---------------------------------------------------
+
+
+@pytest.mark.parametrize("name, content, files", [
+    ("paper.pdf", PDF, ["paper.pdf"]),
+    ("paper.docx", DOCX, ["paper.docx", "paper.docx.txt"]),
+    ("notes.MD", b"# Synthetic", ["notes.MD", "notes.MD.txt"]),
+    ("paper.docx.TXT", b"Synthetic", ["paper.docx.TXT"]),
+])
+async def test_the_uploaded_file_goes_with_its_check(api, name, content, files):
+    check_id, _ = await start(api, name, content)
+    other, _ = await start(api, "other.txt", b"Synthetic")
+    assert uploads(api) == sorted([*files, "other.txt"])
+    await delete(api, check_id)
+    assert uploads(api) == ["other.txt"]
+
+
+async def test_the_pasted_text_goes_with_its_check(api):
+    response = await api.start(document=None, source_type="text", source_text="[1] Synthetic.")
+    assert len(uploads(api)) == 1
+    await delete(api, response.json()["check_id"])
+    assert uploads(api) == []
+
+
+async def test_a_paste_in_the_former_temp_folder_goes_too(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    folder = tmp_path / "temp" / "refchecker_texts"
+    folder.mkdir(parents=True)
+    paste, other = folder / "pasted_a.txt", folder / "other.pdf"
+    for path in (paste, other):
+        path.write_text("Synthetic")
+        await delete(api, await add(api, path, "text"))
+    assert not paste.exists() and other.exists()
+
+
+@pytest.mark.parametrize("files", [
+    [("a.pdf", PDF), ("b.docx", DOCX)],
+    [("all.zip", archive({"a.pdf": PDF, "b.docx": DOCX}))],
+])
+@pytest.mark.parametrize("whole", [True, False])
+async def test_a_batch_takes_its_files_along(api, files, whole):
+    started = await api.request("POST", "/api/check/batch/files", files=[("files", item) for item in files], data={"use_llm": "false"})
+    assert started.status_code == 200, started.text
+    batch = started.json()
+    assert uploads(api) == ["1_a.pdf", "2_b.docx"]
+    (api.folder.parent / "None" / next(p.name for p in api.folder.parent.rglob("*b.docx"))).with_suffix(".docx.txt").write_text("Converted later")
+    left_behind = stored(api, "0-0_left behind.pdf")
+    if whole:
+        assert (await api.request("DELETE", f"/api/batch/{batch['batch_id']}")).status_code == 200
+    else:
+        for check in batch["checks"]:
+            await delete(api, check["check_id"])
+    assert uploads(api) == ["left behind.pdf"] and left_behind.exists()  # Older remains are not looked for.
+
+
+async def test_the_bibliography_file_of_the_check_goes_too(api):
+    bibliography = stored(api, "1_2101.00001_bibliography.txt", "bibliography")
+    await delete(api, await add(api, "https://arxiv.org/abs/2101.00001", "url", bibliography=bibliography))
+    assert not bibliography.exists()
+
+
+async def test_texts_and_images_made_from_the_document_go_too(api, tmp_path):
+    check_id, source = await start(api)
+    again = (await api.request("POST", f"/api/recheck/{check_id}")).json()["check_id"]
+    cache = tmp_path / "cache"
+
+    def make(path):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Synthetic")
+        return path
+
+    own = {number: [make(cache / "paper_text" / f"{number}.txt"), make(cache / "paper_text" / f"{number}.gen.pdf"),
+                    make(cache / "annotated" / f"{number}-corrections.pdf")] for number in (check_id, again)}
+    images = [make(get_cached_artifact_path(str(cache), str(source), name)) for name in ("thumbnail.png", "preview.png", "page_0000.png")]
+    others = [make(get_cached_artifact_path(str(cache), str(source), "bibliography.json")), make(cache / "paper_text" / f"{check_id}0.txt"),
+              make(cache / "url_0123456789abcdef" / "thumbnail.png"), make(cache / "llm_responses" / ("0" * 64 + ".json"))]
+
+    await delete(api, check_id)
+    assert not any(path.exists() for path in own[check_id])
+    assert all(path.exists() for path in [source, *own[again], *images, *others])
+    await delete(api, again)
+    assert not any(path.exists() for path in [source, *own[again], *images])
+    assert all(path.exists() for path in others)
+
+
+# ---- what another check still uses -------------------------------------
+
+
+@pytest.mark.parametrize("name, content", [("paper.pdf", PDF), ("paper.docx", DOCX)])
+async def test_a_recheck_keeps_the_file_until_it_is_deleted_as_well(api, name, content):
+    check_id, source = await start(api, name, content)
+    files = uploads(api)
+    again = (await api.request("POST", f"/api/recheck/{check_id}")).json()["check_id"]
+    await delete(api, check_id)
+    assert uploads(api) == files and source.exists()
+    await delete(api, again)
+    assert uploads(api) == []
+
+
+@pytest.mark.parametrize("status", ["in_progress", "cancelled", "error", "completed"])
+async def test_a_check_of_another_user_counts_in_every_state(api, status):
+    source = stored(api)
+    other = await add(api, source, owner=9)
+    await api.finish(other, status=status)
+    await delete(api, await add(api, source))
+    assert source.exists()
+
+
+@pytest.mark.parametrize("spelling", [
+    lambda path: path.parent / ".." / path.parent.name / path.name,
+    lambda path: f"{path.parent}//./{path.name}",
+    lambda path: path.with_name(path.name.upper()),
+    lambda path: os.path.relpath(path),
+    lambda path: path.parent.parent.parent / "link" / path.name,
+    lambda path: path.parent.parent.parent / "link.docx",
+    lambda path: f"{path}.txt",
+    lambda path: Path("/somewhere/else") / path.name,
+])
+async def test_other_spellings_of_the_path_count(api, tmp_path, spelling):
+    source = stored(api, "0-1_paper.docx")
+    (tmp_path / "link").symlink_to(source.parent)
+    (tmp_path / "link.docx").symlink_to(source)
+    await add(api, spelling(source))
+    await delete(api, await add(api, source))
+    assert source.exists()
+
+
+async def test_a_file_named_as_bibliography_of_another_check_stays(api):
+    source = stored(api, "1_paper.txt")
+    await add(api, "https://example.org/a", "url", bibliography=source)
+    await delete(api, await add(api, source))
+    assert source.exists()
+
+
+async def test_a_batch_keeps_a_file_that_a_check_outside_uses(api):
+    shared, own = stored(api, "1_shared.pdf"), stored(api, "2_own.pdf")
+    await add(api, shared)
+    for path in (shared, own, own):
+        await add(api, path, batch_id="batch", batch_label="Batch")
+    assert (await api.request("DELETE", "/api/batch/batch")).status_code == 200
+    assert shared.exists() and not own.exists()
+
+
+async def test_a_recheck_started_meanwhile_does_not_lose_the_file(api, monkeypatch):
+    check_id, source = await start(api)
+    has_read, go_on = asyncio.Event(), asyncio.Event()
+    acquire = api.main._acquire_user_check_slot
+
+    async def slow(user_id):
+        has_read.set()
+        await go_on.wait()
+        return await acquire(user_id)
+
+    monkeypatch.setattr(api.main, "_acquire_user_check_slot", slow)
+    recheck = asyncio.create_task(api.request("POST", f"/api/recheck/{check_id}"))
+    await has_read.wait()
+    deleting = asyncio.create_task(delete(api, check_id))
+    await asyncio.sleep(0.3)
+    go_on.set()
+    assert (await recheck).status_code == 200
+    await deleting
+    assert source.exists()
+
+
+# ---- what is never deleted ---------------------------------------------
+
+
+@pytest.mark.parametrize("place", ["outside", "dots", "link", "link inside", "linked folder", "folder", "attachment", "data", "missing", "inline"])
+async def test_only_files_stored_by_the_server_are_deleted(api, tmp_path, place):
+    outside = tmp_path / "home" / "thesis.pdf"
+    outside.parent.mkdir()
+    outside.write_bytes(PDF)
+    inside = stored(api)
+    linked = inside.parent / "linked"
+    linked.symlink_to(outside.parent)
+    link = inside.parent / "link.pdf"
+    link.symlink_to(outside)
+    link_inside = inside.parent / "link inside.pdf"
+    link_inside.symlink_to(inside)
+    if place == "attachment":
+        await api.add(await api.check(), ("widgets.pdf", PDF))
+    attached = api.stored()
+    source = {
+        "outside": outside, "dots": inside.parent / ".." / ".." / "home" / outside.name, "link": link, "link inside": link_inside, "linked folder": linked / outside.name,
+        "folder": inside.parent, "attachment": api.folder / "".join(attached), "data": tmp_path / "history.db",
+        "missing": inside.with_name("missing.pdf"), "inline": "Synthetic text, pasted long ago.\n" * 400,
+    }[place]
+    await delete(api, await add(api, source, "text" if place == "inline" else "file"))
+    assert outside.exists() and inside.exists() and link.is_symlink() and api.stored() == attached
+    assert (tmp_path / "history.db").exists() and len(attached) == (place == "attachment")
+
+
+async def test_a_link_never_names_a_file_of_the_server(api):
+    source = stored(api)
+    await delete(api, await add(api, source, "url"))
+    assert source.exists()
+
+
+async def test_a_linked_temp_folder_leads_nowhere(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "temp" / "refchecker_texts").symlink_to(tmp_path / "home")
+    text = tmp_path / "home" / "thesis.txt"
+    text.write_text("Synthetic")
+    await delete(api, await add(api, tmp_path / "temp" / "refchecker_texts" / "thesis.txt", "text"))
+    assert text.exists()
+
+
+async def test_the_file_stays_with_a_check_that_is_not_deleted(api, monkeypatch):
+    source = stored(api)
+    check_id = await add(api, source, owner=9)
+    monkeypatch.setattr(api.main, "get_user_id_filter", lambda user: user.id)
+    api.user = UserInfo(id=8, provider="local", name="Other")
+    await delete(api, check_id, 404)
+
+    async def broken(*args, **options):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(api.database, "delete_check", broken)
+    await delete(api, check_id, 500)
+    assert source.exists()
+
+
+async def test_a_file_that_cannot_be_deleted_does_not_stop_the_deletion(api, monkeypatch, caplog):
+    stuck, free = stored(api, "1_secret name.pdf"), stored(api, "2_free.pdf")
+    for path in (stuck, free):
+        await add(api, path, batch_id="batch", batch_label="Batch")
+    unlink = Path.unlink
+
+    def refuse(path, *args, **options):
+        if path.name == stuck.name:
+            raise PermissionError(13, "Permission denied", str(path))
+        return unlink(path, *args, **options)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert (await api.request("DELETE", "/api/batch/batch")).json()["deleted_count"] == 2
+    assert stuck.exists() and not free.exists()
+    assert "PermissionError" in caplog.text and "secret name" not in caplog.text
+
+
+async def test_an_image_that_cannot_be_deleted_does_not_keep_the_others(api, tmp_path, monkeypatch, caplog):
+    check_id, source = await start(api, "secret name.pdf")
+    images = [Path(get_cached_artifact_path(str(tmp_path / "cache"), str(source), name, create_dir=True)) for name in ("preview.png", "thumbnail.png")]
+    text = tmp_path / "cache" / "paper_text" / f"{check_id}.txt"
+    text.parent.mkdir()
+    for path in (*images, text):
+        path.write_text("Synthetic")
+    unlink, refused = os.unlink, []
+
+    def refuse_first(path, *args, **options):
+        if "cache" in Path(path).parts and not refused:
+            refused.append(Path(path))
+            raise PermissionError(13, "Permission denied", str(path))
+        return unlink(path, *args, **options)
+
+    monkeypatch.setattr(api.main.os, "unlink", refuse_first)
+    await delete(api, check_id)
+    assert not source.exists() and [path for path in (*images, text) if path.exists()] == refused
+    assert "PermissionError" in caplog.text and "secret name" not in caplog.text.split("Could not delete", 1)[1]
+
+
+async def test_a_failing_cleanup_does_not_stop_the_deletion(api, monkeypatch, caplog):
+    from backend import check_sources
+
+    source = stored(api, "1_secret name.pdf")
+    check_id = await add(api, source)
+
+    async def broken(*args):
+        raise OSError(5, "Input/output error", str(source))
+
+    monkeypatch.setattr(check_sources, "delete_unused", broken)
+    await delete(api, check_id)
+    assert (await api.request("GET", f"/api/history/{check_id}")).status_code == 404
+    assert "OSError" in caplog.text and "secret name" not in caplog.text

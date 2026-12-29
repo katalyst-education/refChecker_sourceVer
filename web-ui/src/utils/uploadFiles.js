@@ -5,6 +5,9 @@ export const SINGLE_UPLOAD_EXTENSIONS = [
   '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
 ]
 
+// Part of every question before checks are deleted.
+export const DELETES_SOURCE = 'An uploaded file or pasted text is deleted too, unless another check uses it.'
+
 export function hasSingleUploadExtension(name) {
   if (!name) return false
   const lower = name.toLowerCase()

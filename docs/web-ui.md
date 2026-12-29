@@ -35,6 +35,11 @@ can use them without signing in unless accounts are set up.
 
 The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plain text, and supported URLs. Batch mode accepts multiple papers and directories through the relevant runner.
 
+Deleting a check also deletes its uploaded file or pasted text, its saved source
+bibliography, and the text, images, and PDFs made from the document for display. A file that another check uses, such as a re-check, stays
+until that check is deleted too. The extraction, LLM, and source caches and the debug run
+folders are not touched, nor are files left behind by checks deleted in earlier versions.
+
 ## Extraction
 
 If an extraction LLM is configured, it can parse complex bibliographies. Otherwise SourceVerifier uses deterministic parsers and available fallbacks such as GROBID. Extraction configuration is shared with the CLI and bulk paths.

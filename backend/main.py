@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 import asyncio
+import functools
 import time
 import uuid
 import os
@@ -93,6 +94,7 @@ from .pasted_text_title import (
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from . import check_attachments
+from . import check_sources
 from .attachment_routes import attachment_router
 from .folder_routes import folder_router
 from .reference_result import (
@@ -541,14 +543,14 @@ async def _get_configured_cache_dir() -> Optional[str]:
     return str(cache_dir)
 
 
-def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) -> int:
-    """Remove our own cache files; protected and all other files stay."""
+def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None, layout: Optional[Dict[str, Any]] = None) -> int:
+    """Remove our own cache files, or those of the layout; protected and all other files stay."""
     if not cache_dir.is_dir():
         return 0
 
     protected = {path.resolve() for path in (protected_paths or [])}
-    files, folders, _ = scan_cache_dir(str(cache_dir))
-    removed = 0
+    files, folders, _ = scan_cache_dir(str(cache_dir), layout)
+    removed, failure = 0, None
     for path in files:
         if Path(path) in protected:
             continue
@@ -556,12 +558,17 @@ def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) 
             os.unlink(path)
         except FileNotFoundError:
             continue
+        except OSError as exc:  # One file in use must not keep the others.
+            failure = exc
+            continue
         removed += 1
     for folder in folders:
         try:
             os.rmdir(folder)
         except OSError:
             pass  # still holds other files
+    if failure:
+        raise failure
     return removed
 
 
@@ -1304,7 +1311,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         return None
 
 
-_TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
+_TEXT_CONVERTIBLE_SUFFIXES = check_sources.CONVERTIBLE_SUFFIXES
 _DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
 # Single files accepted for checking (WebUI: SINGLE_UPLOAD_EXTENSIONS in utils/uploadFiles.js).
 _SINGLE_UPLOAD_SUFFIXES = (
@@ -3083,6 +3090,27 @@ async def _delete_unused_attachments() -> None:
         await check_attachments.remove_unused_files(db.db_path, get_attachments_dir())
     except Exception as exc:
         logger.warning("Could not delete unused reference files: %s", exc)
+
+
+# A re-check takes over the file of its original, which must not be deleted in between.
+_source_files_lock = asyncio.Lock()
+
+
+def _with_source_files(handler):
+    @functools.wraps(handler)
+    async def locked(*args, **kwargs):
+        async with _source_files_lock:
+            return await handler(*args, **kwargs)
+    return locked
+
+
+async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
+    """The checks are gone in any case; a file that could not be deleted stays."""
+    try:
+        made_from_them = await check_sources.delete_unused(db.db_path, deleted)
+        await asyncio.to_thread(_clear_cache_directory, Path(await _get_configured_cache_dir()), layout=made_from_them)
+    except Exception as exc:  # Its text would name the file.
+        logger.warning("Could not delete all files of deleted checks: %s", type(exc).__name__)
 
 
 async def run_check(
@@ -5242,6 +5270,7 @@ async def get_bibliography_source(check_id: int, current_user: UserInfo = Depend
 
 
 @app.post("/api/recheck/{check_id}")
+@_with_source_files
 async def recheck(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
@@ -6053,6 +6082,7 @@ async def cancel_batch(
 
 
 @app.delete("/api/batch/{batch_id}")
+@_with_source_files
 async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
     """Delete all checks in a batch"""
     try:
@@ -6066,13 +6096,15 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
                 active_checks.pop(session_id, None)
         
         # Delete from database
-        deleted_count = await db.delete_batch(batch_id, user_id=user_id)
+        deleted = await db.delete_batch(batch_id, user_id=user_id)
+        deleted_count = len(deleted)
         
         if deleted_count == 0:
             raise HTTPException(status_code=404, detail="Batch not found")
         
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
         await _delete_unused_attachments()
+        await _delete_check_files(deleted)
         
         return {
             "message": "Batch deleted successfully",
@@ -6129,6 +6161,7 @@ async def update_batch_label(batch_id: str, update: BatchLabelUpdate, current_us
 
 
 @app.post("/api/recheck/batch/{batch_id}")
+@_with_source_files
 async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
     """Re-run all checks in a batch"""
     try:
@@ -6206,6 +6239,7 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
 
 
 @app.delete("/api/history/{check_id}")
+@_with_source_files
 async def delete_check(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
@@ -6213,9 +6247,10 @@ async def delete_check(
     """Delete a check from history"""
     try:
         user_id = get_user_id_filter(current_user)
-        success = await db.delete_check(check_id, user_id=user_id)
-        if success:
+        deleted = await db.delete_check(check_id, user_id=user_id)
+        if deleted:
             await _delete_unused_attachments()
+            await _delete_check_files(deleted)
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")

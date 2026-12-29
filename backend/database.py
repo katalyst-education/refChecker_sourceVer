@@ -1493,16 +1493,22 @@ class Database:
                 )
             await db.commit()
 
-    async def delete_check(self, check_id: int, user_id: Optional[int] = None) -> bool:
-        """Delete a check from history, optionally enforcing user ownership."""
+    async def _delete_checks(self, condition: str, value: Any, user_id: Optional[int]) -> List[Dict[str, Any]]:
+        """Delete checks and return what names their stored files, see check_sources."""
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
-            if user_id is not None:
-                cursor = await db.execute("DELETE FROM check_history WHERE id = ? AND user_id = ?", (check_id, user_id))
-            else:
-                cursor = await db.execute("DELETE FROM check_history WHERE id = ?", (check_id,))
+            db.row_factory = aiosqlite.Row
+            owned, values = ("", (value,)) if user_id is None else (" AND user_id = ?", (value, user_id))
+            cursor = await db.execute(
+                f"DELETE FROM check_history WHERE {condition}{owned} "
+                "RETURNING id, source_type, paper_source, bibliography_source_path", values)
+            deleted = [dict(row) for row in await cursor.fetchall()]
             await db.commit()
-            return cursor.rowcount > 0
+            return deleted
+
+    async def delete_check(self, check_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Delete a check from history, optionally enforcing user ownership. Returns the deleted rows."""
+        return await self._delete_checks("id = ?", check_id, user_id)
 
     async def update_check_label(self, check_id: int, label: str, user_id: Optional[int] = None) -> bool:
         """Update the custom label for a check, optionally enforcing user ownership."""
@@ -4842,22 +4848,9 @@ class Database:
             await db.commit()
             return cancelled
 
-    async def delete_batch(self, batch_id: str, user_id: Optional[int] = None) -> int:
-        """Delete all checks in a batch. Returns count of deleted checks."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("PRAGMA busy_timeout=5000")
-            if user_id is not None:
-                cursor = await db.execute(
-                    "DELETE FROM check_history WHERE batch_id = ? AND user_id = ?",
-                    (batch_id, user_id)
-                )
-            else:
-                cursor = await db.execute(
-                    "DELETE FROM check_history WHERE batch_id = ?",
-                    (batch_id,)
-                )
-            await db.commit()
-            return cursor.rowcount
+    async def delete_batch(self, batch_id: str, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Delete all checks in a batch. Returns the deleted rows."""
+        return await self._delete_checks("batch_id = ?", batch_id, user_id)
 
     async def update_batch_label(self, batch_id: str, label: str, user_id: Optional[int] = None) -> bool:
         """Update the label for all checks in a batch, optionally enforcing user ownership."""

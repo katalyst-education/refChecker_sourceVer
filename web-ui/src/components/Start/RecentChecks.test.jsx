@@ -286,7 +286,7 @@ describe('Recent checks overflow menu', () => {
     render(<RecentChecks />)
     fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Delete check' }))
     const dialog = screen.getByRole('dialog', { name: 'Delete check' })
-    expect(within(dialog).getByText(/This cannot be undone/)).toBeVisible()
+    expect(within(dialog).getByText('Delete “Fixture paper” from SourceVerifier? An uploaded file or pasted text is deleted too, unless another check uses it. This cannot be undone.')).toBeVisible()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(actions.deleteCheck).not.toHaveBeenCalled()
     fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Delete check' }))
@@ -313,7 +313,7 @@ describe('Recent checks overflow menu', () => {
       expect(within(dialog).getByRole('status')).toHaveTextContent('Loading the documents of this batch…')
       expect(submit(dialog)).toBeDisabled()
       await act(async () => loaded({ data: { batch_id: 'b1', total: 60, checks: members } }))
-      expect(within(dialog).getByText(/and all 60 documents/)).toBeVisible()
+      expect(within(dialog).getByText(/and all 60 documents from SourceVerifier\? An uploaded file or pasted text is deleted too/)).toBeVisible()
 
       fireEvent.click(submit(dialog))
       await waitFor(() => expect(actions.deleteCheck).toHaveBeenCalledTimes(60))
@@ -331,7 +331,7 @@ describe('Recent checks overflow menu', () => {
 
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not delete 1 of 3 documents')
       expect(actions.deleteCheck.mock.calls.map(([id]) => id)).toEqual([21, 22, 23])
-      expect(within(dialog).getByText(/Delete the remaining 1 document of “Semester theses”/)).toBeVisible()
+      expect(within(dialog).getByText(/Delete the remaining 1 document of “Semester theses” from SourceVerifier\? An uploaded file or pasted text is deleted too/)).toBeVisible()
       expect(screen.queryByText('Deleted “Semester theses”.')).toBeNull()
       fireEvent.click(submit(dialog))
       expect(await screen.findByText('Deleted “Semester theses”.')).toBeVisible()

@@ -211,6 +211,17 @@ def _former_paste_dir() -> Path:
     return Path(tempfile.gettempdir()) / "refchecker_texts"
 
 
+def _is_paste_in(folder: Path, resolved: Path) -> bool:
+    """Only server-written paste files, never arbitrary paths."""
+    return resolved.parent == folder.resolve() and resolved.suffix == ".txt"
+
+
+def is_former_paste(resolved: Path) -> bool:
+    """A paste in the former folder. Anyone can create that one, so a link in its place does not count."""
+    folder = _former_paste_dir()
+    return not folder.is_symlink() and _is_paste_in(folder, resolved)
+
+
 def _read_legacy_paste(paper_source: str) -> Optional[str]:
     try:
         is_file = os.path.isfile(paper_source)
@@ -219,9 +230,7 @@ def _read_legacy_paste(paper_source: str) -> Optional[str]:
     if is_file:
         try:
             resolved = Path(paper_source).resolve()
-            # Only server-written paste files, never arbitrary paths.
-            folders = (paste_dir().resolve(), _former_paste_dir().resolve())
-            if resolved.parent not in folders or resolved.suffix != ".txt":
+            if not any(_is_paste_in(folder, resolved) for folder in (paste_dir(), _former_paste_dir())):
                 return None
             with open(resolved, "r", encoding="utf-8", errors="replace") as fh:
                 return fh.read(_SCAN_CHARS)
