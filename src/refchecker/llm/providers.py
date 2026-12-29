@@ -325,7 +325,7 @@ class LLMProviderMixin:
             return [part.strip() for part in ref_text.splitlines() if part.strip()]
 
         date_field = re.compile(r'(?:[12]\d{3}(?:[a-z]|-\d{2}(?:-\d{2})?)?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
-        name_connectors = {'and', 'at', 'for', 'in', 'of', 'on', 'the', '&'}
+        prose_verbs = {'are', 'has', 'have', 'is', 'was', 'were'}
         group_words = {'collaboration', 'community', 'consortium', 'contributors', 'developers',
                        'foundation', 'group', 'press', 'project', 'team'}
 
@@ -348,7 +348,7 @@ class LLMProviderMixin:
             article, *words = fields[0].split('*')[0].split() or ['']
             if article != 'The' or not words:
                 return False
-            is_name = all(word[0].isupper() or word[0].isdigit() or word in name_connectors for word in words)
+            is_name = words[0][0].isupper() and not prose_verbs.intersection(words)
             if not is_name and not (len(words) <= 4 and words[-1].lower() in group_words):
                 return False
             date = fields[2] if len(fields) == 4 and fields[3].startswith(('http://', 'https://')) else fields[3]

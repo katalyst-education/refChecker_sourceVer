@@ -133,6 +133,8 @@ def test_structured_organization_author_is_not_discarded_as_prose():
     'The scikit-learn developers#User guide#scikit-learn.org#2019-06#',
     'The Unicode Consortium#The Unicode Standard#Unicode, Inc.#2019-06-12#https://example.org',
     'The Institute of Tests and Examples*Jane Doe#A handbook#Example Press#2019#',
+    'The Example Health Organization (EHO)#Synthetic report 2024#EHO#2024#https://example.org',
+    'The Example Commission on pollution and health#A synthetic report#Example Journal#2018#',
 ])
 def test_organization_author_and_iso_date_are_kept(row):
     assert DummyLLMProvider()._parse_llm_response(row) == [row]
