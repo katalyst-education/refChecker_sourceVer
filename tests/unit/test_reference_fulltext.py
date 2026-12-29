@@ -211,6 +211,22 @@ def test_reopening_after_a_time_stop_does_not_download_again_at_once(monkeypatch
     assert not rf._UNFINISHED
 
 
+def test_late_time_stop_is_not_kept_beside_the_whole_text(monkeypatch):
+    full, reference = "G" * rf._MIN_FULLTEXT_CHARS, {"doi": "10.1/slow"}
+
+    def slow_download(url):
+        monkeypatch.setattr(rf, "_download_and_extract", lambda url: full)
+        assert rf.get_reference_fulltext(reference) == (full, "pdf")  # Another request is faster.
+        raise pdfium.PdfiumStopped("slow")
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr(rf, "_download_and_extract", slow_download)
+    rf.get_reference_fulltext(reference)
+
+    assert not rf._UNFINISHED
+    assert rf.get_reference_fulltext(reference) == (full, "pdf")
+
+
 def test_document_read_too_slowly_is_read_again(monkeypatch):
     monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
     document = pdf(*(text_at(72, 700, *["Forty characters of ordinary body text.."] * 20) for _ in range(3)))

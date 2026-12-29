@@ -303,6 +303,8 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
 
     now = time.monotonic()
     with _FULLTEXT_CACHE_LOCK:
+        for other in [other for other, (since, _) in _UNFINISHED.items() if now - since >= _RETRY_SECONDS]:
+            del _UNFINISHED[other]
         for cache, seconds in ((_FULLTEXT_CACHE, _FULLTEXT_TTL_SECONDS), (_UNFINISHED, _RETRY_SECONDS)):
             cached = cache.get(key)
             if cached and (now - cached[0]) < seconds:
@@ -325,8 +327,10 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
         text = None
 
     with _FULLTEXT_CACHE_LOCK:
-        for other in [other for other, (since, _) in _UNFINISHED.items() if other == key or now - since >= _RETRY_SECONDS]:
-            del _UNFINISHED[other]
+        if cache is _FULLTEXT_CACHE:
+            _UNFINISHED.pop(key, None)
+        elif _FULLTEXT_CACHE.get(key, (0, None))[1]:  # Another request has read the whole text meanwhile.
+            return _FULLTEXT_CACHE[key][1], "pdf"
         cache[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")
