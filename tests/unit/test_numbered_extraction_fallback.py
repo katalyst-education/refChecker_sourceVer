@@ -2,7 +2,6 @@
 
 from unittest.mock import Mock
 
-import time
 import pytest
 
 from backend.refchecker_wrapper import _make_cli_checker
@@ -489,8 +488,8 @@ def test_matched_llm_bylines_are_primary_and_unmatched_ones_keep_the_regex_row()
     ([[_llm_row(1)], PartialReferences([], 1, 1)], True, {'failed_chunks': 1, 'total_chunks': 1}),
     ([PartialReferences([_llm_row(1)], 1, 3), [_llm_row(index) for index in SUSPECT]], False, None),
     ([[_llm_row(1)], []], True, {
-        'missing_entries': 4, 'total_entries': 8,
-        'missing_numbers': [8, 8, 3, 4]}),  # As printed: this list repeats a number.  # No answer was cut off.
+        'missing_entries': 3, 'total_entries': 7,
+        'missing_numbers': [8, 3, 4]}),  # As printed: this list repeats a number.  # No answer was cut off.
 ])
 def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, missing, mark):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
@@ -504,110 +503,37 @@ def test_a_numbered_list_stays_marked_only_while_an_entry_is_missing(answers, mi
     assert checker.incomplete_extraction == mark
 
 
-def test_the_offline_parser_reports_the_entries_it_omits():
-    checker = ArxivReferenceChecker(llm_config={'disabled': True})
-
-    _assert_rows(checker.parse_references('\n'.join(ENTRIES)), TRUSTWORTHY)
-    assert checker.incomplete_extraction == {
-        'missing_entries': 4, 'total_entries': 8, 'missing_numbers': [8, 8, 3, 4]}
-
-    checker.parse_references('\n'.join(ENTRIES[index] for index in TRUSTWORTHY))
-    assert checker.incomplete_extraction is None
-
-
-STANDARD = 'DIN EN 99999: Examples of synthetic tests'  # No year, so it does not look like a reference.
-
-
-@pytest.mark.parametrize('llm', [False, True])
-@pytest.mark.parametrize('position, number, missing', [
-    (1, 2, [2]),  # The printed numbers run on: an entry of the list.
-    (1, 9, None),  # They do not: this can be other text.
-    (3, 4, None),  # So can text after the last reference, such as a footnote.
-])
-def test_a_printed_entry_that_does_not_look_like_a_reference_is_reported(llm, position, number, missing):
-    checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    numbers = [index for index in (1, 2, 3, 4) if index != number][:3]
-    rows = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in numbers]
-    rows.insert(position, f'[{number}] {STANDARD}')
-    if llm:
-        checker.llm_extractor = Mock()
-        checker.llm_extractor.extract_references.return_value = [
-            f'A. Author#Methods for observations {index}#Journal of Tests#2024#https://example.org/{index}' for index in numbers]
-
-    assert len(checker.parse_references('\n'.join(rows))) == 3
-    assert checker.incomplete_extraction == (
-        {'missing_entries': 1, 'total_entries': 4, 'missing_numbers': missing} if missing else None)
-
-
 REFERENCES = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in (1, 2, 3)]
-NOTE = 'This article was originally submitted in 2024. The views expressed are those of the authors.'
 
 
-@pytest.mark.parametrize('lines', [
-    [*REFERENCES, f'[4] {NOTE}'],
-    [*REFERENCES, '', 'Footnotes', '', '[4] A. Author, who is now at the Institute of Tests, wrote this in 2024.'],
-    [*REFERENCES, '', 'Anmerkungen:', '[4] Data from 2024 are at https://example.org/data', f'[5] {NOTE}'],
-    [f'[1] {NOTE}', *(f'[{index + 1}]{row[3:]}' for index, row in enumerate(REFERENCES, 1))],
-    ['[1] A. Author, now at the Institute of Tests, wrote this in 2024.', *REFERENCES],
-    ['[1] A. Author, "Not in the list," Tests, 2024, pp. 1-2.', '', 'References', '', *REFERENCES],
-    [*REFERENCES, '[4] J. Smith reports receiving research support from the Example Foundation in 2024.'],
-    [*REFERENCES, '[4] J. Smith, A. Author and B. Writer were supported by a grant in 2024, see https://example.org/grant'],
-    [*REFERENCES, '[4] J. Smith, Institute of Tests, received a grant in 2024.'],
-    [*REFERENCES, '[4] J. Müller, Universität Bonn, erhielt 2024 Fördermittel der DFG.'],
-    [*REFERENCES, '[4] J. Smith and A. Author. Both authors are employees of the Example Foundation, 2024.'],
-], ids=['note', 'footnote with a name', 'two notes', 'note before the list', 'same number twice', 'before the heading',
-        'disclosure', 'disclosure with a link', 'affiliation', 'German affiliation', 'two sentences'])
-def test_numbered_notes_around_a_complete_list_are_not_missing_entries(lines):
-    checker = ArxivReferenceChecker(llm_config={'disabled': True})
-
-    assert len(checker.parse_references('\n'.join(lines))) >= 3
-    assert checker.incomplete_extraction is None
-
-
-@pytest.mark.parametrize('filler', ['\n', ' \n', 'x', 'A. Author, ', 'A. ', 'A. B. Author and ', '2020 was ', ' '])
-def test_a_long_entry_is_judged_quickly(filler):
-    checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    text = '\n'.join([*REFERENCES, '[4] A. Author, 2024 ' + filler * 20_000 + 'x'])
-    entries = checker._split_numbered_reference_entries(text, include_invalid=True)
-    start = time.process_time()
-
-    checker._note_missing_entries([{'entry_number': 1, 'title': 'Methods for observations 1'}], entries, text)
-
-    assert time.process_time() - start < 2
-
-
-@pytest.mark.parametrize('llm, inner_gap, missing', [
-    (False, True, [2, 4]),
-    (True, True, [2, 4]),
-    (True, False, [4]),
-    (False, False, None),  # It could also be a note, and nothing else says that the list has gaps.
-])
-@pytest.mark.parametrize('entry', [
-    'Author, A.: A last reference. In: Tests, 2024, pp. 1',
-    'A. Author et al. "A quoted title," 2020.',
-])
-def test_a_missing_last_entry_is_reported_if_it_is_evident(entry, llm, inner_gap, missing):
+def _missing_numbers(lines, rows, llm=True):
+    """What a list reports of which these rows were extracted."""
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
     checker.llm_extractor = Mock() if llm else None
-    text = '\n'.join([*REFERENCES, f'[4] {entry}'])
-    references = [{'entry_number': index, 'title': f'Methods for observations {index}'} for index in (1, 2, 3)]
-    if inner_gap:
-        del references[1]
-
-    checker._note_missing_entries(references, checker._split_numbered_reference_entries(text), text)
-
-    assert (checker.incomplete_extraction or {}).get('missing_numbers') == missing
+    checker._note_missing_entries([{'entry_number': row} for row in rows],
+                                  checker._split_numbered_reference_entries('\n'.join(lines)))
+    return (checker.incomplete_extraction or {}).get('missing_numbers')
 
 
-@pytest.mark.parametrize('heading', ['Footnotes', '7. Footnotes', '7 Anmerkungen', '4.2 Acknowledgements'])
-def test_a_note_after_the_heading_is_not_compared_with_the_list(heading):
-    checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    text = '\n'.join([*REFERENCES, '', heading, '', '[4] The authors have no conflicts to declare.',
-                      '[5] J. Smith, declares no interests in the “Methods for All” project, 2024.'])
+def test_a_missing_entry_is_reported_with_its_number():
+    assert _missing_numbers([*REFERENCES, REFERENCES[0].replace('[1]', '[4]')], [1, 3, 4]) == [2]
+    assert _missing_numbers([*REFERENCES, '[4] Author, A.: A last reference. In: Tests, 2024, pp. 1'], [1, 2, 3]) == [4]
+    assert _missing_numbers(REFERENCES, [1, 2, 3]) is None
+    assert _missing_numbers(REFERENCES, [1, 3], llm=False) is None  # Only the LLM is expected to read every entry.
 
-    checker.parse_references(text)
 
-    assert checker.incomplete_extraction is None
+@pytest.mark.parametrize('note', [
+    'This article was originally submitted in 2024. The views expressed are those of the authors.',
+    'A. Author, now at the Institute of Tests, wrote this in 2024.',
+    'J. Smith reports receiving research support from the Example Foundation in 2024.',
+    'J. Müller, Universität Bonn, erhielt 2024 Fördermittel der DFG.',
+    'S. LEE: NIH grant “Open Methods” (2024).',
+])
+@pytest.mark.parametrize('before', [False, True])
+def test_a_note_beside_a_complete_list_is_not_a_missing_entry(note, before):
+    lines = [f'[1] {note}', *(f'[{index}]{row[3:]}' for index, row in enumerate(REFERENCES, 2))] if before else [*REFERENCES, f'[4] {note}']
+
+    assert _missing_numbers(lines, [2, 3, 4] if before else [1, 2, 3]) is None
 
 
 def test_the_offline_parser_completes_a_partial_answer():

@@ -289,19 +289,9 @@ def load_paper_specs_from_file(list_path):
     return specs
 
 
-_NOTES_HEADING = re.compile(
-    r'^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:foot|end)?notes?[ \t]*:?[ \t]*$|^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:acknowledge?ments?|appendix|correspondence|funding|fußnoten|endnoten|'
-    r'anmerkungen|danksagung|anhang)\b.{0,40}$', re.IGNORECASE | re.MULTILINE)
-_LIST_HEADING = re.compile(
-    r'^[ \t]*(?:\d{1,2}(?:\.\d{1,2})*\.?[ \t]+)?(?:references|bibliography|works cited|literatur(?:verzeichnis)?|quellen(?:verzeichnis)?)[ \t]*:?[ \t]*$', re.IGNORECASE | re.MULTILINE)
-# A year and author names, followed either by a title or, anywhere, by one more part of a reference. A note such as
+# A year, an author name that ends like in a reference, and one more part of a reference. A note such as
 # "J. Smith reports support in 2024" has only the first two.
-_NAME = r"(?:[A-Z]\.[\s-]*)+[A-Z][\w'’-]+"
-_AUTHORS_AND_TITLE = re.compile(
-    rf'(?s)^\s*\[\d+\]\s+{_NAME}(?:(?:\s*[,;]\s*(?:(?:and|und|&)\s+)?|\s+(?:and|und|&)\s+){_NAME})*(?:,?\s+et\s+al\.?)?'
-    rf'\s*[,;:.]\s+(?!{_NAME})[A-Z0-9"“„«](?!.*\b(?:is|are|was|were|has|have|had|received|reports?|thanks?|acknowledges?)\b)'
-    r'.*\b(?:19|20)\d{2}\b')
-_CERTAIN_REFERENCE = re.compile(
+_EVIDENT_REFERENCE = re.compile(
     r'(?s)^\s*\[\d+\]\s+(?=.*\b(?:19|20)\d{2}\b)'
     r'(?=.{0,60}(?:\w,\s*[A-Z]\.|\b[A-Z]\.\s*[A-Z][\w-]+\s*(?:[,.:;(&]|and\b|und\b|et\s+al)))'
     r'(?=.*(?:["“”„«»]|\bpp?\.\s*\d|\bS\.\s*\d|\bvol\.|\bno\.\s*\d|\bIn:|\bdoi\b|\bISBN\b|\d\s*\(\d+\)))')
@@ -5370,46 +5360,20 @@ class ArxivReferenceChecker:
             self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
         return references
 
-    def _note_missing_entries(self, references, entries, bibliography_text):
-        """Report the printed entries of a numbered list that have no row."""
-        section = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
-        start = max((index + 1 for index, entry in enumerate(section[:-1]) if _LIST_HEADING.search(entry)), default=0)
-        section = section[start:]
-        section = section[:next((index + 1 for index, entry in enumerate(section) if _NOTES_HEADING.search(entry)), None)]
-        printed = Counter(self._printed_entry_number(entry) for entry in section)
-        rows = Counter(ref.get('entry_number') for ref in references) & printed
-        titles = defaultdict(list)
-        for ref in references:
-            titles[ref.get('entry_number')].append(self._numbered_source_words(ref.get('title') or ''))
-
-        def has_row(entry):
-            number = self._printed_entry_number(entry)
-            return number in titles and (printed[number] == 1 or any(
-                title and title in self._numbered_source_words(entry) for title in titles[number]))
-
-        def missing(certain):
-            """Numbers of the entries between the certain ones, and of those without a row."""
-            between = section[certain[0]:certain[-1] + 1]
-            numbers = [self._printed_entry_number(entry) for entry in between]
-            if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
-                # What does not look like a reference can be other text, unless the numbers run on.
-                numbers = [self._printed_entry_number(entry) for entry in between if entry in entries]
-            return numbers, list((Counter(numbers) - rows).elements())
-
-        certain = [index for index, entry in enumerate(section) if has_row(entry)]
-        if not certain or self.incomplete_extraction:
+    def _note_missing_entries(self, references, entries):
+        """Report the printed entries of a numbered list that the LLM and the offline parser left out."""
+        if not self.llm_extractor or self.incomplete_extraction or len(references) >= len(entries):
             return
-        # Other numbered text, such as a note or a disclosure, can come before and after the list and look like an
-        # entry. So a gap there counts only if the list has another one, or if the LLM left out an evident reference.
-        patterns = [_CERTAIN_REFERENCE, _AUTHORS_AND_TITLE] if missing(certain)[1] else [_CERTAIN_REFERENCE] if self.llm_extractor else []
-        for index, entry in enumerate(section):
-            text = ' '.join(entry.split())[:600]
-            if any(pattern.search(text) for pattern in patterns):
-                certain.append(index)
-        numbers, gaps = missing(sorted(certain))
-        if gaps:
+        numbers = [self._printed_entry_number(entry) for entry in entries]
+        rows = Counter(ref.get('entry_number') for ref in references)
+        # Before and after the list there can be other numbered text, such as a note, that looks like an entry.
+        evident = [index for index, entry in enumerate(entries)
+                   if numbers[index] in rows or _EVIDENT_REFERENCE.search(' '.join(entry.split())[:600])]
+        numbers = numbers[evident[0]:evident[-1] + 1] if evident else []
+        missing = list((Counter(numbers) - rows).elements())
+        if references and missing:
             self.incomplete_extraction = {
-                'missing_entries': len(gaps), 'total_entries': len(numbers), 'missing_numbers': gaps}
+                'missing_entries': len(missing), 'total_entries': len(numbers), 'missing_numbers': missing}
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
@@ -5439,7 +5403,7 @@ class ArxivReferenceChecker:
 
         if self.extraction_mode == 'cascade' and numbered_entries:
             references = self._parse_numbered_cascade(bibliography_text, numbered_entries, progress_callback)
-            self._note_missing_entries(references, numbered_entries, bibliography_text)
+            self._note_missing_entries(references, numbered_entries)
             return references
 
         if self.llm_extractor:
