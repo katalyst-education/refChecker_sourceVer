@@ -22,6 +22,12 @@ _STRONG_COPYLEFT = re.compile(
 )
 
 
+# docutils names its licenses side by side: public domain, BSD and GPL. According to its COPYING file the GPL covers only
+# one tool, which the installed package does not contain. Only the documentation is built with it, and it is not shipped.
+_ALLOWED = {"pyproject[docs]": {"docutils"}}
+_DOCUTILS_GPL_FILE = "tools/editors/emacs/rst.el"
+
+
 def _declared():
     """The requirements of each manifest and optional group."""
     with (_ROOT / "pyproject.toml").open("rb") as manifest:
@@ -43,7 +49,7 @@ def _stated_licenses(dist):
     return list(filter(None, [info.get("License"), *classifiers]))
 
 
-def _check(requirements):
+def _check(requirements, allowed=()):
     """GPL/AGPL packages among the requirements and all they depend on, and what could not be checked."""
     pending = [(req, (), {""}) for req in requirements]
     seen, violations, unchecked = set(), set(), set()
@@ -66,7 +72,7 @@ def _check(requirements):
             unchecked.add(" -> ".join(path) + " (not installed)")
             continue
         licenses = _stated_licenses(installed)
-        if any(map(_STRONG_COPYLEFT.search, licenses)):
+        if name not in allowed and any(map(_STRONG_COPYLEFT.search, licenses)):
             violations.add(" -> ".join(path))
         elif not licenses:
             unchecked.add(" -> ".join(path) + " (states no license)")
@@ -84,11 +90,24 @@ def test_no_direct_gpl_pdf_or_transliteration_packages():
 
 @pytest.mark.parametrize("group", _declared())
 def test_dependencies_state_no_gpl_or_agpl_license(group):
-    violations, unchecked = _check(_declared()[group])
+    violations, unchecked = _check(_declared()[group], _ALLOWED.get(group, ()))
 
     assert not violations, "Unexpected GPL/AGPL dependencies: " + ", ".join(sorted(violations))
     if unchecked:
         pytest.skip("The other packages state no GPL/AGPL license. Not checked: " + ", ".join(sorted(unchecked)))
+
+
+def test_installed_docutils_does_not_contain_its_gpl_file():
+    try:
+        files = distribution("docutils").files
+    except PackageNotFoundError:
+        pytest.skip("docutils is not installed")
+    copying, = (path.read_text(encoding="utf-8") for path in files if path.name.startswith("COPYING"))
+
+    # The other mention is about math2html.py, whose author gives it to docutils under the BSD license.
+    assert len(re.findall(r"`GNU\s+General\s+Public\s+License`_", copying)) == 2
+    assert "* tools/editors/emacs/rst.el\n" in copying
+    assert "rst.el" not in {path.name for path in files}
 
 
 def test_what_cannot_be_checked_is_named(monkeypatch):
@@ -111,6 +130,7 @@ def test_what_cannot_be_checked_is_named(monkeypatch):
 
     assert _check([Requirement("app[more,unknown]")]) == ({"app -> tainted"}, {
         "app -> absent (not installed)", "app[unknown] (no such extra)", "app -> silent (states no license)"})
+    assert _check([Requirement("tainted")], allowed={"tainted"}) == (set(), set())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="runs a command of the Dockerfile")
