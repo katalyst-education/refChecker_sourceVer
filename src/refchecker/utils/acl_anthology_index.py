@@ -162,6 +162,8 @@ class AnthologyIndex:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             records = _downloaded_records(directory)
+            if stored and len(records) < 0.9 * len(stored):  # The Anthology grows.
+                raise AnthologyUnavailable(f'it has only {len(records)} papers instead of {len(stored)}')
         except AnthologyUnavailable as exc:
             if stored is not None:
                 logger.warning('ACL Anthology: update failed (%s); using the index of %s', exc,

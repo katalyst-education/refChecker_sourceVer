@@ -272,6 +272,20 @@ def test_the_complete_archive_is_accepted():
     assert [record[0] for record in reader.read_archive(io.BytesIO(COMPLETE))] == ['P01-1007', 'P02-1007']
 
 
+@pytest.mark.parametrize('collections, expected', [(8, 10), (9, 9), (12, 12)])
+def test_an_update_that_lost_many_papers_does_not_replace_the_index(monkeypatch, directory, collections, expected):
+    def content(count):
+        return Response(archive({f'data/xml/{n}.xml': volume(f'P{n:02}') for n in range(1, count + 1)}).getvalue())
+
+    monkeypatch.setattr(index_module, '_refresh_seconds', lambda: 0)
+    serve(monkeypatch, content(10))
+    before = len(AnthologyIndex.get().records)
+    AnthologyIndex.reset()
+    serve(monkeypatch, content(collections))
+
+    assert len(AnthologyIndex.get().records) * 10 == expected * before
+
+
 def test_a_half_finished_checkout_is_no_data(monkeypatch, directory):
     serve(monkeypatch, requests.ConnectionError('offline'))
     (directory / 'git' / '.git').mkdir(parents=True)
