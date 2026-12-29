@@ -5355,7 +5355,9 @@ class ArxivReferenceChecker:
     def _note_missing_entries(self, references, entries, bibliography_text):
         """Report the printed entries of a numbered list that have no row."""
         every_entry = self._split_numbered_reference_entries(bibliography_text, include_invalid=True, allow_partial=True)
-        numbers = [self._printed_entry_number(entry) for entry in every_entry]
+        # Before the first and after the last reference there can be other numbered text, such as footnotes.
+        likely = [index for index, entry in enumerate(every_entry) if self._is_likely_reference(entry)]
+        numbers = [self._printed_entry_number(entry) for entry in every_entry[likely[0]:likely[-1] + 1]]
         if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
             # What does not look like a reference can be other text, unless the numbers run on.
             numbers = [self._printed_entry_number(entry) for entry in entries]

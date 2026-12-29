@@ -518,19 +518,22 @@ STANDARD = 'DIN EN 99999: Examples of synthetic tests'  # No year, so it does no
 
 
 @pytest.mark.parametrize('llm', [False, True])
-@pytest.mark.parametrize('number, missing', [
-    (4, [4]),  # The printed numbers run on: an entry of the list.
-    (9, None),  # They do not: this can be other text.
+@pytest.mark.parametrize('position, number, missing', [
+    (1, 2, [2]),  # The printed numbers run on: an entry of the list.
+    (1, 9, None),  # They do not: this can be other text.
+    (3, 4, None),  # So can text after the last reference, such as a footnote.
 ])
-def test_a_printed_entry_that_does_not_look_like_a_reference_is_reported(llm, number, missing):
+def test_a_printed_entry_that_does_not_look_like_a_reference_is_reported(llm, position, number, missing):
     checker = ArxivReferenceChecker(llm_config={'disabled': True})
-    rows = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in (1, 2, 3)]
+    numbers = [index for index in (1, 2, 3, 4) if index != number][:3]
+    rows = [f'[{index}] A. Author, Methods for observations {index}, 2024. https://example.org/{index}' for index in numbers]
+    rows.insert(position, f'[{number}] {STANDARD}')
     if llm:
         checker.llm_extractor = Mock()
         checker.llm_extractor.extract_references.return_value = [
-            f'A. Author#Methods for observations {index}#Journal of Tests#2024#https://example.org/{index}' for index in (1, 2, 3)]
+            f'A. Author#Methods for observations {index}#Journal of Tests#2024#https://example.org/{index}' for index in numbers]
 
-    assert len(checker.parse_references('\n'.join([*rows, f'[{number}] {STANDARD}']))) == 3
+    assert len(checker.parse_references('\n'.join(rows))) == 3
     assert checker.incomplete_extraction == (
         {'missing_entries': 1, 'total_entries': 4, 'missing_numbers': missing} if missing else None)
 
