@@ -68,10 +68,10 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   // SAME shared hook the native DocumentViewer uses (ctrl+wheel + WebKit gesture
   // events, non-passive so the browser's own page zoom never engages).
   useGesturePinchZoom(scrollRef, setZoom, { min: ZOOM_MIN, max: ZOOM_MAX })
-  // Image sizing: at 100% fit to viewport; when zoomed, grow past the
-  // viewport and let the (now two-axis) scroll container pan.
+  // Image sizing: at 100% fit to the viewport width; when zoomed, grow past
+  // the viewport and let the (now two-axis) scroll container pan.
   const imgStyle = zoom === 1
-    ? { maxWidth: '95vw', maxHeight: '92vh', objectFit: 'contain' }
+    ? { maxWidth: '95vw', objectFit: 'contain' }
     : { width: `${Math.round(zoom * 90)}vw`, maxWidth: 'none', height: 'auto', objectFit: 'contain' }
 
   useEffect(() => {
@@ -369,7 +369,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
             <img
               src={previewUrl || thumbnailUrl}
               alt="Paper preview"
-              style={imgStyle}
+              style={zoom === 1 ? { ...imgStyle, maxHeight: '92vh' } : imgStyle}
               className="rounded-lg shadow-2xl"
               onError={(e) => {
                 const image = e.currentTarget
