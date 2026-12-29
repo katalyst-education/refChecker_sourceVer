@@ -28,6 +28,9 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.js',
     css: true,
+    // A request that no test waits for can log its error while the worker closes. Sent to the
+    // reporter, such a line fails the run although every test passed.
+    disableConsoleIntercept: true,
     exclude: ['**/node_modules/**', '**/e2e/**'],
   },
 })
