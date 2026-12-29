@@ -276,7 +276,7 @@ def test_generic_title_without_firm_evidence_counts_as_not_found(check, changes,
     assert result['errors'][0]['verification_reason'] == 'containing_book_only'
 
 
-@pytest.mark.parametrize('suffix', ['_11', '.3025912', '.ch004', '-011', '_12-1', '.003.0001'])
+@pytest.mark.parametrize('suffix', ['_11', '_12-1', '.3025912', '.00042', '.ch004', '.ch-4', '-011', '-3'])
 def test_part_doi_built_on_the_book_doi_is_firm_evidence(check, suffix):
     chapter = _work(BOOK_DOI + suffix, 'Introduction', 'book-chapter', authors=['Anna Probe'], container='Other Name')
     result = check(_reference(title='Introduction', authors=['Anna Probe']),
@@ -329,3 +329,109 @@ def test_part_of_the_named_book_does_not_confirm_another_cited_volume(check, cit
     result = check(_reference(title=title, venue=cited, authors=['Anna Probe']), [book], [part])
     assert result['status'] == 'unverified' if title == 'Introduction' else 'doi' in _kinds(result)
     assert result['status'] != 'verified'
+
+
+@pytest.mark.parametrize('suffix', ['-20supplement', '.2.ch15', '-2_3', '.2', '_11/suppl', '.ch', '_x1', '20'])
+def test_unknown_doi_suffix_is_no_proof(check, suffix):
+    chapter = _work(BOOK_DOI + suffix, CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],
+                    container='Widget Studies')
+    result = check(_reference(), [{**BOOK, 'ISBN': []}], [chapter])
+    assert result['status'] == 'warning' and 'doi' in _kinds(result)
+
+
+@pytest.mark.parametrize('kind, isbn, proven', [
+    ('book-chapter', None, True), ('proceedings-article', None, True),
+    ('reference-entry', '9783000000011', True), (None, '9783000000011', True),
+    ('reference-entry', None, False), (None, None, False),
+    *((kind, isbn, False) for isbn in (None, '9783000000011') for kind in (
+        'article', 'journal-article', 'posted-content', 'preprint', 'dataset', 'book', 'proceedings', 'peer-review',
+        'component', 'dissertation')),
+])
+def test_only_a_chapter_or_conference_paper_can_be_proven_a_part(check, kind, isbn, proven):
+    part = _work(BOOK_DOI + '_11', CHAPTER['title'][0], kind, authors=['Anna Probe', 'Bernd Test'],
+                 container='Widget Studies', ISBN=[isbn] if isbn else [])
+    result = check(_reference(), [BOOK], [part])
+    assert ('containing_book_doi' in str(result['infos'])) == proven
+    assert proven or result['status'] != 'verified'
+
+
+@pytest.mark.parametrize('cited, book, part', [
+    ({}, {'volume': '1'}, {'volume': '2'}),
+    ({}, {'edition-number': '1'}, {'edition-number': '2'}),
+    ({'host_book': {'title': HANDBOOK, 'volume': '2'}}, {'volume': '1'}, {}),
+    ({'host_book': {'title': HANDBOOK, 'edition': '2nd ed.'}}, {'edition-number': '1'}, {}),
+    ({'host_book': {'title': HANDBOOK, 'edition': '2nd ed.'}}, {}, {'edition-number': '1'}),
+    ({'host_book': {'title': HANDBOOK, 'year': 2016}}, {'published': {'date-parts': [[2012]]}}, {}),
+    ({'host_book': {'title': HANDBOOK, 'isbn': '9783000000028'}}, {}, {}),
+    ({'volume': '2'}, {'title': [HANDBOOK + ', Volume 1']}, {}),
+    ({'edition': '3'}, {'title': [HANDBOOK + '. First Edition']}, {}),
+    ({}, {'title': [HANDBOOK + ', Volume 1']}, {'volume': '2'}),
+    ({}, {'title': [HANDBOOK + ': Volume One']}, {'container-title': [HANDBOOK + ': Volume Two']}),
+])
+@pytest.mark.parametrize('evidence', ['isbn', 'doi'])
+def test_explicit_contradiction_beats_shared_identifiers(check, cited, book, part, evidence):
+    """Citation, book and part must agree on every volume, edition, year and ISBN that they state."""
+    book = {**_work(BOOK_DOI, HANDBOOK, 'edited-book', ISBN=['9783000000011', '9783000000035']), **book}
+    part = {**_work((OTHER_DOI if evidence == 'isbn' else BOOK_DOI) + '_4', CHAPTER['title'][0], 'book-chapter',
+                    authors=['Anna Probe', 'Bernd Test'], container=HANDBOOK, ISBN=['9783000000035']), **part}
+    result = check({**_reference(venue=HANDBOOK), **deepcopy(cited)}, [book], [part])
+    assert result['status'] != 'verified' and 'containing_book_doi' not in str(result['infos'])
+
+
+def test_agreeing_series_and_part_numbers_are_no_contradiction(check):
+    """The series volume of "ECCV, Part II" is another number than its part."""
+    title = 'Widget Vision 2014, Part II'
+    book = _work(BOOK_DOI, title, 'book', ISBN=['9783000000011'], volume='8690')
+    part = _work(BOOK_DOI + '_4', CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],
+                 container=title, ISBN=['9783000000011'], volume='8690')
+    result = check({**_reference(venue=title), 'volume': '8690'}, [book], [part])
+    assert 'containing_book_doi' in str(result['infos']) and 'doi' not in _kinds(result)
+
+
+@pytest.mark.parametrize('title', ['Introduction', CHAPTER['title'][0]])
+def test_doi_of_the_book_is_no_proof_and_never_the_doi_of_the_part(check, title):
+    chapter = {**_openalex_chapter(['Anna Probe', 'Bernd Test'], None, doi=BOOK_DOI), 'title': title}
+    result = check(_reference(title=title), [BOOK], openalex={'search': [chapter]})
+    assert result['status'] == 'unverified' and result.get('verified_doi') is None
+
+
+VOLUME = _volume(2017)
+
+
+@pytest.mark.parametrize('kind', ['non-arxiv', 'proceedings'])
+@pytest.mark.parametrize('editors, venue', [
+    (['Erika Muster', 'Hans Beispiel', 'Clara Dritte'], 'ACM'),
+    (['Erika Muster', 'Hans Beispiel'], None),
+    (['Erika Muster', 'Hans Beispiel'], 'Association for Widget Machinery'),
+    (['Li Wu'], 'Association for Widget Machinery'),
+    (['Li Wu'], None),
+    ([], 'ACM'),
+    ([], 'Association for Widget Machinery'),
+])
+def test_field_repair_does_not_turn_a_whole_volume_into_a_part(check, editors, venue, kind):
+    """fixup_reference_fields moves "Proceedings of the ..." from the title to the venue."""
+    volume = _work('10.1145/3000001', VOLUME, 'proceedings', year=2017, authors=['Erika Muster', 'Hans Beispiel'])
+    reference = {**_reference(title=VOLUME, authors=editors, venue=venue, year=2017, doi=volume['DOI'], url=None,
+                              cited_url=None), 'bibtex_type': kind}
+    result = check(reference, [volume])
+    assert 'containing_book_only' not in str(result['errors']) and result['verified_title'] == VOLUME
+
+
+def test_title_repaired_by_a_second_reading_still_names_the_part(check):
+    """Only the field swap keeps the printed title; a corrected misreading does not."""
+    reference = _reference()
+    reference['extraction_provenance'] = {'parser': 'llm', 'source_text': reference['raw_text'], 'repairs': [
+        {'field': 'title', 'before': HOST, 'after': reference['title'], 'reason': 'targeted_llm_reparse'}]}
+    assert check(reference, [BOOK], [CHAPTER])['status'] == 'verified'
+
+
+@pytest.mark.parametrize('stated, proven', [
+    ({}, True), ({'publicationTypes': ['BookSection']}, True), ({'publicationTypes': ['Conference']}, True),
+    ({'publicationTypes': ['Book']}, False), ({'publicationTypes': ['Dataset']}, False),
+    ({'publicationTypes': ['JournalArticle']}, False), ({'media_type': 'Dataset'}, False),
+])
+def test_type_stated_in_another_field_counts(stated, proven):
+    from refchecker.utils.chapter_components import containing_book, record_in_book
+    book = containing_book(_reference(), {**BOOK, 'title': 'Widget Studies'})
+    record = {'title': CHAPTER['title'][0], 'isbn': '9783000000011', 'doi': OTHER_DOI, **stated}
+    assert record_in_book(record, book) is proven

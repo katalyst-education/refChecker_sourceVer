@@ -983,6 +983,8 @@ class EnhancedHybridReferenceChecker:
             reason = f"title similarity is only {title_similarity:.2f}"
         elif reference.get('_containing_books') and not in_cited_book and (
             short_title or has_author_overlap is not True
+            # A record filed under the DOI of the book tells nothing about the DOI of the part.
+            or any(book['doi'] in candidate_ids.get('doi', ()) for book in reference['_containing_books'])
         ):
             status = 'wrong_match'
             reason = 'not shown to be a part of the cited book'
