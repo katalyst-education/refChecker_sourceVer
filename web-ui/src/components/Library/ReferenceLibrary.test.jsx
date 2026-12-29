@@ -226,7 +226,8 @@ describe('Reference library', () => {
     render(<ReferenceLibrary />)
     await screen.findByText('Attention is all you need')
     manage('Add references from earlier checks')
-    expect(await screen.findByRole('status')).toHaveTextContent('Scanned 3 checks (40 references): 5 new, 35 already known, 0 skipped without an identifier.')
+    // The same status line says "Scanning earlier checks…" until the answer arrives.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Scanned 3 checks (40 references): 5 new, 35 already known, 0 skipped without an identifier.'))
     expect(api.backfillSeenReferences).toHaveBeenCalledTimes(1)
     manage('Clear library')
     expect(api.clearSeenReferences).not.toHaveBeenCalled()
