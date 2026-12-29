@@ -161,11 +161,15 @@ def _ask_worker(name, arguments):
 
 
 def _start_worker():
+    environment = None
     if getattr(sys, "frozen", False):  # The desktop app; see server_entry.py.
         command = [sys.executable, "--pdfium-worker"]
     else:  # -P: modules next to the script must not hide others.
         command = [sys.executable, "-P", str(Path(__file__).with_name("pdfium_worker.py"))]
-    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        # The start scripts add the source folders to sys.path. The worker has to find the same packages.
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(map(os.path.abspath, sys.path))}
+    return subprocess.Popen(command, env=environment,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
