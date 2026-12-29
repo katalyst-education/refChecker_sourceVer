@@ -6,6 +6,8 @@ The Web UI provides real-time reference checks for single papers and batches. It
 
 **Share results** downloads a report in HTML, PDF, Markdown, or Word. Choose the full reference list or select custom lists. Each report includes the summary and verdict for the references it contains, with an option to include suggested corrections. Team sharing is available through the team controls.
 
+PDF reports do not support every script. Thai, Devanagari, and other characters without a glyph in the bundled fonts appear as `�`. Arabic and Hebrew are printed from left to right, and Arabic letters are not joined, so running text in these scripts is not readable. Use the HTML report for them.
+
 The FastAPI backend is an adapter over the shared `src/refchecker` core. It must not define separate extraction, verification, scoring, or reporting behavior.
 
 ## Run locally
