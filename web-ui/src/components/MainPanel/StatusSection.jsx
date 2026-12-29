@@ -139,7 +139,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   }
 
   // Show WHERE the query is on the page (not just which page): locate it on the
-  // native pages via PyMuPDF search and highlight the rects (debounced).
+  // native pages via the server's PDF search and highlight the rects (debounced).
   useEffect(() => {
     const q = (findQuery || '').trim()
     setFindHl({})

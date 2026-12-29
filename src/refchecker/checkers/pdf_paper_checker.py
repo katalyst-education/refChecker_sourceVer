@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import requests
 import pdfplumber
 from pypdf import PdfReader
-from fuzzywuzzy import fuzz
+from rapidfuzz import fuzz
 from bs4 import BeautifulSoup
 
 from refchecker.checkers.webpage_checker import detect_authentication_interstitial, is_access_restriction_page
@@ -480,8 +480,8 @@ class PDFPaperChecker:
         if author1_norm == author2_norm:
             return True
         
-        # Check similarity
-        similarity = fuzz.ratio(author1_norm, author2_norm)
+        # Preserve FuzzyWuzzy's integer rounding before applying the threshold.
+        similarity = round(fuzz.ratio(author1_norm, author2_norm))
         if similarity > 85:  # 85% similarity threshold
             return True
         

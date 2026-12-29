@@ -109,7 +109,8 @@ def test_thumbnail_recovers_from_missing_docx_txt(monkeypatch, tmp_path):
     converted_txt_path = docx_path.with_suffix(".docx.txt")
     assert not converted_txt_path.exists()
 
-    async def _fake_text_thumbnail(check_id, text_preview="", text_file_path="", source_identifier=None, cache_dir=None):
+    async def _fake_text_thumbnail(check_id, text_preview="", text_file_path="", source_identifier=None, cache_dir=None,
+                                   require_text=False):
         out = tmp_path / "cache" / f"{check_id}_thumb.png"
         _write_fake_png(out)
         return str(out)

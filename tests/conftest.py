@@ -121,7 +121,8 @@ def fresh_provider_queues(monkeypatch):
     def no_download(_directory):
         raise acl_anthology_index.AnthologyUnavailable('not available in tests')
 
-    monkeypatch.setattr(acl_anthology_index, '_records_from_library', no_download)
+    monkeypatch.setattr(acl_anthology_index, '_downloaded_records', no_download)
+    monkeypatch.setattr(acl_anthology_index, '_checkout_records', no_download)
     yield
     acl_anthology_index.AnthologyIndex.reset()
 

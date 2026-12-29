@@ -157,18 +157,18 @@ def test_export_of_legacy_checks_has_no_decision():
 
 
 @pytest.mark.parametrize("fmt", ["html", "md", "docx", "pdf"])
-def test_each_report_format_labels_the_verdict(fmt, monkeypatch):
+def test_each_report_format_labels_the_verdict(fmt):
     from io import BytesIO
     from zipfile import ZipFile
     from backend import export
+    from refchecker.utils import pdfium
 
-    # Check PDF's renderer input as well, even without the optional PDF engine.
-    if fmt == "pdf":
-        monkeypatch.setattr(export, "_render_pdf_from_html", lambda source: source)
     source, _, _ = export.render_export({"results": [apply_user_verdict(_error_ref(), "verified")]}, fmt)
     if fmt == "docx":
         with ZipFile(BytesIO(source)) as archive:
             source = archive.read("word/document.xml").decode()
+    if fmt == "pdf":
+        source = " ".join(pdfium.extract_text(source).split())
     assert "Verified by you (checker result: error)" in source
 
 

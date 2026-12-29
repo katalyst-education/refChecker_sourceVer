@@ -653,7 +653,7 @@ test('Share results downloads the full list or selected custom lists', async ({ 
   };
   await setupApiMock(page, { history: [check], details: { [check.id]: check } });
   const exports = [];
-  const pdfReason = 'PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown.';
+  const pdfReason = 'PDF engine (ReportLab) is unavailable — choose HTML or Markdown.';
   await page.route('**/api/export/capabilities', route => route.fulfill({ json: { pdf: false, pdf_reason: pdfReason } }));
   await page.route(/\/api\/export\/402\/file\?/, route => {
     const params = new URL(route.request().url()).searchParams;

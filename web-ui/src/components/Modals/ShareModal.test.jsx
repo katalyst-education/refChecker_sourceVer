@@ -233,7 +233,7 @@ describe('report downloads', () => {
   })
 
   it('shows the server detail when a PDF download returns a JSON blob with status 501', async () => {
-    const detail = 'PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown.'
+    const detail = 'PDF engine (ReportLab) is unavailable — choose HTML or Markdown.'
     const body = new Blob([JSON.stringify({ detail })], { type: 'application/json' })
     exportCheckFile.mockRejectedValueOnce({
       message: 'Request failed with status code 501',
@@ -247,7 +247,7 @@ describe('report downloads', () => {
   })
 
   it('disables PDF and explains why when the server reports it is unavailable', async () => {
-    const reason = 'PDF engine (PyMuPDF) is too old to render reports — choose HTML or Markdown.'
+    const reason = 'PDF report fonts (DejaVu Sans) are unavailable — choose HTML or Markdown.'
     getExportCapabilities.mockResolvedValueOnce({ data: { pdf: false, pdf_reason: reason } })
     render(<ShareModal checkId={42} title="Parity Paper" onClose={() => {}} />)
     const pdf = screen.getByRole('button', { name: 'PDF' })

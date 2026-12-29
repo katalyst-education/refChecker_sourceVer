@@ -152,6 +152,7 @@ from .thumbnail import (
     get_thumbnail_cache_path,
     get_preview_cache_path,
     is_blank_text_thumbnail,
+    has_current_text_card_font,
     is_probably_placeholder_thumbnail,
 )
 from .usage_tracking import (
@@ -4283,12 +4284,18 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             'arxiv.org' not in paper_source.lower()
         )
         force_pdf_thumbnail_regen = False
+        remember_thumbnail = True
         # Non-PDF uploads and pasted text are rendered by get_text_thumbnail below.
         is_text_source = not is_direct_pdf_url and not arxiv_match and (
             source_type == 'text'
             or (source_type == 'file' and not paper_source.lower().endswith('.pdf'))
         )
         stale_text_thumbnail = None
+        refresh_text_thumbnail = False
+        readable_path = None
+        text_preview = paper_source if (
+            is_text_source and source_type == 'text' and len(paper_source) > 200 and not os.path.exists(paper_source)
+        ) else ""
 
         # Check if we already have a cached thumbnail path
         thumbnail_path = check.get('thumbnail_path')
@@ -4299,7 +4306,14 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             elif is_text_source and is_blank_text_thumbnail(thumbnail_path):
                 logger.info(f"Regenerating blank text thumbnail for check {check_id}: {thumbnail_path}")
                 stale_text_thumbnail = thumbnail_path
-            else:
+            elif is_text_source and not has_current_text_card_font(thumbnail_path):
+                if source_type == 'file':
+                    readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                local_text = readable_path if source_type == 'file' else paper_source
+                if text_preview or (local_text and os.path.isfile(local_text)):
+                    stale_text_thumbnail = thumbnail_path
+                    refresh_text_thumbnail = True
+            if not force_pdf_thumbnail_regen and not stale_text_thumbnail:
                 return FileResponse(
                     thumbnail_path,
                     media_type="image/png",
@@ -4355,9 +4369,11 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     f"ArXiv: {arxiv_id}",
-                    source_identifier=paper_source,
+                    source_identifier=f"{paper_source}#pdf-placeholder",
                     cache_dir=cache_dir,
                 )
+                # With the PDF at hand, the page can probably be drawn next time.
+                remember_thumbnail = not os.path.exists(get_pdf_storage_path(f"arxiv_{arxiv_id}", cache_dir=cache_dir))
         elif source_type == 'file' and paper_source.lower().endswith('.pdf'):
             # Generate thumbnail from uploaded PDF
             if os.path.exists(paper_source):
@@ -4378,7 +4394,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'file':
             # For non-PDF file uploads, generate thumbnail with file content
             logger.info(f"Generating text content thumbnail for uploaded file check {check_id}")
-            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if not readable_path:
+                readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
             if readable_path and os.path.exists(readable_path):
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
@@ -4386,8 +4403,9 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                     readable_path,
                     source_identifier=readable_path,
                     cache_dir=cache_dir,
+                    require_text=refresh_text_thumbnail,
                 )
-            else:
+            elif not refresh_text_thumbnail:
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     "Uploaded file",
@@ -4397,13 +4415,13 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'text':
             # Generate thumbnail with actual text content for pasted text
             logger.info(f"Generating text content thumbnail for check {check_id}")
-            text_preview = paper_source if (paper_source and not os.path.exists(paper_source) and len(paper_source) > 200) else ""
             thumbnail_path = await get_text_thumbnail_async(
                 check_id,
                 text_preview,
                 paper_source,
                 source_identifier=paper_source,
                 cache_dir=cache_dir,
+                require_text=refresh_text_thumbnail,
             )
         else:
             # Default placeholder for other sources
@@ -4419,7 +4437,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         
         if thumbnail_path and os.path.exists(thumbnail_path):
             # Cache the thumbnail path in the database
-            await db.update_check_thumbnail(check_id, thumbnail_path)
+            if remember_thumbnail:
+                await db.update_check_thumbnail(check_id, thumbnail_path)
             
             return FileResponse(
                 thumbnail_path,
@@ -4743,82 +4762,55 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
 
     For each correction target, locate the cited text via
     ``locate_text_spans_in_pdf`` (the same locator the highlight path uses),
-    strike it out (``page.add_strikeout_annot``) and attach a text note
-    (``page.add_text_annot``) carrying the verified corrected line. For inline
+    strike it out and attach a text note carrying the verified corrected line. For inline
     renumber, each ``marker_shifts`` row's OLD marker (e.g. ``[9]``) is located on
     its page and annotated with its NEW form (e.g. ``[10]``).
 
     Never fabricates a position: a target/marker that can't be located is simply
     skipped. Returns the annotated PDF path, or None when nothing was annotated."""
     try:
-        import fitz
+        from backend.pdf_annotations import CorrectionMarks
+        from backend.pdf_text import PdfPages
         from backend.thumbnail import locate_text_spans_in_pdf
+        marks = CorrectionMarks(pdf_path)
         added = 0
-        doc = fitz.open(pdf_path)
-        try:
-            located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
-            by_index = {i: t for i, t in enumerate(targets)}
-            for i, r in enumerate(located):
-                if not r.get("found"):
-                    continue
-                t = by_index.get(i, {})
-                corrected = (t.get("corrected") or "").strip()
-                page = doc.load_page(r["page"])
-                pw, ph = float(page.rect.width), float(page.rect.height)
-                note_pt = None
-                for nx0, ny0, nx1, ny1 in r["rects"]:
-                    rect = fitz.Rect(nx0 * pw, ny0 * ph, nx1 * pw, ny1 * ph)
-                    try:
-                        page.add_strikeout_annot(rect)
-                    except Exception:
-                        pass
-                    if note_pt is None:
-                        note_pt = fitz.Point(rect.x1, rect.y0)
+        located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
+        for target, place in zip(targets, located):
+            if not place.get("found"):
+                continue
+            for rect in place["rects"]:
+                marks.strike_out(place["page"], rect)
+                added += 1
+            # Attach the corrected line as a sticky text note anchored at the
+            # end of the struck text (the should-be side of the change).
+            corrected = (target.get("corrected") or "").strip()
+            if corrected and place["rects"]:
+                marks.note(place["page"], place["rects"][0], "SourceVerifier correction", f"Should be: {corrected}")
+        # Inline renumber: annotate each OLD marker with its NEW form.
+        pages = PdfPages(pdf_path) if marker_shifts else []
+        for sm in (marker_shifts or []):
+            if not isinstance(sm, dict):
+                continue
+            old_m = (sm.get("marker") or "").strip()
+            new_m = (sm.get("new_marker") or "").strip()
+            if not old_m or not new_m or old_m == new_m:
+                continue
+            for number, page in enumerate(pages):
+                if not page.readable:  # The first occurrence may be there.
+                    break
+                hits = page.search(old_m)
+                if hits:  # annotate the first occurrence only (the marker's offset)
+                    marks.strike_out(number, hits[0])
+                    marks.note(number, hits[0], "SourceVerifier renumber", f"Renumber: {old_m} -> {new_m}")
                     added += 1
-                # Attach the corrected line as a sticky text note anchored at the
-                # end of the struck text (the should-be side of the change).
-                if corrected and note_pt is not None:
-                    try:
-                        annot = page.add_text_annot(note_pt, f"Should be: {corrected}")
-                        annot.set_info(title="SourceVerifier correction")
-                        annot.update()
-                    except Exception:
-                        pass
-            # Inline renumber: annotate each OLD marker with its NEW form.
-            for sm in (marker_shifts or []):
-                if not isinstance(sm, dict):
-                    continue
-                old_m = (sm.get("marker") or "").strip()
-                new_m = (sm.get("new_marker") or "").strip()
-                if not old_m or not new_m or old_m == new_m:
-                    continue
-                for page in doc:
-                    try:
-                        hits = page.search_for(old_m)
-                    except Exception:
-                        hits = []
-                    if not hits:
-                        continue
-                    rect = hits[0]
-                    try:
-                        page.add_strikeout_annot(rect)
-                        annot = page.add_text_annot(
-                            fitz.Point(rect.x1, rect.y0), f"Renumber: {old_m} -> {new_m}")
-                        annot.set_info(title="SourceVerifier renumber")
-                        annot.update()
-                        added += 1
-                    except Exception:
-                        pass
-                    break  # annotate the first occurrence only (the marker's offset)
-            if not added:
-                return None
-            out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
-            os.makedirs(out_dir, exist_ok=True)
-            out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
-            doc.save(out_path, garbage=3, deflate=True)
-            return out_path
-        finally:
-            doc.close()
+                    break
+        if not added:
+            return None
+        out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
+        marks.save(out_path)
+        return out_path
     except Exception as e:
         logger.warning("PDF correction annotation failed: %s", e)
         return None

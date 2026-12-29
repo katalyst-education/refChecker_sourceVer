@@ -2,7 +2,7 @@
 
 Resolve a cited reference's open-access PDF (arXiv → OpenAlex ``best_oa_location``
 / Unpaywall → its own ``oa_pdf_url``), download it, and extract the real body
-text with PyMuPDF so the per-reference Chat & Summarize assistant can answer
+text with PDFium so the per-reference Chat & Summarize assistant can answer
 from the *document* instead of only the TL;DR / abstract metadata.
 
 Honesty (by construction):
@@ -22,8 +22,8 @@ Operational safety:
     downloads so a burst of opened chats can't fan out into a stall.
 
 Top-level imports stay light (stdlib + the already-present ``url_utils`` /
-``doi_utils``); ``fitz`` (PyMuPDF) and ``requests`` are imported lazily inside
-the functions that need them so this module imports cleanly in the deps-free
+``doi_utils``); ``requests`` is imported lazily inside
+the functions that need it so this module imports cleanly in the deps-free
 test harness.
 """
 from __future__ import annotations
@@ -33,6 +33,8 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
+
+from refchecker.utils import pdfium
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,12 @@ _MAX_FULLTEXT_CHARS = 48_000  # == backend.article_chat.MAX_GROUNDING_CHARS
 _FULLTEXT_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
 _FULLTEXT_TTL_SECONDS = 12 * 60 * 60  # 12 hours
 _FULLTEXT_CACHE_LOCK = threading.Lock()
+
+# When reading a PDF ran out of time, the next try may work, but not at once:
+# until then its result (the text read so far, or None) is used, without a new
+# download. {identity_key: (monotonic_ts, text_or_None)}
+_UNFINISHED: Dict[str, Tuple[float, Optional[str]]] = {}
+_RETRY_SECONDS = 5 * 60
 
 # Bound simultaneous OA-PDF downloads. Acquired around the network portion
 # only; cache hits never touch it.
@@ -238,20 +246,13 @@ def _resolve_oa_pdf_url(reference: Dict[str, Any]) -> Optional[str]:
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Extract body text from PDF bytes with PyMuPDF (fitz). '' on failure."""
+    """Body text from PDF bytes, as far as the chat can use it. '' if it has none; raises PdfiumUnavailable."""
     try:
-        import fitz  # PyMuPDF
-    except Exception as exc:  # pragma: no cover - fitz is bundled in the app
-        logger.debug("PyMuPDF unavailable for reference full text: %s", exc)
-        return ""
-    try:
-        parts = []
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            for page in doc:
-                parts.append(page.get_text("text") or "")
-        return "\n".join(parts).strip()
+        return pdfium.extract_text(pdf_bytes, max_chars=_MAX_FULLTEXT_CHARS)
+    except pdfium.PdfiumUnavailable:
+        raise
     except Exception as exc:
-        logger.debug("PyMuPDF extraction failed for reference PDF: %s", exc)
+        logger.debug("text extraction failed for reference PDF: %s", exc)
         return ""
 
 
@@ -276,14 +277,11 @@ def _download_and_extract(url: str) -> Optional[str]:
     finally:
         _FULLTEXT_SEMAPHORE.release()
 
-    if not data:
-        return None
-    text = _extract_pdf_text(data)
-    if len(text) < _MIN_FULLTEXT_CHARS:
-        return None
-    if len(text) > _MAX_FULLTEXT_CHARS:
-        text = text[:_MAX_FULLTEXT_CHARS]
-    return text
+    return _usable_text(_extract_pdf_text(data)) if data else None
+
+
+def _usable_text(text: str) -> Optional[str]:
+    return text[:_MAX_FULLTEXT_CHARS] if len(text) >= _MIN_FULLTEXT_CHARS else None
 
 
 def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], str]:
@@ -305,22 +303,37 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
 
     now = time.monotonic()
     with _FULLTEXT_CACHE_LOCK:
-        cached = _FULLTEXT_CACHE.get(key)
-        if cached and (now - cached[0]) < _FULLTEXT_TTL_SECONDS:
-            text = cached[1]
-            return (text, "pdf") if text else (None, "tldr")
+        for other in [other for other, (since, _) in _UNFINISHED.items() if now - since >= _RETRY_SECONDS]:
+            del _UNFINISHED[other]
+        for cache, seconds in ((_FULLTEXT_CACHE, _FULLTEXT_TTL_SECONDS), (_UNFINISHED, _RETRY_SECONDS)):
+            cached = cache.get(key)
+            if cached and (now - cached[0]) < seconds:
+                text = cached[1]
+                return (text, "pdf") if text else (None, "tldr")
 
     text: Optional[str] = None
+    cache = _FULLTEXT_CACHE
     try:
         url = _resolve_oa_pdf_url(reference)
         if url:
             text = _download_and_extract(url)
+    except pdfium.PdfiumUnavailable as exc:
+        logger.debug("reference-fulltext not read for %s: %s", key, exc)
+        text = _usable_text(exc.text)
+        cache = _UNFINISHED
+        now = time.monotonic()  # The pause begins after the attempt, which can take minutes.
     except Exception as exc:  # belt-and-braces: retrieval must never raise
         logger.debug("reference-fulltext retrieval errored for %s: %s", key, exc)
         text = None
 
     with _FULLTEXT_CACHE_LOCK:
-        _FULLTEXT_CACHE[key] = (now, text)
+        if cache is _FULLTEXT_CACHE:
+            _UNFINISHED.pop(key, None)
+        else:
+            since, whole = _FULLTEXT_CACHE.get(key, (0, None))
+            if whole and now - since < _FULLTEXT_TTL_SECONDS:  # Another request has read the whole text meanwhile.
+                return whole, "pdf"
+        cache[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")
 
@@ -329,3 +342,4 @@ def clear_cache() -> None:
     """Drop the full-text cache (used by tests to isolate runs)."""
     with _FULLTEXT_CACHE_LOCK:
         _FULLTEXT_CACHE.clear()
+        _UNFINISHED.clear()

@@ -4,13 +4,12 @@ Renders a verification result into one of four self-contained formats:
 
   * HTML  — standalone, all CSS inlined, no external assets / no JS to view.
   * Markdown — plain, structured summary suitable for downstream processing.
-  * PDF   — rendered via the already-bundled PyMuPDF (fitz.Story); no new dep.
+  * PDF   — print-oriented A4 layout rendered with ReportLab Platypus.
   * DOCX  — minimal valid OOXML written with the stdlib `zipfile` only.
 
 Design rules:
-  * Dependency-light: only stdlib + PyMuPDF (already a backend dependency). No
-    python-docx / reportlab / weasyprint, so nothing new enters the signed
-    PyInstaller sidecar.
+  * Dependency-light: ReportLab is only loaded for PDF capability checks and
+    rendering; the other formats use the standard library.
   * One source of truth: every serializer consumes the same `_model()` so the
     four formats can never drift apart.
   * Honesty: minor Semantic-Scholar year-mismatch warnings are downweighted
@@ -74,11 +73,7 @@ _STATUS_LABEL = {
     "unchecked": "Not checked",
     "suggestion": "Suggestion",
 }
-# Geometric status markers that render CLEANLY in the PyMuPDF (fitz.Story) PDF
-# pipeline — the colour-emoji glyphs above are mapped to garbled fallback
-# glyphs by fitz's base fonts (the "disrupted logo / broken markers" report).
-# Coloured via <font color=…> at the call site; the shape alone carries no
-# colour. ● filled circle, ▲ triangle (warning), ○ open circle (unverified).
+# Geometric markers complement the colour of the PDF status label.
 _STATUS_MARK = {
     "verified": "●",
     "warning": "▲",
@@ -90,11 +85,7 @@ _STATUS_MARK = {
 
 # Sections a caller may include/exclude (the export "checkboxes").
 class PdfEngineUnavailableError(RuntimeError):
-    """Raised when the bundled PDF engine (PyMuPDF / fitz) is missing or too old
-    to render a report. The HTTP layer (backend/main.py) maps this to a clear
-    422/501 "PDF engine unavailable — choose HTML/MD" instead of a raw 500, so a
-    desktop bundle that shipped without PyMuPDF degrades gracefully rather than
-    failing every share/export with an opaque server error."""
+    """The PDF engine or its bundled Unicode fonts cannot render a report."""
 
 
 PDF_PAGE_LIMIT = 200
@@ -103,7 +94,8 @@ PDF_PAGE_LIMIT = 200
 class PdfPageLimitError(RuntimeError):
     """Raised instead of returning a PDF that silently lacks the report's end."""
 
-    def __init__(self):
+    def __init__(self, _layout_context: str = ""):
+        # Platypus re-creates exceptions from layout callbacks with one message argument.
         super().__init__(
             f"This report is longer than the {PDF_PAGE_LIMIT} pages a PDF export can hold. "
             "Choose HTML, Markdown or Word instead."
@@ -1037,8 +1029,8 @@ _WORDMARK_SVG = (
     # the themed tint in browsers/webviews that resolve CSS vars on `color`; the
     # `fill`/`stroke` *presentation attributes* hard-code the same accent hex so
     # the mark is NEVER blank in a renderer that can't resolve currentColor / a
-    # CSS variable (the "disrupted / missing logo in exports" report — fitz HTML,
-    # and bare e-mail clients both fall into this bucket). The inline
+    # CSS variable (the "disrupted / missing logo in exports" report — bare
+    # e-mail clients fall into this bucket). The inline
     # `style` (currentColor) wins where supported, the attribute is the fallback.
     '<rect x="2" y="2" width="20" height="20" rx="6" '
     'fill="#10a37f" fill-opacity="0.14" style="fill:currentColor"/>'
@@ -1407,80 +1399,15 @@ def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bo
     return _html_doc(label, inner)
 
 
-def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
-    """Return print-oriented HTML for PyMuPDF's Story renderer."""
-    stats = m["stats"]
-    severity_color = _BAND_COLOR.get(m["severity"], "#8e8ea0")
-    heading = ('<h2 style="font-size:12pt;margin:14pt 0 4pt;color:#0d0d0d;'
-               'border-bottom:1px solid #e5e5e5;padding-bottom:3pt">')
-    rows = []
-    for row in m["rows"]:
-        color = _STATUS_COLOR.get(row["status"], "#8e8ea0")
-        mark = _STATUS_MARK.get(row["status"], "●")
-        label = _STATUS_LABEL.get(row["status"], row["status"].capitalize())
-        issues = ""
-        for detail in row["errors"]:
-            issues += f'<p style="margin:2px 0;color:#ef4146;font-size:9pt">✗ {_e(detail)}</p>'
-        for detail in row["major"]:
-            issues += f'<p style="margin:2px 0;color:#f59e0b;font-size:9pt">! {_e(detail)}</p>'
-        for detail in row["minor"]:
-            issues += f'<p style="margin:2px 0;color:#8e8ea0;font-size:8.5pt">· {_e(detail)} (minor)</p>'
-        if row.get("decision"):
-            issues += f'<p style="margin:2px 0;color:#525252;font-size:9pt">{_e(row["decision"])}</p>'
-        if row.get("corrected"):
-            issues += (f'<p style="margin:2px 0;font-size:9pt"><font color="#8e8ea0">'
-                       f'was → should be: </font>{_diff_html(row.get("cited"), row["corrected"])}</p>')
-        rows.append(
-            f'<tr><td style="padding:6px 8px 6px 0;vertical-align:top;white-space:nowrap;color:{color}">'
-            f'<b>{mark} {_e(label)}</b></td><td style="padding:6px 0;border-bottom:1px solid #f0f0f0">'
-            f'<b>{_e(_numbered(row))}</b><br/><font color="#8e8ea0" style="font-size:9pt">'
-            f'{_e(row["meta"])}</font>{issues}</td></tr>'
-        )
-
-    parts = []
-    if header:
-        parts.append('<p style="font-size:10pt;margin:0 0 6pt;border-bottom:2px solid #10a37f;padding-bottom:5pt">'
-                     '<b><font color="#10a37f">✓ </font><font color="#0d0d0d">Ref</font>'
-                     '<font color="#10a37f">Checker</font></b><font color="#8e8ea0" style="font-size:8pt">'
-                     '  ·  reference verification report</font></p>')
-    parts.append(f'<h1 style="font-size:16pt;margin:6pt 0 4pt;color:#0d0d0d">{_e(m["title"])}</h1>')
-    if m["ts"]:
-        parts.append(f'<p style="color:#8e8ea0;font-size:9pt;margin:0 0 8pt">{_e(m["ts"])}</p>')
-    parts.append(f'<p style="border-left:3px solid {severity_color};padding:6pt 10pt;background:#f7f7f8;'
-                 f'font-weight:bold;color:#0d0d0d">{_e(m["headline"])}</p>')
-    health = m["health"]
-    if health.get("score") is not None:
-        parts.append(f'<p style="font-size:10pt;margin:2pt 0 6pt"><b><font color="{health["color"]}">'
-                     f'Citation health: {health["score"]}/100 — {_e(health["grade"])}</font></b></p>')
-    cells = "".join(
-        f'<td style="text-align:center;border:1px solid #e5e5e5;padding:6pt">'
-        f'<b style="font-size:14pt"><font color="{_STATUS_COLOR.get(key, "#0d0d0d")}">'
-        f'{stats.get(key, 0)}</font></b><br/><font color="#8e8ea0" style="font-size:8pt">'
-        f'{label}</font></td>'
-        for key, label in (("total", "refs"), ("verified", "verified"), ("warning", "warnings"),
-                           ("error", "errors"), ("unverified", "unverified"))
-    )
-    parts.append(f'<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tr>{cells}</tr></table>')
-    parts.append(f'{heading}References</h2>')
-    parts.append(f'<table style="width:100%;border-collapse:collapse">{"".join(rows)}</table>')
-    parts.append('<p style="color:#9aa0ad;font-size:8pt;margin-top:14pt;border-top:1px solid #e5e5e5;'
-                 'padding-top:6pt">Generated by SourceVerifier · a verification aid, not a determination of misconduct.</p>')
-    return ('<html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;color:#0d0d0d">'
-            + "".join(parts) + '</body></html>')
-
-
 def _load_pdf_engine():
     try:
-        import fitz
-    except Exception as exc:
+        from backend import pdf_report
+    except (ImportError, OSError) as exc:
         raise PdfEngineUnavailableError(
-            "PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown."
+            "PDF engine (ReportLab) is unavailable — choose HTML or Markdown."
         ) from exc
-    if not all(hasattr(fitz, name) for name in ("Story", "DocumentWriter", "paper_rect")):
-        raise PdfEngineUnavailableError(
-            "PDF engine (PyMuPDF) is too old to render reports — choose HTML or Markdown."
-        )
-    return fitz
+    pdf_report.check_fonts()
+    return pdf_report
 
 
 def export_capabilities() -> dict:
@@ -1491,70 +1418,17 @@ def export_capabilities() -> dict:
     return {"pdf": True, "pdf_reason": None}
 
 
-def _render_pdf_from_html(html_str: str) -> bytes:
-    fitz = _load_pdf_engine()
-    mediabox = fitz.paper_rect("a4")
-    where = mediabox + (40, 40, -40, -50)
-    buffer = io.BytesIO()
-    writer = fitz.DocumentWriter(buffer)
-    story = fitz.Story(html=html_str)
-    more = 1
-    guard = 0
-    while more and guard < PDF_PAGE_LIMIT:
-        device = writer.begin_page(mediabox)
-        more, _ = story.place(where)
-        story.draw(device)
-        writer.end_page()
-        guard += 1
-    writer.close()
-    if more:
-        raise PdfPageLimitError()
-    return buffer.getvalue()
-
-
 def render_check_to_pdf(check: Dict[str, Any], *, corrections: bool = False,
                         summary: Any = None) -> bytes:
-    model = _model(check, corrections=corrections, summary=summary)
-    return _render_pdf_from_html(_pdf_html_for_model(model))
+    engine = _load_pdf_engine()
+    return engine.render_check(_model(check, corrections=corrections, summary=summary))
 
 
 def render_batch_to_pdf(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
                         label: str = "Batch report") -> bytes:
+    engine = _load_pdf_engine()
     overall, models = _batch_models(checks, corrections=corrections)
-    rows = "".join(
-        f'<tr><td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5">{_e(m["title"][:70])}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center">{m["stats"]["total"]}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center;color:#10a37f">{m["stats"]["verified"]}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center;color:#ef4146">{m["stats"]["error"]}</td></tr>'
-        for m in models
-    )
-    overview = ('<p style="font-size:10pt;margin:0 0 6pt;border-bottom:2px solid #10a37f;padding-bottom:5pt">'
-                '<b><font color="#10a37f">✓ </font><font color="#0d0d0d">Ref</font><font color="#10a37f">Checker</font></b>'
-                '<font color="#8e8ea0" style="font-size:8pt">  ·  batch verification report</font></p>'
-                f'<h1 style="font-size:16pt;color:#0d0d0d;margin:6pt 0 4pt">{_e(label)}</h1>'
-                f'<p style="color:#8e8ea0;font-size:9pt">{overall["papers"]} papers · {overall["total"]} references</p>'
-                '<table style="width:100%;border-collapse:collapse;font-size:9pt;margin-top:6pt">'
-                '<tr style="text-align:left"><th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Paper</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Refs</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Verified</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Errors</th></tr>'
-                f'{rows}</table>')
-    parts = [overview]
-    for m in models:
-        parts.append('<div style="page-break-before:always"></div>')
-        parts.append(_pdf_html_inner(m))
-    full = f'<html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;color:#0d0d0d">{"".join(parts)}</body></html>'
-    return _render_pdf_from_html(full)
-
-
-def _pdf_html_inner(m: Dict[str, Any]) -> str:
-    # Reuse the single-check print HTML but strip the outer <html> wrapper.
-    # Per-paper pages drop the wordmark header (it already led the overview page).
-    full = _pdf_html_for_model(m, header=False)
-    start = full.find("<body")
-    start = full.find(">", start) + 1
-    end = full.rfind("</body>")
-    return full[start:end]
+    return engine.render_batch(overall, models, label=label)
 
 
 def render_batch_to_docx(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,

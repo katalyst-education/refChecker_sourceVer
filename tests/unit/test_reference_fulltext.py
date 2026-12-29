@@ -1,7 +1,7 @@
 """R43 — per-reference full-text retrieval for grounded chat.
 
-Exercises ``refchecker.utils.reference_fulltext`` with the network + PyMuPDF
-layers monkeypatched (no real downloads / no fitz needed) and asserts the
+Exercises ``refchecker.utils.reference_fulltext`` with the network + PDF
+layers monkeypatched (no real downloads) and asserts the
 honesty contract:
 
   * OA hit  → ``(full_text, 'pdf')`` — chat grounds in the fetched document.
@@ -14,7 +14,8 @@ honesty contract:
 
 import pytest
 
-from refchecker.utils import reference_fulltext as rf
+from refchecker.utils import pdfium, reference_fulltext as rf
+from tests.unit.pdf_page_samples import pdf, text_at
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +65,7 @@ def test_oa_hit_returns_full_text_and_pdf_source(monkeypatch):
         return full
 
     monkeypatch.setattr(rf, "_resolve_oa_pdf_url", fake_resolve)
-    # Patch the download + extraction at the seam so no network / fitz needed.
+    # Patch the download + extraction at the seam so no network is needed.
     monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", fake_dl)
     monkeypatch.setattr(rf, "_extract_pdf_text", fake_extract)
 
@@ -182,3 +183,129 @@ def test_negative_cache_avoids_refetch(monkeypatch):
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert rf.get_reference_fulltext(ref) == (None, "tldr")
     assert resolves["n"] == 1  # miss is cached; not re-resolved
+
+
+def test_reopening_after_a_time_stop_does_not_download_again_at_once(monkeypatch):
+    now, urls, full = [1000.0], [], "G" * rf._MIN_FULLTEXT_CHARS
+    answers = iter([pdfium.PdfiumStopped("slow"), pdfium.PdfiumStopped("still slow"), full])
+
+    def extract(*_args, **_kwargs):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rf.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: urls.append(url) or b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+
+    for attempt in (1, 2):
+        for _ in range(3):
+            assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+        assert len(urls) == attempt
+        now[0] += rf._RETRY_SECONDS
+
+    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
+    assert rf._RETRY_SECONDS < rf._FULLTEXT_TTL_SECONDS / 100
+    assert not rf._UNFINISHED
+
+
+def test_late_time_stop_is_not_kept_beside_the_whole_text(monkeypatch):
+    full, reference = "G" * rf._MIN_FULLTEXT_CHARS, {"doi": "10.1/slow"}
+
+    def slow_download(url):
+        monkeypatch.setattr(rf, "_download_and_extract", lambda url: full)
+        assert rf.get_reference_fulltext(reference) == (full, "pdf")  # Another request is faster.
+        raise pdfium.PdfiumStopped("slow")
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr(rf, "_download_and_extract", slow_download)
+    rf.get_reference_fulltext(reference)
+
+    assert not rf._UNFINISHED
+    assert rf.get_reference_fulltext(reference) == (full, "pdf")
+
+
+def test_expired_whole_text_is_not_used_after_a_time_stop(monkeypatch):
+    now, urls, reference = [1000.0], [], {"doi": "10.1/slow"}
+    answers = iter(["G" * rf._MIN_FULLTEXT_CHARS, pdfium.PdfiumStopped("slow")])
+
+    def download(url):
+        urls.append(url)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rf.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr(rf, "_download_and_extract", download)
+    assert rf.get_reference_fulltext(reference)[1] == "pdf"
+    now[0] += rf._FULLTEXT_TTL_SECONDS
+
+    for _ in range(2):
+        assert rf.get_reference_fulltext(reference) == (None, "tldr")
+
+    assert len(urls) == 2
+
+
+def test_document_read_too_slowly_is_read_again(monkeypatch):
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
+    document = pdf(*(text_at(72, 700, *["Forty characters of ordinary body text.."] * 20) for _ in range(3)))
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: document)
+    call = pdfium._call
+    with monkeypatch.context() as slow:
+        slow.setattr(pdfium, "_call", lambda *arguments: call(*arguments[:-1], 0))  # No seconds to read.
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+
+    text, source = rf.get_reference_fulltext({"doi": "10.1/slow"})
+
+    assert source == "pdf" and text.count("Forty") == 60
+
+
+@pytest.mark.parametrize("start, expected", [
+    ("tiny", (None, "tldr")),
+    ("F" * rf._MIN_FULLTEXT_CHARS, ("F" * rf._MIN_FULLTEXT_CHARS, "pdf")),
+    ("F" * (rf._MAX_FULLTEXT_CHARS + 1), ("F" * rf._MAX_FULLTEXT_CHARS, "pdf")),
+])
+def test_text_cut_off_by_the_time_limit_is_used_but_not_remembered(monkeypatch, start, expected):
+    full, answers = "G" * rf._MIN_FULLTEXT_CHARS, []
+
+    def extract(*_args, **_kwargs):
+        answers.append(1)
+        if len(answers) == 1:
+            raise pdfium.PdfiumUnavailable("out of time", start)
+        return full
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+
+    for _ in range(2):  # The second answer comes without another try.
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == expected
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
+    assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (full, "pdf")
+
+
+@pytest.mark.parametrize("error, downloads", [
+    (pdfium.PdfiumStopped("one slow moment"), 2),
+    (pdfium.PdfiumUnavailable("PDFium is busy"), 2),
+    (pdfium.PdfiumError("damaged"), 1),
+])
+def test_only_a_lasting_failure_is_remembered(monkeypatch, error, downloads):
+    urls = []
+
+    def extract(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(rf, "_resolve_oa_pdf_url", lambda reference: "https://x.org/a.pdf")
+    monkeypatch.setattr("refchecker.utils.url_utils.download_pdf_bytes", lambda url, **_: urls.append(url) or b"%PDF")
+    monkeypatch.setattr(pdfium, "extract_text", extract)
+    monkeypatch.setattr(rf, "_RETRY_SECONDS", 0)
+
+    for _ in range(2):
+        assert rf.get_reference_fulltext({"doi": "10.1/slow"}) == (None, "tldr")
+
+    assert len(urls) == downloads

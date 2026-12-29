@@ -43,6 +43,9 @@ COPY requirements-docker.txt .
 RUN pip install --no-cache-dir --upgrade pip wheel && \
     pip install --no-cache-dir -r requirements-docker.txt
 
+# ReportLab's unused DarkGarden example font is GPL-licensed.
+RUN find /opt/venv -path '*/reportlab/fonts/DarkGarden*' -type f -delete
+
 # =============================================================================
 # Stage 3: Runtime image
 # =============================================================================
@@ -55,14 +58,10 @@ LABEL org.opencontainers.image.licenses="MIT"
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    # PDF processing
-    libmupdf-dev \
     # Fonts for thumbnail generation
     fonts-dejavu-core \
     # Health check
     curl \
-    # The acl-anthology library fetches the Anthology's metadata with git
-    git \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -82,6 +81,7 @@ COPY --chown=refchecker:refchecker src/ ./src/
 COPY --chown=refchecker:refchecker backend/ ./backend/
 COPY --chown=refchecker:refchecker scripts/ ./scripts/
 COPY --chown=refchecker:refchecker pyproject.toml ./
+COPY --chown=refchecker:refchecker LICENSE THIRD_PARTY_NOTICES.md ./
 
 # Copy bundled frontend from node builder
 COPY --from=node-builder --chown=refchecker:refchecker /build/dist ./backend/static/

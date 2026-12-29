@@ -162,3 +162,41 @@ def test_institutional_authorship_has_cli_bulk_webui_parity(monkeypatch):
     bulk_pipeline._verify_bibliography_silent(cli, None, [deepcopy(CITED)], False, BulkVerificationCache())
     assert recorder.call_args.kwargs['verified_data'] == data
     assert recorder.call_args.args[3] == findings
+
+
+def test_frontmatter_is_retried_after_pdfium_is_busy(monkeypatch):
+    from refchecker.core.bulk_pipeline import BulkVerificationCache
+    from refchecker.utils import corporate_authorship, pdfium, url_utils
+    from refchecker.utils.verification_cache import cached_verification_matches
+
+    monkeypatch.setattr(corporate_authorship, "_CACHE", {})
+    monkeypatch.setattr(url_utils, "download_pdf_bytes", lambda *a, **k: b"pdf")
+    document = {**ACTUAL, 'openAccessPdf': {'url': PDF}, '_candidate_identity_assessment': {'status': 'same_work'}}
+    record, _ = assess_contributors(CITED, document, [])
+
+    def busy(*a, **k):
+        raise pdfium.PdfiumUnavailable("PDFium is busy")
+
+    monkeypatch.setattr(pdfium, "extract_text", busy)
+    pending, findings = assess_contributors(CITED, resolve_institutional_authorship(CITED, record), [])
+    assert pending['_author_list_diff']['reason'] == 'institutional_authorship_unverified'
+    bulk_cache = BulkVerificationCache()
+    bulk_cache.put(CITED, (findings, None, pending))
+    assert bulk_cache.get(CITED) is None
+    projected = project_verification_result(CITED, pending, findings, None, enrich_enabled=False)
+    assert not cached_verification_matches(CITED, projected)
+
+    def out_of_time(*a, **k):
+        raise pdfium.PdfiumUnavailable("out of time", TEXT)
+
+    monkeypatch.setattr(pdfium, "extract_text", out_of_time)
+    assert '_institutional_author_evidence' in resolve_institutional_authorship(CITED, record)
+    assert corporate_authorship._CACHE == {}
+
+    monkeypatch.setattr(pdfium, "extract_text", lambda *a, **k: TEXT)
+    confirmed, findings = assess_contributors(CITED, resolve_institutional_authorship(CITED, record), [])
+    assert confirmed['_author_list_diff']['status'] == 'confirmed'
+    bulk_cache.put(CITED, (findings, None, confirmed))
+    assert bulk_cache.get(CITED) is not None
+    projected = project_verification_result(CITED, confirmed, findings, None, enrich_enabled=False)
+    assert cached_verification_matches(CITED, projected)

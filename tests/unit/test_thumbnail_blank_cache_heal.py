@@ -6,17 +6,20 @@ cache hit in ``get_text_thumbnail`` and the endpoint shortcut kept serving it.
 Seeded placeholders (grey skeleton lines) and PDF/arXiv thumbnails must stay
 untouched.
 """
+import io
 import os
 from pathlib import Path
 
-import fitz
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend import main as backend_main
+from backend import thumbnail
 from backend.auth import UserInfo, require_user
 from backend.thumbnail import THUMBNAIL_WIDTH, get_text_thumbnail, get_thumbnail_cache_path
+from refchecker.utils import pdfium
+from tests.unit.pdf_page_samples import pdf, text_at
 
 OLD_MTIME = 1_600_000_000
 
@@ -36,12 +39,9 @@ def _dark_pixels(path) -> int:
 def _write_blank_card(path: Path) -> None:
     """Reproduce the pre-B11 output: background + frame, no text."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc = fitz.open()
-    page = doc.new_page(width=THUMBNAIL_WIDTH, height=int(THUMBNAIL_WIDTH * 1.4))
-    page.draw_rect(page.rect, color=(0.95, 0.95, 0.95), fill=(0.99, 0.99, 0.99))
-    page.draw_rect(page.rect, color=(0.8, 0.8, 0.8), width=1)
-    page.get_pixmap(alpha=False).save(str(path))
-    doc.close()
+    card = Image.new("RGB", (THUMBNAIL_WIDTH, int(THUMBNAIL_WIDTH * 1.4)), (252, 252, 252))
+    ImageDraw.Draw(card).rectangle((0, 0, card.width - 1, card.height - 1), outline=(204, 204, 204))
+    card.save(path)
     os.utime(path, (OLD_MTIME, OLD_MTIME))
     assert _dark_pixels(path) == 0
 
@@ -92,7 +92,7 @@ def test_regeneration_error_falls_back_to_old_file(monkeypatch, tmp_path):
     def _boom(*_args, **_kwargs):
         raise RuntimeError("render failed")
 
-    monkeypatch.setattr(fitz, "open", _boom)
+    monkeypatch.setattr(thumbnail, "_draw_text", _boom)
 
     path = get_text_thumbnail(1, "", str(text_file), source_identifier=str(text_file), cache_dir=cache_dir)
 
@@ -101,7 +101,7 @@ def test_regeneration_error_falls_back_to_old_file(monkeypatch, tmp_path):
     assert not [p for p in cached.parent.iterdir() if p != cached]
 
 
-def _call_endpoint(monkeypatch, tmp_path, check):
+def _call_endpoint(monkeypatch, tmp_path, check, update_thumbnail=None):
     cache_dir = tmp_path / "cache"
 
     async def _fake_owned(check_id, user):
@@ -116,7 +116,7 @@ def _call_endpoint(monkeypatch, tmp_path, check):
 
     monkeypatch.setattr(backend_main, "_get_owned_check_or_404", _fake_owned)
     monkeypatch.setattr(backend_main, "_get_configured_cache_dir", _fake_cache_dir)
-    monkeypatch.setattr(backend_main.db, "update_check_thumbnail", _fake_update_thumbnail)
+    monkeypatch.setattr(backend_main.db, "update_check_thumbnail", update_thumbnail or _fake_update_thumbnail)
     backend_main.app.dependency_overrides[require_user] = lambda: UserInfo(id=1, provider="test")
     try:
         return TestClient(backend_main.app).get("/api/thumbnail/7?phase=completed")
@@ -150,6 +150,47 @@ def test_endpoint_heals_blank_cached_thumbnail(monkeypatch, tmp_path, source_typ
     out.write_bytes(resp.content)
     assert _dark_pixels(out) > 500
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("source_type", ["file", "text"])
+def test_old_nonblank_text_thumbnail_is_redrawn(monkeypatch, tmp_path, source_type):
+    text_file = _long_text(tmp_path)
+    source = str(text_file) if source_type == "file" else text_file.read_text()
+    stale = Path(get_thumbnail_cache_path(source, 7, cache_dir=str(tmp_path / "cache")))
+    _write_blank_card(stale)
+    with Image.open(stale) as image:
+        card = image.copy()
+    ImageDraw.Draw(card).rectangle((10, 10, 100, 25), fill="black")
+    card.save(stale)
+    assert not thumbnail.is_blank_text_thumbnail(stale)
+
+    result = _call_endpoint(
+        monkeypatch, tmp_path,
+        {"source_type": source_type, "paper_source": source, "thumbnail_path": str(stale)},
+    )
+
+    assert result.status_code == 200
+    with Image.open(io.BytesIO(result.content)) as image:
+        assert image.info.get("Font") == "SourceVerifierDejaVuSans"
+
+
+@pytest.mark.parametrize("data", [b"", b"\xff"])
+def test_nonblank_old_card_survives_without_readable_text(monkeypatch, tmp_path, data):
+    text_file = tmp_path / "paper.txt"
+    text_file.write_bytes(data)
+    stale = tmp_path / "before-cache-move" / "thumbnail.png"
+    _write_blank_card(stale)
+    with Image.open(stale) as image:
+        card = image.copy()
+    ImageDraw.Draw(card).rectangle((10, 10, 100, 25), fill="black")
+    card.save(stale)
+
+    result = _call_endpoint(monkeypatch, tmp_path, {
+        "source_type": "file", "paper_source": str(text_file), "thumbnail_path": str(stale),
+    })
+
+    assert result.status_code == 200
+    assert result.content == stale.read_bytes()
 
 
 def _no_regeneration(monkeypatch):
@@ -210,3 +251,25 @@ def test_endpoint_falls_back_to_old_file_when_regeneration_fails(monkeypatch, tm
 
     assert resp.status_code == 200
     assert resp.content == before
+
+
+def test_arxiv_placeholder_gives_way_once_the_page_can_be_drawn(monkeypatch, tmp_path):
+    source, cache_dir = "https://arxiv.org/abs/2301.00001", str(tmp_path / "cache")
+    Path(thumbnail.get_pdf_storage_path("arxiv_2301.00001", cache_dir=cache_dir)).write_bytes(pdf(text_at(72, 700, "Title")))
+    check = {"source_type": "url", "paper_source": source}
+    draw = pdfium.render_page
+
+    def busy(*_args):
+        raise pdfium.PdfiumUnavailable("PDFium is busy")
+
+    async def remember(_check_id, path):
+        check["thumbnail_path"] = path
+
+    monkeypatch.setattr(pdfium, "render_page", busy)
+    placeholder = _call_endpoint(monkeypatch, tmp_path, check, remember)
+    monkeypatch.setattr(pdfium, "render_page", draw)
+    page = _call_endpoint(monkeypatch, tmp_path, check, remember)
+
+    assert placeholder.status_code == page.status_code == 200
+    assert Image.open(io.BytesIO(placeholder.content)).size == (200, 280)
+    assert Image.open(io.BytesIO(page.content)).size == (200, 259)
