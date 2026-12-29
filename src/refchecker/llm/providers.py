@@ -1160,7 +1160,7 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             return content
         try:
             again, finish_reason = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
-            if len(set(self._parse_llm_response(again))) >= len(set(self._parse_llm_response(content))):
+            if self._count_entries(again) >= self._count_entries(content):
                 if finish_reason == "stop" and (again or not content):
                     return again
                 content = again or content
@@ -1168,6 +1168,10 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             logger.warning("vLLM did not answer when asked again: %s", e)
         logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
         return CutAnswer(content)
+
+    def _count_entries(self, answer: str) -> int:
+        """Different references in an answer; case, spaces and punctuation make no difference."""
+        return len({re.sub(r'[\W_]+', '', entry).casefold() for entry in self._parse_llm_response(answer)})
 
     def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, Optional[str]]:
         """The answer and why it ends."""

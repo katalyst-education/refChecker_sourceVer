@@ -129,6 +129,7 @@ OTHER = 'B. Writer#Another article#Journal#2021#'
     (answer(f'{ENTRY}\n{OTHER}', 'stop'), 2, True),
     (answer(ENTRY, 'stop'), 2, False),  # Fewer than before: something is missing now.
     (answer(f'{ENTRY}\n{ENTRY}\n{ENTRY}', 'stop'), 2, False),  # A repeated entry is not another one.
+    (answer(f'{ENTRY}\n{ENTRY.replace("#", " # ")}\n{ENTRY.upper()}', 'stop'), 2, False),  # Nor in another spelling.
     (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'length'), 3, False),
     (answer(f'{ENTRY}\n{OTHER}\nC. Third#Third article#Journal#2022#', 'content_filter'), 3, False),
 ])
