@@ -5,7 +5,7 @@ components and selected other shipped or build dependencies; it is not an SBOM.
 
 | Component | License and attribution |
 | --- | --- |
-| ReportLab | BSD-3-Clause, ReportLab Inc. The package license and Bitstream Vera font license are included with ReportLab. SourceVerifier's Docker and desktop builds omit ReportLab's unused GPL-licensed DarkGarden sample font. An upstream ReportLab wheel installed with pip may still contain it. |
+| ReportLab | BSD-3-Clause, ReportLab Inc. The package license and Bitstream Vera font license are included with ReportLab. Its package also contains the sample font DarkGarden (`reportlab/fonts/DarkGarden*`), licensed under the GPL, version 2 or later, with an exception for documents that embed the font. SourceVerifier does not use this font. Its Docker and desktop builds leave these files out, and its own Python package does not contain them. With a pip installation, they come from the ReportLab package itself, which pip downloads as a dependency. |
 | pypdfium2 and PDFium | pypdfium2 is dual-licensed under BSD-3-Clause or Apache-2.0; the bundled native PDFium library is BSD-3-Clause and incorporates components under additional licenses. See the wheel's `.dist-info/licenses` (including `BUILD_LICENSES`), kept with the distributed runtime. |
 | pypdf, RapidFuzz, Pillow | BSD-3-Clause, MIT and MIT-CMU respectively. See each package's license for copyright notices; Pillow's platform wheels can also ship separately licensed libraries. |
 | DejaVu Sans (regular and bold, 2.37) | Bitstream Vera font license; DejaVu changes are public domain. The unmodified fonts are from Debian's `fonts-dejavu-core 2.37-6` package. The license and authors are in [backend/report_fonts](backend/report_fonts/). |
