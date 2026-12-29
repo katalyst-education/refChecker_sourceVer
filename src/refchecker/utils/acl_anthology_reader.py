@@ -122,7 +122,10 @@ class _TreeBuilder(ET.TreeBuilder):
 def _parse(data: bytes) -> ET.Element:
     parser = ET.XMLParser(target=_TreeBuilder())
     parser.feed(data)
-    return parser.close()
+    collection = parser.close()
+    if collection.tag != 'collection' or not collection.get('id'):
+        raise ValueError('this is not a collection of the Anthology')
+    return collection
 
 
 def _paper_id(collection: str, volume: str, paper: str) -> str:
@@ -141,7 +144,7 @@ def _author(element: ET.Element) -> str:
 
 
 def _collection_records(collection: ET.Element, venue_names: Dict[str, str]) -> Iterator[List[Any]]:
-    collection_id = collection.get('id') or ''
+    collection_id = collection.get('id')
     for volume in collection.iterfind('volume'):
         meta = volume.find('meta')
         if meta is None:
@@ -177,21 +180,27 @@ def _is_collection(name: str) -> bool:
     return re.fullmatch(r'data/xml/[^/]+\.xml', name) is not None
 
 
+def _venue_names(data: bytes) -> Dict[str, str]:
+    venues = json.loads(data)
+    if isinstance(venues, dict) and venues and all(isinstance(venue, dict) for venue in venues.values()):
+        names = {key: venue.get('name') for key, venue in venues.items()}
+        if all(isinstance(name, str) and name.strip() for name in names.values()):
+            return names
+    raise ValueError(f'{VENUES_FILE} does not have the expected form')
+
+
 def _records(names: Iterable[str], read: Callable[[str], bytes]) -> List[List[Any]]:
+    """Every paper. One unreadable file is an error: without its papers, the result must not replace a complete index."""
     names = set(names)
-    venue_names: Dict[str, str] = {}
-    if VENUES_FILE in names:
-        venues = json.loads(read(VENUES_FILE))
-        if not isinstance(venues, dict) or not all(isinstance(venue, dict) for venue in venues.values()):
-            raise ValueError(f'{VENUES_FILE} does not have the expected form')
-        venue_names = {key: venue.get('name') for key, venue in venues.items()}
+    if VENUES_FILE not in names:
+        raise ValueError(f'{VENUES_FILE} is missing')
+    venue_names = _venue_names(read(VENUES_FILE))
     records: List[List[Any]] = []
     for name in sorted(filter(_is_collection, names)):
-        data = read(name)
         try:
-            records.extend(_collection_records(_parse(data), venue_names))
-        except (ET.ParseError, ValueError) as exc:
-            logger.warning('ACL Anthology: skipped the file %s: %s', name, exc)
+            records.extend(_collection_records(_parse(read(name)), venue_names))
+        except (ET.ParseError, LookupError, ValueError) as exc:  # LookupError: an unknown encoding
+            raise ValueError(f'{name} cannot be read: {exc}') from exc
     if not records:
         raise ValueError('no papers found in the Anthology data')
     return records
@@ -219,7 +228,7 @@ def download_archive(target: BinaryIO) -> None:
 
 
 def read_archive(source: BinaryIO) -> List[List[Any]]:
-    """Every paper of a downloaded archive. Raises an error if a part of the archive is missing."""
+    """Every paper of a downloaded archive. Raises an error if a part of the archive is missing or malformed."""
     source.seek(0)
     with gzip.open(source) as unpacked, tarfile.open(fileobj=unpacked, mode='r:') as archive:
         members: Dict[str, tarfile.TarInfo] = {}

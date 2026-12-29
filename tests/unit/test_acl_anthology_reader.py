@@ -47,9 +47,11 @@ def volume(collection='J99', volume_id='1', kind='journal', meta='', paper='', p
             f'<paper id="{paper_id}"><title>T</title>{paper}</paper></volume></collection>')
 
 
-def archive(files, links=()):
+def archive(files, links=(), venues=VENUES):
     """A tar archive as GitHub builds it: everything below one top folder."""
     target = io.BytesIO()
+    if venues is not None:
+        files = {**files, 'data/json/venues.json': venues}
     with tarfile.open(fileobj=target, mode='w:gz') as tar:
         for name, content in files.items():
             data = content if isinstance(content, bytes) else content.encode('utf-8')
@@ -65,8 +67,7 @@ def archive(files, links=()):
 
 
 def read(*collections):
-    files = {f'data/xml/{number}.xml': xml for number, xml in enumerate(collections)}
-    return reader.read_archive(archive({**files, 'data/json/venues.json': VENUES}))
+    return reader.read_archive(archive({f'data/xml/{number}.xml': xml for number, xml in enumerate(collections)}))
 
 
 # --- Records -------------------------------------------------------------------------------
@@ -119,18 +120,19 @@ def test_formulas_become_unicode_and_unknown_commands_stay(formula, expected):
 # --- Untrusted or damaged data -------------------------------------------------------------
 
 @pytest.mark.parametrize('encoding', ['utf-8', 'utf-16'])
-def test_a_file_that_declares_entities_is_refused_and_the_others_are_read(encoding, tmp_path):
+def test_a_file_that_declares_entities_is_refused(encoding, tmp_path):
     secret = tmp_path / 'secret'
     secret.write_text('secret')
     hostile = (f'<?xml version="1.0" encoding="{encoding}"?><!DOCTYPE collection [<!ENTITY a "aaaa">'
                f'<!ENTITY b "&a;&a;"><!ENTITY file SYSTEM "{secret.as_uri()}">]>'
                + volume('P01', paper='<doi>&b;&file;</doi>')).encode(encoding)
-    assert [record[0] for record in read(hostile, volume('P02'))] == ['P02-1007']
+    with pytest.raises(ValueError, match='document type declarations'):
+        read(hostile, volume('P02'))
 
 
-def test_a_broken_file_or_paper_costs_only_itself():
+def test_a_broken_paper_costs_only_itself():
     broken_paper = volume('P02').replace('</volume>', '<paper id="x"><title>Bad id</title></paper></volume>')
-    assert [record[0] for record in read('<collection id="P01"><volume>', broken_paper)] == ['P02-1007']
+    assert [record[0] for record in read(volume('P01'), broken_paper)] == ['P01-1007', 'P02-1007']
 
 
 def test_only_the_metadata_files_are_read():
@@ -198,6 +200,8 @@ def old_checkout(directory, collection='P05'):
     folder = directory / 'git' / 'data' / 'xml'
     folder.mkdir(parents=True)
     (folder / f'{collection}.xml').write_text(volume(collection), encoding='utf-8')
+    (directory / 'git' / 'data' / 'json').mkdir()
+    (directory / 'git' / reader.VENUES_FILE).write_text(VENUES, encoding='utf-8')
 
 
 def test_the_download_becomes_the_index_and_leaves_no_other_file(monkeypatch, directory):
@@ -238,11 +242,17 @@ COMPLETE = archive({'data/xml/a.xml': volume('P01'), 'data/xml/b.xml': volume('P
 @pytest.mark.parametrize('content', [
     COMPLETE[:-1], COMPLETE[:-8], COMPLETE[:-12], COMPLETE[:-8] + bytes(8),
     incomplete(1024), incomplete(1024 + 100), incomplete(1536 + 50), incomplete(2048), incomplete(2560),
-    archive({'data/xml/a.xml': volume('P01'), 'data/json/venues.json': '[]'}).getvalue(),
-    archive({'data/xml/a.xml': volume('P01'), 'data/json/venues.json': '{"cl": []}'}).getvalue(),
+    *(archive({'data/xml/a.xml': volume('P01')}, venues=venues).getvalue() for venues in (
+        '[]', '{"cl": []}', '{"cl": {"name": {"en": "CL"}}}', '{"cl": {"name": null}}', '{"cl": {"name": " "}}',
+        '{"cl": {}}', '{}', '{"cl": ', None)),
+    *(archive({'data/xml/a.xml': volume('P01'), 'data/xml/b.xml': xml}).getvalue() for xml in (
+        '<collection id="P02"><volume>', '', '<html/>', '<collection/>', '<?xml version="1.0" encoding="x"?><collection id="P02"/>')),
 ], ids=['gzip length', 'gzip checksum', 'gzip data', 'wrong checksum', 'after an entry', 'in a header', 'in a file',
-        'no end mark', 'half an end mark', 'venues are a list', 'a venue is a list'])
-def test_an_incomplete_archive_never_replaces_the_index(monkeypatch, directory, content):
+        'no end mark', 'half an end mark', 'venues are a list', 'a venue is a list', 'a name is an object',
+        'a name is null', 'a name is empty', 'a venue without a name', 'no venue', 'venues are cut off',
+        'no venues file', 'a collection is cut off', 'a collection is empty', 'a web page as a collection',
+        'a collection without an ID', 'an unknown encoding'])
+def test_an_incomplete_or_malformed_archive_never_replaces_the_index(monkeypatch, directory, content):
     serve(monkeypatch, Response(content))
     with pytest.raises(AnthologyUnavailable, match='could not be downloaded'):
         AnthologyIndex.get()
