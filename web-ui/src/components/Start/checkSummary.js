@@ -89,13 +89,14 @@ export function summarizeCheck(item, sources = {}) {
     sourceUnavailable,
     provisional: LIVE.includes(status) ? sourceUnavailable : 0,
     corrected: counts.corrected,
+    incompleteLists: saved.incomplete_extraction ? 1 : 0,
   }
 }
 
 /** Sums row summaries for a batch; documents count once each. */
 export function summarizeBatch(summaries) {
   const counts = emptyCounts()
-  const total = { totalRefs: 0, processedRefs: 0, verified: 0, errors: 0, warnings: 0, unverified: 0, sourceUnavailable: 0, provisional: 0, corrected: 0 }
+  const total = { totalRefs: 0, processedRefs: 0, verified: 0, errors: 0, warnings: 0, unverified: 0, sourceUnavailable: 0, provisional: 0, corrected: 0, incompleteLists: 0 }
   for (const summary of summaries) {
     for (const key of STRIP_STATUSES) counts[key] += summary.counts[key]
     for (const key of Object.keys(total)) total[key] += summary[key] ?? 0

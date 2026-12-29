@@ -14,6 +14,7 @@ import ReferenceLibrary from '../Library/ReferenceLibrary'
 import BatchSummaryView from './BatchSummaryView'
 import HealthBadge from './HealthBadge'
 import { DatabaseCoverageNotice } from '../DatabaseAvailability/DatabaseAvailability'
+import { WarningAltIcon } from '../Start/StartIcons'
 import RetractionResults from './RetractionResults'
 import CitationIntegrity from './CitationIntegrity'
 import { useSettingsStore } from '../../stores/useSettingsStore'
@@ -26,6 +27,10 @@ import { savedCheckReferences } from '../../utils/scanReferences'
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
+// ": [3], [7]", the first five only; older saved checks do not have the numbers.
+const namedEntries = (numbers = []) => (numbers.length ? ': ' + numbers.slice(0, 5).map(number => '[' + number + ']').join(', ') : '')
+  + (numbers.length > 5 ? ' and ' + (numbers.length - 5) + ' more' : '')
+
 export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, onCancelFolderUpload, onFolderUploadStarted, view, onViewChange, onStartCheck }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
@@ -288,11 +293,14 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
             )}
             <DatabaseCoverageNotice snapshot={(hasSelectedCheckData ? selectedCheck.provider_health : null) ?? (isCurrentCheck ? checkStoreProviderHealth : null)} />
             {incompleteExtraction && (
-              <p role="status">
-                The reference list may be incomplete: {incompleteExtraction.missing_entries
-                  ? `${incompleteExtraction.missing_entries} of ${incompleteExtraction.total_entries} printed entries could not be extracted.`
-                  : `${incompleteExtraction.failed_chunks} of ${incompleteExtraction.total_chunks} parts of the bibliography could not be read by the language model. Check the document again to retry.`}
-              </p>
+              <div role="status" className="flex items-start gap-2">
+                <WarningAltIcon size={16} className="sv-db__warning-icon" />
+                <p>
+                  The reference list may be incomplete: {incompleteExtraction.missing_entries
+                    ? `${incompleteExtraction.missing_entries} of ${incompleteExtraction.total_entries} printed entries could not be extracted${namedEntries(incompleteExtraction.missing_numbers)}.`
+                    : `${incompleteExtraction.failed_chunks} of ${incompleteExtraction.total_chunks} parts of the bibliography could not be read by the language model. Check the document again to retry.`}
+                </p>
+              </div>
             )}
             {hasSelectedCheckData && displayStatus === 'completed' && (
               <>

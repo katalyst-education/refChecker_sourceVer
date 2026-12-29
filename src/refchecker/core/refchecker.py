@@ -45,7 +45,7 @@ import json
 import random
 import csv
 import subprocess
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from refchecker.core.report_builder import ReportBuilder
 from refchecker.core.inline_citation_checker import audit_citation_numbering, citation_numbering_summary
@@ -5351,9 +5351,11 @@ class ArxivReferenceChecker:
         if len(references) == len(entries):
             self.incomplete_extraction = None  # Other answers or the offline parser filled every gap.
         elif references and not self.incomplete_extraction:
+            printed = Counter(self._printed_entry_number(entry) for entry in entries)
             self.incomplete_extraction = {
                 'missing_entries': len(entries) - len(references),
                 'total_entries': len(entries),
+                'missing_numbers': list((printed - Counter(ref.get('entry_number') for ref in references)).elements()),
             }
         return references
 

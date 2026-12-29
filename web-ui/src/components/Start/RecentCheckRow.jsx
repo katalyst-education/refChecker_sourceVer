@@ -2,7 +2,7 @@ import { useId } from 'react'
 import CheckOverflowMenu from './CheckOverflowMenu'
 import StatusStrip from './StatusStrip'
 import { relativeTime } from './checkSummary'
-import { ChevronRightIcon, LayersIcon, LinkIcon, TextAlignLeftIcon, UploadIcon } from './StartIcons'
+import { ChevronRightIcon, LayersIcon, LinkIcon, TextAlignLeftIcon, UploadIcon, WarningAltIcon } from './StartIcons'
 
 const SOURCES = {
   batch: [LayersIcon, 'Bulk'],
@@ -33,6 +33,13 @@ export default function RecentCheckRow({ title, source, timestamp, summary, desc
         <p>
           <span className="sv-recent__headline">{description.headline}</span>
           {description.detail && <span className="sv-recent__detail">{description.detail}</span>}
+          {summary.incompleteLists > 0 && (
+            <span className="sv-recent__incomplete">
+              <WarningAltIcon size={14} />
+              <span>{source !== 'batch' ? 'List may be incomplete'
+                : summary.incompleteLists === 1 ? '1 list may be incomplete' : summary.incompleteLists + ' lists may be incomplete'}</span>
+            </span>
+          )}
         </p>
       </div>
       <CheckOverflowMenu title={title} open={menuOpen} onOpenChange={onMenuOpenChange} actions={actions} />

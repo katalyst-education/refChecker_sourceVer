@@ -139,6 +139,19 @@ describe('reference review', () => {
     expect(screen.getByText(/reference list may be incomplete: 1 of 4 printed entries/i)).toBeVisible()
   })
 
+  it.each([
+    [[23], ': [23].'],
+    [[1, 2, 3, 4, 5, 6, 7], ': [1], [2], [3], [4], [5] and 2 more.'],
+    [undefined, '.'], // saved before the numbers were kept
+  ])('names the missing entries (%s)', (numbers, end) => {
+    data.history.selectedCheck = { ...data.history.selectedCheck,
+      incomplete_extraction: { missing_entries: numbers?.length ?? 1, total_entries: 41, missing_numbers: numbers } }
+    render(<MainPanel />)
+    const notice = screen.getByText(/reference list may be incomplete/i)
+    expect(notice.textContent).toBe('The reference list may be incomplete: ' + (numbers?.length ?? 1) + ' of 41 printed entries could not be extracted' + end)
+    expect(notice.closest('[role="status"]').querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('keeps 36 rows and tiles for 36 UIDs from live through saved detail, including three unnumbered refs', () => {
     const total = 36
     const live = Array.from({ length: total }, (_, index) => ({

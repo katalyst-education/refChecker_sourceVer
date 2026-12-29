@@ -37,11 +37,14 @@ def incomplete_extraction(references) -> Optional[Dict[str, int]]:
     return {'failed_chunks': references.failed_chunks, 'total_chunks': references.total_chunks}
 
 
-def incomplete_extraction_summary(lost: Dict[str, int]) -> str:
+def incomplete_extraction_summary(lost: Dict[str, Any]) -> str:
     """Report missing printed entries or unreadable LLM chunks to the user."""
     if 'missing_entries' in lost:
+        numbers = lost.get('missing_numbers') or []  # Absent in older saved checks.
+        named = ', '.join(f'[{number}]' for number in numbers[:5])
+        more = f' and {len(numbers) - 5} more' if len(numbers) > 5 else ''
         return ('Reference list is incomplete: {missing_entries} of {total_entries} '
-                'printed entries could not be extracted'.format(**lost))
+                'printed entries could not be extracted'.format(**lost) + (f': {named}{more}' if named else ''))
     return ('Reference list is incomplete: {failed_chunks} of {total_chunks} '
             'LLM blocks could not be read'.format(**lost))
 

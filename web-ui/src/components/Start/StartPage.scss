@@ -406,6 +406,8 @@
 .sv-recent__row--good .sv-recent__headline { font-weight: 600; color: var(--sv-tag-green); }
 .sv-recent__row--missing .sv-recent__headline { font-weight: 600; color: var(--sv-tag-red); }
 .sv-recent__detail { color: var(--sv-text-secondary); }
+.sv-recent__incomplete { display: flex; align-items: flex-start; gap: 6px; color: var(--sv-text-primary); }
+.sv-recent__incomplete svg { flex-shrink: 0; margin-block-start: 3px; }
 
 .sv-spinner {
   flex-shrink: 0;

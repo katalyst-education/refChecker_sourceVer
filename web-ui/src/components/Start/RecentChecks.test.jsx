@@ -62,6 +62,18 @@ describe('Recent checks list', () => {
     expect(within(batch).getByText('2 documents · 2 verified')).toBeVisible()
   })
 
+  it('marks checks whose reference list may be incomplete', () => {
+    const lost = { missing_entries: 1, total_entries: 5 }
+    useHistoryStore.setState({ history: [{ ...paper, incomplete_extraction: lost }, { ...pasted, incomplete_extraction: null },
+      { ...child(21), incomplete_extraction: lost }, { ...child(22), incomplete_extraction: lost }] })
+    render(<RecentChecks />)
+
+    expect(within(row('Fixture paper')).getByText('List may be incomplete')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Fixture paper' })).toHaveAccessibleDescription(/List may be incomplete$/)
+    expect(within(row('Pasted text')).queryByText(/may be incomplete/)).toBeNull()
+    expect(within(row('Semester theses')).getByText('2 lists may be incomplete')).toBeVisible()
+  })
+
   it('shows a corrected square and status on a cold history row without opening it', () => {
     useHistoryStore.setState({ history: [{ ...paper, total_refs: 1, results: [ref('verified', { correction_applied: true })] }] })
     render(<RecentChecks />)

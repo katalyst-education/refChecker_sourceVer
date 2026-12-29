@@ -113,9 +113,9 @@ def test_a_silent_numbered_gap_is_saved_with_the_check_but_not_cached(monkeypatc
     first, history = _check(monkeypatch, database, FakeProvider([entries[0], entries[2]]), text, 'text')
     assert first['status'] == 'completed' and first['total_refs'] == 2
     assert first['incomplete_extraction'] == history['incomplete_extraction'] == {
-        'missing_entries': 1, 'total_entries': 3,
+        'missing_entries': 1, 'total_entries': 3, 'missing_numbers': [2],
     }
-    assert '1 of 3 printed entries' in incomplete_extraction_summary(first['incomplete_extraction'])
+    assert '1 of 3 printed entries could not be extracted: [2]' in incomplete_extraction_summary(first['incomplete_extraction'])
 
     again, _ = _check(monkeypatch, database, FakeProvider(entries), text, 'text')
     assert again['total_refs'] == 3 and again['incomplete_extraction'] is None
@@ -153,6 +153,18 @@ def test_a_locked_database_costs_neither_the_check_nor_the_note(monkeypatch, dat
     save.assert_awaited_once()
     assert check['status'] == 'completed' and check['total_refs'] > 0
     assert check['incomplete_extraction'] == LOST
+
+
+@pytest.mark.parametrize('numbers, end', [
+    (None, 'could not be extracted'),  # Saved before the numbers were kept.
+    ([3, 7], 'could not be extracted: [3], [7]'),
+    ([1, 2, 3, 4, 5, 6, 7, 8], 'could not be extracted: [1], [2], [3], [4], [5] and 3 more'),
+])
+def test_the_command_line_names_the_first_missing_entries(numbers, end):
+    lost = {'missing_entries': len(numbers or [1]), 'total_entries': 9}
+    if numbers:
+        lost['missing_numbers'] = numbers
+    assert incomplete_extraction_summary(lost).endswith(end)
 
 
 def test_the_command_line_note_prints_on_a_windows_console():
