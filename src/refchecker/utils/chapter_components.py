@@ -35,7 +35,7 @@ _CHAPTER_DOI = re.compile(r'(?:\.ch\d+(?:\b|$)|/b978[-.])', re.I)
 _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
-_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
+_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|(?:band|part|teil)\b|pp?\.|[12]\d{{3}})', re.I)
 _CARDINALS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 _NUMBER = r"\b\.?\s*(\d+|[ivxlcdm]+|[a-z]|" + '|'.join(_CARDINALS) + r")\b"
 _VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band)' + _NUMBER, re.I)

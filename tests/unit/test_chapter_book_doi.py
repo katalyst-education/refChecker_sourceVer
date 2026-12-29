@@ -331,6 +331,17 @@ def test_part_of_the_named_book_does_not_confirm_another_cited_volume(check, cit
     assert result['status'] != 'verified'
 
 
+@pytest.mark.parametrize('cited, confirmed', [
+    ('Widget Studies, Part II', True), ('Widget Studies, Teil 2', True), ('Widget Studies: Methods and Practice, Part II', True),
+    ('Widget Studies, Part I', False), ('Widget Studies, Teil 1', False)])
+def test_volume_whose_part_is_in_the_registered_subtitle(check, cited, confirmed):
+    """As Crossref registers "Computer Vision – ECCV 2014" with "... Proceedings, Part II"."""
+    book = {**BOOK, 'subtitle': ['Fifth Meeting, Exampletown, Proceedings, Part II']}
+    result = check(_reference(venue=cited), [book], [CHAPTER])
+    assert ('doi' not in _kinds(result)) is confirmed
+    assert 'author' not in _kinds(result)
+
+
 @pytest.mark.parametrize('suffix', ['-20supplement', '.2.ch15', '-2_3', '.2', '_11/suppl', '.ch', '_x1', '20'])
 def test_unknown_doi_suffix_is_no_proof(check, suffix):
     chapter = _work(BOOK_DOI + suffix, CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],
