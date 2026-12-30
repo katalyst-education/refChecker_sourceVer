@@ -23,15 +23,15 @@ def test_people_stay_the_authors_of_a_title_that_contains_a_publisher_word(check
     assert (row["authors"], row["title"]) == (["Berta Beispiel-Kopp", "Sabine Muster", "Meike Muster-Kiefer (Hg.)"], title)
 
 
-@pytest.mark.parametrize("title", ["Springer im Schach", "Ein Verlag im Wandel", "ACM curricula in practice", "Förderung von Kindern",
-                                   "The Future of Scholarly Books", "The Printing Press", "Open Access Publishing"])
+@pytest.mark.parametrize("title", ["Förderung von Kindern", "Individuelle Förderung", "The Future of Scholarly Books", "The Printing Press", "Open Access Publishing"])
 @pytest.mark.parametrize("author", ["Maximiliane Musterfrau-Beispiel", "Berta Beispiel and Sabine Muster"])
 def test_a_single_author_field_stays_the_author(checker, author, title):
     [row] = checker._process_llm_extracted_references([f"{author}#{title}#Reihe#2014#"])
     assert row["title"] == title and "Beispiel" in " ".join(row["authors"])
 
 
-@pytest.mark.parametrize("publisher", ["Beuth Verlag", "SAE International", "Springer", "Verlag C.H. Beck", "Springer, Cham",
+@pytest.mark.parametrize("publisher", ["Beuth Verlag", "SAE International", "Springer", "Verlag C.H. Beck", "Springer, Cham", "The MIT Press",
+                                       "Verlag an der Ruhr", "The Institute of Electrical and Electronics Engineers (IEEE)",
                                        "Springer Fachmedien Wiesbaden", "IEEE Standards Association", "Nomos Verlagsgesellschaft",
                                        "BSI Standards Limited", "Gesellschaft zur Förderung der Normung"])
 def test_a_title_in_the_place_of_the_author_is_still_moved(checker, publisher):

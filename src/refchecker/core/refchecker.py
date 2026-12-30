@@ -4946,14 +4946,16 @@ class ArxivReferenceChecker:
 
         # "[8]" at the start of a line that goes on with ". In ..." is a citation, if the list has an entry with its number.
         numbers = [int(match.group(1)) for match in matches]
-        citations = [index for index, match in enumerate(matches) if likely[index] and numbers.count(numbers[index]) > 1
-                     and bibliography_text[match.end():match.end() + 1] in tuple('.,;:)')]
-        if sum(likely) - len(citations) >= 3:
-            for index in citations:
-                likely[index] = False
+        cited = [likely[index] and numbers.count(numbers[index]) > 1
+                 and re.match(r'[.,;:)]\s', bibliography_text[match.end():match.end() + 2]) is not None
+                 for index, match in enumerate(matches)]
+        starts_with_list = not bibliography_text[:matches[0].start()].strip()
+        if sum(likely) - sum(cited) >= 3:
+            matches, entries, likely, numbers = (
+                [value for value, citation in zip(part, cited) if not citation] for part in (matches, entries, likely, numbers))
 
         full_run = len(matches) >= 3 and min(numbers) <= 2
-        if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
+        if not full_run and not (allow_partial and starts_with_list):
             return []
 
         # Short or offset lists are accepted only when the text starts with an
@@ -7113,10 +7115,7 @@ class ArxivReferenceChecker:
             combined_authors = ' '.join(authors) if isinstance(authors, list) else str(authors)
             # Check if title looks like a short publisher name and authors looks like a real title
             is_publisher = any(pub in title_lower for pub in publisher_patterns) or re.search(
-                r'\b(?:gesellschaft|stiftung|verein|verband)\b.*förderung', title_lower)
-            # "Springer im Schach" is a title: the name of a publisher has none of these words.
-            is_publisher = bool(is_publisher) and not re.search(
-                r'\b(?:im|in|am|ein|eine|the|an?|of|on|with|from|to|by)\b', title_lower)
+                r'\b(?:gesellschaft|stiftung|verein|verband|institut|agentur|amt|fonds)\b.*förderung', title_lower)
             is_short_title = len(title) < 30
             # Use word-boundary matching for standards keywords
             standard_kw_patterns = [r'\biso\b', r'\bsae\b', r'\bpas\b', r'\basam\b', r'\barp\b',

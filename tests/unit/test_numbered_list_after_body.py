@@ -1,4 +1,5 @@
 """A citation at the start of a line of the body is not an entry of the reference list (QA B98, B99)."""
+import re
 import subprocess
 import sys
 
@@ -77,3 +78,16 @@ def test_an_endless_line_without_a_full_stop_does_not_block_the_parser():
         "_make_cli_checker(None, 'cascade')._parse_references_regex('[1] ' + 'Smith and Miller evaluate retrieval ' * 1500)\n"
     )
     subprocess.run([sys.executable, "-c", code], timeout=20, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_a_citation_does_not_cost_a_list_that_starts_later(before):
+    later = [re.sub(r"\d+", lambda number: str(int(number[0]) + 4), line, count=1) for line in LIST]
+    citation = "[6]\n. In 2019, Smith, J. et al. found otherwise in vol. 3, see https://example.org for more."
+    text = "\n".join([citation, *later] if before else [*later, citation])
+    assert _entries(text) == later
+
+
+def test_an_author_that_starts_with_a_full_stop_is_kept():
+    first = "[1] .NET Foundation. 2020. Synthetic title about widgets. Journal of Tests 4, 1 (2020), 1-9."
+    assert _entries(first + "\n" + "\n".join(LIST))[0] == first
