@@ -34,7 +34,7 @@ const ABSTAIN_MESSAGES = {
   'empty input': 'The check needs both paper text and extracted references.',
 }
 
-export default function CitationIntegrity({ checkId, report, onRechecked }) {
+export default function CitationIntegrity({ checkId, report, canRecheck = true, onRechecked }) {
   const [legacy, setLegacy] = useState(null)
   const [recheck, setRecheck] = useState(null)
 
@@ -89,7 +89,7 @@ export default function CitationIntegrity({ checkId, report, onRechecked }) {
             {badge.label}
           </span>
         )}
-        {(inconsistent || issues.length > 0) && checkId > 0 && (
+        {canRecheck && (inconsistent || issues.length > 0) && checkId > 0 && (
           <Button type="button" size="sm" variant="secondary" disabled={checking} onClick={handleRecheck}>
             Re-check
           </Button>

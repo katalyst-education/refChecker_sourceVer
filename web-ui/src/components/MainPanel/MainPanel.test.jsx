@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MainPanel from './MainPanel'
+import { useAuthStore } from '../../stores/useAuthStore'
 
 const data = vi.hoisted(() => ({ check: {}, history: {}, createList: vi.fn() }))
 vi.mock('../../stores/useCheckStore', () => ({
@@ -37,9 +38,12 @@ vi.mock('../Library/ReferenceLibrary', () => ({
 vi.mock('./BatchSummaryView', () => ({ default: () => null }))
 vi.mock('./HealthBadge', () => ({ default: () => null }))
 vi.mock('./RetractionResults', () => ({ default: () => <div>Retraction screening results</div> }))
-vi.mock('./CitationIntegrity', () => ({ default: ({ report }) => <div>Citation numbering {report?.badge?.label}</div> }))
+vi.mock('./CitationIntegrity', () => ({
+  default: ({ report, canRecheck }) => <div>Citation numbering {report?.badge?.label}{canRecheck && <button type="button">Re-check</button>}</div>,
+}))
 
 beforeEach(() => {
+  useAuthStore.setState({ user: null })
   data.check = { status: 'idle', references: [], stats: {}, currentCheckId: null, clearStatusFilter: vi.fn(), statusFilter: [] }
   data.history = { selectedCheckId: 12, selectedCheck: { id: 12, status: 'completed', total_refs: 1, paper_title: 'Paper A', results: [{ id: 'ref-a', title: 'Reference A', status: 'verified', errors: [], warnings: [] }] } }
 })
@@ -96,6 +100,25 @@ describe('library view', () => {
     const onViewChange = vi.fn()
     render(<MainPanel view={null} onViewChange={onViewChange} checkNavigation={1} />)
     expect(onViewChange).not.toHaveBeenCalled()
+  })
+})
+
+// Shared checks are readable for the team, but the server re-checks for the owner only.
+describe('re-checking the citation numbering', () => {
+  it.each([
+    ['the owner', { id: 7 }, 7, true],
+    ['a team member', { id: 8 }, 7, false],
+    ['an admin who does not own the check', { id: 8, is_admin: true }, 7, false],
+    ['the local user', { id: 0 }, null, true],
+    ['the local user of a check saved with an account', { id: 0 }, 7, true],
+    ['a user without sign-in', null, null, true],
+  ])('is decided by ownership for %s', (_who, user, owner, offered) => {
+    useAuthStore.setState({ user })
+    data.history.selectedCheck.user_id = owner
+    render(<MainPanel />)
+
+    expect(screen.getByText(/^Citation numbering/)).toBeInTheDocument()
+    expect(screen.queryAllByRole('button', { name: 'Re-check', hidden: true })).toHaveLength(offered ? 1 : 0)
   })
 })
 

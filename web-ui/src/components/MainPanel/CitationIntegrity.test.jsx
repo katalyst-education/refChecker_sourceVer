@@ -88,6 +88,13 @@ describe('Citation numbering results', () => {
     expect(screen.queryByRole('button', { name: 'Re-check' })).toBeNull()
   })
 
+  it('shows the findings without the action to someone who may only read the check', () => {
+    render(<CitationIntegrity checkId={12} report={inconsistent} canRecheck={false} />)
+
+    expect(screen.getByText(inconsistent.issues[0].detail)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Re-check' })).toBeNull()
+  })
+
   it('offers no action for a check that is not saved yet', () => {
     render(<CitationIntegrity checkId={-1} report={inconsistent} />)
 
