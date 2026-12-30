@@ -11,7 +11,7 @@ const pageImage = () => {
     + `<rect x="${left * 1600}" y="${top * 2263}" width="${(right - left) * 1600}" height="${(bottom - top) * 2263}" fill="#246"/></svg>`;
 };
 
-async function openPreview(page, pageCount) {
+async function openPreview(page, pageCount, { word = WORD, text = 'A synthetic word.' } = {}) {
   const check = { id: 485, paper_title: 'Synthetic page preview', paper_source: 'preview.pdf', source_type: 'file',
     timestamp: new Date().toISOString(), status: 'completed', total_refs: 1,
     results: [{ ref_uid: 'preview-ref', entry_number: 1, title: 'Synthetic reference', status: 'verified' }] };
@@ -25,9 +25,9 @@ async function openPreview(page, pageCount) {
       case '/api/history': return route.fulfill({ json: [{ ...check, results: undefined }] });
       case '/api/history/485': return route.fulfill({ json: check });
       case '/api/preview/485/page-count': return route.fulfill({ json: { count: pageCount } });
-      case '/api/paper-text/485': return route.fulfill({ json: { available: true, text: 'A synthetic word.' } });
+      case '/api/paper-text/485': return route.fulfill({ json: { available: true, text } });
       case '/api/preview/485/locate':
-        return route.fulfill({ json: { results: [{ found: true, page: 1, rects: [WORD], span_index: 0 }] } });
+        return route.fulfill({ json: { results: [{ found: true, page: 1, rects: [word], span_index: 0 }] } });
       case '/api/llm-configs': return route.fulfill({ json: [] });
       default: return route.fulfill({ status: 404, json: {} });
     }
@@ -84,8 +84,9 @@ test('pages of the preview do not cover each other and a match is marked where i
   }
 });
 
-for (const mode of ['search match', 'window centre']) {
-  test(`zoom in keeps the ${mode} in the same place`, async ({ page }) => {
+const ZOOMS = [['in', 'Zoom in (+)', 0, '125%'], ['out', 'Zoom out (−)', 2, '125%'], ['reset', 'Reset zoom / fit', 2, '100%']];
+for (const [mode, [name, control, before100, level]] of ['search match', 'window centre'].flatMap(mode => ZOOMS.map(zoom => [mode, zoom]))) {
+  test(`zoom ${name} keeps the ${mode} in the same place`, async ({ page }) => {
     await openPreview(page, PAGES);
     const images = page.getByAltText(/^Page \d of 3$/);
     for (let index = 0; index < PAGES; index += 1) await images.nth(index).scrollIntoViewIfNeeded();
@@ -98,12 +99,14 @@ for (const mode of ['search match', 'window centre']) {
       await page.getByPlaceholder('Find in document').fill('synthetic word');
       await expect(mark).toHaveCount(1);
       // Let the search's smooth jump finish before setting the scroll position.
-      await expect.poll(() => second.evaluate(element => Math.abs(element.getBoundingClientRect().top))).toBeLessThan(2);
+      await expect.poll(async () => { const { y, height } = await mark.boundingBox(); return Math.abs(y + height / 2 - 375); }).toBeLessThan(3);
     }
+    for (let step = 0; step < before100; step += 1) await page.getByTitle('Zoom in (+)').click();
     await second.evaluate((element, top) => {
       const view = element.closest('[data-page-index]').parentElement.parentElement;
       view.scrollBy({ top: element.getBoundingClientRect().top - top, behavior: 'instant' });
-    }, withMatch ? -35 : -620);
+    }, withMatch ? (before100 ? -350 : -35) : -620);
+    if (withMatch) await expect(mark).toBeInViewport();
     const point = withMatch ? async () => {
       const { x, y, width, height } = await mark.boundingBox();
       return [x + width / 2, y + height / 2];
@@ -112,14 +115,25 @@ for (const mode of ['search match', 'window centre']) {
       return [(innerWidth / 2 - left) / width, (innerHeight / 2 - top) / height];
     });
     const before = await point();
-    await page.getByTitle('Zoom in (+)').click();
-    await expect(page.getByTitle('Reset zoom / fit')).toHaveText('125%');
+    await page.getByTitle(control).click();
+    await expect(page.getByTitle('Reset zoom / fit')).toHaveText(level);
     const after = await point();
-    console.log(`Zoom anchor (${mode}):`, JSON.stringify({ before, after }));
+    console.log(`Zoom anchor (${name}, ${mode}):`, JSON.stringify({ before, after }));
     const tolerance = withMatch ? 2 : 0.003;
     for (const axis of [0, 1]) expect(Math.abs(after[axis] - before[axis])).toBeLessThan(tolerance);
   });
 }
+
+test('a search shows a match low on the page and counts words with ligatures', async ({ page }) => {
+  await openPreview(page, PAGES, { word: [0.4, 0.8, 0.5, 0.812], text: 'Die Ober\uFB02ächenspannung ist de\uFB01niert.' });
+  const images = page.getByAltText(/^Page \d of 3$/);
+  for (let index = 0; index < PAGES; index += 1) await images.nth(index).scrollIntoViewIfNeeded();
+  await page.getByTitle('Find in document').click();
+  await page.getByPlaceholder('Find in document').fill('Oberflächenspannung');
+  await expect(page.getByText('1/1', { exact: true })).toBeVisible();
+  await expect.poll(async () => (await page.getByTitle('Search match').boundingBox()).y).toBeLessThan(700);
+  expect((await page.getByTitle('Search match').boundingBox()).y).toBeGreaterThan(0);
+});
 
 test('a single preview image fits the window', async ({ page }) => {
   await openPreview(page, 0);

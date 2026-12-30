@@ -161,14 +161,15 @@ export function describeCheck(summary, { batch = false } = {}) {
   const unavailable = summary.sourceUnavailable || 0
   const provisional = summary.provisional || 0
   const missing = Math.max(0, unverified - unavailable)
+  const failed = batch && summary.documentsFailed ? plural(summary.documentsFailed, 'document', 'documents') + ' failed' : ''
   if (status === 'in_progress' || status === 'checking' || status === 'pending') {
     const headline = batch ? 'Checking, ' + summary.documentsDone + ' of ' + summary.documents
       : totalRefs > 0 ? 'Checking, ' + processedRefs + ' of ' + totalRefs : 'Finding references…'
     return { tone: 'progress', headline, detail: join([questions ? plural(questions, 'suggestion', 'suggestions') + ' so far' : '',
-      provisional ? plural(provisional, 'reference', 'references') + ' to check again' : '', unavailableText(unavailable - provisional)]) }
+      failed, provisional ? plural(provisional, 'reference', 'references') + ' to check again' : '', unavailableText(unavailable - provisional)]) }
   }
   if (status === 'error') {
-    return { tone: 'missing', headline: 'Check failed.', detail: batch ? plural(summary.documentsFailed, 'document', 'documents') + ' failed' : 'The document could not be checked.' }
+    return { tone: 'missing', headline: 'Check failed.', detail: batch ? failed : 'The document could not be checked.' }
   }
   const scope = batch ? (n) => 'in ' + n + ' of ' + summary.documents + ' documents' : () => ''
   if (status === 'cancelled') {
@@ -176,20 +177,21 @@ export function describeCheck(summary, { batch = false } = {}) {
   }
   if (questions > 0) {
     return { tone: 'questions', headline: plural(questions, 'question', 'questions') + ' for you.',
-      detail: join([scope(summary.documentsWithQuestions), !batch && verified ? verified + ' verified' : '',
+      detail: join([scope(summary.documentsWithQuestions), failed, !batch && verified ? verified + ' verified' : '',
         missing ? missing + ' unverified' : '', unavailableText(unavailable), correctedText]) }
   }
   if (missing > 0) {
     return { tone: 'missing', headline: plural(missing, 'reference likely doesn’t exist.', 'references likely don’t exist.'),
-      detail: join([scope(summary.documentsMissing), verified ? verified + ' verified' : '',
+      detail: join([scope(summary.documentsMissing), failed, verified ? verified + ' verified' : '',
         unavailableText(unavailable), correctedText]) }
   }
   if (unverified > 0) {
     // Every unverified reference is one whose source did not answer.
     return { tone: 'neutral', headline: plural(unverified, 'reference could not be checked.', 'references could not be checked.'),
-      detail: join(['Source unavailable', verified ? verified + ' verified' : '', correctedText]) }
+      detail: join(['Source unavailable', failed, verified ? verified + ' verified' : '', correctedText]) }
   }
-  if (!totalRefs) return { tone: 'neutral', headline: 'No references found.', detail: '' }
+  if (!totalRefs) return { tone: 'neutral', headline: 'No references found.', detail: failed }
+  if (failed) return { tone: 'missing', headline: failed + '.', detail: join([verified ? verified + ' verified' : '', correctedText]) }
   return { tone: 'good', headline: 'All good.', detail: join([batch ? plural(summary.documents, 'document', 'documents') : '', verified || !corrected ? verified + ' verified' : '', correctedText]) }
 }
 

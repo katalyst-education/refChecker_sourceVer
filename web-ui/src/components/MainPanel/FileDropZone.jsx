@@ -54,7 +54,7 @@ export default function FileDropZone({
               <span className="sv-dropzone__title">Drag files here</span>
               <span className="sv-dropzone__hint">
                 or <button type="button" className="no-hover-fx sv-link" disabled={disabled} onClick={(event) => { event.stopPropagation(); choose() }}>choose from your computer</button>
-                {' · Supported: PDF, DOCX, LaTeX, BibTeX, TXT'}
+                {' · Supported: PDF, DOCX, ODT, RTF, Markdown, HTML, LaTeX, BibTeX, TXT'}
               </span>
             </div>
           </>

@@ -306,7 +306,7 @@ export function bannerFor(row) {
     return { strong: 'Corrected by you.', text: list ? ' ' + list + ' set to the published ' + (fields.length > 1 ? 'ones.' : 'one.') : '' }
   }
   const issue = displayIssues(ref)[0]
-  const strong = HEADLINES[issue?.type] || (status === 'error' ? 'Doesn’t match the published record.' : 'Needs your review.')
+  const strong = ref.candidate_identity_assessment?.possible_other_work ? 'The match may be a different work.' : HEADLINES[issue?.type] || (status === 'error' ? 'Doesn’t match the published record.' : 'Needs your review.')
   return {
     strong: directSourceFinding(ref) ? strong.replace('the published record', 'the cited source') : strong,
     text: issue?.details ? ' ' + issue.details : '',

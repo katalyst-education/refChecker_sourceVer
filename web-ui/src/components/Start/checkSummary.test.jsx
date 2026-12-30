@@ -156,6 +156,18 @@ describe('row headlines', () => {
     const running = summarizeBatch([doc(), doc({ status: 'in_progress' })])
     expect(describeCheck(running, { batch: true }).headline).toBe('Checking, 1 of 2')
   })
+
+  it.each([
+    ['questions', { warnings: 2 }, '2 questions for you.', 'in 1 of 3 documents · 1 document failed'],
+    ['likely missing references', { unverified: 1 }, '1 reference likely doesn’t exist.', 'in 1 of 3 documents · 1 document failed · 20 verified'],
+    ['no other finding', {}, '1 document failed.', '20 verified'],
+    ['a running document', { status: 'in_progress' }, 'Checking, 2 of 3', '1 document failed'],
+  ])('names a failed document of a batch next to %s', (_name, extra, headline, detail) => {
+    const counts = { error: 0, warning: 0, corrected: 0, verified: 10, unverified: 0, pending: 0 }
+    const failed = { ...base, counts: { ...counts, verified: 0 }, status: 'error', totalRefs: 0, processedRefs: 0, verified: 0 }
+    const batch = summarizeBatch([failed, { ...base, counts }, { ...base, counts, ...extra }])
+    expect(describeCheck(batch, { batch: true })).toMatchObject({ headline, detail })
+  })
 })
 
 describe('strip and time helpers', () => {

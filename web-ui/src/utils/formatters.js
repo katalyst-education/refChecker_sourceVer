@@ -747,6 +747,7 @@ export function hasUnresolvedIdentity(ref) {
   const identity = ref.candidate_identity_assessment || {}
   return identity.status === 'same_work_identifier_conflict'
     || Boolean(identity.conflicting_identifiers?.length)
+    || identity.possible_other_work === true
     || identity.type_assessment?.status === 'incompatible'
     || [...(ref.errors || []), ...(ref.warnings || [])].some(issue => (
       ['identifier_conflict', 'publication_type_conflict'].includes(issue.metadata_classification)

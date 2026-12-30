@@ -63,8 +63,10 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   const zoomAnchor = useRef(null)
 
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
-  const zoomIn = () => {
-    if (zoom >= ZOOM_MAX) return
+  // Zooms and keeps the visible search match, or else the centre of the window, where it is.
+  const zoomTo = (level) => {
+    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, +level.toFixed(2)))
+    if (next === zoom) return
     const view = scrollRef.current
     if (view && pageRefs.current.length) {
       const { left, top } = view.getBoundingClientRect()
@@ -88,8 +90,10 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
         zoomAnchor.current = { page: anchorPage, x, y, u: (x - box.left) / box.width, v: (y - box.top) / box.height }
       }
     }
-    setZoom(z => Math.min(ZOOM_MAX, +(z + ZOOM_STEP).toFixed(2)))
+    setZoom(next)
   }
+  const zoomIn = () => zoomTo(zoom + ZOOM_STEP)
+  const zoomOut = () => zoomTo(zoom - ZOOM_STEP)
   useLayoutEffect(() => {
     const anchor = zoomAnchor.current
     zoomAnchor.current = null
@@ -101,7 +105,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
       behavior: 'instant', // Do not animate the compensation with the viewer's smooth scrolling.
     })
   }, [zoom])
-  const zoomOut = () => setZoom(z => Math.max(ZOOM_MIN, +(z - ZOOM_STEP).toFixed(2)))
   // R31: trackpad/touch pinch-to-zoom on the per-ref overlay page image, via the
   // SAME shared hook the native DocumentViewer uses (ctrl+wheel + WebKit gesture
   // events, non-passive so the browser's own page zoom never engages).
@@ -154,10 +157,12 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   // Recompute matches when the query changes. Estimate each match's page from
   // its character offset (chars are roughly evenly distributed across pages).
   useEffect(() => {
-    const q = (findQuery || '').trim().toLowerCase()
+    // PDF text can hold ligatures ("ﬂ") and other compatibility forms; the server finds them as well.
+    const plain = value => value.normalize('NFKC').toLowerCase()
+    const q = plain((findQuery || '').trim())
     const text = docTextRef.current
     if (q.length < 2 || !text) { setMatches([]); setCurrentMatch(0); return }
-    const lower = text.toLowerCase()
+    const lower = plain(text)
     const pages = Math.max(1, pageCount || 1)
     const out = []
     let i = 0
@@ -196,7 +201,11 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
             }
           }
           setFindHl(byPage)
-          if (firstPage !== null) setTimeout(() => jumpToPage(firstPage), 60)
+          if (firstPage !== null) setTimeout(() => {
+            const mark = pageRefs.current[firstPage]?.querySelector('[data-find-match]')
+            if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            else jumpToPage(firstPage)
+          }, 60)
         })
         .catch(() => { /* find-highlight is best-effort; ignore lookup errors */ })
     }, 350)
@@ -242,7 +251,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
       if (e.key === 'Escape') { if (findOpen) { setFindOpen(false); setFindQuery('') } else onClose() }
       else if (e.key === '+' || e.key === '=') { zoomIn() }
       else if (e.key === '-' || e.key === '_') { zoomOut() }
-      else if (e.key === '0') { setZoom(1) }
+      else if (e.key === '0') { zoomTo(1) }
       else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         if (pageCount > 1) jumpToPage(Math.min(activePage + 1, pageCount - 1))
       } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
@@ -316,7 +325,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
           zoom={zoom}
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}
-          onReset={() => setZoom(1)}
+          onReset={() => zoomTo(1)}
           min={ZOOM_MIN}
           max={ZOOM_MAX}
           dark

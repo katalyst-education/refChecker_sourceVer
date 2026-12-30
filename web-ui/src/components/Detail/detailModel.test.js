@@ -118,6 +118,13 @@ describe('verifiedAuthorsOffer', () => {
     expect(verifiedAuthorsOffer(rowOf({ errors: [{ ...authorIssue, actual_value: authorIssue.cited_value }] }))).toBeNull()
     expect(verifiedAuthorsOffer(buildDetailRows([reference(2)])[0])).toBeNull()
   })
+
+  it('offers nothing and says so when the match may be another work', () => {
+    const row = rowOf({ candidate_identity_assessment: { status: 'same_work', possible_other_work: true } })
+    expect(verifiedAuthorsOffer(row)).toBeNull()
+    expect(bannerFor(row).strong).toBe('The match may be a different work.')
+    expect(bannerFor(rowOf({})).strong).not.toBe('The match may be a different work.')
+  })
 })
 
 describe('startPhaseText', () => {
