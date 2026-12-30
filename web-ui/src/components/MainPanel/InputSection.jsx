@@ -17,11 +17,7 @@ import { appendReferenceFiles } from '../../utils/referenceFiles'
 import { preferredDroppedFile } from '../../utils/uploadFiles'
 import { parseBulkSources, refusedBulkLines } from '../../utils/paperSources'
 import { providerRequiresKey } from '../../utils/llmProviders'
-
-function getConfigApiKey(keyStore, config) {
-  if (!config) return null
-  return keyStore.getKey(`llm:${config.id}`) || keyStore.getKey(config.provider)
-}
+import { getConfigApiKey } from '../../utils/savedCheckLlm'
 
 const MODES = [
   { id: 'file', label: 'Upload file', Icon: UploadIcon },

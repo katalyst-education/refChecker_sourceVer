@@ -242,10 +242,10 @@ async def _user(api_main, db, pid):
                              provider="github", is_admin=False)
 
 
-def _start_text(api_main, owner, text):
+def _start_text(api_main, owner, text, use_llm=True):
     return _run(api_main.start_check(
         source_type="text", source_value=None, file=None, source_text=text,
-        llm_config_id=None, llm_provider="anthropic", llm_model=None, use_llm=True,
+        llm_config_id=None, llm_provider="anthropic", llm_model=None, use_llm=use_llm,
         api_key=None, semantic_scholar_api_key=None,
         current_user=owner, http_request=_make_request(),
     ))
@@ -350,7 +350,7 @@ def test_pasted_text_outlives_the_temp_folder_and_a_cleared_cache(api_env, texts
     api_main, db, _ = api_env
     owner = _run(_user(api_main, db, "b89-keep"))
     text = "Durable, D. (2024). Pasted entry.\n"
-    check_id = _start_text(api_main, owner, text)["check_id"]
+    check_id = _start_text(api_main, owner, text, use_llm=False)["check_id"]
 
     shutil.rmtree(texts_dir)
     _run(db.set_setting("cache_dir", str(tmp_path / "data")))  # Even next to the other data.

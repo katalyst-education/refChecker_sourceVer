@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RecentChecks from './RecentChecks'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
+import { useConfigStore } from '../../stores/useConfigStore'
+import { useKeyStore } from '../../stores/useKeyStore'
 
 const api = vi.hoisted(() => ({
   getFolders: vi.fn(), moveFolderChecks: vi.fn(), createFolder: vi.fn(), recheck: vi.fn(), recheckBatch: vi.fn(),
@@ -402,9 +404,57 @@ describe('Recent checks overflow menu', () => {
     render(<RecentChecks />)
     fireEvent.click(within(openMenu('Fixture paper')).getByRole('menuitem', { name: 'Check again' }))
     await waitFor(() => expect(actions.fetchHistory).toHaveBeenCalled())
-    expect(api.recheck).toHaveBeenCalledWith(8)
+    expect(api.recheck).toHaveBeenCalledWith(8, {})
     expect(useCheckStore.getState().registerSession).toHaveBeenCalledWith('new-session', 30)
     expect(actions.addToHistory).toHaveBeenCalledWith(expect.objectContaining({ id: 30, status: 'in_progress' }))
+  })
+
+  describe('checking again with the settings of the first run', () => {
+    const llm = { llm_provider: 'openai', llm_model: 'synthetic-large' }
+    const profile = (id, extra = {}) => ({ id, provider: 'openai', model: 'synthetic-large', is_default: false, ...extra })
+    const again = (title) => {
+      render(<RecentChecks />)
+      fireEvent.click(within(openMenu(title)).getByRole('menuitem', { name: 'Check again' }))
+    }
+    beforeEach(() => {
+      useConfigStore.setState({ configs: [profile(5), profile(4, { model: 'other' }), profile(3, { is_default: true })] })
+      useKeyStore.setState({ keys: { 'llm:5': 'key-5', 'llm:4': 'key-4', 'llm:3': 'key-3', semantic_scholar: 'key-ss', springer_nature: 'key-sn' } })
+      useHistoryStore.setState({ history: [{ ...paper, ...llm }, { ...child(21), ...llm }, { ...child(22), ...llm }] })
+    })
+    afterEach(() => {
+      useConfigStore.setState({ configs: [] })
+      useKeyStore.setState({ keys: {} })
+    })
+    const keys = { llm_config_id: 3, api_key: 'key-3', semantic_scholar_api_key: 'key-ss', springer_nature_api_key: 'key-sn' }
+
+    it('sends the browser keys for the matching profile of a check', async () => {
+      api.recheck.mockResolvedValue({ data: { session_id: 'new-session', check_id: 30 } })
+      again('Fixture paper')
+      await waitFor(() => expect(api.recheck).toHaveBeenCalledWith(8, keys))
+    })
+
+    it('sends them for the original profile of a batch, even when it is not the default', async () => {
+      useHistoryStore.setState({ history: [{ ...child(21), ...llm, llm_config_id: '5' }] })
+      api.recheckBatch.mockResolvedValue({ data: { checks: [{ session_id: 's', check_id: 31 }] } })
+      again('Semester theses')
+      expect(await screen.findByText('Checking “Semester theses” again.')).toBeVisible()
+      expect(api.recheckBatch).toHaveBeenCalledWith('b1', { ...keys, llm_config_id: 5, api_key: 'key-5' })
+    })
+
+    it('sends no LLM key for a check that ran without LLM', async () => {
+      useHistoryStore.setState({ history: [paper] })
+      api.recheck.mockResolvedValue({ data: { session_id: 'new-session', check_id: 30 } })
+      again('Fixture paper')
+      await waitFor(() => expect(api.recheck).toHaveBeenCalledWith(8, { semantic_scholar_api_key: 'key-ss', springer_nature_api_key: 'key-sn' }))
+    })
+
+    it('shows why the check could not start', async () => {
+      const detail = 'The LLM profile of this check (openai / synthetic-large) is no longer available. Start a new check with the profile you want to use.'
+      api.recheck.mockRejectedValue({ response: { status: 409, data: { detail } } })
+      again('Fixture paper')
+      expect(await screen.findByText(detail)).toBeVisible()
+      expect(actions.addToHistory).not.toHaveBeenCalled()
+    })
   })
 
   it('renames a check with the existing label update', async () => {

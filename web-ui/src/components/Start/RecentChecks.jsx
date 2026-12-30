@@ -7,6 +7,7 @@ import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 import { sourceCountText, summarizeHealth } from '../../utils/databaseHealth'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { savedCheckLlm } from '../../utils/savedCheckLlm'
 import ShareModal from '../Modals/ShareModal'
 import RecentCheckRow from './RecentCheckRow'
 import StartDialog from './StartDialog'
@@ -82,7 +83,7 @@ export default function RecentChecks({ onOpenCheck }) {
       const result = outcome || (success && { tone: 'info', text: success })
       if (result) setNotice(result)
     } catch (failed) {
-      logger.error('RecentChecks', fallback, failed)
+      logger.error('RecentChecks', fallback, { status: failed?.response?.status })
       const text = failure(failed, fallback)
       if (dialog) setDialog(current => current && { ...current, error: text })
       else setNotice({ tone: 'error', text })
@@ -132,14 +133,16 @@ export default function RecentChecks({ onOpenCheck }) {
   }, null, 'The check could not be moved.')
   const recheck = (row) => perform(async () => {
     const { registerSession } = useCheckStore.getState()
+    // The checks of a batch start with one profile.
+    const keys = { ...savedCheckLlm(row.checks[0]), ...api.databaseCredentials() }
     if (row.type === 'batch') {
-      const { data } = await api.recheckBatch(row.batchId)
+      const { data } = await api.recheckBatch(row.batchId, keys)
       for (const check of data?.checks || []) registerSession(check.session_id, check.check_id)
     } else {
-      const { data } = await api.recheck(row.item.id)
+      const { data } = await api.recheck(row.item.id, keys)
       registerSession(data.session_id, data.check_id)
-      const { paper_title, paper_source, source_type, llm_provider, llm_model } = row.item
-      store().addToHistory({ id: data.check_id, paper_title, paper_source, source_type, llm_provider, llm_model, custom_label: null,
+      const { paper_title, paper_source, source_type, llm_provider, llm_model, llm_config_id } = row.item
+      store().addToHistory({ id: data.check_id, paper_title, paper_source, source_type, llm_provider, llm_model, llm_config_id, custom_label: null,
         session_id: data.session_id, status: 'in_progress', timestamp: new Date().toISOString(),
         total_refs: 0, errors_count: 0, warnings_count: 0, unverified_count: 0 })
     }

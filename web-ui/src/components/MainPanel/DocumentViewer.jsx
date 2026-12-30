@@ -448,8 +448,9 @@ export default function DocumentViewer({
           {!state.loading && state.error && (<div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>{state.error}</div>)}
           {!state.loading && !state.error && !state.available && (
             <div style={{ color: 'var(--color-text-secondary)', fontSize: 14 }}>
-              The original document text isn’t available for this check (a structured source, or the cached
-              file was cleared). Re-run the check to view it in context.
+              {sourceType === 'text'
+                ? 'The pasted text of this check is no longer stored. Paste the text again in a new check to view it in context.'
+                : 'The original document text isn’t available for this check (a structured source, or the cached file was cleared). Re-run the check to view it in context.'}
             </div>
           )}
           {!state.loading && !state.error && state.available && (

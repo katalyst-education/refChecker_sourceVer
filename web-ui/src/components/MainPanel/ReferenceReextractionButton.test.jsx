@@ -1,5 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { useConfigStore } from '../../stores/useConfigStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useKeyStore } from '../../stores/useKeyStore'
 import { useReferenceSearchStore } from '../../stores/useReferenceSearchStore'
 import { cancelReferenceSearch, getReferenceReextractions, startReferenceReextraction } from '../../utils/api'
 import ReferenceReextractionButton from './ReferenceReextractionButton'
@@ -28,9 +31,25 @@ it('starts one central operation for errors and unverified references', async ()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Re-check open references (2)' })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: 'Re-check open references (2)' }))
 
-  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25))
+  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, {}))
   expect(await screen.findByRole('button', { name: 'Re-checking open references…' })).toBeDisabled()
   expect(useReferenceSearchStore.getState().getForReference(25, 'check:reextract-errors').operation_id).toBe('batch-1')
+})
+
+it('sends the browser key for the profile of the check', async () => {
+  useHistoryStore.setState({ selectedCheck: { id: 25, llm_provider: 'openai', llm_model: 'synthetic-large' } })
+  useConfigStore.setState({ configs: [{ id: 5, provider: 'openai', model: 'synthetic-large' }] })
+  useKeyStore.setState({ keys: { 'llm:5': 'browser-key' } })
+  startReferenceReextraction.mockResolvedValue({ data: {} })
+  render(<ReferenceReextractionButton checkId={25} references={references} />)
+  const button = screen.getByRole('button', { name: 'Re-check open references (2)' })
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.click(button)
+
+  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, { llm_config_id: 5, api_key: 'browser-key' }))
+  useHistoryStore.setState({ selectedCheck: null })
+  useConfigStore.setState({ configs: [] })
+  useKeyStore.setState({ keys: {} })
 })
 
 it('disables re-extraction when there are no eligible references', () => {

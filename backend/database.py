@@ -534,6 +534,7 @@ class Database:
                     removed_references_json TEXT,
                     llm_provider TEXT,
                     llm_model TEXT,
+                    llm_config_id TEXT,
                     extraction_method TEXT,
                     status TEXT DEFAULT 'completed',
                     team_id INTEGER REFERENCES teams(id)
@@ -852,6 +853,8 @@ class Database:
             recompute_history_counts = True
         if "refs_verified" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN refs_verified INTEGER DEFAULT 0")
+        if "llm_config_id" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN llm_config_id TEXT")
         if "extraction_method" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN extraction_method TEXT")
         if "thumbnail_path" not in columns:
@@ -1330,7 +1333,7 @@ class Database:
                 "id, paper_title, paper_source, custom_label, timestamp, "
                 "total_refs, errors_count, warnings_count, suggestions_count, unverified_count, "
                 "refs_with_errors, refs_with_warnings_only, refs_with_suggestions_only, refs_verified, "
-                "llm_provider, llm_model, "
+                "llm_provider, llm_model, llm_config_id, "
                 "status, source_type, batch_id, batch_label, "
                 "bibliography_source_kind, original_filename, results_json, reference_lists_json, provider_health_json, "
                 "incomplete_extraction_json, removed_references_json IS NOT NULL AS has_removed_references"
@@ -1549,24 +1552,26 @@ class Database:
                                     paper_identifier_value: Optional[str] = None,
                                     paper_key: Optional[str] = None,
                                     batch_size: Optional[int] = None,
-                                    *, pending_folder_id: Optional[int] = None) -> int:
+                                    *, pending_folder_id: Optional[int] = None,
+                                    llm_config_id: Optional[int | str] = None) -> int:
         """Create a pending check entry before verification starts"""
         async with aiosqlite.connect(self.db_path) as db:
             cursor = await db.execute("""
                 INSERT INTO check_history
                 (paper_title, paper_source, source_type, total_refs, errors_count, warnings_count,
-                 suggestions_count, unverified_count, results_json, llm_provider, llm_model,
+                 suggestions_count, unverified_count, results_json, llm_provider, llm_model, llm_config_id,
                  status,
                  batch_id, batch_label, original_filename, user_id, started_at, input_bytes,
                  source_host, paper_identifier_type, paper_identifier_value, paper_key, batch_size,
                  pending_folder_id)
-                VALUES (?, ?, ?, 0, 0, 0, 0, 0, '[]', ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, 0, 0, 0, 0, 0, '[]', ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 paper_title,
                 paper_source,
                 source_type,
                 llm_provider,
                 llm_model,
+                llm_config_id,
                 batch_id,
                 batch_label,
                 original_filename,
@@ -4589,7 +4594,7 @@ class Database:
                 SELECT id, paper_title, paper_source, custom_label, timestamp,
                        total_refs, errors_count, warnings_count, suggestions_count, unverified_count,
                        refs_with_errors, refs_with_warnings_only, refs_verified,
-                      llm_provider, llm_model,
+                      llm_provider, llm_model, llm_config_id,
                       status, failure_class, source_type, batch_id, batch_label,
                       bibliography_source_kind, original_filename, provider_health_json, reference_lists_json
                 FROM check_history

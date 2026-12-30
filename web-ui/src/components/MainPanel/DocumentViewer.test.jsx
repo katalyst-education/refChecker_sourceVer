@@ -90,6 +90,12 @@ describe('DocumentViewer focus zoom (R12)', () => {
   })
 })
 
+it('asks for a lost pasted text instead of a new run that could not read it', async () => {
+  render(<DocumentViewer checkId={5} sourceType="text" onClose={vi.fn()} />)
+  expect(await screen.findByText(/pasted text of this check is no longer stored\. Paste the text again in a new check/)).toBeInTheDocument()
+  expect(screen.queryByText(/Re-run the check/)).toBeNull()
+})
+
 it('does not highlight a repeated citation passage at an arbitrary location', async () => {
   const quote = 'A repeated passage can have more than one anchor.'
   getPaperTextMock.mockResolvedValueOnce({ data: { text: quote + ' Then: ' + quote, available: true } })
