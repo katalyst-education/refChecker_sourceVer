@@ -32,6 +32,7 @@ import re
 import threading
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
+from refchecker.utils.chapter_components import record_in_book
 from refchecker.utils.doi_utils import (
     compare_dois, doi_request_path, extract_doi_from_url, normalize_doi, validate_doi_resolves,
 )
@@ -400,10 +401,20 @@ class CrossRefReferenceChecker:
     def _search_candidates(self, results, reference):
         """Normalize search results for the shared title and author comparators."""
         works = [work for work in map(_normalize_crossref_work, results) if work and work.get('title')]
-        for work in _without_notices(works, reference):
+        works = _without_notices(works, reference)
+        for work in works:
             work['publication_year'] = self.extract_best_publication_year(work)
             work['authors'] = self._crossref_author_names(work.get('author', []))
-            yield work
+        books = reference.get('_containing_books')
+        if books:
+            # "Introduction" exists in countless books. Prefer the part of the cited one;
+            # elsewhere only a distinctive title with a shared author can be the cited work.
+            title = reference.get('title') or ''
+            parts = [work for work in works if any(record_in_book(work, book) for book in books)
+                     and compare_titles_with_latex_cleaning(title, work['title']) >= SIMILARITY_THRESHOLD]
+            works = parts or [work for work in works if len(title.split()) > 3
+                              and self._has_any_author_match(reference.get('authors') or [], work['authors'])]
+        yield from works
 
     def _pick_locator_match(self, results, locator, title, authors, year):
         """Identify a single work with corroborating publication, title, and author data."""
@@ -925,11 +936,12 @@ class CrossRefReferenceChecker:
                     best_match, best_score = find_best_match(list(candidates), cmp_title, year, authors)
                     if best_match and best_score >= threshold:
                         candidate_authors = best_match.get('authors', [])
+                        books = reference.get('_containing_books') or ()
                         if not (
                             authors
                             and candidate_authors
                             and not self._has_any_author_match(authors, candidate_authors)
-                        ):
+                        ) or any(record_in_book(best_match, book) for book in books):
                             work_data = best_match
                             logger.info(
                                 "[DOI_TRACE] stage=crossref_bibliographic_fallback "

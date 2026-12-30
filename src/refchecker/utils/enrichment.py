@@ -40,6 +40,8 @@ import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
+from refchecker.utils.unicode_utils import repair_utf8_read_as_latin1
+
 logger = logging.getLogger(__name__)
 
 
@@ -134,7 +136,7 @@ def _extract_author_profiles(authorships: List[Dict[str, Any]]) -> List[Dict[str
             name = (f"{given} {family}".strip() if given or family else None)
         if not name:
             continue
-        entry: Dict[str, Any] = {'name': name}
+        entry: Dict[str, Any] = {'name': repair_utf8_read_as_latin1(name)}
         if auth.get('s2_author_id'):
             entry['s2_author_id'] = str(auth['s2_author_id'])
         oa_id = _short_id(author.get('id'))

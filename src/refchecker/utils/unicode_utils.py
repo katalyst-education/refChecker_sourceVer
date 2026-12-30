@@ -83,6 +83,22 @@ def safe_encode_decode(text: str, encoding: str = 'utf-8', errors: str = 'replac
         return text
 
 
+def repair_utf8_read_as_latin1(text: str) -> str:
+    """Return the text whose UTF-8 bytes were read as Latin-1 or Windows-1252, else the input.
+
+    Unlike fix_mojibake, this replaces nothing by pattern: the whole text has
+    to be valid UTF-8 again, so a real "Ã" as in "JOÃO" stays. Only Latin
+    letters count as repaired, and a no-break space is taken as such: "JOSÉ"
+    followed by one is valid UTF-8 by accident.
+    """
+    try:
+        repaired = b''.join(char.encode('latin-1' if char <= 'ÿ' else 'cp1252') for char in text).decode('utf-8')
+    except UnicodeError:
+        return text
+    plausible = '\xa0' not in text and all(char < '\x80' or 'À' <= char <= 'ſ' for char in repaired)
+    return repaired if plausible else text
+
+
 def fix_mojibake(text: str) -> str:
     """
     Attempt to fix common mojibake (character encoding corruption) issues.

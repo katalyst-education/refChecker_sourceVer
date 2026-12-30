@@ -101,8 +101,13 @@ History:
         that names both its proceedings and its series.
    39 - do not store the DOI, arXiv ID or PubMed ID of an earlier match as
         the identifier of the citation when a new search finds another work.
+   40 - check a chapter or paper cited with the DOI of its book or
+        proceedings against its own record instead of the editors, keep a DOI
+        finding unless an ISBN or DOI proves that it belongs to that book,
+        report it as unverified when only the book is found, and repair
+        OpenAlex author names whose UTF-8 was read as Latin-1.
 """
 
-VERIFICATION_LOGIC_VERSION = 39
+VERIFICATION_LOGIC_VERSION = 40
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

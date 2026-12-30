@@ -48,9 +48,11 @@ from refchecker.utils.book_editions import assess_book_edition, is_book_citation
 from refchecker.utils.candidate_identity import (
     assess_document_type_compatibility, assess_identifier_consistency, candidate_identity_findings,
 )
+from refchecker.utils.chapter_components import cited_part, containing_book, record_in_book
 from refchecker.utils.contributors import assess_contributors, author_names, normalize_contributor_record
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.doi_utils import doi_request_path, extract_cited_doi, normalize_doi
+from refchecker.utils.error_utils import format_doi_mismatch
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.reference_metadata import recover_cited_book_fields
 from refchecker.utils.publication_fields import compare_publication_fields, journal_citation_locator
@@ -901,6 +903,8 @@ class EnhancedHybridReferenceChecker:
         if not isinstance(data, dict):
             return {'status': 'uncertain', 'reason': 'candidate has no structured metadata'}
 
+        reference = self._as_cited_part(reference, data)
+        in_cited_book = self._in_cited_book(reference, data)
         cited_ids = self._candidate_identifier_values(reference)
         candidate_ids = self._candidate_identifier_values(data)
         identifier_assessment = assess_identifier_consistency(cited_ids, candidate_ids)
@@ -977,7 +981,14 @@ class EnhancedHybridReferenceChecker:
         elif weak_title:
             status = 'wrong_match'
             reason = f"title similarity is only {title_similarity:.2f}"
-        elif short_title and has_author_overlap is False:
+        elif reference.get('_containing_books') and not in_cited_book and (
+            short_title or has_author_overlap is not True
+            # A record filed under the DOI of the book tells nothing about the DOI of the part.
+            or any(book['doi'] in candidate_ids.get('doi', ()) for book in reference['_containing_books'])
+        ):
+            status = 'wrong_match'
+            reason = 'not shown to be a part of the cited book'
+        elif short_title and has_author_overlap is False and not in_cited_book:
             status = 'wrong_match'
             reason = 'generic title with no personal-author overlap'
         elif year_gap is not None and year_gap >= 5 and has_author_overlap is False:
@@ -999,7 +1010,7 @@ class EnhancedHybridReferenceChecker:
                 reason = 'identifier aliases require independent work-identity evidence'
 
         if type_assessment['status'] == 'incompatible':
-            if strong_identifier_match and status != 'wrong_match':
+            if (strong_identifier_match or in_cited_book) and status != 'wrong_match':
                 status = 'same_work_type_conflict'
                 reason += '; explicit publication types conflict'
             else:
@@ -1019,10 +1030,25 @@ class EnhancedHybridReferenceChecker:
             'type_assessment': type_assessment,
         }
 
+    @staticmethod
+    def _as_cited_part(reference, data):
+        """Leave out the cited DOI when verification found that it names the containing book."""
+        if isinstance(data, dict) and '_containing_books' not in reference:
+            for book in data.get('_containing_books') or ():
+                reference = cited_part(reference, book)
+        return reference
+
+    @staticmethod
+    def _in_cited_book(reference, data):
+        """Whether identifiers prove that the candidate is a part of a book whose DOI was cited."""
+        return isinstance(data, dict) and any(
+            record_in_book(data, book) for book in reference.get('_containing_books') or ())
+
     def _admit_candidate(self, reference, data, findings, api_name=None):
         """Apply the shared identity gate to every provider and fallback result."""
         if isinstance(data, dict) and '_arxiv_verification_attempts' in data:
             data = {key: value for key, value in data.items() if key != '_arxiv_verification_attempts'}
+        reference = self._as_cited_part(reference, data)
         data, findings = assess_contributors(reference, data, findings or [])
         identity = self._assess_candidate_identity(reference, data)
         direct_source = isinstance(data, dict) and bool(data.get('web_metadata') or data.get('github_metadata'))
@@ -1031,7 +1057,7 @@ class EnhancedHybridReferenceChecker:
         ).get('status') != 'incompatible':
             identity = dict(identity, bibliographic_status=identity['status'], status='direct_source',
                             reason='the cited URL was assessed by its dedicated source checker')
-        incompatible_metadata = (isinstance(data, dict) and not direct_source
+        incompatible_metadata = (isinstance(data, dict) and not direct_source and not self._in_cited_book(reference, data)
                                  and self._is_wrong_paper_match(reference, data, findings, api_name or 'candidate'))
         if incompatible_metadata and identity['status'] != 'wrong_match':
             identity = dict(identity, status='wrong_match',
@@ -1822,6 +1848,17 @@ class EnhancedHybridReferenceChecker:
             with provider_http.request_scope(check_cancelled=self._raise_if_cancelled if cancellable else None):
                 verified_data, errors, url = api_instance.verify_reference(reference)
             self._raise_if_cancelled()
+            # A DOI that another database suggested (see _try_crossref_with_doi_hint) was not cited.
+            cited_doi = reference.get('_cited_doi')
+            book = cited_doi and cited_doi == extract_cited_doi(reference) and containing_book(reference, verified_data)
+            if book:
+                self._emit_database_event(
+                    database=api_name, label=self._format_api_name(api_name),
+                    status='rejected_wrong_paper', reason='the cited DOI names the containing book',
+                    duration_ms=round((time.time() - start_time) * 1000),
+                    candidate=self._database_trace_summary(verified_data, url),
+                )
+                raise self._ContainingBookCited(book)
             if api_name == 'arxiv_citation' and isinstance(verified_data, dict):
                 from refchecker.utils.url_utils import extract_arxiv_id_from_url
                 returned_id = extract_arxiv_id_from_url(url)
@@ -3531,11 +3568,78 @@ class EnhancedHybridReferenceChecker:
     class _SemanticScholarNeeded(BaseException):
         """The databases asked without Semantic Scholar did not settle the reference."""
 
+    class _ContainingBookCited(BaseException):
+        """The cited DOI names the book or proceedings volume that contains the cited work."""
+
+        def __init__(self, book):
+            super().__init__(book['title'])
+            self.book = book
+
     def _answers_of_call(self, reference) -> Optional[Dict[Any, Any]]:
         token = reference.get(self._CALL_KEY) if isinstance(reference, dict) else None
         return self._call_answers.get(token) if token else None
 
     def verify_reference(
+        self,
+        reference: Dict[str, Any],
+        force_all_databases: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
+        """Verify a reference; a part cited with the DOI of its book is checked as that part."""
+        while True:
+            try:
+                data, findings, url = self._verify_cited_work(reference, force_all_databases)
+                break
+            except self._ContainingBookCited as cited:
+                # Ends: each round removes the cited DOI that named the book.
+                reference = cited_part(reference, cited.book)
+                logger.info("[DATABASE_TRACE] stage=containing_book_doi title=%r book=%r",
+                            reference.get('title'), cited.book)
+        books = reference.get('_containing_books')
+        if not books:
+            return data, findings, url
+        if not isinstance(data, dict):
+            return None, self._only_containing_book_found(books[0], findings), url
+        # Crossref spells the key "DOI"; the retraction check reads "doi" and must not ask for the book.
+        data = dict(data, _containing_books=books, doi=data.get('doi') or data.get('DOI'))
+        return data, [*(findings or []), *(self._book_doi_finding(book, data) for book in books)], url
+
+    def _book_doi_finding(self, book, data):
+        """Judge a cited DOI that names a book: a note when the part found is proven to be in it, else a mismatch."""
+        if record_in_book(data, book):
+            return {
+                'info_type': 'containing_book_doi',
+                'info_details': f"The cited DOI {book['doi']} identifies the whole book \"{book['title']}\". "
+                                'The cited part was checked against its own record.',
+                'metadata_classification': 'containing_book_doi',
+            }
+        doi = self._candidate_identifiers(data).get('doi')
+        return {
+            'warning_type': 'doi',
+            'warning_details': format_doi_mismatch(book['doi'], doi or 'not in the matched record'),
+            'cited_value': book['doi'], 'actual_value': doi,
+            **({'ref_doi_correct': doi} if doi else {'correction_supported': False}),
+        }
+
+    @staticmethod
+    def _only_containing_book_found(book, findings):
+        """Report a cited part as unverified because only its book was found.
+
+        The editors of the book say nothing about the authors of the part. A
+        source that did not answer keeps its own reason, so the reference is
+        checked again.
+        """
+        finding = next((item for item in findings or [] if item.get('error_type') == 'unverified'),
+                       {'error_type': 'unverified', 'error_details': ''})
+        reason = finding.get('verification_reason')
+        return [
+            dict(finding, error_details=(
+                f"Only the book \"{book['title']}\" was found under the cited DOI, not the cited part itself. "
+                f"{finding.get('error_details') or ''}").strip(),
+                verification_reason=reason if reason in ('provider_failure', 'timeout') else 'containing_book_only'),
+            *(item for item in findings or [] if item is not finding),
+        ]
+
+    def _verify_cited_work(
         self,
         reference: Dict[str, Any],
         force_all_databases: bool = False,
@@ -3665,7 +3769,8 @@ class EnhancedHybridReferenceChecker:
                 setattr(checker, name, None)
         # Per-call attempts stay separate from the stored citation and from
         # concurrent checks using this checker instance.
-        reference = dict(reference, _arxiv_verification_attempts=[], **(call_state or {}))
+        reference = dict(reference, _arxiv_verification_attempts=[], _cited_doi=extract_cited_doi(reference),
+                         **(call_state or {}))
 
         # Configuration tracing is diagnostic only.  Keep it from preventing
         # the verification entry point from reaching its core logic when a
