@@ -85,3 +85,24 @@ async def test_a_damaged_document_of_a_batch_is_reported_as_unreadable(api, monk
     await scans(api)
     check = await api.database.get_check_by_id(batch["checks"][0]["check_id"])
     assert check["status"] == "error"
+
+
+async def test_a_document_too_large_to_read_says_so(api, monkeypatch):  # noqa: F811
+    reason = "DOCX unpacked XML exceeds the size limit (word/document.xml)."
+
+    def refuse(_path):
+        raise api.main.DocumentXmlBudgetExceeded(reason)
+
+    sent = []
+
+    async def send_message(_session, kind, data):
+        sent.append((kind, data.get("message", "")))
+
+    monkeypatch.setattr(api.main, "extract_docx_text", refuse)
+    monkeypatch.setattr(api.main.manager, "send_message", send_message)
+    monkeypatch.setattr(api.main, "run_check", api.run_check)
+    batch = await upload(api, ("paper.docx", FILES["paper.docx"]))
+    await scans(api)
+    check = await api.database.get_check_by_id(batch["checks"][0]["check_id"])
+    assert (check["status"], check["failure_class"]) == ("error", "unreadable_file")
+    assert [message for kind, message in sent if kind == "error"] == [f"Check failed: {reason}"]

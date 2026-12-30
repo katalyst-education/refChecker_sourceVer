@@ -82,7 +82,7 @@ from .refchecker_wrapper import ProgressRefChecker
 from .document_xml import DocumentXmlBudgetExceeded, unpacks_in_steps
 from .docx_text import extract_docx_text
 from .odt_text import extract_odt_text
-from .check_failures import classify_failure
+from .check_failures import UnreadableFileError, classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -1253,6 +1253,13 @@ def _is_invalid_model_error(error: Exception) -> bool:
     )
 
 
+def _without_key(message: str, api_key: Optional[str]) -> str:
+    """An error of an LLM provider, which can repeat the key it was called with."""
+    if not api_key or api_key in ("EMPTY", "lm-studio"):  # Placeholders for servers without a key.
+        return message
+    return message.replace(api_key, "[API key]")
+
+
 async def _validate_llm_connection_or_raise(
     *,
     provider: str,
@@ -1296,7 +1303,7 @@ async def _validate_llm_connection_or_raise(
     except HTTPException:
         raise
     except Exception as exc:
-        error_msg = str(exc)
+        error_msg = _without_key(str(exc), api_key)
         error_lower = error_msg.lower()
         logger.error("LLM validation failed: %s", error_msg)
 
@@ -3234,9 +3241,13 @@ def _with_source_files(handler):
 
 @_with_source_files
 async def _convert_document(check_id: int, source: str) -> Optional[str]:
-    if await db.get_check_by_id(check_id):  # Else it was deleted, and so was its document.
-        return await asyncio.to_thread(_resolve_readable_text_source_path, source)
-    return None
+    if not await db.get_check_by_id(check_id):
+        return None  # It was deleted, and so was its document.
+    try:
+        converted = await asyncio.to_thread(_maybe_convert_to_text, Path(source))
+    except DocumentXmlBudgetExceeded as exc:
+        raise UnreadableFileError(str(exc)) from exc
+    return str(converted) if converted else None
 
 
 @_with_source_files
@@ -4173,6 +4184,15 @@ async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int):
     )
 
 
+async def _ask_article_assistant(assistant, ask, *args) -> dict:
+    try:
+        return await asyncio.to_thread(ask, *args)
+    except Exception as exc:  # Without a traceback, which would repeat the original message.
+        message = _without_key(str(exc), assistant.api_key)
+        logger.error("Article assistant failed: %s: %s", type(exc).__name__, message)
+        raise HTTPException(status_code=500, detail=message) from None
+
+
 @app.post("/api/check/{check_id}/summarize")
 async def summarize_article(
     check_id: int,
@@ -4192,8 +4212,7 @@ async def summarize_article(
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
-        result = await asyncio.to_thread(assistant.summarize, grounding, source)
-        return result
+        return await _ask_article_assistant(assistant, assistant.summarize, grounding, source)
     except HTTPException:
         raise
     except Exception as e:
@@ -4223,8 +4242,7 @@ async def chat_article(
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
-        result = await asyncio.to_thread(assistant.chat, req.messages, grounding, source)
-        return result
+        return await _ask_article_assistant(assistant, assistant.chat, req.messages, grounding, source)
     except HTTPException:
         raise
     except Exception as e:

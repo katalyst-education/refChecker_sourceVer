@@ -1,0 +1,57 @@
+"""An API key that a provider repeats in its error reaches neither the log nor the answer."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from backend import main
+from backend.article_chat import ArticleAssistant
+from backend.auth import UserInfo
+
+pytestmark = pytest.mark.anyio
+
+KEY = "sk-synthetic-0123456789"
+REJECTED = f"The gateway rejected the request with the key {KEY} (code 7)"
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def _fail(*_args, **_kwargs):
+    raise RuntimeError(REJECTED)
+
+
+def _clean(error, caplog):
+    assert error.value.detail.endswith("The gateway rejected the request with the key [API key] (code 7)")
+    assert "code 7" in caplog.text and KEY not in caplog.text
+
+
+@pytest.mark.parametrize("endpoint", ["summarize", "chat"])
+async def test_chat_and_summary(monkeypatch, caplog, endpoint):
+    monkeypatch.setattr(main, "_get_owned_check_or_404", AsyncMock(return_value={"id": 1}))
+    monkeypatch.setattr(main, "_resolve_chat_grounding", AsyncMock(return_value=("Synthetic text", "pdf")))
+    assistant = ArticleAssistant(provider="openai", api_key=KEY, endpoint="https://llm.example/v1", model="synthetic")
+    monkeypatch.setattr(assistant, endpoint, _fail)
+    monkeypatch.setattr(main, "_resolve_article_assistant", AsyncMock(return_value=assistant))
+    user = UserInfo(id=0, provider="local", name="Local")
+    with pytest.raises(HTTPException) as error:
+        if endpoint == "chat":
+            await main.chat_article(1, main._ArticleChatRequest(messages=[{"role": "user", "content": "Why?"}]), user)
+        else:
+            await main.summarize_article(1, main._ArticleSummaryRequest(), user)
+    assert error.value.status_code == 500
+    _clean(error, caplog)
+
+
+async def test_connection_test(monkeypatch, caplog):
+    class Provider:
+        _call_llm = staticmethod(_fail)
+
+    monkeypatch.setattr("refchecker.llm.base.create_llm_provider", lambda *_args: Provider())
+    with pytest.raises(HTTPException) as error:
+        await main._validate_llm_connection_or_raise(provider="openai", model="synthetic", api_key=KEY)
+    assert error.value.status_code == 400
+    _clean(error, caplog)
