@@ -38,6 +38,11 @@ def test_a_generic_title_without_authors_in_another_book_is_another_work():
     assert _status(INTRODUCTION, {"title": "Introduction", "venue": "Geochemistry", "year": 2009}) == "wrong_match"
 
 
+def test_the_book_of_a_generic_title_can_be_cited_as_booktitle():
+    cited = {**INTRODUCTION, "booktitle": INTRODUCTION["venue"], "venue": ""}
+    assert _status(cited, {"title": "Introduction", "venue": "Geochemistry", "year": 2009}) == "wrong_match"
+
+
 @pytest.mark.parametrize("cited, found", [
     ({}, {"venue": "Synthetic Games: Mechanisms and Effects"}), ({}, {}), ({"venue": ""}, {"venue": "Geochemistry"}),
     ({}, {"venue": "Geochemistry", "authors": [{"name": "Ute Muster"}]}),

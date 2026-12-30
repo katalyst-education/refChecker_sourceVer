@@ -8,6 +8,7 @@ from collections import Counter
 import asyncio
 import functools
 import time
+import traceback
 import uuid
 import os
 import re
@@ -3673,8 +3674,7 @@ async def run_check(
     except Exception as e:
         active_scan["terminalizing"] = True
         reason = without_key(str(e), api_key)
-        # A traceback would repeat the original message.
-        logger.error("Error in run_check: %s", reason, exc_info=reason == str(e))
+        logger.error("Error in run_check: %s\n%s", reason, without_key(traceback.format_exc(), api_key))
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
         failure_class = classify_failure(e)

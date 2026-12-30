@@ -65,7 +65,8 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
   // Zooms and keeps the visible search match, or else the centre of the window, where it is.
   const zoomTo = (level) => {
-    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, +level.toFixed(2)))
+    if (typeof level === 'function') level = level(zoom)
+    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, +level.toFixed(3)))
     if (next === zoom) return
     const view = scrollRef.current
     if (view && pageRefs.current.length) {
@@ -108,7 +109,10 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   // R31: trackpad/touch pinch-to-zoom on the per-ref overlay page image, via the
   // SAME shared hook the native DocumentViewer uses (ctrl+wheel + WebKit gesture
   // events, non-passive so the browser's own page zoom never engages).
-  useGesturePinchZoom(scrollRef, setZoom, { min: ZOOM_MIN, max: ZOOM_MAX })
+  const pinchTo = useRef(null)
+  useLayoutEffect(() => { pinchTo.current = zoomTo })
+  const [pinchZoom] = useState(() => (update) => pinchTo.current(update))
+  useGesturePinchZoom(scrollRef, pinchZoom, { min: ZOOM_MIN, max: ZOOM_MAX })
   // Image sizing: at 100% fit to the viewport width; when zoomed, grow past
   // the viewport and let the (now two-axis) scroll container pan.
   const imgStyle = zoom === 1

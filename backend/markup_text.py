@@ -4,6 +4,7 @@ import codecs
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
@@ -114,9 +115,7 @@ class _RtfGroup:
 def has_raised_text(path: Path) -> bool:
     """Whether the original of a converted text formats anything as superscript."""
     if path.suffix.lower() == ".odt":
-        with ZipFile(path) as archive:
-            xml = read_unpacked_xml(archive, "content.xml", DOCUMENT_TEXT_XML_BYTES, format_name="ODT")
-        return re.search(rb'text-position="(?:super|[1-9])', xml) is not None
+        return _odt_has_raised_text(path)
     raw = path.read_bytes()
     if path.suffix.lower() == ".rtf":  # The style sheet before the first section defines styles without using them.
         return re.search(rb"\\(?:super|up[1-9]\d*)(?![a-z])", raw[max(raw.find(rb"\sectd"), 0):]) is not None
@@ -124,6 +123,25 @@ def has_raised_text(path: Path) -> bool:
     if path.suffix.lower() in (".md", ".markdown"):
         marks += rb"|\^\[?\d"
     return re.search(marks, raw, re.IGNORECASE) is not None
+
+
+def _odt_has_raised_text(path: Path) -> bool:
+    raised, used = set(), set()
+    with ZipFile(path) as archive:
+        for part in ("styles.xml", "content.xml"):
+            if part not in archive.namelist():
+                continue
+            root = ET.fromstring(read_unpacked_xml(archive, part, DOCUMENT_TEXT_XML_BYTES, format_name="ODT"))
+            for node in root.iter():
+                names = {key.rpartition("}")[2]: value for key, value in node.attrib.items()}
+                if node.tag.endswith("}style"):
+                    if names.get("parent-style-name") in raised or any(
+                            re.match(r"super|[1-9]", value) for child in node for key, value in child.attrib.items()
+                            if key.endswith("}text-position")):
+                        raised.add(names.get("name"))
+                elif part == "content.xml" and node.tag.endswith("}span"):
+                    used.add(names.get("style-name"))
+    return not raised.isdisjoint(used)
 
 
 def extract_rtf_text(raw: bytes) -> str:

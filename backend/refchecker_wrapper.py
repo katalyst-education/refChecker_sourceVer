@@ -10,6 +10,7 @@ import logging
 import math
 import tempfile
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any, Optional, Callable
 from pathlib import Path
@@ -2846,8 +2847,7 @@ class ProgressRefChecker:
             if getattr(self, "_database_progress", None) is not None:
                 await self._database_progress.abort()
             message = without_key(str(e), getattr(self, "api_key", None))
-            # A traceback would repeat the original message.
-            logger.error("Error checking paper: %s", message, exc_info=message == str(e))
+            logger.error("Error checking paper: %s\n%s", message, without_key(traceback.format_exc(), getattr(self, "api_key", None)))
             await self.emit_progress("error", {
                 "message": message,
                 "details": type(e).__name__

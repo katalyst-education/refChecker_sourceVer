@@ -402,7 +402,7 @@ _PUBLISHER_ONLY_VENUE = re.compile(
     r'|IOS\s+Press|MIT\s+Press|(?:Cambridge|Oxford|Princeton)\s+University\s+Press)'
     r'(?:,?\s+(?:Inc|Ltd|LLC|GmbH|AG|Co|Pte|B\.\s?V)\.?)*'
     r'(?:,\s*' + _PLACE + r'){0,2}\.?$')
-_SERIES_VOLUME = re.compile(r'^(?:Vol(?:ume)?\.?\s*)?\d+\s+([A-Za-z]{3,5})\b')
+_SERIES_VOLUME = re.compile(r'^(?:Vol(?:ume)?\.?\s*\d+\s+([A-Za-z]{3,5})\b|\d+\s+([A-Za-z]{3,5})\s*(?:[,.;:(]|$))')
 _SERIES_VOLUME_TAIL = re.compile(r'\s*,?\s+(?:Vol(?:ume)?\.?\s*)?\d+\s+([A-Za-z]{3,5})\s*$')
 _SUBSERIES_NOTE = re.compile(r'\s*\(including\s+subseries\b[^)]*\)\s*$', re.I)
 _PROCEEDINGS_HEAD = re.compile(r'^(?:in\s*:?\s+)?(?:proceedings\s+of\s+(?:the\s+)?)?', re.I)
@@ -428,8 +428,9 @@ def container_title_candidate(value: Optional[str]) -> str:
     """
     text = ' '.join(str(value or '').split())
     series = _SERIES_VOLUME.match(text)
-    if series and series[1].casefold() in _SERIES_NAMES:
-        return _SERIES_NAMES[series[1].casefold()]
+    label = (series[1] or series[2]).casefold() if series else ''
+    if label in _SERIES_NAMES:
+        return _SERIES_NAMES[label]
     if _PUBLISHER_ONLY_VENUE.match(text.strip(' ,;')):
         return ''
     volume = _SERIES_VOLUME_TAIL.search(text)

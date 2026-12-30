@@ -91,7 +91,10 @@ async def test_a_failed_check(monkeypatch, caplog):
         sent.append((kind, data))
 
     async def fail(self, *_args, **_kwargs):
-        raise RuntimeError(REJECTED)
+        try:
+            raise ValueError(REJECTED)
+        except ValueError as cause:
+            raise RuntimeError(REJECTED) from cause
 
     caplog.set_level("INFO")
     monkeypatch.setattr(ProgressRefChecker, "_extract_references", fail)
@@ -101,3 +104,4 @@ async def test_a_failed_check(monkeypatch, caplog):
         await checker.check_paper("Synthetic text [1].\n\nReferences\n[1] A. Asai. 2025. First.", "text")
     assert [data["message"] for kind, data in sent if kind == "error"] == [REJECTED.replace(KEY, "[API key]")]
     assert "code 7" in caplog.text and KEY not in caplog.text
+    assert "ValueError" in caplog.text and "Traceback" in caplog.text  # The traceback stays useful.

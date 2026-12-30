@@ -899,7 +899,8 @@ class EnhancedHybridReferenceChecker:
         from refchecker.utils.candidate_identity import _candidate_journal_name
         from refchecker.utils.text_utils import are_venues_substantially_different
 
-        cited, actual = _candidate_journal_name(reference), _candidate_journal_name(data)
+        cited = _candidate_journal_name(reference) or str(reference.get('booktitle') or '')
+        actual = _candidate_journal_name(data)
         return bool(cited and actual) and are_venues_substantially_different(cited, actual)
 
     def _assess_candidate_identity(

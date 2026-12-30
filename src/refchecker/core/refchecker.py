@@ -99,6 +99,11 @@ from refchecker.llm.base import (
     create_llm_provider, error_kind, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
 )
 
+# After "[8]" an entry starts with a name or a title, and the rest of a sentence with punctuation or a word in lower case.
+_GOES_ON_AS_SENTENCE = re.compile(
+    r"\[\d+\]\s*(?:[.,;:)]|(?!(?:van|von|vom|zu[mr]?|de[lnr]?|d[iaou]|dos|la|le|el|al|ten|ter|bin|ibn)\b)[a-zäöüß]+[\s,.;])")
+# Longer entries, with thousands of authors at most, would occupy the title patterns for minutes.
+_MAX_ENTRY_CHARS = 10_000
 _COMPACT_AUTHOR_YEAR = re.compile(
     r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
     r"(?P<title>[^\s.][^.\n]*?)\.?$"
@@ -2496,6 +2501,8 @@ class ArxivReferenceChecker:
         
         # Remove any leading reference numbers like [1]
         cleaned_ref = re.sub(r'^\s*\[\d+\]\s*', '', cleaned_ref)
+        if len(cleaned_ref) > _MAX_ENTRY_CHARS:
+            return None
 
         # The text is one line: a pattern that starts with '.*' finds the same with match() as with search(),
         # which would try it again from every position and block on long text.
@@ -4945,10 +4952,9 @@ class ArxivReferenceChecker:
         pairs = list(zip(numbers, numbers[1:]))
         if (1, 2) in pairs:
             start = pairs.index((1, 2))
-            another_list = any(
-                pairs[index][0] + 1 == pairs[index][1] and self._is_likely_reference(entries[index])
-                and self._is_likely_reference(entries[index + 1]) for index in range(start))
-            if not another_list and set(numbers[:start]) <= set(numbers[start:]):
+            # Only what goes on like a sentence or is no reference by itself is dropped: a list can precede another.
+            if len(matches) - start >= 3 and set(numbers[:start]) <= set(numbers[start:]) and not any(
+                    self._is_likely_reference(entry) and not _GOES_ON_AS_SENTENCE.match(entry) for entry in entries[:start]):
                 matches, entries, likely, numbers = (part[start:] for part in (matches, entries, likely, numbers))
 
         full_run = len(matches) >= 3 and min(numbers) <= 2
@@ -6284,7 +6290,7 @@ class ArxivReferenceChecker:
         # If titles match exactly (case-insensitive), consider them duplicates
         # This handles the case where the same paper appears multiple times with different capitalization
         if seg1['title'].lower() == seg2['title'].lower():
-            return not self._authors_and_year_contradict(seg1, seg2)
+            return not self._authors_and_year_contradict(seg1, seg2) and not self._year_or_url_contradict(seg1, seg2, both=True)
             
         # Special case: Check if one title is an arXiv identifier and the other is a real title
         # from the same paper (handles LLM extraction inconsistencies)
@@ -6302,20 +6308,36 @@ class ArxivReferenceChecker:
             title2 = seg2['title'].lower()
             
             if (title1 in title2 or title2 in title1):
-                return not self._year_or_url_contradict(seg1, seg2)
+                return not self._year_or_url_contradict(seg1, seg2) and not self._cut_inside_a_word(seg1, seg2)
         
         return False
 
     @staticmethod
-    def _year_or_url_contradict(seg1, seg2):
-        """True if both references name a year or a URL, and not the same one."""
+    def _year_or_url_contradict(seg1, seg2, *, both=False):
+        """True if both references name a year or a URL, and not the same one (with 'both': neither is the same)."""
         def details(segments):
             fields = segments.get('raw_segments', [])[2:]
-            years = [match[1] for match in (re.fullmatch(r'\(?(\d{4})[a-z]?\)?', field) for field in fields) if match]
-            urls = [re.sub(r'^https?://(?:www\.)?|/+$', '', field) for field in fields if re.match(r'https?://\S+$', field)]
+            years = [match.groups() for match in (re.fullmatch(r'\(?(\d{4})([a-z]?)\)?', field) for field in fields) if match]
+            urls = []
+            for field in fields:
+                if re.match(r'https?://\S+$', field):
+                    url = re.sub(r'^https?://(?:www\.|dx\.(?=doi\.org))?|[/.,;]+$', '', field)
+                    urls.append(re.sub(r'^arxiv\.org/(?:abs|pdf)/([^v]+)(?:v\d+)?(?:\.pdf)?$', r'arxiv.org/\1', url))
             return years[:1], urls[:1]
 
-        return any(first and second and first != second for first, second in zip(details(seg1), details(seg2)))
+        (years1, urls1), (years2, urls2) = details(seg1), details(seg2)
+        other_year = bool(years1 and years2) and (years1[0][0] != years2[0][0] or bool(
+            years1[0][1] and years2[0][1] and years1[0][1] != years2[0][1]))
+        other_url = bool(urls1 and urls2) and urls1 != urls2
+        return other_year and other_url if both else other_year or other_url
+
+    @staticmethod
+    def _cut_inside_a_word(seg1, seg2):
+        """True for "Analysis I" and "Analysis II": only a row that ends with its title can be cut inside a word."""
+        shorter, longer = sorted((seg1, seg2), key=lambda segments: len(segments['title']))
+        name = re.escape(shorter['title'].lower())
+        return len(shorter.get('raw_segments', [])) > 2 and not re.search(
+            r'(?<!\w)' + name + r'(?!\w)', longer['title'].lower())
     
     @staticmethod
     def _authors_and_year_contradict(seg1, seg2):
@@ -7088,13 +7110,14 @@ class ArxivReferenceChecker:
         # Common publishers for standards: SAE International, BSI Standards, ISO, Beuth Verlag, etc.
         # Skip when we have many authors (>10) to avoid false positives from large author lists.
         # '*' separates people, so such an author field is no title.
-        publisher_pattern = (r'\b(?:sae international|bsi standards|iso/|ieee|acm|springer|elsevier|wiley|(?:oxford|cambridge) '
-                             r'university press|mit press|(?:gesellschaft|stiftung|verein|verband)\b.*\bförderung\b)|verlag\b')
+        publisher_pattern = (r'(?:(?:sae|bsi|iso|ieee|acm)(?:[/ ](?:international|standards?|press|iec|sae|pas|inc\.?|computer society))*'
+                             r'|(?:gesellschaft|stiftung|verein|verband)\b.*\bförderung\b.*)')
         title_lower = title.lower() if title else ''
         if authors and 0 < len(authors) <= 10 and '*' not in parts[0]:
             combined_authors = ' '.join(authors) if isinstance(authors, list) else str(authors)
             # Check if title looks like a short publisher name and authors looks like a real title
-            is_publisher = re.search(publisher_pattern, title_lower) is not None
+            from refchecker.utils.candidate_identity import looks_like_publisher
+            is_publisher = looks_like_publisher(title) or re.fullmatch(publisher_pattern, title_lower) is not None
             is_short_title = len(title) < 30
             # Use word-boundary matching for standards keywords
             standard_kw_patterns = [r'\biso\b', r'\bsae\b', r'\bpas\b', r'\basam\b', r'\barp\b',

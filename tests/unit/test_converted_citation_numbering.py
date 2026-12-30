@@ -14,12 +14,18 @@ RAISED = {
 }
 
 
-def _source(tmp_path, kind, body=BODY, *, raised=False, heading="References"):
+def _source(tmp_path, kind, body=BODY, *, raised=False, heading="References", named_style=None):
     lines, extra = [*body, heading, *BIB] if heading else BIB, RAISED[kind] if raised else ""
     path = tmp_path / f"paper.{kind}"
     if kind == "odt":
         text = "".join(f"<text:p>{line}</text:p>" for line in lines)
+        if raised or named_style == "used":
+            text = f'<text:p><text:span text:style-name="T1">3</text:span></text:p>{text}'
         with ZipFile(path, "w") as archive:
+            if named_style:
+                archive.writestr("styles.xml", (
+                    '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+                    ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0">' + RAISED["odt"] + "</office:document-styles>"))
             archive.writestr("content.xml", (
                 '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
                 ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
@@ -53,6 +59,12 @@ def test_a_converted_document_is_checked(tmp_path, monkeypatch, kind):
 def test_raised_digits_that_the_text_cannot_show_leave_it_open(tmp_path, monkeypatch, kind):
     report = _run_wrapper(main._maybe_convert_to_text(_source(tmp_path, kind, raised=True)), monkeypatch)
     assert (report["abstained"], report["has_text"], report["issues"]) == (True, True, [])
+
+
+@pytest.mark.parametrize("named_style, open_", [("used", True), ("defined", False)])
+def test_a_named_style_of_an_odt_counts_where_it_is_used(tmp_path, monkeypatch, named_style, open_):
+    report = _run_wrapper(main._maybe_convert_to_text(_source(tmp_path, "odt", named_style=named_style)), monkeypatch)
+    assert report["abstained"] is open_
 
 
 @pytest.mark.parametrize("kind", ["odt", "rtf", "md", "html"])

@@ -23,6 +23,13 @@ def test_people_stay_the_authors_of_a_title_that_contains_a_publisher_word(check
     assert (row["authors"], row["title"]) == (["Berta Beispiel-Kopp", "Sabine Muster", "Meike Muster-Kiefer (Hg.)"], title)
 
 
+@pytest.mark.parametrize("title", ["Springer im Schach", "Ein Verlag im Wandel", "ACM curricula in practice", "Förderung von Kindern"])
+@pytest.mark.parametrize("author", ["Maximiliane Musterfrau-Beispiel", "Berta Beispiel and Sabine Muster"])
+def test_a_single_author_field_stays_the_author(checker, author, title):
+    [row] = checker._process_llm_extracted_references([f"{author}#{title}#Reihe#2014#"])
+    assert row["title"] == title and "Beispiel" in " ".join(row["authors"])
+
+
 @pytest.mark.parametrize("publisher", ["Beuth Verlag", "SAE International", "Springer", "Gesellschaft zur Förderung der Normung"])
 def test_a_title_in_the_place_of_the_author_is_still_moved(checker, publisher):
     [row] = checker._process_llm_extracted_references([f"Road vehicles: functional safety in practice#{publisher}##2018#"])
@@ -41,8 +48,13 @@ def test_another_page_of_the_same_author_is_no_duplicate(checker, second):
     assert checker._deduplicate_references_with_segment_matching([second, FIRST]) == [second, FIRST]
 
 
-def test_another_year_of_a_longer_title_is_no_duplicate(checker):
-    rows = ["Ada Adler#Database Systems#Verlag#2010#", "Ada Adler#Database Systems: Advanced Topics#Verlag#2014#"]
+@pytest.mark.parametrize("rows", [
+    ["Ada Adler#Database Systems#Verlag#2010#", "Ada Adler#Database Systems: Advanced Topics#Verlag#2014#"],
+    ["Amt#Jahresbericht#Amt#2019#https://example.org/2019", "Amt#Jahresbericht#Amt#2020#https://example.org/2020"],
+    ["Otto Muster#Analysis I#Verlag#2016#", "Otto Muster#Analysis II#Verlag#2016#"],
+    ["Amt#Data Report#Amt#2019a#", "Amt#Data Report on Water#Amt#2019b#"],
+])
+def test_another_work_of_the_same_author_is_no_duplicate(checker, rows):
     assert checker._deduplicate_references_with_segment_matching(rows) == rows
 
 
@@ -53,13 +65,32 @@ def test_a_cut_or_extended_copy_is_still_merged(checker, copy):
     assert checker._deduplicate_references_with_segment_matching([FIRST, copy]) == [FIRST]
 
 
+@pytest.mark.parametrize("first, second", [
+    ("https://doi.org/10.1000/x.1", "http://dx.doi.org/10.1000/X.1."), ("https://arxiv.org/abs/2401.00001", "https://arxiv.org/pdf/2401.00001v2.pdf")])
+def test_another_spelling_of_the_link_is_still_merged(checker, first, second):
+    rows = [f"Ada Adler#Widgets#Journal#2019#{first}", f"Ada Adler#Widgets: A Study#Journal#2019#{second}"]
+    assert checker._deduplicate_references_with_segment_matching(rows) == rows[:1]
+
+
 @pytest.mark.parametrize("date", ["n.d.", "o. J.", "o.J.", "2020"])
 def test_two_rows_in_one_line_are_separated_after_the_date(date):
     first, second = f"David Muster*Peter Muster#MongoDB Basics#{date}#", f"DB-Engines#DB-Engines Ranking#{date}#https://example.org/ranking"
     assert _rows(f"{first} {second}") == [first, second]
 
 
+def test_short_rows_and_names_with_an_umlaut_are_separated():
+    rows = ["Org#Seite Eins#n.d.#", "Österreichische Post#Seite Zwei#n.d.#https://example.org/b"]
+    assert _rows(" ".join(rows)) == rows
+
+
+@pytest.mark.parametrize("date", ["n.d.", "2020"])
+def test_two_rows_in_one_line_are_separated_before_several_authors(date):
+    first, second = f"Ada Muster#Titel Eins#Verlag#{date}#", "Berta Beispiel*Carl Doe#Titel Zwei#Verlag#2020#"
+    assert _rows(f"{first} {second}") == [first, second]
+
+
 @pytest.mark.parametrize("row", [
+    "Ada Muster#Titel Eins#n.d.# Example Site#https://example.org/a",
     "David Muster#MongoDB Basics#Apress#n.d.#https://example.org/Basics", "DB-Engines#Ranking#n.d.# https://example.org/ranking",
     "David Muster#MongoDB Basics n.d. Edition#Apress Verlag#2014#"])
 def test_a_single_row_stays_whole(row):

@@ -31,6 +31,6 @@ def test_another_series_or_journal_stays_a_mismatch(cited, record):
     assert are_venues_substantially_different(cited, record)
 
 
-@pytest.mark.parametrize("venue", ["2024 IEEE Conference on Tests", "12 Angry Men Review", f"{CCIS}, Vol. 12 LNCS"])
+@pytest.mark.parametrize("venue", ["2024 IEEE Conference on Tests", "12 Angry Men Review", "12 CCIS Workshop on Security", f"{CCIS}, Vol. 12 LNCS"])
 def test_other_numbers_and_conflicting_labels_are_kept(venue):
     assert container_title_candidate(venue) == venue

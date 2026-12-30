@@ -317,13 +317,19 @@ class LLMProviderMixin:
 
         def split_fused_same_line_references(ref_text: str) -> List[str]:
             """Split one physical line that contains adjacent structured refs."""
-            author_start = r'(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*(?:\s+(?:et\s+al\.?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*)){0,8})'
+            author_start = r'(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*(?:\s+(?:et\s+al\.?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*)){0,8})'
             split_before_next_author = re.compile(
                 r'#((?:19|20)\d{2}[a-z]?|n\.\s?d\.|o\.\s?J\.)(#?)\s+'
-                rf'(?={author_start}\s*#)'
+                rf'(?={author_start}(?:\*{author_start})*\s*#)'
             )
-            ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
-            return [part.strip() for part in ref_text.splitlines() if part.strip()]
+            rows = []
+            for part in split_before_next_author.sub(r'#\1#\n', ref_text).splitlines():
+                # A row has an author, a title and one more field; less belongs to the row before.
+                if rows and min(sum(bool(field.strip()) for field in text.split('#')) for text in (rows[-1], part)) < 3:
+                    rows[-1] += ' ' + part.strip()
+                elif part.strip():
+                    rows.append(part.strip())
+            return rows
 
         date_field = re.compile(r'(?:[12]\d{3}[a-z]?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
 
@@ -335,7 +341,7 @@ class LLMProviderMixin:
                 return False
 
             last_segment = segments[-1]
-            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http')
+            return bool(date_field.fullmatch(last_segment) or last_segment.startswith('http')
                         or looks_like_organization_row(ref_text))
 
         def looks_like_organization_row(ref: str) -> bool:

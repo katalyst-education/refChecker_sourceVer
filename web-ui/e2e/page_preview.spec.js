@@ -84,7 +84,7 @@ test('pages of the preview do not cover each other and a match is marked where i
   }
 });
 
-const ZOOMS = [['in', 'Zoom in (+)', 0, '125%'], ['out', 'Zoom out (−)', 2, '125%'], ['reset', 'Reset zoom / fit', 2, '100%']];
+const ZOOMS = [['in', 'Zoom in (+)', 0, '125%'], ['out', 'Zoom out (−)', 2, '125%'], ['reset', 'Reset zoom / fit', 2, '100%'], ['by pinching', null, 0, '122%']];
 for (const [mode, [name, control, before100, level]] of ['search match', 'window centre'].flatMap(mode => ZOOMS.map(zoom => [mode, zoom]))) {
   test(`zoom ${name} keeps the ${mode} in the same place`, async ({ page }) => {
     await openPreview(page, PAGES);
@@ -115,7 +115,8 @@ for (const [mode, [name, control, before100, level]] of ['search match', 'window
       return [(innerWidth / 2 - left) / width, (innerHeight / 2 - top) / height];
     });
     const before = await point();
-    await page.getByTitle(control).click();
+    if (control) await page.getByTitle(control).click();
+    else await second.evaluate(element => element.dispatchEvent(new WheelEvent('wheel', { deltaY: -20, ctrlKey: true, bubbles: true, cancelable: true })));
     await expect(page.getByTitle('Reset zoom / fit')).toHaveText(level);
     const after = await point();
     console.log(`Zoom anchor (${name}, ${mode}):`, JSON.stringify({ before, after }));
