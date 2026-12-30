@@ -106,8 +106,10 @@ History:
         finding unless an ISBN or DOI proves that it belongs to that book,
         report it as unverified when only the book is found, and repair
         OpenAlex author names whose UTF-8 was read as Latin-1.
+   41 - accept a volume of CCIS, LNCS, LNAI or LNBI in the cited venue also
+        without 'Vol.' ('2694 CCIS') and after the name of its own series.
 """
 
-VERIFICATION_LOGIC_VERSION = 40
+VERIFICATION_LOGIC_VERSION = 41
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

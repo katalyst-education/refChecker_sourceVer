@@ -402,7 +402,8 @@ _PUBLISHER_ONLY_VENUE = re.compile(
     r'|IOS\s+Press|MIT\s+Press|(?:Cambridge|Oxford|Princeton)\s+University\s+Press)'
     r'(?:,?\s+(?:Inc|Ltd|LLC|GmbH|AG|Co|Pte|B\.\s?V)\.?)*'
     r'(?:,\s*' + _PLACE + r'){0,2}\.?$')
-_SERIES_VOLUME = re.compile(r'^Vol(?:ume)?\.?\s*\d+\s+([A-Za-z]{3,5})\b')
+_SERIES_VOLUME = re.compile(r'^(?:Vol(?:ume)?\.?\s*)?\d+\s+([A-Za-z]{3,5})\b')
+_SERIES_VOLUME_TAIL = re.compile(r'\s*,?\s+(?:Vol(?:ume)?\.?\s*)?\d+\s+([A-Za-z]{3,5})\s*$')
 _SUBSERIES_NOTE = re.compile(r'\s*\(including\s+subseries\b[^)]*\)\s*$', re.I)
 _PROCEEDINGS_HEAD = re.compile(r'^(?:in\s*:?\s+)?(?:proceedings\s+of\s+(?:the\s+)?)?', re.I)
 _EDITION_HEAD = re.compile(r'^(?:((?:19|20)\d{2})|(\d{1,3})(?:st|nd|rd|th))\s+', re.I)
@@ -420,7 +421,8 @@ _NUMBERED_PART = re.compile(r'\b(?:part|series|section|sect|no|number)\.?\s*$', 
 def container_title_candidate(value: Optional[str]) -> str:
     """The venue/container a cited string names, or '' for a publisher only.
 
-    'Vol. 2694 CCIS. Springer ...' names the CCIS series; 'Springer
+    'Vol. 2694 CCIS. Springer ...' names the CCIS series, as does '2694 CCIS';
+    a volume label after the name of its own series is dropped. 'Springer
     International Publishing, Cham' names no container at all. Empty means
     *no evidence*, never agreement with a particular venue.
     """
@@ -430,6 +432,12 @@ def container_title_candidate(value: Optional[str]) -> str:
         return _SERIES_NAMES[series[1].casefold()]
     if _PUBLISHER_ONLY_VENUE.match(text.strip(' ,;')):
         return ''
+    volume = _SERIES_VOLUME_TAIL.search(text)
+    if volume and volume[1].casefold() in _SERIES_NAMES:
+        title = _SUBSERIES_NOTE.sub('', text[:volume.start()])
+        series_key = _alnum_key(_SERIES_NAMES[volume[1].casefold()])
+        if _alnum_key(title) in (volume[1].casefold(), series_key, _SUBSERIES_PARENT.get(series_key)):
+            text = title
     text = _SUBSERIES_NOTE.sub('', text)
     return _SERIES_NAMES.get(_alnum_key(text), text)
 
