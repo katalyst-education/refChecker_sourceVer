@@ -11,6 +11,7 @@ vi.mock('../../utils/api', () => ({
   startReferenceReextraction: vi.fn(),
   cancelReferenceSearch: vi.fn(),
   getReferenceReextractions: vi.fn(),
+  databaseCredentials: () => ({ semantic_scholar_api_key: 'key-ss' }),
 }))
 
 const references = ['error', 'unverified', 'verified', 'warning'].map((status, index) => ({ index: index + 1, status }))
@@ -31,7 +32,7 @@ it('starts one central operation for errors and unverified references', async ()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Re-check open references (2)' })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: 'Re-check open references (2)' }))
 
-  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, {}))
+  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, { semantic_scholar_api_key: 'key-ss' }))
   expect(await screen.findByRole('button', { name: 'Re-checking open references…' })).toBeDisabled()
   expect(useReferenceSearchStore.getState().getForReference(25, 'check:reextract-errors').operation_id).toBe('batch-1')
 })
@@ -46,7 +47,9 @@ it('sends the browser key for the profile of the check', async () => {
   await waitFor(() => expect(button).toBeEnabled())
   fireEvent.click(button)
 
-  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, { llm_config_id: 5, api_key: 'browser-key' }))
+  await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(25, {
+    llm_config_id: 5, api_key: 'browser-key', semantic_scholar_api_key: 'key-ss',
+  }))
   useHistoryStore.setState({ selectedCheck: null })
   useConfigStore.setState({ configs: [] })
   useKeyStore.setState({ keys: {} })

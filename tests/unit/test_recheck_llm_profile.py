@@ -6,6 +6,7 @@ Real endpoints and real SQLite; only the scan itself is replaced.
 import asyncio
 import inspect
 import sys
+from pathlib import Path
 
 import aiosqlite
 import pytest
@@ -326,45 +327,245 @@ async def test_a_text_that_an_old_check_holds_itself_runs_again(api):
     assert api.taken()["paper_source"] == "[1] Synthetic.\n[2] Synthetic."
 
 
+# ---- the profile that a start without a named one used -------------------
+
+
+NAMELESS = {"use_llm": True, "llm_provider": "openai", "llm_model": "synthetic-large"}
+
+
+async def test_the_default_profile_of_the_first_run_is_kept(api):
+    first_profile = await api.profile(**{**CLOUD, "api_key": "synthetic-key"})
+    await api.database.set_default_llm_config(first_profile)
+    started, first = await api.start(**NAMELESS)
+    assert {check["llm_config_id"] for check in await api.checks()} == {str(first_profile)}
+
+    second = {**CLOUD, "endpoint": "https://second.example.test/v1", "api_key": "second-key"}
+    await api.database.set_default_llm_config(await api.profile(**second))
+
+    assert (await api.again(started)).status_code == 200
+    assert llm(api.taken()) == llm(first)
+
+
+@pytest.mark.parametrize("mode", ["false", "true"], ids=["single-user", "multiuser"])
+@pytest.mark.parametrize("start", [{}, {"llm_model": None}, {"llm_config_id": "env:openai"}, {"llm_config_id": 99}],
+                         ids=["own model", "no model", "environment profile", "unknown profile"])
+async def test_a_run_with_the_server_environment_is_repeated(api, monkeypatch, mode, start):
+    monkeypatch.setenv("REFCHECKER_MULTIUSER", mode)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-environment-key")
+    monkeypatch.setenv("OPENAI_CHAT_ENDPOINT", "https://server.example.test/v1")
+    api.user = UserInfo(id=7 if mode == "true" else 0, provider="github", name="Owner")
+    started, first = await api.start(**{name: value for name, value in {**NAMELESS, **start}.items() if value})
+    assert (first["api_key"], first["endpoint"]) == ("synthetic-environment-key", "https://server.example.test/v1")
+    # A profile created later is not the one of this run.
+    await api.profile(**{**CLOUD, "model": first["llm_model"]})
+
+    response = await api.again(started)
+
+    assert response.status_code == 200, response.text
+    assert llm(api.taken()) == llm(first)
+
+
+# ---- a key of the server and an endpoint of a user -----------------------
+
+
+@pytest.fixture
+def server_key(multiuser, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-environment-key")
+    monkeypatch.setenv("OPENAI_CHAT_ENDPOINT", "https://server.example.test/v1")
+    return multiuser
+
+
+@pytest.fixture
+def providers(monkeypatch):
+    """The configurations that reach an LLM client."""
+    from refchecker.llm import base
+
+    built = []
+
+    class Provider:
+        def _call_llm(self, prompt):
+            return "[]"
+
+    monkeypatch.setattr(base, "create_llm_provider", lambda name, config: built.append(config) or Provider())
+    return built
+
+
+@pytest.mark.parametrize("route", ["start", "matching", "files", "summarize", "chat", "validate"])
+async def test_a_server_key_never_goes_to_the_endpoint_of_a_user(server_key, providers, monkeypatch, route):
+    from backend import article_chat
+
+    api = server_key
+    monkeypatch.setattr(article_chat, "ArticleAssistant", lambda **options: pytest.fail("client created"))
+    profile = await api.profile(**CLOUD)
+    named = {"llm_config_id": profile}
+    path = "/api/check/batch" if api.mode == "batch" else "/api/check"
+    source = {"urls": ["1706.03762"]} if api.mode == "batch" else {"source_type": "text", "source_text": "[1] Synthetic."}
+    kind = "json" if api.mode == "batch" else "data"
+    if route in ("summarize", "chat"):
+        check_id = await api.database.create_pending_check("Old", "Synthetic text. " * 20, "text", user_id=api.user.id)
+        path, kind, source = f"/api/check/{check_id}/{route}", "json", {"messages": [{"role": "user", "content": "Why?"}]}
+    elif route == "validate":
+        path, kind, source, named = "/api/llm-configs/validate", "json", {}, {
+            name: CLOUD[name] for name in ("provider", "model", "endpoint")}
+    elif route == "matching":
+        named = {name: NAMELESS[name] for name in ("llm_provider", "llm_model")}
+    options = {kind: {**source, **named}}
+    if route == "files":
+        path, options = "/api/check/batch/files", {"data": named, "files": [("files", ("one.txt", b"[1] Synthetic.", "text/plain"))]}
+
+    response = await api.request("POST", path, **options)
+
+    assert response.status_code == 409, response.text
+    assert "openai / synthetic-large" in response.json()["detail"] and "own API key" in response.json()["detail"]
+    assert api.runs == [] and providers == []
+
+
+async def test_suggestions_do_not_send_a_server_key_to_the_endpoint_of_a_user(server_key, providers, monkeypatch):
+    import httpx
+
+    api = server_key
+    if api.mode == "batch":
+        pytest.skip("one check only")
+
+    class Offline:
+        def __init__(self, **options): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *error): return False
+        async def get(self, *args, **options): return httpx.Response(200, json={})
+
+    profile = await api.profile(**CLOUD)
+    await api.database.set_default_llm_config(profile, user_id=api.user.id)
+    check_id = await api.database.create_pending_check("Old", "1706.03762", "url", user_id=api.user.id)
+    await api.database.replace_check_references(check_id, [{"index": 1, "title": "Synthetic item"}], user_id=api.user.id)
+    monkeypatch.setattr(httpx, "AsyncClient", Offline)
+
+    await api.main.suggest_alternative_reference(check_id, "1", current_user=api.user)
+    assert providers == []
+
+    await api.database.update_llm_config(profile, endpoint="", user_id=api.user.id)
+    await api.main.suggest_alternative_reference(check_id, "1", current_user=api.user)
+    assert len(providers) == 1
+
+
+async def test_checking_again_never_sends_the_server_key_to_the_endpoint_of_a_user(server_key):
+    api = server_key
+    started, _ = await api.start(await api.profile(**CLOUD), api_key="browser-key")
+
+    await refused(api, await api.again(started), "openai / synthetic-large", "own API key")
+
+
+@pytest.mark.parametrize("endpoint", [None, "https://server.example.test/v1/"], ids=["none", "the one of the server"])
+async def test_the_server_key_still_serves_the_endpoint_of_the_server(server_key, endpoint):
+    api = server_key
+    started, first = await api.start(await api.profile(**{**CLOUD, "endpoint": endpoint}))
+    assert first["api_key"] == "synthetic-environment-key"
+    assert first["endpoint"].rstrip("/") == "https://server.example.test/v1"
+
+    assert (await api.again(started)).status_code == 200
+    assert llm(api.taken()) == llm(first)
+
+
+async def test_a_single_user_may_combine_the_environment_key_with_an_own_endpoint(api, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-environment-key")
+    started, first = await api.start(await api.profile(**CLOUD))
+    assert (first["api_key"], first["endpoint"]) == ("synthetic-environment-key", CLOUD["endpoint"])
+
+    assert (await api.again(started)).status_code == 200
+    assert llm(api.taken()) == llm(first)
+
+
 # ---- "Re-check open references" -----------------------------------------
 
 
-async def test_reading_open_references_again_needs_the_profile_too(multiuser, monkeypatch):
-    api = multiuser
-    if api.mode == "batch":
+class OpenReferences:
+    """One finished check of the multi-user owner with an unverified reference."""
+
+    def __init__(self, api):
+        self.api = api
+
+    async def start(self):
+        self.profile = await self.api.profile(**CLOUD)
+        self.keys = {"llm_config_id": self.profile, "api_key": "browser-key",
+                     **{f"{name}_api_key": f"browser-{name}" for name in SOURCES}}
+        started, self.first = await self.api.start(self.profile, **{k: v for k, v in self.keys.items() if k != "llm_config_id"})
+        self.path = f"/api/history/{started['check_id']}/reextract-errors"
+        self.check_id = started["check_id"]
+        await self.api.database.replace_check_references(self.check_id, [
+            {"index": 1, "entry_number": 1, "title": "Old title", "authors": ["A. Author"], "status": "unverified",
+             "errors": [], "warnings": []}], user_id=self.api.user.id)
+        await self.api.database.update_check_status(self.check_id, "completed")
+
+    async def rows(self):
+        return await self.api.database.get_check_references(self.check_id, user_id=self.api.user.id)
+
+    async def run(self, **body):
+        response = await self.api.request("POST", self.path, json=body)
+        await asyncio.gather(*(job["task"] for job in self.api.main.active_reference_searches.values()))
+        return response, (await self.api.request("GET", self.path)).json()["operations"]
+
+
+@pytest.fixture
+async def open_references(multiuser, monkeypatch):
+    if multiuser.mode == "batch":
         pytest.skip("one check only")
+    monkeypatch.setattr(multiuser.main, "active_reference_searches", {})
+    monkeypatch.setattr(multiuser.main, "_reference_search_lanes", {})
+    monkeypatch.setattr(multiuser.main, "_reference_search_global_lane", asyncio.Semaphore(2))
+    found = OpenReferences(multiuser)
+    await found.start()
+    return found
+
+
+@pytest.mark.parametrize("missing, text", [
+    ("profile", "no longer available"), ("key", "own API key"), ("text", "Paste the text again"), ("link", "original document"),
+])
+async def test_open_references_need_profile_key_and_text_before_the_job_starts(open_references, missing, text):
+    api, before = open_references.api, await open_references.rows()
+    if missing == "profile":
+        await api.database.delete_llm_config(open_references.profile, user_id=api.user.id)
+    elif missing == "text":
+        Path(open_references.first["paper_source"]).unlink()
+    elif missing == "link":
+        async with aiosqlite.connect(api.database.db_path) as connection:
+            await connection.execute("UPDATE check_history SET source_type = 'url', paper_source = 'https://paper.example.test/a.pdf'")
+            await connection.commit()
+
+    response, operations = await open_references.run(**({} if missing == "key" else open_references.keys))
+
+    assert response.status_code == 409, response.text
+    assert text in response.json()["detail"]
+    assert operations == []
+    assert await open_references.rows() == before
+
+
+async def test_open_references_are_checked_with_the_keys_of_the_first_run(open_references, monkeypatch, caplog):
     from backend import refchecker_wrapper
+    from refchecker.checkers import enhanced_hybrid_checker
+    from refchecker.core.refchecker import ArxivReferenceChecker
 
-    built = []
-    monkeypatch.setattr(refchecker_wrapper, "ProgressRefChecker", lambda **options: built.append(options))
-    profile = await api.profile(**CLOUD)
-    check = {"llm_provider": "openai", "llm_model": "synthetic-large"}
+    api, extractors, checkers = open_references.api, [], []
 
-    with pytest.raises(api.main.HTTPException, match="API key"):
-        await api.main._create_document_reextractor(1, check, api.user.id)
-    assert built == []
-    await api.main._create_document_reextractor(1, check, api.user.id, llm_config_id=profile, api_key="browser-key")
-    assert (built[0]["api_key"], built[0]["endpoint"], built[0]["use_llm"]) == ("browser-key", CLOUD["endpoint"], True)
+    async def read_again(*args, **options):
+        return [{"index": 1, "entry_number": 1, "title": "New title", "authors": ["A. Author"]}], []
 
+    class Extractor:
+        _extract_references_for_reverification = staticmethod(read_again)
 
-async def test_the_browser_key_reaches_the_job_that_reads_open_references_again(multiuser, monkeypatch):
-    api = multiuser
-    if api.mode == "batch":
-        pytest.skip("one check only")
-    jobs = []
+        def __init__(self, **options):
+            extractors.append(options)
 
-    async def job(**options):
-        jobs.append(options)
+    monkeypatch.setattr(refchecker_wrapper, "ProgressRefChecker", Extractor)
+    monkeypatch.setattr(enhanced_hybrid_checker, "EnhancedHybridReferenceChecker", lambda **options: checkers.append(options))
+    monkeypatch.setattr(ArxivReferenceChecker, "verify_reference_standard", lambda *args, **options: ([], None, None))
+    caplog.set_level("DEBUG")
 
-    monkeypatch.setattr(api.main, "active_reference_searches", {})
-    monkeypatch.setattr(api.main, "_run_reference_reextraction_job", job)
-    started, _ = await api.start(await api.profile(**CLOUD), api_key="browser-key")
-    await api.database.update_check_status(started["check_id"], "completed")
-
-    response = await api.request("POST", f"/api/history/{started['check_id']}/reextract-errors",
-                                 json={"llm_config_id": 1, "api_key": "browser-key"})
+    response, operations = await open_references.run(**open_references.keys)
 
     assert response.status_code == 202, response.text
-    await asyncio.sleep(0)
-    assert (jobs[0]["llm_config_id"], jobs[0]["api_key"]) == (1, "browser-key")
-    assert "browser-key" not in response.text
+    assert (operations[0]["status"], operations[0]["progress"]["updated"]) == ("completed", 1), operations
+    assert {name: extractors[0][name] for name in LLM} == llm(open_references.first)
+    assert [checkers[0][f"{name}_api_key"] for name in SOURCES] == [f"browser-{name}" for name in SOURCES]
+    stored = b"".join(path.read_bytes() for path in Path(api.database.db_path).parent.glob("history.db*"))
+    for key in (value for name, value in open_references.keys.items() if name.endswith("api_key")):
+        assert key not in caplog.text and key not in response.text and key not in str(operations)
+        assert key.encode() not in stored

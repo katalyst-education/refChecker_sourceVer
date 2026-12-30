@@ -16,8 +16,8 @@ const api = axios.create({
 // Private folder notes and validation responses must never enter debug logs.
 const isFolderRequest = (url) => /^\/folders(?:[/?]|$)/.test(url || '')
 const loggedRoute = (url) => isFolderRequest(url) ? '/folders/*' : url
-// Nor may the keys that accompany a new run of a saved check.
-const isPrivateRequest = (url) => isFolderRequest(url) || /^\/recheck\/|\/reextract-errors$/.test(url || '')
+// Nor may the keys that accompany a new run of a saved check or a question about it.
+const isPrivateRequest = (url) => isFolderRequest(url) || /^\/recheck\/|\/(?:reextract-errors|summarize|chat)$/.test(url || '')
 
 // Request interceptor for logging
 api.interceptors.request.use(
@@ -367,8 +367,8 @@ export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
 // only waits for the job record; ReferenceSearchManager receives completion.
 export const startReferenceVerification = (checkId, refId, opts = {}) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify-async`, opts)
-export const startReferenceReextraction = (checkId, llm) =>
-  api.post(`/history/${checkId}/reextract-errors`, llm)
+export const startReferenceReextraction = (checkId, keys) =>
+  api.post(`/history/${checkId}/reextract-errors`, keys)
 export const getReferenceReextractions = (checkId) =>
   api.get(`/history/${checkId}/reextract-errors`, { timeout: 10000 })
 export const startReferenceSearch = (checkId, refId, payload = {}) =>

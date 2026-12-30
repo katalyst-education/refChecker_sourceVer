@@ -1,10 +1,21 @@
 import { useConfigStore } from '../stores/useConfigStore'
 import { useKeyStore } from '../stores/useKeyStore'
 
-/** The key this browser holds for an LLM profile, or null. */
+/**
+ * The key this browser holds for an LLM profile, or null. The general key of the
+ * provider does not go to an endpoint that the user entered in the profile.
+ */
 export function getConfigApiKey(keyStore, config) {
   if (!config) return null
-  return keyStore.getKey(`llm:${config.id}`) || keyStore.getKey(config.provider)
+  const ownEndpoint = config.endpoint && config.endpoint_source !== 'environment'
+  return keyStore.getKey(`llm:${config.id}`) || (ownEndpoint ? null : keyStore.getKey(config.provider))
+}
+
+/** The profile and its browser key, as the server expects them in a request. */
+export function llmRequest(config) {
+  if (!config) return {}
+  const key = getConfigApiKey(useKeyStore.getState(), config)
+  return { llm_config_id: config.id, ...(key ? { api_key: key } : {}) }
 }
 
 /**
@@ -20,7 +31,5 @@ export function savedCheckLlm(check) {
   const config = check.llm_config_id
     ? configs.find(item => String(item.id) === String(check.llm_config_id))
     : matching.find(item => item.is_default) || matching[0]
-  if (!config) return {}
-  const key = getConfigApiKey(useKeyStore.getState(), config)
-  return { llm_config_id: config.id, ...(key ? { api_key: key } : {}) }
+  return llmRequest(config)
 }

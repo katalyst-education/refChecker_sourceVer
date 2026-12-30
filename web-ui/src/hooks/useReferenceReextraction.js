@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { cancelReferenceSearch, getReferenceReextractions, startReferenceReextraction } from '../utils/api'
+import { cancelReferenceSearch, databaseCredentials, getReferenceReextractions, startReferenceReextraction } from '../utils/api'
 import { useHistoryStore } from '../stores/useHistoryStore'
 import { referenceSearchKey, useReferenceSearchStore } from '../stores/useReferenceSearchStore'
 import { getReviewList } from '../utils/referenceStatus'
@@ -66,7 +66,7 @@ export default function useReferenceReextraction({ checkId, references, finished
     try {
       const { selectedCheck, history } = useHistoryStore.getState()
       const check = [selectedCheck, ...history].find(item => item?.id === checkId)
-      const response = await startReferenceReextraction(checkId, savedCheckLlm(check))
+      const response = await startReferenceReextraction(checkId, { ...savedCheckLlm(check), ...databaseCredentials() })
       register(response.data)
     } catch (e) {
       setError(e?.response?.data?.detail || e?.message || 'Could not start re-extraction.')

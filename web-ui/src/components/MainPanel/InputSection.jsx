@@ -42,7 +42,7 @@ function startErrorMessage(error) {
   // A lost response or server error does not prove that no scan was created.
   const beforeRetry = ' Check Recent checks before trying again.'
   const detail = error?.response?.data?.detail
-  if (status === 403 && typeof detail === 'string') return detail
+  if ((status === 403 || status === 409) && typeof detail === 'string') return detail
   if (status === 405) return 'Starting checks is not allowed on this server.'
   if (status === 429) return 'Too many checks are running. Wait for a check to finish or submit fewer documents.'
   if (status >= 500) return 'The server returned an error.' + beforeRetry
@@ -235,6 +235,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
         unverified_count: 0,
         llm_provider: config?.provider || null,
         llm_model: config?.model || null,
+        llm_config_id: config?.id ?? null,
         status: 'in_progress',
         session_id: session_id,
       })
@@ -341,6 +342,7 @@ export default function InputSection({ uploadFolder, onCancelFolderUpload, onFol
           unverified_count: 0,
           llm_provider: config?.provider || null,
           llm_model: config?.model || null,
+          llm_config_id: config?.id ?? null,
           status: 'in_progress',
           session_id: check.session_id,
           batch_id: batch_id,
