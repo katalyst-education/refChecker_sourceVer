@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { patchCompletedReference } from '../../stores/useReferenceSearchStore'
 import {
+  citedSnapshot,
   CITATION_STYLE_DEFAULTS,
   CITATION_STYLES,
   exportReferenceAsStyle,
@@ -631,8 +632,9 @@ export function ReferenceRowActions({
     authors: authorNames.length ? authorNames : [''],
     year: reference?.year == null ? '' : String(reference.year),
     venue: reference?.venue || reference?.journal || '',
-    doi: reference?.doi || '',
-    arxiv_id: reference?.arxiv_id || '',
+    // The row also shows the identifiers of its match, which are not part of the citation.
+    doi: citedSnapshot(reference)?.doi || '',
+    arxiv_id: citedSnapshot(reference)?.arxiv_id || '',
     cited_url: reference?.cited_url || reference?.url || '',
   })
   const [editing, setEditing] = useState(false)
