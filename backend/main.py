@@ -3122,6 +3122,13 @@ def _with_source_files(handler):
 
 
 @_with_source_files
+async def _convert_document(check_id: int, source: str) -> Optional[str]:
+    if await db.get_check_by_id(check_id):  # Else it was deleted, and so was its document.
+        return await asyncio.to_thread(_resolve_readable_text_source_path, source)
+    return None
+
+
+@_with_source_files
 async def _keep_paper_text(check_id: int, path: str, text: str) -> None:
     if await db.get_check_by_id(check_id):  # Else it was deleted while its text was extracted.
         await asyncio.to_thread(_write_cached_paper_text, path, text)
@@ -3387,6 +3394,9 @@ async def run_check(
 
         # Run the check
         active_scan["discard_database_progress"] = getattr(checker, "discard_database_progress", None)
+        if source_type == "file" and Path(paper_source).suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
+            # A batch stores its documents as uploaded, a single upload is already converted.
+            paper_source = await _convert_document(check_id, paper_source) or paper_source
         result = await checker.check_paper(paper_source, source_type)
         if folder_upload and cancel_event.is_set():
             raise asyncio.CancelledError
