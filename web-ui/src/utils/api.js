@@ -13,15 +13,26 @@ const api = axios.create({
   withCredentials: true, // send rc_auth cookie on every request
 })
 
+// Private folder notes and validation responses must never enter debug logs.
+const isFolderRequest = (url) => /^\/folders(?:[/?]|$)/.test(url || '')
+const loggedRoute = (url) => isFolderRequest(url) ? '/folders/*' : url
+// Nor may the keys that accompany a new run of a saved check or a question about it.
+const isPrivateRequest = (url) => isFolderRequest(url) || /^\/recheck\/|\/(?:reextract-errors|summarize|chat)$/.test(url || '')
+
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
+    if (isPrivateRequest(config.url)) {
+      logger.debug('API', config.method?.toUpperCase() + ' ' + loggedRoute(config.url))
+      return config
+    }
     logger.debug('API', `${config.method?.toUpperCase()} ${config.url}`,
       config.url === '/databases/health' ? { force: config.data?.force === true } : config.data)
     return config
   },
   (error) => {
-    logger.error('API', 'Request error', error)
+    if (isPrivateRequest(error.config?.url)) logger.error('API', 'Request error from ' + loggedRoute(error.config.url))
+    else logger.error('API', 'Request error', error)
     return Promise.reject(error)
   }
 )
@@ -29,14 +40,18 @@ api.interceptors.request.use(
 // Response interceptor: logging + 401 handler
 api.interceptors.response.use(
   (response) => {
-    logger.debug('API', `Response ${response.status} from ${response.config.url}`)
+    logger.debug('API', `Response ${response.status} from ${loggedRoute(response.config.url)}`)
     return response
   },
   (error) => {
     if (error.response?.status === 401) {
       window.dispatchEvent(new CustomEvent('auth:unauthorized'))
     }
-    logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    if (isPrivateRequest(error.config?.url)) {
+      logger.error('API', 'Error from ' + loggedRoute(error.config.url), { status: error.response?.status })
+    } else {
+      logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
+    }
     return Promise.reject(error)
   }
 )
@@ -52,15 +67,16 @@ export const setAuthToken = (_token) => {}
 export const health = () => api.get('/health', { timeout: 5000 })
 
 // The same browser-scoped provider credentials accompany reference checks.
-export const checkDatabaseHealth = ({ force = false } = {}) => {
+export const databaseCredentials = () => {
   const keys = useKeyStore.getState()
-  const credentials = Object.fromEntries(
+  return Object.fromEntries(
     ['semantic_scholar', 'google_books', 'springer_nature', 'paperclip']
       .map(provider => [`${provider}_api_key`, keys.getKey(provider)])
       .filter(([, value]) => value),
   )
-  return api.post('/databases/health', { force, ...credentials }, { timeout: 35000 })
 }
+export const checkDatabaseHealth = ({ force = false } = {}) =>
+  api.post('/databases/health', { force, ...databaseCredentials() }, { timeout: 35000 })
 
 // -----------------------------------------------------------------------
 // Auth endpoints
@@ -146,6 +162,17 @@ export const startCheck = (formData) => api.post('/check', formData, {
   timeout: 0, // No timeout for file uploads
 })
 
+// Reference files of a check: the sources that the document cites.
+export const getCheckAttachments = (checkId) => api.get('/check/' + checkId + '/attachments')
+export const addCheckAttachments = (checkId, formData) => api.post('/check/' + checkId + '/attachments', formData, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 0,
+})
+export const removeCheckAttachment = (checkId, id) => api.delete('/check/' + checkId + '/attachments/' + id)
+export const assignCheckAttachment = (checkId, id, refUid) => api.put('/check/' + checkId + '/attachments/' + id + '/reference', { ref_uid: refUid })
+export const checkAttachmentUrl = (checkId, id, { download = false } = {}) =>
+  '/api/check/' + checkId + '/attachments/' + id + '/file' + (download ? '?download=true' : '')
+
 export const startBatchCheck = (payload) => api.post('/check/batch', payload, {
   timeout: 0,
 })
@@ -168,7 +195,21 @@ export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}
 // R26: share the whole batch with a team (team_id 0 unshares) via the extended PATCH.
 export const shareBatchWithTeam = (batchId, teamId) =>
   api.patch(`/batch/${batchId}`, { team_id: teamId })
-export const recheck = (id) => api.post(`/recheck/${id}`)
+// `keys`: the profile and keys of this browser, see savedCheckLlm and databaseCredentials.
+export const recheck = (id, keys) => api.post(`/recheck/${id}`, keys)
+export const recheckBatch = (batchId, keys) => api.post(`/recheck/batch/${batchId}`, keys)
+
+// Private folders (independent of batch and history).
+export const getFolders = (signal) => api.get('/folders', { signal })
+export const createFolder = (body) => api.post('/folders', body)
+export const renameFolder = (id, name) => api.patch('/folders/' + id, { name })
+export const getFolderChecks = (id, signal) => api.get('/folders/' + id + '/checks', { signal })
+export const moveFolderChecks = (id, checkIds) => api.put('/folders/' + id + '/checks', { check_ids: checkIds })
+export const unlinkFolderCheck = (id, checkId) => api.delete('/folders/' + id + '/checks/' + checkId)
+
+export const exportFolderFile = (id, fmt) => api.get('/folders/' + id + '/export', {
+  params: { fmt }, responseType: 'blob', timeout: 120000,
+})
 
 // Admin operations
 export const clearCache = () => api.delete('/admin/cache')
@@ -206,8 +247,14 @@ export const listLLMModels = (provider, api_key, endpoint) =>
   api.post('/llm-configs/models', { provider, api_key, endpoint })
 
 // Global identity-keyed reference cache ("Seen References" tab)
-export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
-  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}) } })
+// `status` ('verified' | 'unverified') narrows the page on the server.
+// With a check id only the rows of that check are listed; `stays` marks those
+// its removal keeps, and `check` counts both kinds.
+export const listSeenReferences = (limit = 200, offset = 0, q = null, status = null, checkId = null) =>
+  api.get('/references/seen', { params: { limit, offset, ...(q ? { q } : {}), ...(status ? { status } : {}), ...(checkId ? { check_id: checkId } : {}) },
+    ...(checkId ? { timeout: 120000 } : {}) })
+// The checks the library can be filtered by, newest first: { checks: [{ id, title, timestamp }] }.
+export const listLibraryChecks = () => api.get('/references/seen/checks')
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>
@@ -254,6 +301,7 @@ const _exportParams = ({ fmt = 'html', corrections = false, summary, review_list
   }
   return p.toString()
 }
+export const getExportCapabilities = () => api.get('/export/capabilities', { timeout: 5000 })
 export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>
@@ -262,6 +310,7 @@ export const exportBatchFile = (batchId, opts = {}) =>
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { params: { wait: false } })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
+export const recheckCitationIntegrity = (checkId) => api.post(`/check/${checkId}/citation-integrity`, null, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The
 // optional config carries {llm_config_id, provider, model, api_key}.
@@ -288,6 +337,8 @@ export const addReferenceToCheck = (checkId, payload) =>
   api.post(`/history/${checkId}/references`, payload)
 export const removeReferenceFromCheck = (checkId, refId) =>
   api.delete(`/history/${checkId}/references/${encodeURIComponent(refId)}`)
+export const restoreReferenceToCheck = (checkId, refId) =>
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/restore`)
 export const moveReferenceReviewList = (checkId, refId, destination) =>
   api.patch(`/history/${checkId}/references/${encodeURIComponent(refId)}/review-list`, { destination })
 export const createReferenceList = (checkId, name) =>
@@ -316,8 +367,8 @@ export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
 // only waits for the job record; ReferenceSearchManager receives completion.
 export const startReferenceVerification = (checkId, refId, opts = {}) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify-async`, opts)
-export const startReferenceReextraction = (checkId) =>
-  api.post(`/history/${checkId}/reextract-errors`)
+export const startReferenceReextraction = (checkId, keys) =>
+  api.post(`/history/${checkId}/reextract-errors`, keys)
 export const getReferenceReextractions = (checkId) =>
   api.get(`/history/${checkId}/reextract-errors`, { timeout: 10000 })
 export const startReferenceSearch = (checkId, refId, payload = {}) =>
@@ -372,6 +423,15 @@ export const removeSeenReference = (reference) => {
   }
   return api.post('/references/seen/remove', { reference: ref })
 }
+
+// Take the references of one check out of the library: rows only this check
+// contained are deleted, rows other checks have seen stay. The preview changes
+// nothing. Both return { removed, kept, skipped? }; the preview also returns
+// an ETag, which must be sent unchanged in If-Match to execute that plan.
+export const previewCheckLibraryRemoval = (checkId) =>
+  api.get(`/check/${checkId}/library-references`, { timeout: 120000 })
+export const removeCheckFromLibrary = (checkId, etag) =>
+  api.delete(`/check/${checkId}/library-references`, { timeout: 120000, headers: { 'If-Match': etag } })
 
 // Manually re-run the Seen-Refs backfill from check_history. Returns
 // diagnostic counters (walked / inserted / updated / skipped) so the

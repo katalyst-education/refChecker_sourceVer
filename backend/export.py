@@ -4,13 +4,12 @@ Renders a verification result into one of four self-contained formats:
 
   * HTML  — standalone, all CSS inlined, no external assets / no JS to view.
   * Markdown — plain, structured summary suitable for downstream processing.
-  * PDF   — rendered via the already-bundled PyMuPDF (fitz.Story); no new dep.
+  * PDF   — print-oriented A4 layout rendered with ReportLab Platypus.
   * DOCX  — minimal valid OOXML written with the stdlib `zipfile` only.
 
 Design rules:
-  * Dependency-light: only stdlib + PyMuPDF (already a backend dependency). No
-    python-docx / reportlab / weasyprint, so nothing new enters the signed
-    PyInstaller sidecar.
+  * Dependency-light: ReportLab is only loaded for PDF capability checks and
+    rendering; the other formats use the standard library.
   * One source of truth: every serializer consumes the same `_model()` so the
     four formats can never drift apart.
   * Honesty: minor Semantic-Scholar year-mismatch warnings are downweighted
@@ -30,7 +29,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from refchecker.utils.correction_patch import (
     CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
 )
+from refchecker.utils.doi_utils import normalize_doi
+from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_THESIS_TYPES
 from refchecker.utils.venue_utils import resolve_publication_type
+
+from backend.pasted_text_title import display_pasted_text_title
+from backend.reference_status import effective_reference_status, is_source_unavailable
+from backend.user_verdict import user_verdict_label, user_verdict_original_status
 
 # Status / band colours are the SourceVerifier app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
@@ -45,6 +50,7 @@ _STATUS_COLOR = {
     "warning": "#f59e0b",
     "error": "#ef4146",
     "unverified": "#8e8ea0",
+    "unchecked": "#8e8ea0",
     "suggestion": "#8b5cf6",
 }
 _BAND_COLOR = {"high": "#ef4146", "medium": "#f59e0b", "low": "#10a37f"}
@@ -57,6 +63,7 @@ _STATUS_EMOJI = {
     "warning": "🟡",
     "error": "🔴",
     "unverified": "⚪",
+    "unchecked": "○",
     "suggestion": "🟣",
 }
 _STATUS_LABEL = {
@@ -64,28 +71,36 @@ _STATUS_LABEL = {
     "warning": "Warning",
     "error": "Error",
     "unverified": "Unverified",
+    "unchecked": "Not checked",
     "suggestion": "Suggestion",
 }
-# Geometric status markers that render CLEANLY in the PyMuPDF (fitz.Story) PDF
-# pipeline — the colour-emoji glyphs above are mapped to garbled fallback
-# glyphs by fitz's base fonts (the "disrupted logo / broken markers" report).
-# Coloured via <font color=…> at the call site; the shape alone carries no
-# colour. ● filled circle, ▲ triangle (warning), ○ open circle (unverified).
+# Geometric markers complement the colour of the PDF status label.
 _STATUS_MARK = {
     "verified": "●",
     "warning": "▲",
     "error": "●",
     "unverified": "○",
+    "unchecked": "○",
     "suggestion": "●",
 }
 
 # Sections a caller may include/exclude (the export "checkboxes").
 class PdfEngineUnavailableError(RuntimeError):
-    """Raised when the bundled PDF engine (PyMuPDF / fitz) is missing or too old
-    to render a report. The HTTP layer (backend/main.py) maps this to a clear
-    422/501 "PDF engine unavailable — choose HTML/MD" instead of a raw 500, so a
-    desktop bundle that shipped without PyMuPDF degrades gracefully rather than
-    failing every share/export with an opaque server error."""
+    """The PDF engine or its bundled Unicode fonts cannot render a report."""
+
+
+PDF_PAGE_LIMIT = 200
+
+
+class PdfPageLimitError(RuntimeError):
+    """Raised instead of returning a PDF that silently lacks the report's end."""
+
+    def __init__(self, _layout_context: str = ""):
+        # Platypus re-creates exceptions from layout callbacks with one message argument.
+        super().__init__(
+            f"This report is longer than the {PDF_PAGE_LIMIT} pages a PDF export can hold. "
+            "Choose HTML, Markdown or Word instead."
+        )
 
 # Warning types treated as low-stakes noise (mostly Semantic-Scholar year drift).
 _MINOR_WARNING_TYPES = {"year", "year_unverified", "authors_unverified", "venue"}
@@ -163,6 +178,11 @@ def _authors_str(authors: Any) -> str:
     return ", ".join([o for o in out if o])
 
 
+def _end_with_period(authors: str) -> str:
+    """Close an author list; an initial, "Jr.", "Inc." or "et al." already ends with its period."""
+    return authors if authors.endswith(".") else f"{authors}."
+
+
 def _ref_num(ref: Dict[str, Any]) -> str:
     for k in ("index", "ref_num", "number", "ref_number"):
         v = ref.get(k)
@@ -193,11 +213,14 @@ def _issues_for(ref: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     errors: List[str] = []
     major: List[str] = []
     minor: List[str] = []
-    for er in (ref.get("errors") or []):
-        if not isinstance(er, dict):
-            continue
-        d = er.get("error_details") or _humanize_issue_type(er.get("error_type"), "Unspecified error")
-        errors.append(str(d))
+    if is_source_unavailable(ref):
+        errors.append("Source unavailable: a source did not answer.")
+    else:
+        for er in (ref.get("errors") or []):
+            if not isinstance(er, dict):
+                continue
+            d = er.get("error_details") or _humanize_issue_type(er.get("error_type"), "Unspecified error")
+            errors.append(str(d))
     for wn in (ref.get("warnings") or []):
         if not isinstance(wn, dict):
             continue
@@ -217,20 +240,60 @@ def _citation_line(authors: Any, year: Any, title: Any, venue: Any,
     the caller supplies either the cited or the corrected values)."""
     authors = _authors_str(authors)
     parts = [
-        authors,
         f"({year})" if year not in (None, "") else "",
         title or "",
         venue or "",
         f"doi:{doi}" if doi else "",
-        url or "",
+        url if url and url != title else "",
     ]
     s = ". ".join(p for p in parts if p).strip()
+    if authors:
+        s = f"{_end_with_period(authors)} {s}" if s else authors.strip()
     return s or None
 
 
 _CORRECTION_FIELDS = CORRECTION_FIELDS
 _DOI_LINK = re.compile(r"^https?://(?:dx\.)?doi\.org/", re.I)
 _ARXIV_LINK = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/", re.I)
+
+
+# A thesis, report or patent names its issuing body and number outside the venue.
+_DOCUMENT_KIND_FIELDS = ("thesis_type", "institution", "report_number", "patent_number")
+_THESIS_LABELS = {"phd": "Ph.D. thesis", "master": "Master's thesis",
+                  "diploma": "Diploma thesis", "bachelor": "Bachelor's thesis"}
+# The extraction keeps a specific parsed type ("phdthesis", "techreport"); exports read its general kind.
+_GENERAL_KINDS = {specific: kind for kind, types in DOCUMENT_KIND_TYPES.items() for specific in types}
+
+
+def _document_kind(data: Dict[str, Any]) -> tuple:
+    """The general document kind of a row and its thesis type (a specific type implies one)."""
+    parsed = str(data.get("type") or "").casefold()
+    return _GENERAL_KINDS.get(parsed, parsed), data.get("thesis_type") or SPECIFIC_THESIS_TYPES.get(parsed, (None,))[0]
+
+
+_BIBTEX_SPECIALS = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
+
+
+def _bibtex_escape(value: Any) -> str:
+    """Escape LaTeX special characters of a field value, as escapeBibtex in the web UI does."""
+    return re.sub(r"[\\&%$#_{}~^]", lambda match: _BIBTEX_SPECIALS.get(match[0], "\\" + match[0]), str(value))
+
+
+def _document_kind_detail(data: Dict[str, Any]) -> str:
+    """Render the printed kind of a thesis, report or patent with its details."""
+    bibtex_type = str(data.get("bibtex_type") or "").casefold()
+    if str(data.get("type") or "").casefold() == "arxiv" and bibtex_type in _GENERAL_KINDS:
+        data = {**data, "type": bibtex_type}
+    kind, thesis_type = _document_kind(data)
+    institution = str(data.get("institution") or "").strip()
+    if kind == "thesis":
+        return ", ".join(v for v in (_THESIS_LABELS.get(thesis_type, "Thesis"), institution) if v)
+    if kind == "report":
+        number = str(data.get("report_number") or "").strip()
+        return ", ".join(v for v in (institution, " ".join(v for v in ("Tech. Rep.", number) if v)) if v)
+    if kind == "patent" and data.get("patent_number"):
+        return f"Patent {data['patent_number']}"
+    return ""
 
 
 def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
@@ -241,14 +304,18 @@ def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
         cited = ref.get("original_reference")
     if not isinstance(cited, dict):
         cited = ref
+    doi = cited.get("doi")
     return {
         **{field: cited.get(field) for field in _CORRECTION_FIELDS},
+        # A bare DOI stays as printed; "https://doi.org/..." would get a second prefix.
+        "doi": normalize_doi(doi) if isinstance(doi, str) and not doi.startswith("10.") else doi,
         "venue": cited.get("venue") or cited.get("journal") or cited.get("booktitle"),
         "url": cited.get("cited_url") or cited.get("url"),
         "issue": cited.get("issue") or cited.get("number"),
         "extraction_provenance": ref.get("extraction_provenance") or cited.get("extraction_provenance"),
         "type": cited.get("type"),
         "bibtex_type": cited.get("bibtex_type"),
+        **{field: cited.get(field) for field in _DOCUMENT_KIND_FIELDS},
         "booktitle": cited.get("booktitle"),
         "chapter": cited.get("chapter"),
     }
@@ -277,7 +344,7 @@ def _apply_corrections(cited: Dict[str, Any], fixes: Dict[str, Any]) -> Dict[str
 
 def _publication_details(data: Dict[str, Any]) -> str:
     data = citation_presentation_values(data)
-    parts = []
+    parts = [detail] if (detail := _document_kind_detail(data)) else []
     for field, prefix in (
         ("edition", ""), ("volume", "vol. "), ("issue", "no. "),
         ("pages", "pp. "), ("article_number", "article "),
@@ -424,6 +491,8 @@ def _ref_row_html(row: Dict[str, Any]) -> str:
         issues += f'<div class="issue warn">! {_e(detail)}</div>'
     for detail in row["minor"]:
         issues += f'<div class="issue minor">&middot; {_e(detail)} <span class="tag">minor</span></div>'
+    if row.get("decision"):
+        issues += f'<div class="issue minor">&#x270E; {_e(row["decision"])}</div>'
     if row.get("corrected"):
         issues += (f'<div class="fix"><span class="fix-lbl">was → should be:</span> '
                    f'{_diff_html(row.get("cited"), row["corrected"])}</div>')
@@ -490,6 +559,7 @@ def _style_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
             "literal_authors": [contributor_name(author) for author in raw_authors if is_corporate_author(author)],
             "publication_type": 'book-chapter' if isinstance(data.get('host_book'), dict) and data['host_book'] else resolve_publication_type(data).publication_type,
             "bibtex_type": data.get("bibtex_type"), 'host_editors': data.get('host_editors'),
+            "type": data.get("type"), **{field: data.get(field) for field in _DOCUMENT_KIND_FIELDS},
             'host_year': data.get('host_year')}
 
 
@@ -517,6 +587,21 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             "whole-book": "book", "book-chapter": "incollection",
             "conference-paper": "inproceedings", "thesis": "misc", "preprint": "misc",
         }.get(d["publication_type"], "article")
+        kind, thesis_type = _document_kind(d)
+        kind_fields = []
+        if kind == "thesis":
+            entry_type = "phdthesis" if thesis_type == "phd" else "mastersthesis"
+            if d.get("institution"):
+                kind_fields.append(f"  school = {{{_bibtex_escape(d['institution'])}}}")
+            if thesis_type in {"diploma", "bachelor"}:
+                kind_fields.append(f"  type = {{{_THESIS_LABELS[thesis_type]}}}")
+        elif kind == "report":
+            entry_type = "techreport"
+            kind_fields += [f"  {target} = {{{_bibtex_escape(d[source])}}}" for source, target in
+                            (("institution", "institution"), ("report_number", "number")) if d.get(source)]
+        elif kind == "patent" and d.get("patent_number"):
+            entry_type = "misc"
+            kind_fields.append(f"  note = {{Patent {_bibtex_escape(d['patent_number'])}}}")
         if d["bibtex_type"] in {"phdthesis", "mastersthesis"}:
             entry_type = d["bibtex_type"]
         fields = []
@@ -540,8 +625,12 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
             ("article_number", "eid"), ("edition", "edition"),
             ("publisher", "publisher"), ("series", "series"), ("isbn", "isbn"),
         ):
+            # On reports, number is reserved for the report number. The importer accepts issue separately.
+            if source == "issue" and kind == "report":
+                target = "issue"
             if d.get(source):
                 fields.append(f"  {target} = {{{d[source]}}}")
+        fields += kind_fields
         if doi:
             fields.append(f"  doi = {{{doi}}}")
         elif url:
@@ -553,7 +642,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "apa":
         parts = []
         if auth_str:
-            parts.append(auth_str + ("" if auth_str.endswith(".") else "."))
+            parts.append(_end_with_period(auth_str))
         if year:
             parts.append(f"({year}).")
         if title:
@@ -567,7 +656,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "mla":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if title:
             parts.append(f'"{title}."')
         tail = ", ".join([p for p in (venue, year) if p])
@@ -580,7 +669,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "chicago":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if year:
             parts.append(f"{year}.")
         if title:
@@ -607,7 +696,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     if style == "vancouver":
         parts = []
         if auth_str:
-            parts.append(f"{auth_str}.")
+            parts.append(_end_with_period(auth_str))
         if title:
             parts.append(f"{title}.")
         if venue:
@@ -632,7 +721,7 @@ def serialize_reference_as_style(ref: Dict[str, Any], style: str, index: int = 0
     # plaintext (ACM-ish): Authors. Title. Venue, Year. URL
     parts = []
     if auth_str:
-        parts.append(f"{auth_str}.")
+        parts.append(_end_with_period(auth_str))
     if title:
         parts.append(f"{title}.")
     tail = ", ".join([p for p in (venue, year) if p])
@@ -680,26 +769,18 @@ def _authors_list(authors: Any) -> List[str]:
 
 
 
+def _decision_line(ref: Dict[str, Any]) -> Optional[str]:
+    """The user's Keep-original verdict with the checker's own result, if any."""
+    label = user_verdict_label(ref)
+    if not label:
+        return None
+    original = user_verdict_original_status(ref)
+    return f"{label} (checker result: {original})" if original else label
+
+
 def _effective_status(ref: Dict[str, Any]) -> str:
     """Return the observable final status used by the in-app summary."""
-    base = (ref.get("status") or "").strip().lower()
-    has_errors = any(
-        isinstance(issue, dict) and (issue.get("error_type") or "").lower() != "unverified"
-        for issue in (ref.get("errors") or [])
-    )
-    if has_errors:
-        return "error"
-    if ref.get("warnings"):
-        return "warning"
-    if ref.get("suggestions"):
-        return "suggestion"
-    if base in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base == "unverified":
-        return "unverified"
-    if base in _STATUS_COLOR:
-        return base
-    return "verified"
+    return effective_reference_status(ref)
 
 
 # --------------------------------------------------------------------------- #
@@ -753,8 +834,9 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
 
 def _model(check: Dict[str, Any], *, corrections: bool,
            summary: Any = None) -> Dict[str, Any]:
-    title = check.get("paper_title") or check.get("custom_label") or "SourceVerifier results"
+    title = display_pasted_text_title(check) or check.get("custom_label") or "SourceVerifier results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
+    refs.extend({**ref, "status": "unchecked"} for ref in _as_list(check.get("unchecked_references")))
     ts = check.get("timestamp") or ""
     canonical = _coerce_canonical_summary(summary)
 
@@ -764,7 +846,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
     # as the live "Verified" chip does), while the row keeps its suggestion
     # status for display. This is what makes the exported references/warnings/
     # errors numbers identical to what the user saw in the app.
-    counts = {"verified": 0, "warning": 0, "error": 0, "unverified": 0, "suggestion": 0}
+    counts = {"verified": 0, "warning": 0, "error": 0, "unverified": 0, "suggestion": 0, "unchecked": 0}
     warning_major = 0  # refs whose warnings include a non-trivial (non-year) type
     refs_err = 0       # refs carrying any error (for the health score)
     refs_warn = 0      # refs carrying any warning (major or minor)
@@ -794,6 +876,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
             "inline": bool(ref.get("is_inline_cited") or (ref.get("citation_contexts") or [])),
             "corrected": corrected,
             "cited": cited,
+            "decision": _decision_line(ref),
         })
 
     # Orphan / uncited detector: a bibliography entry never cited in the body.
@@ -816,6 +899,9 @@ def _model(check: Dict[str, Any], *, corrections: bool,
         # folds suggestions in on the FE, mirroring verified_display.
         total_refs = canonical["total"] or len(refs)
         verified_display = canonical["verified"]
+        if counts["unchecked"]:
+            total_refs = max(total_refs, len(refs))
+            verified_display = min(verified_display, total_refs - counts["unchecked"])
         health_err = canonical["error"]
         health_warn = canonical["warning"]
         stats = {
@@ -826,6 +912,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
             "error": canonical["error"],
             "unverified": canonical["unverified"],
             "suggestion": canonical["suggestion"],
+            "unchecked": counts["unchecked"],
         }
     else:
         total_refs = len(refs)
@@ -834,7 +921,7 @@ def _model(check: Dict[str, Any], *, corrections: bool,
         stats = {"total": total_refs, "warning_major": warning_major,
                  "orphans": len(orphans), **counts, "verified": verified_display}
     headline, severity = _verdict(stats)
-    health = compute_health(total_refs, verified_display, health_err, health_warn)
+    health = compute_health(total_refs, verified_display, health_err, health_warn, unchecked=counts["unchecked"])
     return {
         "title": title, "ts": ts, "rows": rows, "stats": stats,
         "corrections": corrections,
@@ -848,12 +935,13 @@ def _model(check: Dict[str, Any], *, corrections: bool,
 # Verified contributes 70, clean 30; warnings
 # shave up to 5.
 
-def compute_health(total: int, verified: int, refs_err: int, refs_warn: int) -> Dict[str, Any]:
+def compute_health(total: int, verified: int, refs_err: int, refs_warn: int, *, unchecked: int = 0) -> Dict[str, Any]:
     if total <= 0:
         return {"score": None, "grade": "n/a", "color": "#676767"}
     verify_ratio = verified / total
     clean_ratio = max(0.0, (total - refs_err) / total)
-    score = max(0, min(100, round(
+    maximum = 99 if unchecked else 100  # Never round an incomplete check up to 100.
+    score = max(0, min(maximum, round(
         verify_ratio * 70 + clean_ratio * 30 - (refs_warn / total) * 5
     )))
     color = ("#22c55e" if score >= 90 else "#84cc16" if score >= 70
@@ -866,15 +954,20 @@ def _verdict(stats: Dict[str, int]) -> Tuple[str, str]:
     total = stats.get("total", 0)
     errors = stats.get("error", 0)
     warnings = stats.get("warning", 0)
+    unchecked = stats.get("unchecked", 0)
     if total == 0:
         return ("No references were extracted from this document.", "neutral")
+    if unchecked:
+        severity = "high" if errors else "medium" if warnings else "neutral"
+        return (f"{total - unchecked} of {total} references checked; {unchecked} still unchecked.", severity)
     if errors:
         return (f"{errors} of {total} references have errors that need attention.", "high")
     if warnings:
-        major = stats.get("warning_major", 0)
         verified = stats.get("verified", 0)
-        if major:
-            return (f"{major} of {total} references have warnings to review; {verified} verified.", "medium")
+        # The count is the summary's warning count in both sentences; whether a
+        # warning is more than minor only selects the wording and the severity.
+        if stats.get("warning_major", 0):
+            return (f"{warnings} of {total} references have warnings to review; {verified} verified.", "medium")
         return (f"{warnings} of {total} references have only minor warnings; {verified} verified.", "low")
     if stats.get("verified", 0) == total:
         return (f"All {total} references verified against external sources.", "low")
@@ -907,7 +1000,7 @@ def serialize_check_to_html(check: Dict[str, Any], *, corrections: bool = False,
                        f'<span>Citation health: <b style="color:{h["color"]}">{_e(h["grade"])}</b></span></div>')
     ref_list = "".join(_ref_row_html(r) for r in m["rows"])
 
-    body = [f'<header class="top"><span class="brand">{_WORDMARK_SVG}Ref<span class="accent">Checker</span></span>'
+    body = [f'<header class="top"><span class="brand">{_WORDMARK_SVG}Source<span class="accent">Verifier</span></span>'
             f'<span class="muted small">{_e(m["ts"])}</span></header>',
             f'<h1>{_e(m["title"])}</h1>', verdict, health_html]
     ref_count_txt = f' · {s["total"]} references' if s["total"] else ""
@@ -940,8 +1033,8 @@ _WORDMARK_SVG = (
     # the themed tint in browsers/webviews that resolve CSS vars on `color`; the
     # `fill`/`stroke` *presentation attributes* hard-code the same accent hex so
     # the mark is NEVER blank in a renderer that can't resolve currentColor / a
-    # CSS variable (the "disrupted / missing logo in exports" report — fitz HTML,
-    # and bare e-mail clients both fall into this bucket). The inline
+    # CSS variable (the "disrupted / missing logo in exports" report — bare
+    # e-mail clients fall into this bucket). The inline
     # `style` (currentColor) wins where supported, the attribute is the fallback.
     '<rect x="2" y="2" width="20" height="20" rx="6" '
     'fill="#10a37f" fill-opacity="0.14" style="fill:currentColor"/>'
@@ -1118,6 +1211,8 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
             out.append(f"  - ⚠ warning: {d}")
         for d in r["minor"]:
             out.append(f"  - minor note: {d}")
+        if r.get("decision"):
+            out.append(f"  - ✎ {r['decision']}")
         if r.get("corrected"):
             out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
     out.append("")
@@ -1189,6 +1284,8 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
             blocks.append(_docx_para(f"   !  {d}", size=18, color="F59E0B", space_after=20))
         for d in r["minor"]:
             blocks.append(_docx_para(f"   · {d} (minor)", size=18, color="9AA0AD", space_after=20))
+        if r.get("decision"):
+            blocks.append(_docx_para(f"   {r['decision']}", size=18, color="525252", space_after=20))
         if r.get("corrected"):
             if r.get("cited"):
                 blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
@@ -1299,144 +1396,43 @@ def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bo
         body.append(f'<div class="stats">{cards}</div>')
         body.append(f'<section class="card"><ul class="refs">{"".join(_ref_row_html(r) for r in m["rows"])}</ul></section>')
         per_paper.append("".join(body))
-    inner = (f'<header class="top"><span class="brand">{_WORDMARK_SVG}Ref<span class="accent">Checker</span></span>'
+    inner = (f'<header class="top"><span class="brand">{_WORDMARK_SVG}Source<span class="accent">Verifier</span></span>'
              f'<span class="muted small">Batch verification report</span></header>{overview}'
              + "".join(per_paper)
              + '<footer>Generated by SourceVerifier · a verification aid, not a determination of misconduct.</footer>')
     return _html_doc(label, inner)
 
 
-def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
-    """Return print-oriented HTML for PyMuPDF's Story renderer."""
-    stats = m["stats"]
-    severity_color = _BAND_COLOR.get(m["severity"], "#8e8ea0")
-    heading = ('<h2 style="font-size:12pt;margin:14pt 0 4pt;color:#0d0d0d;'
-               'border-bottom:1px solid #e5e5e5;padding-bottom:3pt">')
-    rows = []
-    for row in m["rows"]:
-        color = _STATUS_COLOR.get(row["status"], "#8e8ea0")
-        mark = _STATUS_MARK.get(row["status"], "●")
-        label = _STATUS_LABEL.get(row["status"], row["status"].capitalize())
-        issues = ""
-        for detail in row["errors"]:
-            issues += f'<p style="margin:2px 0;color:#ef4146;font-size:9pt">✗ {_e(detail)}</p>'
-        for detail in row["major"]:
-            issues += f'<p style="margin:2px 0;color:#f59e0b;font-size:9pt">! {_e(detail)}</p>'
-        for detail in row["minor"]:
-            issues += f'<p style="margin:2px 0;color:#8e8ea0;font-size:8.5pt">· {_e(detail)} (minor)</p>'
-        if row.get("corrected"):
-            issues += (f'<p style="margin:2px 0;font-size:9pt"><font color="#8e8ea0">'
-                       f'was → should be: </font>{_diff_html(row.get("cited"), row["corrected"])}</p>')
-        rows.append(
-            f'<tr><td style="padding:6px 8px 6px 0;vertical-align:top;white-space:nowrap;color:{color}">'
-            f'<b>{mark} {_e(label)}</b></td><td style="padding:6px 0;border-bottom:1px solid #f0f0f0">'
-            f'<b>{_e(_numbered(row))}</b><br/><font color="#8e8ea0" style="font-size:9pt">'
-            f'{_e(row["meta"])}</font>{issues}</td></tr>'
-        )
-
-    parts = []
-    if header:
-        parts.append('<p style="font-size:10pt;margin:0 0 6pt;border-bottom:2px solid #10a37f;padding-bottom:5pt">'
-                     '<b><font color="#10a37f">✓ </font><font color="#0d0d0d">Ref</font>'
-                     '<font color="#10a37f">Checker</font></b><font color="#8e8ea0" style="font-size:8pt">'
-                     '  ·  reference verification report</font></p>')
-    parts.append(f'<h1 style="font-size:16pt;margin:6pt 0 4pt;color:#0d0d0d">{_e(m["title"])}</h1>')
-    if m["ts"]:
-        parts.append(f'<p style="color:#8e8ea0;font-size:9pt;margin:0 0 8pt">{_e(m["ts"])}</p>')
-    parts.append(f'<p style="border-left:3px solid {severity_color};padding:6pt 10pt;background:#f7f7f8;'
-                 f'font-weight:bold;color:#0d0d0d">{_e(m["headline"])}</p>')
-    health = m["health"]
-    if health.get("score") is not None:
-        parts.append(f'<p style="font-size:10pt;margin:2pt 0 6pt"><b><font color="{health["color"]}">'
-                     f'Citation health: {health["score"]}/100 — {_e(health["grade"])}</font></b></p>')
-    cells = "".join(
-        f'<td style="text-align:center;border:1px solid #e5e5e5;padding:6pt">'
-        f'<b style="font-size:14pt"><font color="{_STATUS_COLOR.get(key, "#0d0d0d")}">'
-        f'{stats.get(key, 0)}</font></b><br/><font color="#8e8ea0" style="font-size:8pt">'
-        f'{label}</font></td>'
-        for key, label in (("total", "refs"), ("verified", "verified"), ("warning", "warnings"),
-                           ("error", "errors"), ("unverified", "unverified"))
-    )
-    parts.append(f'<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tr>{cells}</tr></table>')
-    parts.append(f'{heading}References</h2>')
-    parts.append(f'<table style="width:100%;border-collapse:collapse">{"".join(rows)}</table>')
-    parts.append('<p style="color:#9aa0ad;font-size:8pt;margin-top:14pt;border-top:1px solid #e5e5e5;'
-                 'padding-top:6pt">Generated by SourceVerifier · a verification aid, not a determination of misconduct.</p>')
-    return ('<html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;color:#0d0d0d">'
-            + "".join(parts) + '</body></html>')
-
-
-def _render_pdf_from_html(html_str: str) -> bytes:
+def _load_pdf_engine():
     try:
-        import fitz
-    except Exception as exc:
+        from backend import pdf_report
+    except (ImportError, OSError) as exc:
         raise PdfEngineUnavailableError(
-            "PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown."
+            "PDF engine (ReportLab) is unavailable — choose HTML or Markdown."
         ) from exc
-    if not hasattr(fitz, "Story") or not hasattr(fitz, "DocumentWriter"):
-        raise PdfEngineUnavailableError(
-            "PDF engine (PyMuPDF) is too old to render reports — choose HTML or Markdown."
-        )
-    mediabox = fitz.paper_rect("a4")
-    where = mediabox + (40, 40, -40, -50)
-    buffer = io.BytesIO()
-    writer = fitz.DocumentWriter(buffer)
-    story = fitz.Story(html=html_str)
-    more = 1
-    guard = 0
-    while more and guard < 200:
-        device = writer.begin_page(mediabox)
-        more, _ = story.place(where)
-        story.draw(device)
-        writer.end_page()
-        guard += 1
-    writer.close()
-    return buffer.getvalue()
+    pdf_report.check_fonts()
+    return pdf_report
+
+
+def export_capabilities() -> dict:
+    try:
+        _load_pdf_engine()
+    except PdfEngineUnavailableError as exc:
+        return {"pdf": False, "pdf_reason": str(exc)}
+    return {"pdf": True, "pdf_reason": None}
 
 
 def render_check_to_pdf(check: Dict[str, Any], *, corrections: bool = False,
                         summary: Any = None) -> bytes:
-    model = _model(check, corrections=corrections, summary=summary)
-    return _render_pdf_from_html(_pdf_html_for_model(model))
+    engine = _load_pdf_engine()
+    return engine.render_check(_model(check, corrections=corrections, summary=summary))
 
 
 def render_batch_to_pdf(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
                         label: str = "Batch report") -> bytes:
+    engine = _load_pdf_engine()
     overall, models = _batch_models(checks, corrections=corrections)
-    rows = "".join(
-        f'<tr><td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5">{_e(m["title"][:70])}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center">{m["stats"]["total"]}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center;color:#10a37f">{m["stats"]["verified"]}</td>'
-        f'<td style="padding:3pt 6pt;border-bottom:1px solid #e5e5e5;text-align:center;color:#ef4146">{m["stats"]["error"]}</td></tr>'
-        for m in models
-    )
-    overview = ('<p style="font-size:10pt;margin:0 0 6pt;border-bottom:2px solid #10a37f;padding-bottom:5pt">'
-                '<b><font color="#10a37f">✓ </font><font color="#0d0d0d">Ref</font><font color="#10a37f">Checker</font></b>'
-                '<font color="#8e8ea0" style="font-size:8pt">  ·  batch verification report</font></p>'
-                f'<h1 style="font-size:16pt;color:#0d0d0d;margin:6pt 0 4pt">{_e(label)}</h1>'
-                f'<p style="color:#8e8ea0;font-size:9pt">{overall["papers"]} papers · {overall["total"]} references</p>'
-                '<table style="width:100%;border-collapse:collapse;font-size:9pt;margin-top:6pt">'
-                '<tr style="text-align:left"><th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Paper</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Refs</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Verified</th>'
-                '<th style="border-bottom:1px solid #e5e5e5;padding:3pt 6pt;color:#676767">Errors</th></tr>'
-                f'{rows}</table>')
-    parts = [overview]
-    for m in models:
-        parts.append('<div style="page-break-before:always"></div>')
-        parts.append(_pdf_html_inner(m))
-    full = f'<html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;color:#0d0d0d">{"".join(parts)}</body></html>'
-    return _render_pdf_from_html(full)
-
-
-def _pdf_html_inner(m: Dict[str, Any]) -> str:
-    # Reuse the single-check print HTML but strip the outer <html> wrapper.
-    # Per-paper pages drop the wordmark header (it already led the overview page).
-    full = _pdf_html_for_model(m, header=False)
-    start = full.find("<body")
-    start = full.find(">", start) + 1
-    end = full.rfind("</body>")
-    return full[start:end]
+    return engine.render_batch(overall, models, label=label)
 
 
 def render_batch_to_docx(checks: Sequence[Dict[str, Any]], *, corrections: bool = False,
@@ -1469,7 +1465,7 @@ _MEDIA = {
 def _select_review_lists(check: Dict[str, Any], list_ids: set[str]) -> Dict[str, Any]:
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     selected = [ref for ref in refs if ref.get("review_list") in list_ids]
-    return {**check, "results": selected, "references": selected}
+    return {**check, "results": selected, "references": selected, "unchecked_references": []}
 
 
 def render_export(check: Dict[str, Any], fmt: str, *, corrections: bool = False,

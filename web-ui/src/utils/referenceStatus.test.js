@@ -30,6 +30,23 @@ describe('referenceStatus', () => {
     })).toBe('error')
   })
 
+  it('counts an unfound reference with a note once, like the history counters', () => {
+    // The same rows and sums as tests/unit/test_reference_status_definition.py:
+    // GET /api/history counts with effective_reference_status in
+    // backend/reference_status.py, which this file mirrors.
+    const unfound = { status: 'unverified', errors: [{ error_type: 'unverified' }] }
+    const references = [
+      { ...unfound, warnings: [{ error_type: 'citation_drafting_note' }] },
+      { status: 'warning', errors: [], warnings: [{ error_type: 'doi' }] },
+      { status: 'verified' },
+    ]
+    expect(computeReferenceStats(references, true)).toMatchObject({
+      verified: 1, withErrors: 0, withWarnings: 1, withSuggestions: 0, withUnverified: 1, warningsCount: 2,
+    })
+    expect(getEffectiveReferenceStatus({ ...unfound, suggestions: [{ suggestion_type: 'arxiv' }] }, true)).toBe('unverified')
+    expect(getEffectiveReferenceStatus({ status: 'warning', errors: [], warnings: [] }, true)).toBe('verified')
+  })
+
   it('recognizes a website-grounded verified reference', () => {
     const reference = {
       status: 'verified',
@@ -52,10 +69,13 @@ describe('referenceStatus', () => {
       verified: 1,
       withErrors: 1,
       withWarnings: 1,
-      withUnverified: 2,
+      withUnverified: 1,
       errorsCount: 1,
       warningsCount: 2,
     })
+    const summary = buildReferenceSummary({ references, isComplete: true })
+    expect(summary.references.unverified).toBe(1)
+    expect(summary.issues.unverified).toBe(2)
   })
 
   it('builds a bounded summary and falls back to stored counts without rows', () => {

@@ -1,4 +1,6 @@
+@layer theme, base, carbon, components, utilities;
 @import "tailwindcss";
+@source not "./spikes";
 
 /* Theme variables - ChatGPT-inspired palette */
 :root {
@@ -8,7 +10,8 @@
   --color-bg-hover: #e0e0e5;
   --color-text-primary: #0d0d0d;
   --color-text-secondary: #676767;
-  --color-text-muted: #8e8ea0;
+  --color-text-muted: #626272;
+  --color-symbol-on-muted: #ffffff;
   --color-border: #e5e5e5;
   --color-accent: #10a37f;
   --color-accent-hover: #0d8a6f;
@@ -18,6 +21,8 @@
   --color-warning-bg: #fffbeb;
   --color-success: #10a37f;
   --color-success-bg: #ecfdf5;
+  /* Citation numbering success text needs 4.5:1 on both secondary and tertiary surfaces. */
+  --citation-numbering-success: #166534;
   --color-info: #6366f1;
   --color-info-bg: #eef2ff;
   --color-link: #2563eb;
@@ -28,8 +33,8 @@
   --color-text-tertiary: #9aa0ad;
   --color-accent-muted: rgba(16, 163, 127, 0.12);
   /* Structural tokens for a calmer, Mac-native feel: system font stack
-     (SF/-apple-system first), radii, card shadow, panel surface. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+     (IBM Plex Sans, bundled, then SF/-apple-system), radii, card shadow, panel surface. */
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -73,7 +78,8 @@
   --color-bg-hover: #525252;
   --color-text-primary: #ececec;
   --color-text-secondary: #b4b4b4;
-  --color-text-muted: #8e8e8e;
+  --color-text-muted: #b0b0b0;
+  --color-symbol-on-muted: #161616;
   --color-border: #444444;
   --color-accent: #10a37f;
   --color-accent-hover: #1a7f64;
@@ -83,6 +89,7 @@
   --color-warning-bg: #3b2f05;
   --color-success: #10a37f;
   --color-success-bg: #052e22;
+  --citation-numbering-success: #4ade80;
   --color-info: #818cf8;
   --color-info-bg: #1e1b4b;
   --color-link: #60a5fa;
@@ -107,7 +114,7 @@ button, input, select, textarea { font: inherit; }
 
 /* Base styles */
 html {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 body {
@@ -177,67 +184,10 @@ button:disabled,
   background: linear-gradient(90deg, var(--color-accent) 0%, var(--color-info) 100%);
 }
 
-/* History item hover - uses CSS :hover for proper behavior when items shift under cursor */
-.history-item-hoverable {
-  background-color: transparent;
-}
-
-.history-item-hoverable:hover {
-  background-color: var(--color-bg-tertiary);
-}
-
-/* Hide action buttons by default, show on hover */
-.history-item-actions {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.history-item-hoverable:hover .history-item-actions,
-[data-history-item]:hover .history-item-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Hide cancel button by default, show on hover */
-.history-item-cancel {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.history-item-hoverable:hover .history-item-cancel,
-[data-history-item]:hover .history-item-cancel {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* ── Mobile responsive ── */
 
-/* Sidebar drawer */
-.sidebar-drawer {
-  transition: transform 0.25s ease;
-}
-
-.sidebar-backdrop {
-  transition: opacity 0.25s ease;
-}
-
-/* On touch devices, always show history-item actions (no hover) */
-@media (hover: none) {
-  .history-item-actions,
-  .history-item-cancel {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-/* Tablet and below: use drawer instead of desktop sidebar */
+/* Tablet and below */
 @media (max-width: 1023px) {
-  .sidebar-desktop {
-    display: none;
-  }
-
   .mobile-break-url {
     word-break: break-all;
   }

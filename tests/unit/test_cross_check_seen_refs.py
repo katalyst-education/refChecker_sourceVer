@@ -225,3 +225,37 @@ class TestCrossCheckWarnings:
         }))
 
         assert result == []
+
+    @pytest.mark.parametrize("cached", [
+        {"title": "Introduction to Classical Widget Theory", "authors": ["A. Probe"], "year": 2008},
+        {"title": "Introduction", "authors": ["C. Fremd"], "year": 2009, "venue": "Gadget Theory"},
+        {"title": "Introduction", "authors": [], "year": 2009, "venue": "Gadget Theory"},
+    ])
+    def test_generic_title_of_another_work_does_not_warn(self, db, cached):
+        """Every edited book has an "Introduction"; the title alone names no work."""
+        _seed(db, **{"doi": None, **cached})
+        cited = {"title": "Introduction", "authors": ["A. Probe", "B. Test"], "year": 2016, "venue": "Widget Studies"}
+        assert _run(db.cross_check_seen_refs(cited)) == []
+
+    def test_generic_title_with_the_same_first_author_still_warns(self, db):
+        _seed(db, title="Introduction", authors=["Anna Probe"], year=2015, doi=None)
+        result = _run(db.cross_check_seen_refs({"title": "Introduction", "authors": ["A. Probe"], "year": 2016}))
+        assert [[d["field"] for d in entry["diffs"]] for entry in result] == [["year"]]
+
+    def test_generic_title_at_the_same_place_with_another_author_still_warns(self, db):
+        _seed(db, title="Random Widget Forests", authors=["A. Probe"], year=2016, venue="Widget Studies", doi=None)
+        cited = {"title": "Random Widget Forests", "authors": ["C. Falsch"], "year": 2016, "venue": "Widget Studies"}
+        cached = _run(db.cross_check_seen_refs({**cited, "doi": "10.1000/b"}))
+        assert [[d["field"] for d in entry["diffs"]] for entry in cached] == [["authors"]]
+
+    def test_longer_title_continued_by_a_subtitle_still_warns(self, db):
+        _seed(db, title=MENG_TITLE + ": an extended study", year=2021, doi=None)
+        result = _run(db.cross_check_seen_refs({"title": MENG_TITLE, "authors": MENG_AUTHORS, "year": 2022}))
+        assert [[d["field"] for d in entry["diffs"]] for entry in result] == [["year"]]
+
+    def test_same_warning_is_given_once(self, db):
+        """One earlier citation can be stored under its title and under its DOI."""
+        _seed(db, year=2021, doi=None)
+        _seed(db, year=2021, doi="10.1000/a")
+        result = _run(db.cross_check_seen_refs({"title": MENG_TITLE, "authors": MENG_AUTHORS, "year": 2022}))
+        assert [[d["field"] for d in entry["diffs"]] for entry in result] == [["year"]]

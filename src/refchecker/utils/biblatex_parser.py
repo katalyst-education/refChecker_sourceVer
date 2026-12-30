@@ -13,12 +13,14 @@ import logging
 from typing import List, Dict, Any
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.citation_urls import strip_citation_url_punctuation
+from refchecker.utils.inverted_bylines import prefer_inverted_byline
 from refchecker.utils.publication_fields import PUBLICATION_FIELDS, parse_publication_tail, publication_tail
 from refchecker.utils.book_editions import EDITION_LABEL
 from refchecker.utils.text_normalization import (
-    normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes,
+    normalize_wrapped_hyphens, repair_pdf_reference_glue, split_title_work_notes, title_thesis_type,
 )
 from refchecker.utils.unquoted_books import parse_corporate_author_list
+from refchecker.utils.web_citations import without_access_note
 from refchecker.utils.bibliography_dates import plausible_bibliography_year
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,19 @@ _NON_VENUE_TAIL = re.compile(
     r'https?://|www\.|\[online\]|arxiv|\bdoi\b|available', re.IGNORECASE,
 )
 _TAIL_YEAR = re.compile(r'(?<![\w.\-/])(?:1[5-9]|20)\d{2}(?![\w\-/])')
+# 'ICML 2019, pages 1–9', '64, no. 7 (2000): 4–28' or '2021;372:n71', but neither a page range nor a volume.
+_YEAR_BESIDE_LOCATORS = re.compile(r'(?<![\w.\-–/:])(?:19|20)\d{2}(?![\w\-–/]|\s*[(:]\s*\w?\d|\s*[-–])')
+# An arXiv identifier, link or DOI with the characters glued to it, except for a date in brackets or '#'.
+_IDENTIFIER = re.compile(
+    r'(?:\barXiv\s*:\s*|\barxiv\.org/)[\w.\-/]+'
+    r'|(?:https?://|\bwww\.|\b10\.\d{4,9}/)\S+?'
+    r'(?=\((?:19|20)\d{2}\)[.,;]?(?:\s|$)|#(?:19|20)\d{2}#|\s|$)', re.IGNORECASE,
+)
+# Text glued to the full stop behind a DOI: a label ('PMID:', 'https:'), or a
+# capitalised word before further words. 'OASIcs.Tokenomics.2019.1' is one DOI.
+_GLUED_TO_DOI = r'(?-i:[A-Za-z]+:|[A-Z][A-Za-z]+(?=\s+\w|,\s+[A-Z][a-z])|PMC\d)'
+# A suffix continues after a full stop, or after a line break before digits.
+_DOI = re.compile(rf'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.(?:(?!{_GLUED_TO_DOI})[^\s.]+|\s+\d+))*)', re.IGNORECASE)
 
 
 def _venue_before_year(tail: str) -> str:
@@ -50,6 +65,39 @@ def _venue_before_year(tail: str) -> str:
     if not re.fullmatch(r"[^\W\d_][^.;()\[\]\u201c\u201d\"]{2,119}", venue) or _NON_VENUE_TAIL.search(venue):
         return ''
     return venue
+
+
+# 'Nature 521(7553), 436–444 (2015)' up to the end of the entry or its link.
+_JOURNAL_VOLUME_PAGES_YEAR = re.compile(
+    r"[\s.]*(?P<journal>[A-Za-z][A-Za-z &'’-]+[A-Za-z])"
+    r' (?!(?:1[5-9]|20)\d{2}\b)\d{1,4}(?:\(\d{1,5}\))?, [A-Za-z]{0,4}\d+(?:[-–—][A-Za-z]{0,4}\d+)?'
+    r' \((?:1[5-9]|20)\d{2}\)\.?(?:$| (?=doi\b|https?://))', re.IGNORECASE,
+)
+# A longer name counts as written out in full only with one of these words.
+_FULL_JOURNAL_NAME = re.compile(
+    r'[A-Za-z]+|.*\b(?:Annals|Bulletin|Communications|Journal|Lancet|Letters|Magazine|Nature|PLoS|'
+    r'Quarterly|Reports|Research|Reviews?|Science|Transactions)\b.*', re.IGNORECASE,
+)
+_NOT_A_JOURNAL = re.compile(
+    r'^an?\b|\b(?:in|proceedings|conference|symposium|workshop|session|press|springer|report|paper|abstract|part|'
+    r'chapter|section|series|supplement|vol|kapitel|teil|band|heft|tagungsband|book|lecture|'
+    r'figure|table|erratum|elsevier|mathematics studies)\b|^(?:bulletin|science china)$',  # "Science China" is printed without its section
+    re.IGNORECASE,
+)
+
+
+def _journal_before_volume(tail: str) -> str:
+    """Return the written-out journal of a tail that reads "Journal volume(issue), pages (year)".
+
+    An abbreviation, an acronym or a book series can differ from the deposited
+    name of a correctly cited work, so these stay unread like any other ending.
+    """
+    match = _JOURNAL_VOLUME_PAGES_YEAR.match(' '.join((tail or '').split()))
+    journal = match['journal'] if match else ''
+    if (not _FULL_JOURNAL_NAME.fullmatch(journal) or journal.isupper()
+            or _NOT_A_JOURNAL.search(journal) or _NON_VENUE_TAIL.search(journal)):
+        return ''
+    return journal
 
 
 def _handle_hyphenated_line_breaks(content: str) -> str:
@@ -135,6 +183,10 @@ def _is_syllable_break(before_word: str, after_word: str) -> bool:
     return False
 
 
+def has_biblatex_marker(text: str) -> bool:
+    return 'biblatex auxiliary file' in text
+
+
 def detect_biblatex_format(text: str) -> bool:
     """
     Detect if text contains biblatex .bbl format references
@@ -149,10 +201,8 @@ def detect_biblatex_format(text: str) -> bool:
     # This is different from BibTeX (@article{}) and standard numbered lists
     
     # Must have the biblatex auxiliary file marker or numbered reference pattern
-    has_biblatex_marker = 'biblatex auxiliary file' in text
     has_numbered_refs = bool(re.search(r'^\[\d+\]\s+[A-Z]', text, re.MULTILINE))
-    
-    return has_biblatex_marker or has_numbered_refs
+    return has_biblatex_marker(text) or has_numbered_refs
 
 
 def _validate_parsing_quality(references: List[Dict[str, Any]]) -> bool:
@@ -206,12 +256,13 @@ def _validate_parsing_quality(references: List[Dict[str, Any]]) -> bool:
     return True
 
 
-def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
+def parse_biblatex_references(text: str, *, read_inverted_bylines: bool = True) -> List[Dict[str, Any]]:
     """
     Parse biblatex formatted references into structured format
     
     Args:
         text: String containing biblatex .bbl entries
+        read_inverted_bylines: Whether 'Surname, I.' bylines are read by their name grammar
         
     Returns:
         List of structured reference dictionaries, or empty list if 
@@ -232,9 +283,8 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
     for match in re.finditer(r'^\[(\d+)\]', text, re.MULTILINE):
         entry_starts.append((int(match.group(1)), match.start(), match.end()))
     
-    # Sort by entry number to ensure correct order
-    entry_starts.sort()
-    
+    # The next source offset is only meaningful in document order. Labels can
+    # repeat or be out of order, even when the entries otherwise look valid.
     matches = []
     for i, (entry_num, start, end) in enumerate(entry_starts):
         # Find the content between this entry and the next (or end of text)
@@ -288,7 +338,8 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
             logger.debug(f"Entry [74] content being parsed: {repr(content[:200])}...")
         
         # Parse the biblatex entry content
-        parsed_ref = parse_biblatex_entry_content(str(entry_num), content)
+        parsed_ref = parse_biblatex_entry_content(
+            str(entry_num), content, read_inverted_bylines=read_inverted_bylines)
         
         # Debug logging for results
         if entry_num == 74 and parsed_ref:
@@ -316,13 +367,16 @@ def parse_biblatex_references(text: str) -> List[Dict[str, Any]]:
     return references
 
 
-def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]:
+def parse_biblatex_entry_content(
+    entry_num: str, content: str, *, read_inverted_bylines: bool = True,
+) -> Dict[str, Any]:
     """
     Parse the content of a single biblatex entry
     
     Args:
         entry_num: The reference number (e.g., "1", "43")
         content: The full content after the [number]
+        read_inverted_bylines: Whether a 'Surname, I.' byline is read by its name grammar
         
     Returns:
         Dictionary with parsed entry data
@@ -366,6 +420,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         book_style_authors_text = edition_book[1].strip()
         title = clean_title(edition_book[2].strip())
     quoted_parts = parse_citation_boundaries(content)
+    if read_inverted_bylines:
+        # A full stop after an initial does not end a 'Surname, I.' byline.
+        quoted_parts = prefer_inverted_byline(content, quoted_parts)
     
     # Pattern matching for different biblatex formats:
     
@@ -416,11 +473,16 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         r'\b(\d{4})\b',  # Any 4-digit number as fallback
     ]
     
-    if 'year' in publication:
+    if quoted_parts.year:
+        # A date printed between byline and title is the publication date.
+        year = quoted_parts.year
+    elif 'year' in publication:
         year = publication['year']
     has_locators = any(field in publication or field in ambiguous for field in PUBLICATION_FIELDS[:4])
+    # The digits of an identifier or link are not a date, nor is the day of the visit; a year printed apart is.
+    dated_text = _IDENTIFIER.sub(' ', without_access_note(content))
     for pattern in ([] if year or has_locators else year_patterns):
-        year_match = re.search(pattern, content)
+        year_match = re.search(pattern, dated_text)
         if year_match:
             try:
                 potential_year = int(year_match.group(1))
@@ -430,14 +492,21 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
                     break
             except ValueError:
                 continue
+    if not year and has_locators and 'year' not in ambiguous:
+        locators = {publication.get(field) for field in PUBLICATION_FIELDS}
+        printed_years = [
+            int(number) for number in _YEAR_BESIDE_LOCATORS.findall(_IDENTIFIER.sub(' ', tail))
+            if number not in locators and plausible_bibliography_year(int(number))
+        ]
+        year = printed_years[-1] if printed_years else None
     
     # 3. Extract DOI 
     # Handle DOIs that may be split across lines or have spaces
-    doi_match = re.search(r'DOI\s*:\s*(10\.\d+/[^\s.]+(?:\.\s*\d+)*)', content, re.IGNORECASE)
+    doi_match = _DOI.search(content)
     if doi_match:
         doi = doi_match.group(1)
-        # Clean up DOI - remove spaces and trailing periods
-        doi = re.sub(r'\s+', '', doi).rstrip('.')
+        # Clean up DOI - remove spaces, citation punctuation and unmatched brackets
+        doi = strip_citation_url_punctuation(re.sub(r'\s+', '', doi))
         if is_valid_doi_format(doi):
             url = construct_doi_url(doi)
     
@@ -515,8 +584,9 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     # Remove trailing punctuation and clean up
     authors_text = re.sub(r'[.,;:]$', '', authors_text.strip())
     
-    # Parse authors
-    if authors_text:
+    # The inverted-byline grammar already split the source at true author separators.
+    authors = list(quoted_parts.author_names)
+    if authors_text and not authors:
         try:
             corporate_authors = parse_corporate_author_list(authors_text, parse_authors_with_initials)
             authors = corporate_authors if corporate_authors is not None else parse_authors_with_initials(authors_text)
@@ -591,6 +661,15 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     
     if not publication.get('venue') and quoted_parts.title and not journal:
         trailing_venue = _venue_before_year(tail)
+        quoted = re.search('["\u201c]', content[:quoted_parts.title.start])
+        if not trailing_venue and not has_locators and (quoted or quoted_parts.author_names):
+            trailing_venue = _journal_before_volume(tail)
+            # "Title, J. Tests 4, 10 (2022)": without quotes the title can end inside an abbreviated journal.
+            # "Title, revisited" does not, and neither does "Wuhan, China. The Lancet": no journal goes on with "The".
+            last_word = None if quoted else re.search(r',\s*([^\W\d]\w*)$', quoted_parts.title.text)
+            if last_word and (len(last_word[1]) == 1 or not (
+                    last_word[1].islower() or trailing_venue.startswith('The '))):
+                trailing_venue = ''
         if trailing_venue:
             publication['venue'] = trailing_venue
     if publication.get('venue'):
@@ -630,6 +709,7 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
     
     # A series note printed inside the title ("Title, ser. Series Name") and a
     # thesis label in parentheses describe the work; neither is part of its title.
+    thesis_type = title_thesis_type(title)
     title, series_note = split_title_work_notes(title)
     if series_note:
         publication.setdefault('series', series_note)
@@ -652,5 +732,7 @@ def parse_biblatex_entry_content(entry_num: str, content: str) -> Dict[str, Any]
         'entry_number': int(entry_num),
         **{field: publication[field] for field in (*PUBLICATION_FIELDS, 'isbn') if field in publication},
     }
+    if thesis_type and ref_type != 'arxiv':
+        reference.update(type='thesis', thesis_type=thesis_type)
     
     return reference

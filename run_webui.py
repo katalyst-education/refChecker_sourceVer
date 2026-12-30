@@ -45,8 +45,8 @@ def main():
     )
     parser.add_argument(
         "--host", 
-        default="0.0.0.0", 
-        help="Host to bind to (default: 0.0.0.0)"
+        default="127.0.0.1",
+        help="Address to listen on (default: 127.0.0.1, this computer only; 0.0.0.0 opens it to the network)"
     )
     parser.add_argument(
         "--port", 

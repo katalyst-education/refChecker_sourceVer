@@ -7,6 +7,8 @@ import random
 import time
 from typing import Any, Callable, TypeVar
 
+from .base import error_kind
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
@@ -31,7 +33,7 @@ def call_google_with_retry(call: Callable[[], T], *, purpose: str) -> T:
             logger.debug(
                 'Google %s transient error (%s); retrying in %.1fs (%d/%d)',
                 purpose,
-                exc,
+                error_kind(exc),
                 wait_time,
                 attempt + 2,
                 GOOGLE_RETRY_ATTEMPTS,
@@ -71,7 +73,7 @@ def extract_google_response_text(response: Any) -> str:
     try:
         text = getattr(response, 'text', None)
     except (AttributeError, TypeError, ValueError) as exc:
-        logger.debug('Google response.text accessor failed: %s', exc)
+        logger.debug('Google response.text accessor failed: %s', error_kind(exc))
         return ''
     return text if isinstance(text, str) else ''
 

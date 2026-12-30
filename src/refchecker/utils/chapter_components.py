@@ -1,19 +1,22 @@
 """Keep a cited chapter and its containing book in distinct metadata scopes."""
 
 from copy import deepcopy
+from itertools import combinations
 import re
 
 from refchecker.utils.book_editions import (
-    EDITION_LABEL, bibliographic_text_values, book_edition_identity, book_edition_status, book_identifiers_agree,
-    book_identifiers_conflict,
-    book_publication_dates, editions_agree, isbn_key,
+    EDITION_LABEL, _volume_key, bibliographic_text_values, book_edition_identity, book_edition_status,
+    book_identifiers_agree, book_identifiers_conflict,
+    book_publication_dates, book_volume, edition_key, edition_label, editions_agree, isbn_key,
     publisher_key, series_key,
 )
 from refchecker.utils.citation_boundaries import parse_citation_boundaries
 from refchecker.utils.contributors import contributor_name
-from refchecker.utils.doi_utils import normalize_doi
+from refchecker.utils.doi_utils import extract_cited_doi, normalize_doi
 from refchecker.utils.text_normalization import normalize_wrapped_hyphens
-from refchecker.utils.venue_utils import crossref_container_titles, resolve_publication_type
+from refchecker.utils.text_utils import titles_match_with_typo_tolerance
+from refchecker.utils.venue_abbreviations import container_title_candidate, venues_identity_match
+from refchecker.utils.venue_utils import crossref_container_titles, record_venue_names, resolve_publication_type
 
 
 _HOST_ALIASES = {
@@ -32,6 +35,18 @@ _CHAPTER_DOI = re.compile(r'(?:\.ch\d+(?:\b|$)|/b978[-.])', re.I)
 _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
+_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
+_CARDINALS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
+_NUMBER = r"\b\.?\s*(\d+|[ivxlcdm]+|[a-z]|" + '|'.join(_CARDINALS) + r")\b"
+_VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band)' + _NUMBER, re.I)
+_PART = re.compile(r'\b(?:part|teil)' + _NUMBER, re.I)
+# ", Part II", " – Part II", ". Part II", " (Part II)"
+_PART_LABEL = re.compile(r'[\s,.:;(–—-]+(?:part|teil)' + _NUMBER, re.I)
+_PART_END = re.compile(_PART_LABEL.pattern + r'[\s).]*$', re.I)
+_TITLE_YEAR = re.compile(r'\b((?:19|20)\d{2})\b')
+_MEETING = re.compile(r'\b(\d+)(?:st|nd|rd|th)\b', re.I)
+# Springer "_11" and "_12-1", De Gruyter and Taylor & Francis "-10", ACM ".3025912", IEEE ".00042", Wiley ".ch4"
+_PART_DOI_SUFFIX = re.compile(r'_\d+(?:-\d+)?|-\d+|\.\d{3,}|\.ch-?\d+', re.I)
 _CONFERENCE_HOST = re.compile(r'\b(?:proceedings|conference|symposium|workshop|congress)\b|\bproc\.', re.I)
 
 
@@ -197,6 +212,153 @@ def normalize_citation_components(record, *, chapter_context=False):
     }
 
 
+def _record_doi(record):
+    return extract_cited_doi(record) or normalize_doi((record.get('externalIds') or {}).get('DOI') or '')
+
+
+def _same_title(left, right):
+    """Whether two titles can name one book: a subtitle, volume or edition may be missing on one side."""
+    match = titles_match_with_typo_tolerance
+    return any(match(a, b) or match(a.split(':')[0], b) or match(a, b.split(':')[0])
+               for a in (left, _TITLE_END.split(left)[0]) for b in (right, _TITLE_END.split(right)[0]))
+
+
+def _same_book_title(left, right):
+    """Like _same_title for two books, whose ", Part II" registries often keep in the subtitle.
+
+    Whether the parts agree is left to _contradict. Not for the title of the
+    cited work: "Widgets, Part II: Methods" is a chapter.
+    """
+    return _same_title(left, right) or _same_title(_PART_LABEL.split(left)[0], _PART_LABEL.split(right)[0])
+
+
+def _host_fields(titles, *records):
+    """What a citation or record states about a book, by title and by structured field."""
+    return {'titles': titles, **{
+        field: list(dict.fromkeys(value for record in records for value in _values(record, _HOST_ALIASES[field])))
+        for field in ('isbn', 'volume', 'edition', 'year')}}
+
+
+def _versions(host):
+    """Numbers that tell editions of a book apart, as (printed in the title, stated in a field)."""
+    def printed(pattern):
+        return {_number(value) for title in host['titles'] for value in pattern.findall(title)}
+
+    return {
+        'isbn': (set(), {isbn_key(value) for value in host['isbn']} - {''}),
+        'volume': (printed(_VOLUME), {_number(book_volume(value) or value) for value in host['volume']}),
+        'part': (printed(_PART), set()),
+        'edition': tuple({key for key in keys if key.isdigit()} for keys in (
+            {edition_key(edition_label(title)) for title in host['titles']}, map(edition_key, host['edition']))),
+        'title year': (printed(_TITLE_YEAR), set()),
+        'meeting': (printed(_MEETING), set()),
+    }
+
+
+def _number(value):
+    value = value.casefold()
+    return str(_CARDINALS.index(value) + 1) if value in _CARDINALS else _volume_key(value)
+
+
+def _contradict(left, right):
+    """Whether two descriptions of a book state different ISBNs, volumes, editions or years."""
+    for (title, field), (other_title, other_field) in zip(_versions(left).values(), _versions(right).values()):
+        # A title is compared with a field only when neither has a counterpart of its own.
+        pairs = [pair for pair in ((title, other_title), (field, other_field)) if all(pair)] or [
+            (title | field, other_title | other_field)]
+        if any(a and b and not a & b for a, b in pairs):
+            return True
+    years, other_years = (book_publication_dates({'book_publication_dates': dict(enumerate(host['year']))}).values()
+                          for host in (left, right))
+    # Online and print years of one book differ by one.
+    return bool(years and other_years) and min(abs(a - b) for a in years for b in other_years) > 1
+
+
+def _printed_titles(reference, title):
+    """The cited title, and the one that fixup_reference_fields moved to the venue ("Proceedings of the ...")."""
+    repairs = (reference.get('extraction_provenance') or {}).get('repairs') or ()
+    moved = (_text(repair.get('before')) for repair in repairs
+             if repair.get('field') == 'title' and repair.get('reason') == 'field_cleanup')
+    return [title, *filter(None, moved)]
+
+
+def containing_book(reference, record):
+    """Return the book or proceedings volume whose DOI was cited for one of its parts, else None.
+
+    Titles only decide that the part is looked up on its own: the record with
+    the cited DOI is a book, it is titled like the cited container, and the
+    citation does not name that book as a whole. Whether the DOI belongs to
+    the part that is found is decided by record_in_book.
+    """
+    if not isinstance(record, dict) or not isinstance(reference, dict):
+        return None
+    doi = extract_cited_doi(reference)
+    if not doi or doi != _record_doi(record):
+        return None
+    kind = resolve_publication_type({}, record)
+    if kind.publication_type != 'whole-book' and str(kind.raw_type).casefold() != 'proceedings':
+        return None
+    title = _text(reference.get('title')) or ''
+    book_title = _text(record.get('title')) or ''
+    host = normalize_citation_components(reference)['host_book'].get('title')
+    for cited in (host, *(_text(reference.get(key)) for key in ('venue', 'journal', *_HOST_ALIASES['title']))):
+        cited = container_title_candidate(_IN_PREFIX.sub('', cited)) if isinstance(cited, str) else ''
+        if not title or not cited or not (_same_book_title(cited, book_title) or venues_identity_match(cited, book_title)):
+            continue
+        # The title can name the whole volume without its wrapper, or by its subtitle.
+        subtitle = _text(record.get('subtitle')) or ''
+        subtitles = [subtitle, *(name.partition(':')[2].strip() for name in (cited, book_title))]
+        if any(_same_title(name, cited) or _same_title(_PART_END.sub('', name), _PART_LABEL.split(cited)[0])
+               or venues_identity_match(name, cited)
+               or titles_match_with_typo_tolerance(name, book_title)
+               or any(titles_match_with_typo_tolerance(name, subtitle) for subtitle in subtitles)
+               for name in _printed_titles(reference, title)):
+            return None
+        host_book = reference.get('host_book') if isinstance(reference.get('host_book'), dict) else {}
+        cited_book = _host_fields([cited], reference, host_book)
+        cited_book['year'] += bibliographic_text_values(host_book.get('year'))
+        book = _host_fields([f'{book_title}: {subtitle}' if subtitle else book_title], record)
+        book['year'] += map(str, book_publication_dates(record).values())
+        return {'doi': doi, 'title': book_title, 'cited': cited_book, 'record': book}
+    return None
+
+
+def cited_part(reference, book):
+    """The citation of a part without the DOI of the book; the book is kept beside it."""
+    part = deepcopy(reference)
+    for record in (part, part.get('chapter')):
+        for field in ('doi', 'DOI', 'url', 'cited_url') if isinstance(record, dict) else ():
+            if extract_cited_doi({field: record.get(field)}) == book['doi']:
+                record[field] = None
+    return dict(part, _containing_books=[*(part.get('_containing_books') or []), book])
+
+
+def record_in_book(record, book):
+    """Whether identifiers prove that a record is a part of exactly this book.
+
+    The proof is a shared ISBN, or a DOI in a known form of the DOI of the
+    book with a chapter number. Only a chapter or conference paper can be a
+    part; a record without a type and a reference entry, which has no type of
+    its own here, need the ISBN. Nothing that the citation, the book and the
+    part state about the book may contradict each other. A matching title
+    proves nothing.
+    """
+    kind = resolve_publication_type({}, record)
+    is_part = kind.publication_type in {'book-chapter', 'conference-paper'} and kind.raw_type.casefold() != 'proceedings'
+    stated = [record[key] for key in ('type', 'publication_type', 'publicationTypes', 'media_type') if record.get(key)]
+    if not is_part and stated not in ([], ['reference-entry']):
+        return False
+    main_title = book['title'].split(':')[0]
+    part = _host_fields([name for name in record_venue_names(record) if _same_book_title(name.split(':')[0], main_title)], record)
+    hosts = (book['cited'], book['record'], part)
+    if any(_contradict(left, right) for left, right in combinations(hosts, 2)):
+        return False
+    shared_isbn = _versions(part)['isbn'][1] & _versions(book['record'])['isbn'][1]
+    doi = _record_doi(record)
+    return bool(shared_isbn) or is_part and doi.startswith(book['doi']) and bool(
+        _PART_DOI_SUFFIX.fullmatch(doi[len(book['doi']):]))
+
+
 def _components(reference, evidence):
     cited = normalize_citation_components(reference)
     actual = normalize_citation_components(evidence)
@@ -302,8 +464,10 @@ def compare_host_book_fields(reference, evidence):
     if not (isinstance(explicit_host, dict) and explicit_host.get('title')):
         deposited_titles = list(dict.fromkeys(deposited_titles + crossref_container_titles(evidence)))
     cited_title = _text(left.get('title')) or ''
+    books = reference.get('_containing_books') or ()  # the cited DOI already identified the host
     titles_agree = bool(cited_title and (
-        any(host_titles_match(cited_title, choice) for choice in deposited_titles)
+        any(record_in_book(evidence, book) for book in books)
+        or any(host_titles_match(cited_title, choice) for choice in deposited_titles)
         or (len(deposited_titles) > 1 and matches_cited_venue(cited_title, deposited_titles))
     ))
     host_identity = titles_agree or book_identifiers_agree(left, right)

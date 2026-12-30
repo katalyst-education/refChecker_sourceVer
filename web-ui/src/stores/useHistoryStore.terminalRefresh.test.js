@@ -49,8 +49,10 @@ describe('terminal history refresh', () => {
     response.resolve({ data: complete(status) })
     await refreshing
     const saved = store.getState().history[0]
+    // Exclusive buckets (B34): an error that also carries an unverified marker
+    // counts once, as an error, so the buckets add up to all 262 references.
     expect(buildReferenceSummary({ stats: saved, references: saved.results, isComplete: true }).references)
-      .toEqual({ verified: 163, errors: 19, warnings: 41, suggestions: 0, unverified: 45 })
+      .toEqual({ verified: 163, errors: 19, warnings: 41, suggestions: 0, unverified: 39 })
     expect(store.getState().selectedCheck.results).toEqual(saved.results)
     expect(store.getState().detailCache[27].check.results).toEqual(saved.results)
     expect(store.getState().selectedCheckId).toBe(27)

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { patchCompletedReference } from '../../stores/useReferenceSearchStore'
 import {
+  citedSnapshot,
   CITATION_STYLE_DEFAULTS,
   CITATION_STYLES,
   exportReferenceAsStyle,
@@ -631,8 +632,9 @@ export function ReferenceRowActions({
     authors: authorNames.length ? authorNames : [''],
     year: reference?.year == null ? '' : String(reference.year),
     venue: reference?.venue || reference?.journal || '',
-    doi: reference?.doi || '',
-    arxiv_id: reference?.arxiv_id || '',
+    // The row also shows the identifiers of its match, which are not part of the citation.
+    doi: citedSnapshot(reference)?.doi || '',
+    arxiv_id: citedSnapshot(reference)?.arxiv_id || '',
     cited_url: reference?.cited_url || reference?.url || '',
   })
   const [editing, setEditing] = useState(false)
@@ -810,7 +812,7 @@ export function ReferenceRowActions({
           <button
               type="button"
               onClick={openEditor}
-              disabled={disableFor(reverifyBusy)}
+              disabled={disableFor(reverifyBusy) || !onEditMetadata}
               className="px-2.5 py-1 rounded-md font-medium"
               style={styleFor(reverifyBusy)}
               title="Edit the extracted title, authors, year, venue, and identifiers, then verify the changes"
@@ -841,12 +843,12 @@ export function ReferenceRowActions({
           </button>
           <button
               type="button"
-              onClick={() => onRemove(reference, displayIndex)}
-              disabled={disableFor(removeBusy)}
+              onClick={() => onRemove?.(reference, displayIndex)}
+              disabled={disableFor(removeBusy) || !onRemove}
               className="px-2.5 py-1 rounded-md font-medium"
               style={{
                 ...styleFor(removeBusy),
-                color: 'var(--color-error, #ef4444)',
+                color: 'var(--sv-tag-red)',
                 borderColor: 'var(--color-error, #ef4444)55',
               }}
               title="Remove this reference from the check"

@@ -6,6 +6,8 @@ The Web UI provides real-time reference checks for single papers and batches. It
 
 **Share results** downloads a report in HTML, PDF, Markdown, or Word. Choose the full reference list or select custom lists. Each report includes the summary and verdict for the references it contains, with an option to include suggested corrections. Team sharing is available through the team controls.
 
+PDF reports do not support every script. Thai, Devanagari, and other characters without a glyph in the bundled fonts appear as `�`. Arabic and Hebrew are printed from left to right, and Arabic letters are not joined, so running text in these scripts is not readable. Use the HTML report for them.
+
 The FastAPI backend is an adapter over the shared `src/refchecker` core. It must not define separate extraction, verification, scoring, or reporting behavior.
 
 ## Run locally
@@ -25,9 +27,34 @@ npm install
 npm run dev
 ```
 
+The development server listens on this computer only and passes API requests on to the
+backend. `VITE_HOST=0.0.0.0` opens both to the network, where other devices
+can use them without signing in unless accounts are set up.
+
 ## Inputs
 
 The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plain text, and supported URLs. Batch mode accepts multiple papers and directories through the relevant runner.
+
+Deleting a check removes its stored upload or pasted text, its saved source
+bibliography, and the generated display files that SourceVerifier can locate. A file
+that another check uses, such as a re-check, stays until that check is deleted too.
+
+- Only the currently configured cache folder is considered. If you change the cache
+  setting, display files in the former cache, including the default `cache` folder
+  under the data folder, stay there. **Clear cached files** also acts only on the
+  current cache. In a cache outside the data folder, deleting a check leaves display
+  text and PDFs named by check ID. Use a separate cache per installation: check IDs
+  can overlap.
+- Moving the data folder does not rewrite the stored absolute paths. The uploads,
+  pasted texts, and saved bibliographies of checks made before the move stay when
+  such a check is deleted.
+- Uploads that earlier versions stored under `backend/uploads` stay as well.
+
+In the last two cases, images made from the document can also stay in the cache.
+
+Deleting a check does not search other directories or clean up files left by checks
+deleted in earlier versions. Extraction, LLM and source caches and debug run folders
+are not touched.
 
 ## Extraction
 
@@ -73,6 +100,15 @@ one request tests recovery. A successful response resets the pause, and another
 failure doubles the delay up to 15 minutes. Rate-limit responses use
 `Retry-After` when the provider supplies it. Search all DBs shows a reason for a
 skipped provider and continues with the other sources.
+
+OpenAlex, Semantic Scholar and Crossref each have one pause shared by all checks
+of the running process, in the WebUI, the CLI and bulk runs alike. After an HTTP
+429 response the provider is not asked again before the time in `Retry-After`
+has passed. Without that header the pause starts at about one second and doubles
+while the provider keeps refusing, up to 30 seconds. A lookup asks again at most
+twice and waits at most 5 seconds for a pause. When the provider asks for more,
+the lookup ends as rate limited and the other sources continue. Other failures
+are retried as before.
 
 ## Configuration
 

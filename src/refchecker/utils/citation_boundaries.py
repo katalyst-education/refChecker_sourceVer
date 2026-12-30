@@ -20,6 +20,9 @@ class CitationParts:
     authors: CitationSpan | None = None
     title: CitationSpan | None = None
     publication_tail: CitationSpan | None = None
+    # Set by grammars that read these fields while they locate the spans.
+    author_names: tuple[str, ...] = ()
+    year: int | None = None
 
 
 _ENTRY_LABEL = re.compile(r'\s*\[\d{1,4}\]\s*')

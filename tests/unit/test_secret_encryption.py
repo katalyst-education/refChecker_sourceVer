@@ -96,6 +96,17 @@ def test_llm_config_persists_lmstudio_runtime_settings(database_module, tmp_path
     assert cleared["timeout_seconds"] is None
 
 
+def test_llm_configs_are_listed_newest_first(database_module, tmp_path):
+    db = database_module.Database(str(tmp_path / "order.db"))
+    _run(db.init_db())
+    # All created within the same second.
+    created = [_run(db.create_llm_config(name=f"model-{i}", provider="vllm", user_id=1)) for i in range(4)]
+    _run(db.set_default_llm_config(created[0], user_id=1))
+
+    for user_id in (None, 1):
+        assert [config["id"] for config in _run(db.get_llm_configs(user_id=user_id))] == created[::-1]
+
+
 def test_app_settings_are_encrypted_at_rest(database_module, tmp_path):
     db_path = tmp_path / "settings.db"
     db = database_module.Database(str(db_path))

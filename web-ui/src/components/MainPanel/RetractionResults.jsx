@@ -37,7 +37,7 @@ export default function RetractionResults({ checkId, references }) {
     <section aria-label="Retracted references" className="mb-3 rounded-lg border p-3 text-sm"
       style={{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)' }}>
       <div role="alert">
-        <h3 className="font-semibold" style={{ color: 'var(--color-error)' }}>
+        <h3 className="font-semibold" style={{ color: 'var(--sv-tag-red)' }}>
           {retracted.length} {retracted.length === 1 ? 'reference flagged' : 'references flagged'} as retracted by OpenAlex.
         </h3>
       </div>
@@ -48,7 +48,7 @@ export default function RetractionResults({ checkId, references }) {
             <li key={position}>
               [{reference.index}] {reference.title || reference.openalex_title || reference.doi}
               <a href={href} target="_blank" rel="noopener noreferrer" className="ml-1.5 underline"
-                style={{ color: 'var(--color-accent)' }}
+                style={{ color: 'var(--sv-link)' }}
                 onClick={event => {
                   if (isTauri()) {
                     event.preventDefault()

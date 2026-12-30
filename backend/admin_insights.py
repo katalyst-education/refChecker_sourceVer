@@ -27,6 +27,8 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiosqlite
 
+from refchecker.utils.web_citations import without_url_stand_in
+
 logger = logging.getLogger(__name__)
 
 # check_history stores naive UTC strings in SQLite's default format, so windows
@@ -80,6 +82,7 @@ def _paper_group_expr(alias: str = "") -> str:
     p = f"{alias}." if alias else ""
     return f"""
     CASE
+        WHEN {p}source_type = 'text' THEN 'c:' || {p}id
         WHEN {p}paper_key IS NOT NULL AND TRIM({p}paper_key) != ''
              AND LOWER(TRIM({p}paper_key)) NOT IN ({_sql_list(_PLACEHOLDER_KEYS)})
             THEN 'k:' || LOWER(TRIM({p}paper_key))
@@ -761,6 +764,8 @@ async def get_check_detail(db_path: str, check_id: int) -> Optional[Dict[str, An
         except (TypeError, ValueError):
             logger.warning("Check %s has unparseable %s", check_id, field)
             check[target] = [] if target == "references" else {}
+    if isinstance(check["references"], list):
+        check["references"] = [without_url_stand_in(ref) for ref in check["references"]]
 
     check["user"] = owner
     return check

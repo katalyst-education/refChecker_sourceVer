@@ -108,7 +108,7 @@ it('restores and cancels the same server job after a page reload', async () => {
   await flush()
 
   expect(screen.getByRole('status')).toHaveTextContent('(5/73)')
-  expect(screen.getByRole('button', { name: 'Re-extracting references…' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Re-checking open references…' })).toBeDisabled()
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await flush()
   expect(cancelReferenceSearch).toHaveBeenCalledWith('original-job')
@@ -121,7 +121,7 @@ it('retries restoring the check summary after a temporary failure', async () => 
   render(<ReferenceReextractionButton checkId={25} references={[{ status: 'error' }]} />)
   await flush()
   expect(screen.getByRole('alert')).toHaveTextContent('Could not restore re-extraction status')
-  expect(screen.getByRole('button', { name: 'Re-extract errors & unverified (1)' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Re-check open references (1)' })).toBeDisabled()
   await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
   expect(startReferenceReextraction).not.toHaveBeenCalled()

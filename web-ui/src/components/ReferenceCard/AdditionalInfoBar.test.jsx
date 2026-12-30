@@ -1,14 +1,26 @@
 import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAuthStore } from '../../stores/useAuthStore'
 
 // Mock the API and Tauri bridge so the bar renders in isolation.
 const removeSeenReference = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
 vi.mock('../../utils/api', () => ({ removeSeenReference }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
+vi.mock('../MainPanel/ArticleAssistant', () => ({ default: () => <button type="button">Chat with article</button> }))
 
 import AdditionalInfoBar from './AdditionalInfoBar'
 
+beforeEach(() => useAuthStore.setState({ isLoading: false, localModeConfirmed: true }))
+afterEach(() => useAuthStore.setState(useAuthStore.getInitialState()))
+
 describe('AdditionalInfoBar real-data gating', () => {
+  it('keeps chat but does not offer shared library removal to a non-admin', () => {
+    useAuthStore.setState({ authRequired: true, localModeConfirmed: false, user: { id: 18, is_admin: false } })
+    render(<AdditionalInfoBar reference={{ title: 'Synthetic reference' }} chatCheckId={42} />)
+    expect(screen.getByRole('button', { name: 'Chat with article' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove from library' })).not.toBeInTheDocument()
+  })
+
   it('places the yellow comparison pill and warning icon immediately before Remove from library', () => {
     const citation = { title: 'Paper', venue: 'Journal' }
     const reference = { ...citation, warnings: [{
@@ -19,7 +31,7 @@ describe('AdditionalInfoBar real-data gating', () => {
     const compare = screen.getByRole('button', { name: 'Compare citations' })
     const remove = screen.getByRole('button', { name: 'Remove from library' })
     expect(compare.nextElementSibling).toBe(remove)
-    expect(compare.style.color).toBe('var(--color-warning)')
+    expect(compare.style.color).toBe('var(--sv-tag-yellow)')
     expect(compare.style.borderRadius).toBe(remove.style.borderRadius)
     expect(compare.style.padding).toBe(remove.style.padding)
     expect(compare.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')

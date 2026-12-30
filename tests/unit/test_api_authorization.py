@@ -103,6 +103,7 @@ def test_check_mutations_are_user_scoped(auth_db):
         "cancel_event": cancel_event,
         "check_id": check_id,
         "user_id": owner.id,
+        "started": True,
     }
 
     with pytest.raises(HTTPException) as exc:
@@ -115,6 +116,27 @@ def test_check_mutations_are_user_scoped(auth_db):
     assert result["message"] == "Cancellation requested"
     assert task.cancel_called
     assert cancel_event.is_set()
+
+
+def test_cancel_before_start_signals_without_interrupting_the_task(auth_db):
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-prestart"))
+    check_id = _run(db.create_pending_check(
+        paper_title="Queued check", paper_source="https://example.org/paper",
+        source_type="url", user_id=owner.id,
+    ))
+    cancel_event = asyncio.Event()
+    task = _DummyTask()
+    # No "started": run_check has not entered its try block yet. Cancelling the
+    # task now would skip the handler that records and announces cancellation.
+    api_main.active_checks["session-prestart"] = {
+        "task": task, "cancel_event": cancel_event, "check_id": check_id, "user_id": owner.id,
+    }
+    result = _run(api_main.cancel_check("session-prestart", owner))
+    assert result == {"message": "Cancellation requested", "cancelled": True}
+    assert cancel_event.is_set()
+    assert not task.cancel_called
+    assert _run(db.get_check_by_id(check_id, user_id=owner.id))["status"] == "cancelled"
 
 
 def test_batch_routes_are_user_scoped(auth_db):
@@ -148,6 +170,7 @@ def test_batch_routes_are_user_scoped(auth_db):
         "check_id": first_check_id,
         "batch_id": batch_id,
         "user_id": owner.id,
+        "started": True,
     }
 
     with pytest.raises(HTTPException) as exc:
@@ -898,3 +921,73 @@ def test_multiuser_rejects_server_side_paperclip_key_storage(auth_db, monkeypatc
         _run(api_main.set_paperclip_key(api_main.PaperclipKeyUpdate(api_key="pc-key"), owner))
     assert exc.value.status_code == 410
     assert _run(db.has_setting("paperclip_api_key")) is False
+
+
+def test_batch_cancel_stores_the_partial_snapshot_of_running_children(auth_db):
+    """cancel_batch freezes result frames and saves checked/unchecked rows like cancel_check."""
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-batch-snapshot"))
+    batch_id = "batch-snapshot"
+    running_id = _run(db.create_pending_check(
+        paper_title="Running", paper_source="https://example.org/a", source_type="url",
+        batch_id=batch_id, batch_label="Snapshot batch", user_id=owner.id,
+    ))
+    queued_id = _run(db.create_pending_check(
+        paper_title="Queued", paper_source="https://example.org/b", source_type="url",
+        batch_id=batch_id, batch_label="Snapshot batch", user_id=owner.id,
+    ))
+    _run(db.update_check_status(running_id, "in_progress"))
+    checked = {"ref_uid": "u1", "title": "Synthetic checked", "status": "verified", "errors": [], "warnings": []}
+    pending = {"ref_uid": "u2", "title": "Synthetic unchecked", "status": "checking"}
+    task = _DummyTask()
+
+    async def scenario():
+        lock = asyncio.Lock()
+        api_main.active_checks["running-session"] = {
+            "task": task, "cancel_event": asyncio.Event(), "check_id": running_id, "batch_id": batch_id,
+            "user_id": owner.id, "started": True, "progress_lock": lock,
+            "scan_rows": {"u1": checked, "u2": pending}, "accumulated_results": [checked],
+        }
+        async with lock:  # a result frame is being recorded
+            cancelling = asyncio.create_task(api_main.cancel_batch(batch_id, owner))
+            done, _ = await asyncio.wait({cancelling}, timeout=0.3)
+            assert not done
+            assert not task.cancel_called
+            assert (await db.get_check_by_id(running_id, user_id=owner.id))["status"] == "in_progress"
+        return await cancelling
+
+    result = _run(scenario())
+
+    assert result["cancelled_active"] == 1
+    assert task.cancel_called
+    running = _run(db.get_check_by_id(running_id, user_id=owner.id))
+    assert running["status"] == "cancelled"
+    assert [row["ref_uid"] for row in running["results"]] == ["u1"]
+    assert [(row["ref_uid"], row["status"]) for row in running["unchecked_references"]] == [("u2", "pending")]
+    assert _run(db.get_check_by_id(queued_id, user_id=owner.id))["status"] == "cancelled"
+
+
+def test_batch_cancel_signals_children_registered_during_db_cancel(auth_db, monkeypatch):
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-batch-late-child"))
+    batch_id = "batch-late-child"
+    check_id = _run(db.create_pending_check(
+        paper_title="Queued", paper_source="https://public.example/paper", source_type="url",
+        batch_id=batch_id, batch_label="Late child", user_id=owner.id,
+    ))
+    original_cancel_batch = db.cancel_batch
+    task = _DummyTask()
+    child = {"task": task, "cancel_event": asyncio.Event(), "check_id": check_id,
+             "batch_id": batch_id, "user_id": owner.id, "started": True}
+
+    async def cancel_and_register(*args, **kwargs):
+        result = await original_cancel_batch(*args, **kwargs)
+        api_main.active_checks["late-session"] = child
+        return result
+
+    monkeypatch.setattr(db, "cancel_batch", cancel_and_register)
+    result = _run(api_main.cancel_batch(batch_id, owner))
+
+    assert child["cancel_event"].is_set()
+    assert task.cancel_called
+    assert result["cancelled_active"] == 1

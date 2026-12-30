@@ -5,8 +5,10 @@ text-bearing PDF so the same native pdf.js viewer renders it. Honesty: the
 output must contain exactly the document's own text — nothing invented.
 """
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
+from pypdf import PdfReader
 
 from backend.pdf_convert import (
     convert_to_pdf,
@@ -19,10 +21,7 @@ from backend.pdf_convert import (
 
 def _pdf_text(path: str) -> str:
     """Extract the rendered text from a PDF (used to assert real content)."""
-    import fitz  # PyMuPDF
-
-    with fitz.open(path) as doc:
-        return "\n".join(page.get_text() for page in doc)
+    return "\n".join(page.extract_text() for page in PdfReader(path).pages)
 
 
 def _make_docx(path: Path, paragraphs):
@@ -44,7 +43,6 @@ def test_docx_to_text_extracts_paragraphs(tmp_path):
 
 
 def test_docx_to_pdf_produces_real_pdf_with_text(tmp_path):
-    pytest.importorskip("reportlab")  # optional render dep — skip on CI
     src = tmp_path / "sample.docx"
     _make_docx(src, ["The quick brown fox jumps over the lazy dog."])
     out = tmp_path / "out.pdf"
@@ -58,6 +56,34 @@ def test_docx_to_pdf_produces_real_pdf_with_text(tmp_path):
     rendered = _pdf_text(str(out))
     assert "quick brown fox" in rendered
     assert "My Doc" in rendered  # title rendered as heading
+
+
+def test_docx_preview_keeps_table_text_and_manual_breaks(tmp_path):
+    src = tmp_path / "table.docx"
+    xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Heading</w:t><w:tab/><w:t>Notes</w:t><w:br/>'
+        '<w:t>Second line</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r>'
+        '<w:t>A table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+    )
+    with ZipFile(src, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+
+    assert docx_to_text(str(src)) == 'Heading\tNotes\nSecond line\nA table cell'
+
+
+def test_docx_preview_keeps_nested_textbox_content_once(tmp_path):
+    src = tmp_path / 'textbox.docx'
+    xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Start </w:t><w:drawing><w:txbxContent><w:p><w:r>'
+        '<w:t>Sidebar note</w:t></w:r></w:p></w:txbxContent></w:drawing>'
+        '<w:t>end.</w:t></w:r></w:p></w:body></w:document>'
+    )
+    with ZipFile(src, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+
+    assert docx_to_text(str(src)) == 'Start end.\nSidebar note'
 
 
 def test_html_to_text_strips_markup_and_scripts():
@@ -77,7 +103,6 @@ def test_html_to_text_strips_markup_and_scripts():
 
 
 def test_html_to_pdf_produces_real_pdf_with_text(tmp_path):
-    pytest.importorskip("reportlab")  # optional render dep — skip on CI
     src = tmp_path / "page.html"
     src.write_text(
         "<html><body><h1>Report</h1><p>Hyperlinked citation context here.</p></body></html>",
@@ -94,7 +119,6 @@ def test_html_to_pdf_produces_real_pdf_with_text(tmp_path):
 
 
 def test_convert_to_pdf_dispatches_by_extension(tmp_path):
-    pytest.importorskip("reportlab")  # optional render dep — skip on CI
     # .docx path
     dx = tmp_path / "a.docx"
     _make_docx(dx, ["Docx dispatch content."])
@@ -125,7 +149,6 @@ def test_convert_to_pdf_rejects_unsupported_binary(tmp_path):
 
 
 def test_docx_to_pdf_raises_on_empty_document(tmp_path):
-    pytest.importorskip("reportlab")  # optional render dep — skip on CI
     src = tmp_path / "empty.docx"
     _make_docx(src, [""])
     with pytest.raises(ValueError):

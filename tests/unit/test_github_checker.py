@@ -322,3 +322,68 @@ def test_github_blob_annotated_tag_is_pinned_to_the_commit():
     assert errors == []
     assert data['github_metadata']['ref'] == 'v1.2'
     assert mock_get.call_args.kwargs['params'] == {'ref': COMMIT}
+
+
+def _request_for(url):
+    """Dispatch a citation like the CLI and WebUI do; return its result and requested addresses."""
+    with patch('refchecker.checkers.github_checker.requests.get', return_value=_response(404)) as mock_get:
+        result = ArxivReferenceChecker.verify_github_reference(None, {'url': url})
+    return result, [call.args[0] for call in mock_get.call_args_list]
+
+
+@pytest.mark.parametrize(('url', 'path'), [
+    ('https://github.com/example/project', 'repos/example/project'),
+    ('http://github.com/example/project/', 'repos/example/project'),
+    ('https://github.com/Example/Project', 'repos/Example/Project'),
+    ('https://github.com/example/project.git', 'repos/example/project'),
+    ('https://github.com/example/project.GIT/', 'repos/example/project'),
+    ('git@github.com:example/project.git', 'repos/example/project'),
+    ('https://github.com/example/project/tree/main/src/x', 'repos/example/project'),
+    ('https://github.com/example/project/releases/tag/v1.0', 'repos/example/project'),
+    ('https://github.com/example/project/issues/12', 'repos/example/project'),
+    ('https://github.com/example/project#readme', 'repos/example/project'),
+    ('https://github.com/example/project.git?tab=readme-ov-file#usage', 'repos/example/project'),
+    ('https://github.com/example/vue.js', 'repos/example/vue.js'),
+    ('https://github.com/example/vue%2Ejs', 'repos/example/vue.js'),
+    ('https://github.com/example/node.js.git', 'repos/example/node.js'),
+    ('https://github.com/example/.github', 'repos/example/.github'),
+    ('https://github.com/example/example.github.io', 'repos/example/example.github.io'),
+    ('https://github.com/name_firma/my_repo-1', 'repos/name_firma/my_repo-1'),
+    ('https://github.com/name_firma/project/blob/main/README.md', 'repos/name_firma/project'),
+    (f'https://github.com/{"o" * 39}/{"r" * 100}', f'repos/{"o" * 39}/{"r" * 100}'),
+    ('https://github.com/example/', 'users/example'),
+    ('https://www.github.com/name_firma', 'users/name_firma'),
+    ('https://github.com/example?tab=repositories&q=a/b', 'users/example'),
+])
+def test_github_request_addresses_the_cited_repository_or_owner(url, path):
+    _, requested = _request_for(url)
+
+    assert requested == [f'https://api.github.com/{path}']
+
+
+@pytest.mark.parametrize('path', [
+    '..', '.', '%2E%2E', '/project', 'exam%2Fple', 'exa mple', 'exa\nmple', 'exam.ple', 'o' * 40,
+    'example/..', 'example/.', 'example/%2E%2E', 'example/../other', '../project', '%2E%2E/project',
+    'example//project', 'example/.git', 'example/..git',
+    'example/pro%2Fject', 'example/pro%252Fject', 'exam%2Fple/project',
+    'example/project%3Fx=1', 'example/project%23x',
+    'example/my project', 'example/my%20project', 'example/pro\nject', 'example/pro\tject',
+    'example/project%0A', 'example/project%00',
+    'example/projékt', 'exam.ple/project', 'example/' + 'r' * 101, 'o' * 40 + '/project',
+])
+def test_github_url_with_impossible_name_is_not_requested(path):
+    result, requested = _request_for(f'https://github.com/{path}')
+
+    assert requested == []
+    # The same outcome as any other github.com address that is not a repository.
+    assert result == _request_for('https://gist.github.com/example/0123456789abcdef')[0]
+
+
+@pytest.mark.parametrize('repository', [
+    'example/..', 'example/pro%2Fject', 'exa\nmple/project', 'example/pro\tject', 'o' * 40 + '/project',
+])
+def test_github_blob_with_impossible_name_is_not_requested(repository):
+    result, requested = _request_for(f'https://github.com/{repository}/blob/main/README.md')
+
+    assert requested == []
+    assert result[0] == [{'error_type': 'unverified', 'error_details': 'Invalid GitHub file URL'}]

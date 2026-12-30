@@ -91,15 +91,11 @@ export default function DebugPanel() {
     </button>
   )
 
-  if (!isVisible) {
-    return toggleButton
-  }
-
   return (
-    <>
+    <aside aria-label="Debug tools">
       {toggleButton}
-      <div
-        className="fixed bottom-16 right-4 z-40 w-[600px] max-w-[90vw] rounded-lg shadow-xl border overflow-hidden"
+      {isVisible && <div
+        className="sv-debug-panel fixed bottom-16 right-4 z-40 w-[600px] max-w-[90vw] rounded-lg shadow-xl border overflow-hidden"
         style={{
           backgroundColor: '#1f2937',
           borderColor: '#374151',
@@ -245,7 +241,7 @@ export default function DebugPanel() {
           )}
           <div ref={logsEndRef} />
         </div>
-      </div>
-    </>
+      </div>}
+    </aside>
   )
 }

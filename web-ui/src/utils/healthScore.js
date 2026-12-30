@@ -1,5 +1,5 @@
 import { filterIssuesForStyle } from './formatters'
-import { buildReferenceSummary } from './referenceStatus'
+import { buildReferenceSummary, getEffectiveReferenceStatus } from './referenceStatus'
 
 // Citation-health score shown by HealthBadge, derived from the style-aware
 // reference summary.
@@ -25,6 +25,7 @@ export function computeScore(references, style) {
   const verifyRatio = verified / total
   const cleanRatio = Math.max(0, (total - errors) / total)
   const raw = verifyRatio * 70 + cleanRatio * 30 - (warnings / total) * 5
-  const score = Math.max(0, Math.min(100, Math.round(raw)))
+  const maximum = styleFiltered.some(r => r && getEffectiveReferenceStatus(r, true) === 'unchecked') ? 99 : 100
+  const score = Math.max(0, Math.min(maximum, Math.round(raw)))
   return { score, total, verified, errors, warnings }
 }

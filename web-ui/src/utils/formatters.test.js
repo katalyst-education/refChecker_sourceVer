@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { applyStatusFilter, buildReferenceSummary } from './referenceStatus'
 import { classifyCorrectionReference, hasActionableCorrection } from './correctionUtils'
-import { exportResultsAsJsonl, filterIssuesForStyle, getCorrectionCandidate } from './formatters'
+import { exportResultsAsJsonl, exportResultsAsPlainText, filterIssuesForStyle, getCorrectionCandidate } from './formatters'
 import { formatDate, formatAuthors, truncate, formatFileSize, getStatusColors, formatReference, displayReferenceValue, exportReferenceAsBibtex, exportReferenceAsStyle, exportResultsAsMarkdown, normalizeAuthors, isEtAlSentinel, hasEtAlSentinel, plural, countLabel } from './formatters'
 
 describe('supported correction patches', () => {
@@ -213,6 +213,19 @@ describe('formatters', () => {
     })
   })
 
+  it.each([
+    ['Markdown', exportResultsAsMarkdown, '**Authors:**'],
+    ['plain text', exportResultsAsPlainText, 'Authors:'],
+  ])('keeps the cited author truncation marker in %s', (_format, exportReport, label) => {
+    const report = exportReport({
+      stats: {},
+      references: [{ title: 'Axioms', authors: ['A. Rivers', 'B. Park et al.', 'et al'] }],
+    })
+
+    expect(report.split('\n').find(line => line.includes(label))?.trim())
+      .toBe(label + ' A. Rivers, B. Park, et al.')
+  })
+
   describe('plural / countLabel', () => {
     it('uses the singular at exactly 1 and the plural everywhere else', () => {
       expect(plural(1, 'reference')).toBe('reference')
@@ -286,6 +299,22 @@ describe('formatters', () => {
   })
 
   describe('formatAuthors', () => {
+    it.each([
+      [['A. Rivers', 'et al.'], 'A. Rivers et al.'],
+      [['A. Rivers', 'B. Park et. al.', 'et al.'], 'A. Rivers, B. Park, et al.'],
+      ['["A. Rivers", "et al. "]', 'A. Rivers et al.'],
+      [['others'], 'et al.'],
+    ])('exports one truncation marker for %j', (authors, expected) => {
+      expect(formatAuthors(authors)).toBe(expected)
+    })
+
+    it('does not duplicate the sentinel when a long list is truncated', () => {
+      const authors = Array.from({ length: 11 }, (_, i) => 'Author ' + (i + 1))
+      const cited = [...authors, 'et al.']
+      expect(formatAuthors(cited)).toBe(authors.slice(0, 10).join(', ') + ', et al.')
+      expect(formatAuthors(cited, true)).toBe('Author 1 et al.')
+    })
+
     it('should format two authors with and', () => {
       const authors = ['John Smith', 'Jane Doe']
       expect(formatAuthors(authors)).toBe('John Smith and Jane Doe')
@@ -764,6 +793,22 @@ describe('formatters', () => {
   // R09: detect a trailing et-al sentinel so the UI can offer an "et al. (show
   // N authors)" expand control to the full enriched list.
   describe('hasEtAlSentinel (R09)', () => {
+    it.each([
+      [['A. Rivers', 'B. Park et al.']],
+      ['A. Rivers, B. Park et. al'],
+      ['["A. Rivers", "B. Park ET AL."]'],
+      [[{ name: 'A. Rivers' }, { name: 'B. Park et al.' }]],
+    ])('splits attached suffixes from displayed names (%j)', (authors) => {
+      expect(normalizeAuthors(authors)).toEqual(['A. Rivers', 'B. Park'])
+      expect(hasEtAlSentinel(authors)).toBe(true)
+    })
+
+    it('does not interpret similar names or other abbreviations as suffixes', () => {
+      const authors = ['Metal', 'Etal', 'A. Rivers e. a.']
+      expect(normalizeAuthors(authors)).toEqual(authors)
+      expect(hasEtAlSentinel(authors)).toBe(false)
+    })
+
     it('is true when the raw list ends in an et-al token', () => {
       expect(hasEtAlSentinel(['Jane Smith', 'John Doe', 'et al.'])).toBe(true)
       expect(hasEtAlSentinel('Jane Smith, et al.')).toBe(true)

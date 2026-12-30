@@ -7,6 +7,8 @@ const CHAT_SELECTION_KEY = 'refchecker_selected_chat_llm'
 // R34 — Chat-with-PDF and Summarize each get their own model selection.
 // Summarize falls back to the chat → extraction/default chain when unset.
 const SUMMARY_SELECTION_KEY = 'refchecker_selected_summary_llm'
+// Stays unset until the user picks one, so that it follows the chat model.
+const REFERENCES_SELECTION_KEY = 'refchecker_selected_references_llm'
 
 function getStoredSelection(key) {
   try {
@@ -38,6 +40,7 @@ export const useConfigStore = create((set, get) => ({
   selectedExtractionConfigId: getStoredSelection(EXTRACTION_SELECTION_KEY),
   selectedChatConfigId: getStoredSelection(CHAT_SELECTION_KEY),
   selectedSummaryConfigId: getStoredSelection(SUMMARY_SELECTION_KEY),
+  selectedReferencesConfigId: getStoredSelection(REFERENCES_SELECTION_KEY),
   isLoading: false,
   error: null,
 
@@ -61,33 +64,22 @@ export const useConfigStore = create((set, get) => ({
         
         const defaultConfigId = defaultConfig?.id || configs[0]?.id || null
         const storedExtractionId = get().selectedExtractionConfigId
-        const storedChatId = get().selectedChatConfigId
-        const storedSummaryId = get().selectedSummaryConfigId
         const extractionConfigId = configs.some(c => c.id === storedExtractionId)
           ? storedExtractionId
           : defaultConfigId
-        // Chat (with PDF) works with any configured provider; default to the
-        // extraction/default config when nothing is stored.
-        const chatConfigId = configs.some(c => c.id === storedChatId)
-          ? storedChatId
-          : defaultConfigId
-        // Summarize works with any configured provider too. It keeps its own
-        // selection (R34); fall back to the chat selection — then the
-        // extraction/default config — when nothing summary-specific is stored.
-        const summaryConfigId = configs.some(c => c.id === storedSummaryId)
-          ? storedSummaryId
-          : chatConfigId
+        // The other tasks stay unset until the user picks a config, so that they
+        // follow their fallback (see getSelectedChatConfig and the ones below it).
+        const chosen = id => (configs.some(c => c.id === id) ? id : null)
 
         setStoredSelection(EXTRACTION_SELECTION_KEY, extractionConfigId)
-        setStoredSelection(CHAT_SELECTION_KEY, chatConfigId)
-        setStoredSelection(SUMMARY_SELECTION_KEY, summaryConfigId)
 
         set({
           configs,
           selectedConfigId: defaultConfigId,
           selectedExtractionConfigId: extractionConfigId,
-          selectedChatConfigId: chatConfigId,
-          selectedSummaryConfigId: summaryConfigId,
+          selectedChatConfigId: chosen(get().selectedChatConfigId),
+          selectedSummaryConfigId: chosen(get().selectedSummaryConfigId),
+          selectedReferencesConfigId: chosen(get().selectedReferencesConfigId),
           isLoading: false,
           error: null
         })
@@ -131,7 +123,7 @@ export const useConfigStore = create((set, get) => ({
       }
       
       set(state => ({
-        configs: [...state.configs, newConfig],
+        configs: [newConfig, ...state.configs], // newest first, like the server
         selectedConfigId: selectExtraction ? newConfig.id : state.selectedConfigId,
         selectedExtractionConfigId: selectExtraction ? newConfig.id : state.selectedExtractionConfigId,
         isLoading: false
@@ -185,21 +177,20 @@ export const useConfigStore = create((set, get) => ({
         const newExtractionId = state.selectedExtractionConfigId === id
           ? (newConfigs[0]?.id || null)
           : state.selectedExtractionConfigId
-        const newChatId = state.selectedChatConfigId === id
-          ? (newConfigs[0]?.id || null)
-          : state.selectedChatConfigId
-        const newSummaryId = state.selectedSummaryConfigId === id
-          ? (newConfigs[0]?.id || null)
-          : state.selectedSummaryConfigId
+        const newChatId = state.selectedChatConfigId === id ? null : state.selectedChatConfigId
+        const newSummaryId = state.selectedSummaryConfigId === id ? null : state.selectedSummaryConfigId
         setStoredSelection(EXTRACTION_SELECTION_KEY, newExtractionId)
         setStoredSelection(CHAT_SELECTION_KEY, newChatId)
+        const newReferencesId = state.selectedReferencesConfigId === id ? null : state.selectedReferencesConfigId
         setStoredSelection(SUMMARY_SELECTION_KEY, newSummaryId)
+        setStoredSelection(REFERENCES_SELECTION_KEY, newReferencesId)
         return {
           configs: newConfigs,
           selectedConfigId: newSelectedId,
           selectedExtractionConfigId: newExtractionId,
           selectedChatConfigId: newChatId,
           selectedSummaryConfigId: newSummaryId,
+          selectedReferencesConfigId: newReferencesId,
           isLoading: false
         }
       })
@@ -246,6 +237,12 @@ export const useConfigStore = create((set, get) => ({
     set({ selectedSummaryConfigId: id })
   },
 
+  selectReferencesConfig: (id) => {
+    logger.info('ConfigStore', `Selecting reference texts config ${id}`)
+    setStoredSelection(REFERENCES_SELECTION_KEY, id)
+    set({ selectedReferencesConfigId: id })
+  },
+
   getSelectedConfig: () => {
     const { configs, selectedConfigId } = get()
     return configs.find(c => c.id === selectedConfigId) || null
@@ -270,6 +267,12 @@ export const useConfigStore = create((set, get) => ({
   getSelectedSummaryConfig: () => {
     const { configs, selectedSummaryConfigId, selectedChatConfigId, selectedExtractionConfigId, selectedConfigId } = get()
     return configs.find(c => c.id === (selectedSummaryConfigId || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)) || null
+  },
+
+  // For the texts of attached reference files. Falls back like Summarize.
+  getSelectedReferencesConfig: () => {
+    const { configs, selectedReferencesConfigId, selectedChatConfigId, selectedExtractionConfigId, selectedConfigId } = get()
+    return configs.find(c => c.id === (selectedReferencesConfigId || selectedChatConfigId || selectedExtractionConfigId || selectedConfigId)) || null
   },
 }))
 

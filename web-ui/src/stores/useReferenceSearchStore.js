@@ -13,11 +13,11 @@ const staleUpdate = (previous, incoming) => previous?.operation_id === incoming?
 
 const findReferencePosition = (references, updated, referenceKey) => {
   const rows = Array.isArray(references) ? references : []
-  if (referenceKey?.startsWith('uid:')) {
-    const uid = referenceKey.slice(4)
-    const found = rows.findIndex(row => String(row?.ref_uid || '') === uid)
-    if (found >= 0) return found
-  }
+  const requestedUid = referenceKey?.startsWith('uid:') ? referenceKey.slice(4) : ''
+  const returnedUid = String(updated?.ref_uid ?? '')
+  if (requestedUid && returnedUid && requestedUid !== returnedUid) return -1
+  const uid = requestedUid || returnedUid
+  if (uid) return rows.findIndex(row => String(row?.ref_uid ?? '') === uid)
   if (referenceKey?.startsWith('pos:')) {
     const position = Number(referenceKey.slice(4))
     const candidate = Number.isInteger(position) ? rows[position] : null
@@ -60,6 +60,9 @@ const findReferencePosition = (references, updated, referenceKey) => {
 
 export const patchCompletedReference = (operation, reference, { reviewMove = false } = {}) => {
   if (!operation?.check_id || !reference) return
+  if (!reference.ref_uid && operation.reference_key?.startsWith('uid:')) {
+    reference = { ...reference, ref_uid: operation.reference_key.slice(4) }
+  }
   const findPosition = rows => {
     const position = findReferencePosition(rows, reference, operation.reference_key)
     if (position < 0) return position

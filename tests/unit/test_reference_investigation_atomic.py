@@ -87,3 +87,19 @@ def test_investigation_history_is_newest_first_and_owner_scoped(tmp_path):
         assert history[0]['evidence']['selected_suggestion']['title'] == 'Second candidate'
         assert await database.list_reference_investigations(1, reference_key, user_id=8) == []
     asyncio.run(scenario())
+
+
+def test_investigation_keeps_evidence_but_cannot_replace_rows_of_a_running_check(tmp_path):
+    async def scenario():
+        database, rows = await create_database(tmp_path / 'running.db')
+        async with aiosqlite.connect(database.db_path) as conn:
+            await conn.execute("UPDATE check_history SET status = 'in_progress' WHERE id = 1")
+            await conn.commit()
+        assert await database.commit_reference_investigation(1, rows[0], None, {'id': 'audit'}) == 'recorded'
+        updated = {**rows[0], 'status': 'verified'}
+        assert await database.commit_reference_investigation(1, rows[0], updated, {'id': 'active'}) == 'check_running'
+        assert await database.get_check_references(1) == rows
+        history = await database.list_reference_investigations(1, rows[0]['ref_uid'])
+        assert [(entry['id'], entry['decision']) for entry in history] == [('active', 'check_running'), ('audit', 'recorded')]
+        assert history[0]['evidence']['save_decision'] == 'check_running'
+    asyncio.run(scenario())

@@ -6,16 +6,7 @@ import { useKeyStore } from '../../stores/useKeyStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { validateLLMConfig, listLLMModels } from '../../utils/api'
 import { logger } from '../../utils/logger'
-
-// Keep in sync with src/refchecker/config/settings.py DEFAULT_EXTRACTION_MODELS
-const PROVIDERS = [
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4.1', requiresKey: true },
-  { id: 'anthropic', name: 'Anthropic', defaultModel: 'claude-sonnet-4-6', requiresKey: true },
-  { id: 'google', name: 'Google', defaultModel: 'gemini-3.1-flash-lite-preview', requiresKey: true },
-  { id: 'azure', name: 'Azure OpenAI', defaultModel: 'gpt-4.1', requiresKey: true, requiresEndpoint: true },
-  { id: 'vllm', name: 'vLLM (Local)', defaultModel: 'meta-llama/Llama-3.1-8B-Instruct', requiresKey: false, requiresEndpoint: true, isLocal: true },
-  { id: 'lmstudio', name: 'LM Studio (Local)', defaultModel: '', requiresKey: false, requiresEndpoint: true, requiresModel: true, reasoningConfigurable: true, isLocal: true },
-]
+import { PROVIDERS } from '../../utils/llmProviders'
 
 const LMSTUDIO_DEFAULT_MAX_TOKENS = 4000
 const LMSTUDIO_DEFAULT_TIMEOUT_SECONDS = 300
@@ -26,7 +17,7 @@ const REFERENCE_PAGE_TOKEN_RANGE = [600, 900]
  * Modal for adding/editing LLM configurations
  */
 export default function LLMConfigModal({ isOpen, onClose, editConfig = null, prefillConfig = null, selectionMode = 'extraction' }) {
-  const { addConfig, updateConfig, configs, selectConfig } = useConfigStore()
+  const { addConfig, updateConfig, configs, selectConfig, selectChatConfig, selectSummaryConfig, selectReferencesConfig } = useConfigStore()
   const multiuser = useAuthStore(state => state.multiuser)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isValidating, setIsValidating] = useState(false)
@@ -312,8 +303,10 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       const effectiveModel = formData.model.trim() || selectedProvider?.defaultModel || null
       const configData = {
         // Name is no longer user-editable; use the model identifier so it
-        // shows up consistently in selectors and history rows.
-        name: effectiveModel || formData.provider,
+        // shows up consistently in selectors and history rows. An entry keeps
+        // the name it has while its model stays the same.
+        name: (editConfig?.provider === formData.provider && editConfig.model === effectiveModel && editConfig.name)
+          || effectiveModel || formData.provider,
         provider: formData.provider,
         model: effectiveModel,
         endpoint: formData.endpoint.trim() || null,
@@ -416,6 +409,9 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
         logger.info('LLMConfigModal', 'Keyless config updated with key')
       } else {
         savedConfig = await addConfig(configData, { selectFor: selectionMode })
+        // addConfig itself selects an entry only for extraction.
+        const selectForTask = { chat: selectChatConfig, summarize: selectSummaryConfig, references: selectReferencesConfig }[selectionMode]
+        selectForTask?.(savedConfig.id)
         logger.info('LLMConfigModal', 'Config created')
       }
 

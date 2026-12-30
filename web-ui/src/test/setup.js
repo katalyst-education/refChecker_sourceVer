@@ -1,4 +1,8 @@
 import '@testing-library/jest-dom/vitest'
+import { useCorrectionDecisionsStore } from '../stores/useCorrectionDecisionsStore'
+
+// Correction decisions are shared app state; never leak them between tests.
+afterEach(() => useCorrectionDecisionsStore.getState().reset())
 
 // Mock window.matchMedia for theme tests
 Object.defineProperty(window, 'matchMedia', {

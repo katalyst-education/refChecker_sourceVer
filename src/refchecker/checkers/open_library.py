@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from refchecker.config.settings import get_config
+from refchecker.utils import provider_http
 from refchecker.utils.book_editions import (
     assess_book_edition, book_edition_status, book_publication_dates, book_volume, edition_label, isbn_digits,
 )
@@ -72,7 +73,7 @@ class OpenLibraryReferenceChecker:
             wait = max(0.0, checker_type._next_request_at - now)
             checker_type._next_request_at = max(now, checker_type._next_request_at) + self.request_delay
         if wait:
-            time.sleep(wait)
+            provider_http.wait_within_scope(wait)
 
     def search_books(self, title: str, authors: Optional[List[str]] = None,
                      isbn: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
@@ -116,10 +117,19 @@ class OpenLibraryReferenceChecker:
             params["q"] = title
         for attempt in range(self.max_retries):
             try:
+                provider_http.adapter_request_timeout("open_library", 30)
                 self._wait_for_slot()
-                response = requests.get(f"{self.base_url}/search.json", headers=self.headers, params=params, timeout=30)
-                if response.status_code == 429:
-                    time.sleep(min(8, 2 ** attempt))
+                response = requests.get(
+                    f"{self.base_url}/search.json", headers=self.headers, params=params,
+                    timeout=provider_http.adapter_request_timeout("open_library", 30),
+                )
+                scan_delay = provider_http.note_scan_retry_after("open_library", response)
+                # The last 429 falls through to raise_for_status: a lasting
+                # rate limit is a failure, not an empty result.
+                if response.status_code == 429 and attempt < self.max_retries - 1:
+                    if scan_delay is not None and scan_delay > 8:
+                        raise provider_http.RateLimited("open_library", scan_delay)
+                    provider_http.wait_within_scope(max(min(8, 2 ** attempt), scan_delay or 0))
                     continue
                 response.raise_for_status()
                 result = response.json().get("docs", [])
@@ -130,11 +140,13 @@ class OpenLibraryReferenceChecker:
                     params, len(result), _result_summary(result),
                 )
                 return result
+            except (provider_http.DeadlineReached, provider_http.RateLimited):
+                raise
             except requests.exceptions.RequestException as exc:
                 if attempt == self.max_retries - 1:
                     raise
                 logger.debug("Open Library request failed: %s", exc)
-                time.sleep(min(8, 2 ** attempt))
+                provider_http.wait_within_scope(min(8, 2 ** attempt))
         return []
 
     @staticmethod
@@ -155,11 +167,13 @@ class OpenLibraryReferenceChecker:
         if cached:
             return cached
         try:
+            provider_http.adapter_request_timeout("open_library", 8)
             self._wait_for_slot()
             response = requests.get(
-                f"{self.base_url}{path}",
-                headers=self.headers, params=None if isbn else {"limit": 50}, timeout=8,
+                f"{self.base_url}{path}", headers=self.headers, params=None if isbn else {"limit": 50},
+                timeout=provider_http.adapter_request_timeout("open_library", 8),
             )
+            provider_http.note_scan_retry_after("open_library", response)
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):

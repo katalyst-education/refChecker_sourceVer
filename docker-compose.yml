@@ -8,21 +8,15 @@
 
 services:
   refchecker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        # e.g. REFCHECKER_GIT_SHA=$(git rev-parse HEAD) docker compose build
-        - REFCHECKER_GIT_SHA=${REFCHECKER_GIT_SHA:-}
-    image: ghcr.io/markrussinovich/refchecker:latest
-    container_name: refchecker
+    image: ${REFCHECKER_IMAGE:-ghcr.io/katalyst-education/refchecker_sourcever:feat-sourceverifier-carbon}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${REFCHECKER_PORT:-8000}:8000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     volumes:
       # Persistent data storage (database, uploads, thumbnails)
       - refchecker-data:/app/data
-      # Optional: mount uploads directory for file persistence
-      - ./uploads:/app/backend/uploads
     environment:
       # LLM API Keys (set in .env file or environment)
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
@@ -36,8 +30,10 @@ services:
       # Optional per-run debug artifacts (keep on the data volume, e.g. /app/data/debug-runs)
       - REFCHECKER_DEBUG_DIR=${REFCHECKER_DEBUG_DIR:-}
       - REFCHECKER_DEBUG_KEEP=${REFCHECKER_DEBUG_KEEP:-}
-      # GROBID server (uses the grobid service below)
-      - GROBID_URL=http://grobid:8070
+      # Optional GROBID server (enable with --profile grobid)
+      - GROBID_URL=${GROBID_URL:-http://grobid:8070}
+      # Names besides localhost and IP addresses under which the app is opened (comma-separated)
+      - REFCHECKER_ALLOWED_HOSTS=${REFCHECKER_ALLOWED_HOSTS:-}
       # Multi-user auth
       - REFCHECKER_MULTIUSER=${REFCHECKER_MULTIUSER:-false}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
@@ -58,30 +54,13 @@ services:
       - MS_CLIENT_SECRET=${MS_CLIENT_SECRET:-}
       - MS_REDIRECT_URI=${MS_REDIRECT_URI:-}
     restart: unless-stopped
-    depends_on:
-      grobid:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
 
-  # GROBID - PDF reference extraction engine (used as fallback when no LLM key)
+  # Optional PDF reference extraction fallback; no host port or startup dependency.
   grobid:
+    profiles: [grobid]
     image: lfoppiano/grobid:0.8.2
-    container_name: refchecker-grobid
-    ports:
-      - "8070:8070"
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8070/api/isalive"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
 
 volumes:
   refchecker-data:
-    name: refchecker-data
+    name: ${REFCHECKER_VOLUME:-refchecker-data}

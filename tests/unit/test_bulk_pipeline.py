@@ -219,6 +219,7 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
             total_unverified_refs=3,
             citation_order={'abstained': False, 'counts': {'issues': 1}},
             retractions={'retracted': 1, 'clean': 6, 'unknown': 1, 'no_doi': 2},
+            incomplete_extraction=None,
             errors=[],
         )
     )

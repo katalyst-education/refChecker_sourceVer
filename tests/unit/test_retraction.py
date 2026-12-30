@@ -1,5 +1,7 @@
 """Unit tests for the retraction signal (OpenAlex is_retracted, no fabrication)."""
 
+import requests
+
 from backend import retraction
 from refchecker.core import retraction as core
 
@@ -89,7 +91,7 @@ def test_openalex_batches_authenticates_and_leaves_incomplete_results_unknown(mo
         return Response()
 
     monkeypatch.setenv("OPENALEX_API_KEY", "test-key")
-    monkeypatch.setattr(core.requests, "get", get)
+    monkeypatch.setattr(requests, "get", get)
     report = core.check_retractions([{"doi": f"10.1000/test{i}"} for i in range(41)])
     assert [len(batch) for batch in batches] == [40, 1]
     assert report["clean"] == 1

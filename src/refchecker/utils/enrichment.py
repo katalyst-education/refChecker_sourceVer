@@ -40,6 +40,8 @@ import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
+from refchecker.utils.unicode_utils import repair_utf8_read_as_latin1
+
 logger = logging.getLogger(__name__)
 
 
@@ -134,7 +136,7 @@ def _extract_author_profiles(authorships: List[Dict[str, Any]]) -> List[Dict[str
             name = (f"{given} {family}".strip() if given or family else None)
         if not name:
             continue
-        entry: Dict[str, Any] = {'name': name}
+        entry: Dict[str, Any] = {'name': repair_utf8_read_as_latin1(name)}
         if auth.get('s2_author_id'):
             entry['s2_author_id'] = str(auth['s2_author_id'])
         oa_id = _short_id(author.get('id'))
@@ -749,7 +751,8 @@ def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
     caller soft-fails. Bounded by the module concurrency semaphore so a wide
     bibliography can't fan out into a stall."""
     try:
-        import requests  # local import: keeps module import pure-stdlib for the test harness
+        # local import: keeps module import pure-stdlib for the test harness
+        from refchecker.utils import provider_http
     except Exception:  # pragma: no cover - requests is a hard dep in the app
         return None
     last_exc: Optional[Exception] = None
@@ -762,7 +765,10 @@ def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
         if not acquired:
             return None
         try:
-            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+            resp = provider_http.get(url, params=params, headers=headers, timeout=timeout)
+        except provider_http.RateLimited:
+            # The provider asked for a pause: no second request, by anyone.
+            return None
         except Exception as exc:  # network / timeout
             last_exc = exc
             resp = None

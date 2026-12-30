@@ -2,9 +2,13 @@
 FastAPI application for SourceVerifier Web UI
 """
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from collections import Counter
 import asyncio
+import functools
 import time
+import traceback
 import uuid
 import os
 import re
@@ -14,15 +18,16 @@ import tempfile
 import json
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic.fields import FieldInfo
 from pydantic import BaseModel, Field
 import logging
+import math
 
 # Source checkouts are commonly launched as ``python -m uvicorn
 # backend.main:app`` (including start_webui.bat and web-ui/start.js).  In that
@@ -38,7 +43,10 @@ if _SOURCE_ROOT.is_dir():
 
 from refchecker.__version__ import __version__
 from refchecker.checkers.dblp import DBLPReferenceChecker
-from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed
+from refchecker.utils.reference_metadata import (
+    CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS, cited_metadata_changed, cited_metadata_snapshot,
+)
+from refchecker.utils.cache_utils import scan_cache_dir
 from refchecker.utils.correction_patch import apply_correction_patch, build_correction_patch
 from refchecker.utils.verification_cache import cached_verification_matches
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
@@ -60,19 +68,37 @@ if (
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 import aiosqlite
-from . import admin_insights
+from . import admin_insights, check_folders, library_check_removal
 from .database import (
+    CheckRunningError,
     ReferenceSearchLimitReached,
     db,
     ensure_reference_uids,
     get_data_dir,
     get_logs_dir,
 )
+from .request_origin import RequestOriginMiddleware
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
+from .document_xml import DocumentXmlBudgetExceeded, UnsupportedCompression, unpacks_in_steps
+from .docx_text import extract_docx_text
+from .markup_text import extract_html_text, extract_rtf_text
+from .odt_text import extract_odt_text
+from .check_failures import DocumentTooLargeError, UnreadableFileError, classify_failure, without_key
+from .debug_artifacts import ScanRun, git_commit  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
+from .pasted_text_title import (
+    PASTED_TEXT_TITLE,
+    apply_display_titles,
+    derive_pasted_text_title,
+    display_pasted_text_title,
+    paste_dir,
+)
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
+from . import check_attachments
+from . import check_sources
+from .attachment_routes import attachment_router
+from .folder_routes import folder_router
 from .reference_result import (
     citation_verification_input,
     derive_corrected_reference,
@@ -83,6 +109,7 @@ from .reference_result import (
     safe_correction_candidate,
 )
 from .reference_matching import find_reextracted_reference_index
+from .user_verdict import apply_user_verdict, revert_user_verdict
 from .retraction_screening import schedule_retraction_screening, screen_changed_doi
 from refchecker.core.retraction import retraction_dois, retraction_report
 from .reference_editing import (
@@ -92,7 +119,10 @@ from .reference_editing import (
     restore_extracted_reference_metadata,
 )
 from .models import CheckRequest, CheckHistoryItem
-from .concurrency import init_limiter, get_limiter, set_default_max_concurrent, DEFAULT_MAX_CONCURRENT
+from .concurrency import (
+    BATCH_MAX_CONCURRENT, DEFAULT_MAX_CONCURRENT, get_default_max_concurrent, get_limiter, in_batch, init_limiter,
+    set_default_max_concurrent,
+)
 from .auth import (
     SITE_URL,
     is_multiuser_mode,
@@ -126,6 +156,8 @@ from .thumbnail import (
     get_text_preview_async,
     get_thumbnail_cache_path,
     get_preview_cache_path,
+    is_blank_text_thumbnail,
+    has_current_text_card_font,
     is_probably_placeholder_thumbnail,
 )
 from .usage_tracking import (
@@ -142,7 +174,9 @@ from .usage_tracking import (
     rotate_usage_log_if_oversized,
     utcnow_sqlite,
 )
-from refchecker.utils.url_utils import validate_remote_fetch_url, extract_arxiv_id_from_url
+from refchecker.utils.url_utils import (
+    validate_remote_fetch_url, extract_arxiv_id_from_url, is_local_path, paper_source_problem, remote_fetch_endpoint,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -193,6 +227,11 @@ def get_uploads_dir() -> Path:
     d = get_data_dir() / "uploads"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def get_attachments_dir() -> Path:
+    """Reference files attached to checks; created with the first one."""
+    return get_uploads_dir() / "attachments"
 
 
 def _private_artifact_headers(extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -506,44 +545,40 @@ async def _get_configured_cache_dir() -> Optional[str]:
     return str(cache_dir)
 
 
-def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) -> int:
-    """Remove cache contents while preserving any protected files within it."""
-    if not cache_dir.exists() or not cache_dir.is_dir():
+def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None, layout: Optional[Dict[str, Any]] = None) -> int:
+    """Remove our own cache files, or those of the layout; protected and all other files stay."""
+    if not cache_dir.is_dir():
         return 0
 
-    cache_root = cache_dir.resolve()
-    protected = [path.resolve() for path in (protected_paths or [])]
-
-    def is_protected(path: Path) -> bool:
-        resolved = path.resolve()
-        return any(resolved == item for item in protected)
-
-    def contains_protected(path: Path) -> bool:
-        resolved = path.resolve()
-        return any(item.is_relative_to(resolved) for item in protected)
-
-    removed = 0
-    for child in cache_root.iterdir():
-        if is_protected(child):
+    protected = {path.resolve() for path in (protected_paths or [])}
+    files, folders, _ = scan_cache_dir(str(cache_dir), layout)
+    removed, failure = 0, None
+    for path in files:
+        if Path(path) in protected:
             continue
-        if child.is_symlink() or not child.is_dir():
-            child.unlink(missing_ok=True)
-            removed += 1
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
             continue
-        if not contains_protected(child):
-            removed += sum(1 for path in child.rglob("*") if path.is_file() or path.is_symlink())
-            shutil.rmtree(child)
+        except OSError as exc:  # One file in use must not keep the others.
+            failure = exc
             continue
-
-        for path in sorted(child.rglob("*"), key=lambda item: len(item.parts), reverse=True):
-            if is_protected(path):
-                continue
-            if path.is_symlink() or path.is_file():
-                path.unlink(missing_ok=True)
-                removed += 1
-            elif path.is_dir() and not contains_protected(path):
-                path.rmdir()
+        removed += 1
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass  # still holds other files
+    if failure:
+        raise failure
     return removed
+
+
+async def _get_protected_cache_paths() -> List[Path]:
+    """Databases and SQLite's files beside them stay, even in the cache folder under the name of a cache file."""
+    databases = (db.db_path, *(await _get_configured_database_paths()).values())
+    return [Path(f"{spelling}{ending}") for path in databases for spelling in (path, os.path.realpath(path))
+            for ending in ("", "-wal", "-shm", "-journal")]
 
 
 async def _run_semantic_scholar_refresh_subprocess(db_path: Path) -> None:
@@ -656,14 +691,17 @@ def _collect_data_dir_entry_sizes(data_dir: Path) -> List[Tuple[int, str]]:
     return sizes
 
 
-async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> None:
-    """Refresh a configured local database in a background subprocess when supported."""
+async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> Optional[str]:
+    """Refresh a configured local database in a background subprocess when supported.
+
+    Returns why the refresh failed, or None when it succeeded.
+    """
     repo_root = Path(__file__).resolve().parent.parent
     script_path = repo_root / "scripts" / "update_local_database.py"
     if not script_path.is_file():
         logger.error(f"Local database refresh script not found: {script_path}")
         _record_refresh_result(db_name, "failed", "refresh script not found")
-        return
+        return "refresh script not found"
 
     _DB_REFRESH_STATE[db_name] = {
         "status": "running",
@@ -745,9 +783,10 @@ async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> None:
     if return_code == 0:
         logger.info(f"Background {DATABASE_LABELS.get(db_name, db_name)} refresh completed successfully for {db_path}")
         _record_refresh_result(db_name, "success", None)
-        return
+        return None
     logger.error(f"Background {DATABASE_LABELS.get(db_name, db_name)} refresh failed for {db_path} with exit code {return_code}")
     _record_refresh_result(db_name, "failed", f"exit code {return_code}")
+    return f"exit code {return_code}"
 
 
 async def _schedule_semantic_scholar_refresh() -> Optional[asyncio.Task]:
@@ -985,6 +1024,56 @@ def _env_llm_config_from_id(config_id: LLMConfigId) -> Optional[Dict[str, Any]]:
     return _env_llm_config_for_provider(provider)
 
 
+async def _matching_llm_configs(provider: str, model: Optional[str], user_id: Optional[int]) -> list[Dict[str, Any]]:
+    """The user's profiles for this provider and model: their default first, then the latest one."""
+    return sorted(
+        (
+            config for config in await db.get_llm_configs(user_id=user_id)
+            if _normalize_llm_provider_name(config.get('provider')) == _normalize_llm_provider_name(provider)
+            and (config.get('model') or None) == (model or None)
+        ),
+        key=lambda config: (bool(config.get('is_default')), config['id']),
+        reverse=True,
+    )
+
+
+async def _used_llm_config_id(
+    user_id: Optional[int], llm_config_id: Optional[LLMConfigId], provider: Optional[str], model: Optional[str],
+) -> Optional[LLMConfigId]:
+    """The profile :func:`_resolve_llm_config_for_request` takes, to be stored with the check.
+
+    ``env:<provider>`` stands for a run without a profile of the user: key and
+    endpoint come from the server, provider and model are those of the check.
+    """
+    if llm_config_id and not _is_env_llm_config_id(llm_config_id):
+        if await db.get_llm_config_by_id(int(llm_config_id), user_id=user_id):
+            return llm_config_id
+    elif not llm_config_id and provider and model:
+        if matching := await _matching_llm_configs(provider, model, user_id):
+            return matching[0]['id']
+    return f"{ENV_LLM_CONFIG_ID_PREFIX}{provider}" if provider else None
+
+
+def _refuse_server_key_for_user_endpoint(
+    provider: Optional[str], model: Optional[str], endpoint: Optional[str], api_key: Optional[str],
+) -> None:
+    """In multi-user mode no key of the server may reach an endpoint that a user entered.
+
+    Refuse instead of going on without a key: the provider classes then read
+    the key from the server environment themselves.
+    """
+    from refchecker.config.settings import resolve_endpoint
+
+    name = _normalize_llm_provider_name(provider)
+    if api_key or not endpoint or not is_multiuser_mode() or name in {"vllm", "lmstudio"}:
+        return
+    if endpoint.rstrip('/') != (resolve_endpoint(name) or '').rstrip('/'):
+        raise HTTPException(status_code=409, detail=(
+            f'The LLM profile {" / ".join(filter(None, (provider, model)))} has its own endpoint and needs its own API key. '
+            'Add the key to this profile in Settings.'
+        ))
+
+
 async def _resolve_llm_config_for_request(
     *,
     user_id: Optional[int],
@@ -1019,19 +1108,9 @@ async def _resolve_llm_config_for_request(
     # Saved checks carry provider/model. Recover their matching saved settings
     # so re-extraction uses the configured endpoint and generation limits.
     if not llm_config_id and provider and model:
-        configs = await db.get_llm_configs(user_id=user_id)
-        matching_configs = [
-            config for config in configs
-            if _normalize_llm_provider_name(config.get('provider')) == _normalize_llm_provider_name(provider)
-            and config.get('model') == model
-        ]
+        matching_configs = await _matching_llm_configs(provider, model, user_id)
         if matching_configs:
-            # Use the user's matching default, then their latest saved entry.
-            selected_config = max(
-                matching_configs,
-                key=lambda config: (bool(config.get('is_default')), config['id']),
-            )
-            llm_config_id = selected_config['id']
+            llm_config_id = matching_configs[0]['id']
 
     if llm_config_id:
         config = _env_llm_config_from_id(llm_config_id)
@@ -1057,6 +1136,9 @@ async def _resolve_llm_config_for_request(
             user_id=user_id,
         )
 
+    _ensure_allowed_web_llm_provider(provider)
+    _refuse_server_key_for_user_endpoint(provider, model, endpoint, effective_api_key)
+
     if provider:
         from refchecker.config.settings import resolve_api_key, resolve_endpoint
 
@@ -1064,8 +1146,6 @@ async def _resolve_llm_config_for_request(
             effective_api_key = resolve_api_key(provider)
         if not endpoint:
             endpoint = resolve_endpoint(provider)
-
-    _ensure_allowed_web_llm_provider(provider)
 
     return (
         provider,
@@ -1077,6 +1157,61 @@ async def _resolve_llm_config_for_request(
         context_length,
         timeout_seconds,
     )
+
+
+async def _llm_settings_of_saved_check(
+    check: Dict[str, Any],
+    user_id: Optional[int],
+    llm_config_id: Optional[LLMConfigId] = None,
+    api_key: Optional[str] = None,
+) -> tuple[Optional[LLMConfigId], tuple]:
+    """The profile a check ran with and its settings from :func:`_resolve_llm_config_for_request`.
+
+    Refuses with 409 when that profile is gone, names another model by now or
+    lacks its key. Checks from before the profile was stored take the matching one.
+    ``api_key`` is the browser's key for ``llm_config_id`` and serves no other profile.
+    """
+    provider, model = check.get('llm_provider'), check.get('llm_model')
+    if not provider:
+        return None, (None,) * 8
+
+    def refuse(problem: str, remedy: str = 'Start a new check with the profile you want to use.') -> HTTPException:
+        name = " / ".join(filter(None, (provider, model)))
+        return HTTPException(status_code=409, detail=f'The LLM profile of this check ({name}) {problem} {remedy}')
+
+    try:
+        _ensure_allowed_web_llm_provider(provider)
+    except HTTPException as exc:
+        raise refuse(f'cannot be used: {exc.detail}.') from exc
+
+    profile_id = check.get('llm_config_id')
+    if _is_env_llm_config_id(profile_id):
+        profile = {'id': profile_id}  # No profile of the user, see _used_llm_config_id.
+    elif profile_id:
+        profile = await db.get_llm_config_by_id(profile_id, user_id=user_id)
+        if profile and (
+            _normalize_llm_provider_name(profile['provider']) != _normalize_llm_provider_name(provider)
+            or (profile.get('model') or model) != model
+        ):
+            raise refuse('now names a different provider or model.')
+    else:
+        matches = await _matching_llm_configs(provider, model, user_id)
+        environment = _env_llm_config_for_provider(provider)
+        if environment and model in (None, environment['model']):
+            matches.append(environment)
+        # Prefer the match the browser has a key for.
+        profile = next((item for item in matches if str(item['id']) == str(llm_config_id)), next(iter(matches), None))
+    if not profile:
+        raise refuse('is no longer available.')
+
+    # The check names the model: the default one of the server environment is another.
+    provider, _, *settings = await _resolve_llm_config_for_request(
+        user_id=user_id, use_llm=True, llm_config_id=profile['id'], llm_provider=provider, llm_model=model,
+        api_key=api_key if str(profile['id']) == str(llm_config_id) else None,
+    )
+    if not settings[0] and _normalize_llm_provider_name(provider) not in {"vllm", "lmstudio"}:
+        raise refuse('has no API key.', 'Add the key in Settings, or start a new check with another profile.')
+    return profile['id'], (provider, model, *settings)
 
 
 async def _reuse_provider_key_for_new_config(
@@ -1165,7 +1300,8 @@ async def _validate_llm_connection_or_raise(
     except Exception as exc:
         error_msg = str(exc)
         error_lower = error_msg.lower()
-        logger.error("LLM validation failed: %s", error_msg)
+        shown = without_key(error_msg, api_key)
+        logger.error("LLM validation failed: %s", shown)
 
         if _is_invalid_model_error(exc):
             raise HTTPException(
@@ -1176,12 +1312,37 @@ async def _validate_llm_connection_or_raise(
             raise HTTPException(status_code=400, detail="Invalid API key")
         if "429" in error_msg or "quota" in error_lower or "rate limit" in error_lower or "rate-limit" in error_lower or "rate_limit" in error_lower or "billing" in error_lower:
             return
-        raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+        raise HTTPException(status_code=400, detail=f"Validation failed: {shown}")
 
 
 def _require_admin(current_user: UserInfo) -> None:
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Admin required")
+
+
+async def _run_upload_worker(worker, *args, cleanup_paths, produced_paths=None):
+    """Keep a cancelled request's files alive until the blocking worker stops."""
+    future = asyncio.get_running_loop().run_in_executor(None, worker, *args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        def cleanup(finished):
+            paths = list(cleanup_paths)
+            try:
+                result = finished.result()
+            except (asyncio.CancelledError, Exception):
+                pass  # The worker already cleans up its own partial extraction on failure.
+            else:
+                if produced_paths is not None:
+                    paths.extend(produced_paths(result))
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Could not clean up cancelled upload %s: %s", path.name, exc)
+
+        future.add_done_callback(cleanup)
+        raise
 
 
 async def _save_upload_file(upload: UploadFile, dest_path: Path, max_bytes: int) -> int:
@@ -1223,62 +1384,35 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
     try:
         text: Optional[str] = None
         if suffix == ".docx":
-            try:
-                import zipfile
-                import xml.etree.ElementTree as ET
-                with zipfile.ZipFile(source_path) as zf:
-                    with zf.open("word/document.xml") as f:
-                        tree = ET.parse(f)
-                ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-                paras = []
-                for p in tree.getroot().iter(f"{{{ns['w']}}}p"):
-                    chunks = [t.text or "" for t in p.iter(f"{{{ns['w']}}}t")]
-                    paras.append("".join(chunks))
-                text = "\n".join(paras)
-            except Exception as e:
-                logger.warning("DOCX extraction failed for %s: %s", source_path.name, e)
+            text = extract_docx_text(source_path)
         elif suffix == ".rtf":
-            raw = source_path.read_text(encoding="utf-8", errors="ignore")
-            # Strip RTF control words conservatively — enough to surface
-            # citation strings to the LLM/regex parsers.
-            import re as _re
-            text = _re.sub(r"\\[a-z]+-?\d*\s?", "", raw)
-            text = _re.sub(r"[{}]", "", text)
+            text = extract_rtf_text(source_path.read_bytes())
         elif suffix in (".md", ".markdown"):
             text = source_path.read_text(encoding="utf-8", errors="ignore")
         elif suffix in (".html", ".htm"):
-            raw = source_path.read_text(encoding="utf-8", errors="ignore")
-            try:
-                from bs4 import BeautifulSoup
-                text = BeautifulSoup(raw, "html.parser").get_text("\n")
-            except Exception:
-                import re as _re
-                text = _re.sub(r"<[^>]+>", "", raw)
+            text = extract_html_text(source_path.read_bytes())
         elif suffix == ".odt":
-            try:
-                import zipfile
-                import xml.etree.ElementTree as ET
-                with zipfile.ZipFile(source_path) as zf:
-                    with zf.open("content.xml") as f:
-                        tree = ET.parse(f)
-                # Concatenate every text node.
-                chunks = [(el.text or "") for el in tree.getroot().iter() if el.text]
-                text = "\n".join(c for c in chunks if c.strip())
-            except Exception as e:
-                logger.warning("ODT extraction failed for %s: %s", source_path.name, e)
+            text = extract_odt_text(source_path)
 
         if not text:
             return None
         out.write_text(text, encoding="utf-8")
         logger.info("Converted %s -> %s (%d chars)", source_path.name, out.name, len(text))
         return out
+    except DocumentXmlBudgetExceeded:
+        raise
     except Exception as e:
         logger.warning("Conversion failed for %s: %s", source_path.name, e)
         return None
 
 
-_TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
+_TEXT_CONVERTIBLE_SUFFIXES = check_sources.CONVERTIBLE_SUFFIXES
 _DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
+# Single files accepted for checking (WebUI: SINGLE_UPLOAD_EXTENSIONS in utils/uploadFiles.js).
+_SINGLE_UPLOAD_SUFFIXES = (
+    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
+    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
+)
 
 
 def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
@@ -1301,7 +1435,11 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
         if suffix in _DIRECT_TEXT_SUFFIXES:
             return str(path)
         if suffix in _TEXT_CONVERTIBLE_SUFFIXES:
-            converted = _maybe_convert_to_text(path)
+            try:
+                converted = _maybe_convert_to_text(path)
+            except DocumentXmlBudgetExceeded as exc:
+                logger.warning("Conversion refused for %s: %s", path.name, exc)
+                return None
             if converted is not None and _existing_file(converted):
                 return str(converted)
             # Markdown/HTML remain readable as plain text even without conversion.
@@ -1325,11 +1463,18 @@ def _resolve_readable_text_source_path(paper_source: str) -> Optional[str]:
     return None
 
 
-def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int) -> list[dict[str, str]]:
-    """Extract supported files from a ZIP archive with strict file-count and byte caps."""
+def _extract_zip_batch_files(
+    zip_path: Path, uploads_dir: Path, batch_id: str, max_batch_size: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Extract supported files from a ZIP archive with strict file-count and byte caps.
+
+    Returns the files to check and the empty members that were skipped, the
+    same rule as for individually uploaded files.
+    """
     import zipfile
 
     files_to_process: list[dict[str, str]] = []
+    skipped_files: list[dict[str, str]] = []
     created_paths: list[Path] = []
     total_bytes = 0
     try:
@@ -1340,13 +1485,16 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                     continue
 
                 lower_name = name.lower()
-                if not any(lower_name.endswith(ext) for ext in [
-                    '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
-                    '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-                ]):
+                if not lower_name.endswith(_SINGLE_UPLOAD_SUFFIXES):
                     continue
-                if len(files_to_process) >= max_batch_size:
+                if len(files_to_process) + len(skipped_files) >= max_batch_size:
                     break
+                filename = os.path.basename(name)
+                if member.file_size == 0:
+                    skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                    continue
+                if not unpacks_in_steps(member):
+                    raise HTTPException(status_code=400, detail=f"Archive entry '{filename}' is compressed in a way that is not supported")
                 if member.file_size > MAX_UPLOAD_FILE_BYTES:
                     raise HTTPException(
                         status_code=413,
@@ -1360,22 +1508,24 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                         detail=f"Extracted archive content exceeds maximum size of {MAX_BATCH_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB",
                     )
 
-                filename = os.path.basename(name)
                 dest_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{filename}"
                 extracted_bytes = 0
                 try:
-                    with zf.open(member, 'r') as src, open(dest_path, 'wb') as dest:
-                        while True:
-                            chunk = src.read(UPLOAD_CHUNK_SIZE)
-                            if not chunk:
-                                break
-                            extracted_bytes += len(chunk)
-                            if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
-                                )
-                            dest.write(chunk)
+                    with zf.open(member, 'r') as src:
+                        chunk = src.read(UPLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            skipped_files.append({"filename": filename, "reason": "The file is empty."})
+                            continue
+                        with open(dest_path, 'wb') as dest:
+                            while chunk:
+                                extracted_bytes += len(chunk)
+                                if extracted_bytes > MAX_UPLOAD_FILE_BYTES:
+                                    raise HTTPException(
+                                        status_code=413,
+                                        detail=f"Archive entry '{filename}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB",
+                                    )
+                                dest.write(chunk)
+                                chunk = src.read(UPLOAD_CHUNK_SIZE)
                 except Exception:
                     if dest_path.exists():
                         dest_path.unlink()
@@ -1395,7 +1545,7 @@ def _extract_zip_batch_files(zip_path: Path, uploads_dir: Path, batch_id: str, m
                 pass
         raise
 
-    return files_to_process
+    return files_to_process, skipped_files
 
 
 # Pydantic models for requests
@@ -1467,6 +1617,20 @@ class BatchUrlsRequest(BaseModel):
     springer_nature_api_key: Optional[str] = None
 
 
+class SourceKeysRequest(BaseModel):
+    """Keys of the reference databases, which only the browser holds in multi-user mode."""
+    semantic_scholar_api_key: Optional[str] = None
+    google_books_api_key: Optional[str] = None
+    paperclip_api_key: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
+
+
+class RecheckRequest(SourceKeysRequest):
+    """The keys for a new run of a saved check; ``api_key`` belongs to the profile ``llm_config_id``."""
+    llm_config_id: Optional[LLMConfigId] = None
+    api_key: Optional[str] = None
+
+
 class DatabaseHealthRequest(BaseModel):
     """Use the same per-request provider credentials as a reference check."""
     force: bool = False
@@ -1520,6 +1684,7 @@ async def _run_startup_tasks() -> None:
     try:
         await db.init_db()
         db_degraded = False
+        await _delete_unused_attachments()
     except Exception as e:
         db_degraded = True
         # A crash here turns a degraded data disk (full, bad WAL sidecars)
@@ -1564,15 +1729,15 @@ async def _run_startup_tasks() -> None:
         if concurrency_setting and concurrency_setting.isdigit():
             max_concurrent = int(concurrency_setting)
         else:
-            max_concurrent = DEFAULT_MAX_CONCURRENT
+            max_concurrent = None
             if concurrency_setting:
-                logger.warning(f"Resetting corrupt concurrency setting to default ({DEFAULT_MAX_CONCURRENT})")
-                await db.set_setting("max_concurrent_checks", str(DEFAULT_MAX_CONCURRENT))
+                logger.warning("Removing corrupt concurrency setting, using the defaults")
+                await db.delete_setting("max_concurrent_checks")
         await init_limiter(max_concurrent)
-        logger.info(f"Initialized global concurrency limiter with max={max_concurrent}")
+        logger.info(f"Initialized concurrency limiter, chosen max={max_concurrent}")
     except Exception as e:
         logger.warning(f"Failed to load concurrency setting, using default: {e}")
-        await init_limiter(DEFAULT_MAX_CONCURRENT)
+        await init_limiter()
 
     # Reconcile orphaned in_progress checks left behind by a previous process
     # (a run_check task that died — or the server restarted — between the last
@@ -1715,6 +1880,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["ETag"],
 )
 
 # Track active check sessions
@@ -1795,6 +1961,8 @@ async def _log_usage_event_safe(
     payload: Optional[dict] = None,
 ) -> None:
     """Best-effort wrapper around the structured usage event logger."""
+    if source_type == "text":
+        paper_title = PASTED_TEXT_TITLE  # never log pasted content (B12)
     try:
         request_metadata = get_request_metadata(connection)
         identity = infer_paper_identity(source_value, paper_title=paper_title, source_type=source_type)
@@ -1916,8 +2084,8 @@ async def health():
 
 @app.get("/api/version")
 async def version():
-    """Return server/CLI version from refchecker package."""
-    return {"version": __version__}
+    """Return server/CLI version from refchecker package and the commit it runs from."""
+    return {"version": __version__, "commit": await asyncio.to_thread(git_commit)}
 
 
 @app.post("/api/databases/health")
@@ -2285,7 +2453,7 @@ async def list_team_checks(
     Gated through ``_get_team_for_member_or_404`` so a non-member gets the same
     opaque 404 a non-existent team returns."""
     await _get_team_for_member_or_404(team_id, current_user)
-    return {"checks": await db.get_team_checks(team_id)}
+    return {"checks": apply_display_titles(await db.get_team_checks(team_id))}
 
 
 @app.post("/api/checks/{check_id}/share")
@@ -2567,7 +2735,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             )
             await websocket.close(code=4001, reason="Unauthorized")
             return
-    await manager.connect(websocket, session_id)
+    def scan_snapshot():
+        active = active_checks.get(session_id)
+        if not active or active["cancel_event"].is_set() or not active.get("scan_rows"):
+            return None
+        return {"check_id": active["check_id"], "references": list(active["scan_rows"].values())}
+
+    await manager.connect(websocket, session_id, scan_snapshot=scan_snapshot)
     try:
         # Keep connection alive and handle incoming messages
         while True:
@@ -2599,6 +2773,19 @@ async def _can_access_presence_room(room_id: str, user_id: int) -> bool:
     except Exception as e:  # noqa: BLE001
         logger.warning("presence room access check failed for %s: %s", room_id, e)
         return False
+
+
+def _keep_scan_result(accumulated_results: list, row: dict) -> None:
+    """Add a result of the running scan to the rows it saves.
+
+    A reference checked again before the scan completes (its source had not
+    answered) replaces its earlier result in place.
+    """
+    for position, kept in enumerate(accumulated_results):
+        if kept.get("ref_uid") == row["ref_uid"]:
+            accumulated_results[position] = row
+            return
+    accumulated_results.append(row)
 
 
 async def _broadcast_check_event_to_batch_room(check_id: int, event_type: str, data: dict) -> None:
@@ -2671,6 +2858,19 @@ async def presence_endpoint(websocket: WebSocket, room_id: str):
         await presence.leave(websocket, room_id)
 
 
+async def _validate_upload_folder(target_folder_id: Optional[int], user_id: Optional[int]) -> None:
+    if target_folder_id is None:
+        return
+    # Also enforce the bound for direct callers of the route (outside FastAPI).
+    if type(target_folder_id) is not int or not 1 <= target_folder_id <= check_folders.MAX_SQLITE_ID:
+        raise HTTPException(422, "Invalid target folder ID")
+    async with aiosqlite.connect(db.db_path) as connection:
+        try:
+            await check_folders.get_owned_folder(connection, user_id, target_folder_id)
+        except check_folders.FolderNotFound as exc:
+            raise HTTPException(404, "Folder not found") from exc
+
+
 @app.post("/api/check")
 async def start_check(
     source_type: str = Form(...),
@@ -2688,6 +2888,9 @@ async def start_check(
     springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    target_folder_id: Optional[int] = Form(None, gt=0, le=check_folders.MAX_SQLITE_ID),
+    reference_files: Annotated[list[UploadFile], File()] = [],
+    reference_skip: Annotated[Optional[str], Form()] = None,
 ):
     """
     Start a new reference check
@@ -2702,14 +2905,33 @@ async def start_check(
         llm_provider: LLM provider to use
         llm_model: Specific model to use
         use_llm: Whether to use LLM for extraction
+        reference_files: Sources that the document cites, single files or ZIP archives.
+            They are stored with the check; the scan does not use them.
+        reference_skip: Entries of these archives to leave out, see check_attachments.parse_skip
 
     Returns:
         Session ID for tracking progress via WebSocket
     """
     slot_acquired = False
+    received = None
     try:
+        try:
+            skip = check_attachments.parse_skip(reference_skip)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         source_value = _form_default_value(source_value)
         file = _form_default_value(file)
+        user_id = get_user_id_filter(current_user)
+        target_folder_id = _form_default_value(target_folder_id)
+        # A file is read only from this upload: a path named in the request would
+        # let the caller read any file of the server through the check.
+        if source_type not in ("url", "file", "text"):
+            raise HTTPException(status_code=400, detail="Unsupported source type")
+        if target_folder_id is not None and (source_type != "file" or not file):
+            raise HTTPException(422, "A target folder requires a file upload")
+        if source_type == "file" and not file:
+            raise HTTPException(status_code=400, detail="No file uploaded")
+        await _validate_upload_folder(target_folder_id, user_id)
         source_text = _form_default_value(source_text)
         llm_config_id = _form_default_value(llm_config_id)
         llm_provider = _form_default_value(llm_provider)
@@ -2728,8 +2950,6 @@ async def start_check(
         # Generate session ID
         session_id = str(uuid.uuid4())
         check_started_at = utcnow_sqlite()
-
-        user_id = get_user_id_filter(current_user)
 
         # API keys from form (browser storage) take precedence over stored keys.
         logger.info(f"API key from form: {'present' if api_key else 'MISSING'}, use_llm={use_llm}, provider={llm_provider}")
@@ -2771,6 +2991,10 @@ async def start_check(
             safe_filename = file.filename.replace("/", "_").replace("\\", "_")
             file_path = uploads_dir / f"{session_id}_{safe_filename}"
             input_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+            if input_bytes == 0:
+                # Nothing to extract: refuse instead of reporting "no references".
+                file_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=422, detail="The file is empty.")
             paper_source = str(file_path)
             paper_title = file.filename
             original_filename = file.filename  # Store original filename
@@ -2780,9 +3004,17 @@ async def start_check(
             # sees something it can parse. The original upload stays on
             # disk under its real name for history; processing reads the
             # generated .txt alongside it.
-            converted = _maybe_convert_to_text(file_path)
-            if converted is not None:
-                paper_source = str(converted)
+            if file_path.suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
+                try:
+                    converted = await _run_upload_worker(
+                        _maybe_convert_to_text, file_path,
+                        cleanup_paths=(file_path, file_path.with_suffix(file_path.suffix + ".txt")),
+                    )
+                except DocumentXmlBudgetExceeded as exc:
+                    file_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=str(exc)) from exc
+                if converted is not None:
+                    paper_source = str(converted)
         elif source_type == "text":
             if not source_text:
                 raise HTTPException(status_code=400, detail="No text provided")
@@ -2790,13 +3022,13 @@ async def start_check(
             # Browser may send \r\n, and Windows file writing can add extra \r
             normalized_text = source_text.replace('\r\n', '\n').replace('\r', '\n')
             # Save pasted text to a file for later retrieval and thumbnail generation
-            text_dir = Path(tempfile.gettempdir()) / "refchecker_texts"
+            text_dir = paste_dir()
             text_dir.mkdir(parents=True, exist_ok=True)
             text_file_path = text_dir / f"pasted_{session_id}.txt"
             with open(text_file_path, "w", encoding="utf-8", newline='\n') as f:
                 f.write(normalized_text)
             paper_source = str(text_file_path)
-            paper_title = "Pasted Text"
+            paper_title = derive_pasted_text_title(normalized_text)
             input_bytes = len(normalized_text.encode("utf-8"))
         elif source_type == "url":
             raw_source = (source_value or "").strip()
@@ -2809,7 +3041,7 @@ async def start_check(
                     validate_remote_fetch_url(raw_source)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
-            elif scheme and extract_arxiv_id_from_url(raw_source) is None:
+            elif is_local_path(raw_source) or scheme and extract_arxiv_id_from_url(raw_source) is None:
                 # A non-empty, non-HTTP(S) URL scheme that isn't a recognized
                 # arXiv identifier. urlparse reads "arXiv:2303.18223" as
                 # scheme="arxiv", so bare/prefixed arXiv IDs must be allowed
@@ -2825,9 +3057,12 @@ async def start_check(
 
         source_identity = infer_paper_identity(
             source_value if source_type == "url" else None,
-            paper_title=paper_title,
+            paper_title=PASTED_TEXT_TITLE if source_type == "text" else paper_title,
             source_type=source_type,
         )
+
+        if reference_files:
+            received = await check_attachments.receive(reference_files, skip, get_attachments_dir(), check_attachments.MAX_FILES or math.inf)
 
         # Rate limiting: enforce per-user concurrent check limit
         if not await _acquire_user_check_slot(user_id):
@@ -2859,6 +3094,7 @@ async def start_check(
             source_type=source_type,
             llm_provider=llm_provider if use_llm else None,
             llm_model=llm_model if use_llm else None,
+            llm_config_id=await _used_llm_config_id(user_id, llm_config_id, llm_provider, llm_model) if use_llm else None,
             original_filename=original_filename,
             user_id=user_id,
             started_at=check_started_at,
@@ -2868,8 +3104,10 @@ async def start_check(
             paper_identifier_value=source_identity.get("paper_identifier_value"),
             paper_key=source_identity.get("paper_key"),
             batch_size=1,
+            pending_folder_id=target_folder_id,
         )
         logger.info(f"Created pending check with ID {check_id}")
+        attached = await _attach_to_new_check(check_id, received) if received else None
 
         await _log_usage_event_safe(
             "check.started",
@@ -2909,16 +3147,20 @@ async def start_check(
                 timeout_seconds=llm_timeout_seconds,
                 paperclip_api_key=paperclip_api_key,
                 springer_nature_api_key=springer_nature_api_key,
+                folder_upload=target_folder_id is not None,
             )
         )
         slot_acquired = False  # ownership transferred to run_check's finally block
         active_checks[session_id] = {"task": task, "cancel_event": cancel_event, "check_id": check_id, "user_id": user_id}
+        if target_folder_id is not None:
+            active_checks[session_id]["folder_upload"] = True
 
         return {
             "session_id": session_id,
             "check_id": check_id,
             "message": "Check started",
-            "source": paper_source
+            "source": paper_source,
+            **({"attachments": attached} if attached else {}),
         }
 
     except HTTPException:
@@ -2930,6 +3172,86 @@ async def start_check(
             await _release_user_check_slot(user_id)
         logger.error(f"Error starting check: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if received:
+            received.discard()
+
+
+async def _attach_to_new_check(check_id: int, received: check_attachments.Received) -> dict:
+    """The check starts in any case; files that could not be stored are reported."""
+    try:
+        return await check_attachments.attach(db.db_path, check_id, received)
+    except Exception as exc:
+        logger.error("Could not store the reference files of check %s: %s", check_id, exc, exc_info=True)
+        for staged in received.staged:
+            received.refuse(staged.filename, "The file could not be stored. Add it again in the check.", staged.archive)
+        return {"added": 0, "rejected": received.rejected}
+
+
+async def _copy_attachments(from_check: int, to_check: int) -> None:
+    try:
+        await check_attachments.copy(db.db_path, from_check, to_check)
+    except Exception as exc:
+        logger.error("Could not take the reference files of check %s over: %s", from_check, exc, exc_info=True)
+
+
+async def _delete_unused_attachments() -> None:
+    try:
+        await check_attachments.remove_unused_files(db.db_path, get_attachments_dir())
+    except Exception as exc:
+        logger.warning("Could not delete unused reference files: %s", exc)
+
+
+# A re-check takes over the file of its original, which must not be deleted in between.
+# A lock works in one event loop only, and an app can be started again in another.
+_source_files_locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _with_source_files(handler):
+    @functools.wraps(handler)
+    async def locked(*args, **kwargs):
+        loop = asyncio.get_running_loop()
+        if loop not in _source_files_locks:
+            for closed in [other for other in _source_files_locks if other.is_closed()]:
+                del _source_files_locks[closed]
+            _source_files_locks[loop] = asyncio.Lock()
+        lock = _source_files_locks[loop]
+        await lock.acquire()
+        # A cancelled request cannot stop a thread that already works on the files.
+        task = loop.create_task(handler(*args, **kwargs))
+        task.add_done_callback(lambda _: lock.release())
+        return await asyncio.shield(task)
+    return locked
+
+
+@_with_source_files
+async def _convert_document(check_id: int, source: str) -> Optional[str]:
+    if not await db.get_check_by_id(check_id):
+        return None  # It was deleted, and so was its document.
+    try:
+        converted = await asyncio.to_thread(_maybe_convert_to_text, Path(source))
+    except DocumentXmlBudgetExceeded as exc:
+        raise (UnreadableFileError if isinstance(exc, UnsupportedCompression) else DocumentTooLargeError)(str(exc)) from exc
+    return str(converted) if converted else None
+
+
+@_with_source_files
+async def _keep_paper_text(check_id: int, path: str, text: str) -> None:
+    if await db.get_check_by_id(check_id):  # Else it was deleted while its text was extracted.
+        await asyncio.to_thread(_write_cached_paper_text, path, text)
+
+
+async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
+    """The checks are gone in any case; a file that could not be deleted stays."""
+    try:
+        cache_dir, protected = Path(await _get_configured_cache_dir()), await _get_protected_cache_paths()
+        # Another profile can share a cache elsewhere, and its checks have the same numbers.
+        own_cache = cache_dir.resolve().is_relative_to(get_data_dir().resolve())
+        made_from_them, used = await check_sources.delete_unused(db.db_path, deleted, protected, own_cache)
+        if made_from_them:  # An empty layout would mean the whole cache.
+            await asyncio.to_thread(_clear_cache_directory, cache_dir, [*protected, *used], made_from_them)
+    except Exception as exc:  # Its text would name the file.
+        logger.warning("Could not delete all files of deleted checks: %s", type(exc).__name__)
 
 
 async def run_check(
@@ -2952,6 +3274,7 @@ async def run_check(
     context_length: Optional[int] = None,
     timeout_seconds: Optional[int] = None,
     springer_nature_api_key: Optional[str] = None,
+    *, folder_upload: bool = False,
 ):
     """
     Run reference check in background and emit progress updates
@@ -2967,16 +3290,27 @@ async def run_check(
         use_llm: Whether to use LLM
         semantic_scholar_api_key: Semantic Scholar API key from browser storage or the single-user database
     """
-    user_row = await db.get_user_by_id(user_id) if user_id else None
-    provider = user_row.get("provider") if user_row else None
-    email_domain = extract_email_domain(user_row.get("email")) if user_row else None
+    provider = email_domain = None
     start_monotonic = time.perf_counter()
     # Preserve the scan's backend output (and, with REFCHECKER_DEBUG_DIR, the
     # document, UI report and metadata) beyond terminal scrollback.
     scan_run = ScanRun.start(check_id, paper_source, source_type)
     run_status = "error"
     cache_dir = None
+    error_event = None
+    active_scan = active_checks.get(session_id, {})
+    in_batch.set(bool(active_scan.get("batch_id")))
+    extraction_ms = None  # until the reference list was read; the rest of duration_ms is checking
     try:
+        active_scan["started"] = True
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
+        user_row = await db.get_user_by_id(user_id) if user_id else None
+        if user_row:
+            provider = user_row.get("provider")
+            email_domain = extract_email_domain(user_row.get("email"))
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
         google_books_api_key = await _resolve_google_books_api_key(google_books_api_key)
         paperclip_api_key = await _resolve_paperclip_api_key(paperclip_api_key)
@@ -2997,6 +3331,8 @@ async def run_check(
         # Wait for WebSocket to connect (give client time to establish connection)
         logger.info(f"Waiting for WebSocket connection for session {session_id}...")
         for _ in range(30):  # Wait up to 3 seconds
+            if folder_upload and cancel_event.is_set():
+                raise asyncio.CancelledError
             if session_id in manager.active_connections:
                 logger.info(f"WebSocket connected for session {session_id}")
                 break
@@ -3006,22 +3342,57 @@ async def run_check(
 
         # Track accumulated results for incremental saving
         accumulated_results = []
+        scan_rows = {}  # Live UI projection; unfinished rows are stored separately on cancellation.
+        active_scan.update(scan_rows=scan_rows, accumulated_results=accumulated_results)
+        progress_lock = active_scan.setdefault("progress_lock", asyncio.Lock())
         last_save_count = 0  # Track when we last saved to reduce lock contention
+        completion_event = None
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, last_save_count
+            nonlocal last_save_count, completion_event, error_event, extraction_ms
+            if cancel_event.is_set():
+                if event_type == "reference_database_progress":
+                    return
+                raise asyncio.CancelledError
+            if event_type == "completed":
+                completion_event = {**data, "check_id": check_id}
+                return
+            if event_type == "error":
+                if error_event is None:
+                    error_event = {**data, "message": without_key(str(data.get("message", "")), api_key), "check_id": check_id}
+                return  # run_check emits after persisting the terminal status.
+            if event_type == "reference_database_progress" and session_id not in manager.active_connections:
+                return  # Live-only: do not displace legacy result/terminal replay frames.
+            if event_type in {"started", "extracting"} and data.get("message"):
+                active_scan["status_message"] = data["message"]  # Restored on reload (QA B30).
             if event_type == "provider_health":
                 try:
                     await db.update_check_provider_health(check_id, data.get("providers") or [])
                 except Exception:
                     logger.warning("Could not save database availability for check %s", check_id, exc_info=True)
-            # Assign the durable row identity before either transport or
-            # persistence sees the reference. Doing this across the accumulated
-            # list also disambiguates two otherwise identical citation rows.
-            if event_type == "reference_result":
-                accumulated_results = ensure_reference_uids([*accumulated_results, data])
-                data = accumulated_results[-1]
+            if event_type == "references_extracted" and data.get("incomplete_extraction"):
+                try:  # now, so that a cancelled check keeps it; the final results carry it again
+                    await db.update_check_incomplete_extraction(check_id, data["incomplete_extraction"])
+                except Exception:
+                    logger.warning("Could not save the lost LLM blocks of check %s", check_id, exc_info=True)
+            if event_type in {"references_extracted", "checking_reference", "reference_result"}:
+                async with progress_lock:
+                    if cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    uid = data.get("ref_uid")
+                    if event_type == "references_extracted":
+                        extraction_ms = int((time.perf_counter() - start_monotonic) * 1000)
+                        scan_rows.update((row["ref_uid"], {**row, "status": "pending"})
+                                         for row in data.get("references", []) if row.get("ref_uid"))
+                    elif event_type == "checking_reference" and uid in scan_rows:
+                        scan_rows[uid] = {**scan_rows[uid], "status": "checking"}
+                    elif event_type == "reference_result":
+                        # Normal scans already assigned durable UIDs in document order.
+                        if not uid:
+                            data = ensure_reference_uids([*accumulated_results, data])[-1]
+                        _keep_scan_result(accumulated_results, data)
+                        scan_rows[data["ref_uid"]] = data
 
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
@@ -3060,9 +3431,13 @@ async def run_check(
             await db.update_check_title(check_id, paper_title)
             logger.info(f"Updated paper title for check {check_id}: {paper_title}")
 
-        # Create bibliography source callback to save bbl/bib content
+        # Serialize writing and registering the file with deletion. A DELETE
+        # must not cancel the save between those two steps and miss the file.
+        @_with_source_files
         async def bibliography_source_callback(check_id: int, content: str, arxiv_id: str):
             try:
+                if not await db.get_check_by_id(check_id):
+                    return  # Deleted before this scan could be stopped.
                 # Save the bibliography content to a file
                 bib_dir = get_uploads_dir() / "bibliography"
                 bib_dir.mkdir(parents=True, exist_ok=True)
@@ -3125,7 +3500,13 @@ async def run_check(
         )
 
         # Run the check
+        active_scan["discard_database_progress"] = getattr(checker, "discard_database_progress", None)
+        if source_type == "file" and Path(paper_source).suffix.lower() in _TEXT_CONVERTIBLE_SUFFIXES:
+            # A batch stores its documents as uploaded, a single upload is already converted.
+            paper_source = await _convert_document(check_id, paper_source) or paper_source
         result = await checker.check_paper(paper_source, source_type)
+        if folder_upload and cancel_event.is_set():
+            raise asyncio.CancelledError
         if "provider_health" in result:
             try:
                 await db.update_check_provider_health(check_id, result["provider_health"])
@@ -3137,6 +3518,8 @@ async def run_check(
         result_title = result["paper_title"]
         if source_type == "file" and result_title == "Unknown Paper":
             result_title = None  # Don't update title
+        elif source_type == "text":
+            result_title = None  # derived title was stored at creation (B12)
         
         # Update the existing check entry with results
         completed_at = utcnow_sqlite()
@@ -3144,7 +3527,7 @@ async def run_check(
         issue_type_counts = build_issue_type_counts(result["references"])
         paper_identity = infer_paper_identity(
             result.get("paper_source") or paper_source,
-            paper_title=result.get("paper_title"),
+            paper_title=PASTED_TEXT_TITLE if source_type == "text" else result.get("paper_title"),
             source_type=source_type,
         )
         cache_hit = result.get("extraction_method") == "cache"
@@ -3152,7 +3535,8 @@ async def run_check(
             result.get("bibliography_source_kind")
             or infer_bibliography_source_kind(result.get("extraction_method"))
         )
-        await db.update_check_results(
+        active_scan["terminalizing"] = True
+        results_saved = await db.update_check_results(
             check_id=check_id,
             paper_title=result_title,
             total_refs=result["summary"]["total_refs"],
@@ -3166,6 +3550,7 @@ async def run_check(
             refs_verified=result["summary"].get("refs_verified", 0),
             results=result["references"],
             citation_order=result.get("citation_order"),
+            incomplete_extraction=result.get("incomplete_extraction"),
             status='completed',
             extraction_method=result.get("extraction_method"),
             completed_at=completed_at,
@@ -3176,7 +3561,18 @@ async def run_check(
             issue_type_counts=issue_type_counts,
             cache_hit=cache_hit,
             bibliography_source_kind=bibliography_source_kind,
+            complete_folder_upload=folder_upload,
         )
+        if not results_saved:
+            # Cancellation or orphan reconciliation may have won the terminal write.
+            terminal = await db.get_check_by_id(check_id)
+            run_status = terminal["status"] if terminal else "cancelled"
+            if run_status == "cancelled":
+                raise asyncio.CancelledError
+            return
+        run_status = "completed"
+        if completion_event is not None:
+            await manager.send_message(session_id, "completed", completion_event)
 
         if retraction_dois(result["references"]):
             schedule_retraction_screening(db, check_id)
@@ -3196,6 +3592,8 @@ async def run_check(
             status_code=200,
             payload={
                 "duration_ms": duration_ms,
+                "extraction_ms": extraction_ms,
+                "max_concurrent_checks": get_default_max_concurrent(),
                 "total_refs": result["summary"]["total_refs"],
                 "errors_count": result["summary"]["errors_count"],
                 "warnings_count": result["summary"]["warnings_count"],
@@ -3239,17 +3637,26 @@ async def run_check(
         run_status = "completed"
 
     except asyncio.CancelledError:
+        active_scan["terminalizing"] = True
         run_status = "cancelled"
         logger.info(f"Check cancelled: {session_id}")
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
-        await db.update_check_status(
+        status_saved = await db.update_check_status(
             check_id,
             'cancelled',
             cancel_reason='user_requested',
             completed_at=completed_at,
             duration_ms=duration_ms,
+            only_in_progress=True,
         )
+        if not status_saved:
+            # A cancel endpoint may already have saved the cancellation. Never emit
+            # a conflicting terminal event if completion or reconciliation won.
+            row = await db.get_check_by_id(check_id)
+            run_status = row["status"] if row else "cancelled"
+            if run_status != "cancelled" or not row:
+                return
         await _log_usage_event_safe(
             "check.cancelled",
             user_id=user_id,
@@ -3265,16 +3672,26 @@ async def run_check(
         )
         await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
     except Exception as e:
-        logger.error(f"Error in run_check: {e}", exc_info=True)
+        active_scan["terminalizing"] = True
+        reason = without_key(str(e), api_key)
+        logger.error("Error in run_check: %s\n%s", reason, without_key(traceback.format_exc(), api_key))
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
-        await db.update_check_status(
+        failure_class = classify_failure(e)
+        status_saved = await db.update_check_status(
             check_id,
             'error',
-            failure_class=type(e).__name__,
+            failure_class=failure_class,
             completed_at=completed_at,
             duration_ms=duration_ms,
+            only_in_progress=True,
         )
+        if not status_saved:
+            row = await db.get_check_by_id(check_id)
+            run_status = row["status"] if row else "error"
+            if run_status == "cancelled":
+                await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
+            return
         await _log_usage_event_safe(
             "check.failed",
             user_id=user_id,
@@ -3285,14 +3702,15 @@ async def run_check(
             source_type=source_type,
             source_value=paper_source if source_type == "url" else None,
             status_code=500,
-            reason_code=type(e).__name__.lower(),
+            reason_code=failure_class,
             payload={
                 "duration_ms": duration_ms,
-                "failure_class": type(e).__name__,
+                "failure_class": failure_class,
+                "exception": type(e).__name__,
             },
         )
-        await manager.send_message(session_id, "error", {
-            "message": f"Check failed: {str(e)}",
+        await manager.send_message(session_id, "error", error_event or {
+            "message": f"Check failed: {reason}",
             "details": type(e).__name__,
             "check_id": check_id
         })
@@ -3337,6 +3755,29 @@ async def _render_debug_html(check_id: int) -> str:
     return html_str
 
 
+@app.middleware("http")
+async def prevent_folder_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.scope.get("route")
+    route_path = getattr(path, "path", request.url.path)
+    if route_path == "/api/folders" or route_path.startswith("/api/folders/"):
+        headers = _private_artifact_headers()
+        response.headers.add_vary_header(headers.pop("Vary"))
+        response.headers.update(headers)
+    return response
+
+
+# Added last, so it runs before every other middleware and all handlers.
+app.add_middleware(
+    RequestOriginMiddleware,
+    allowed_origins=_cors_origins,
+    allowed_hosts=os.environ.get("REFCHECKER_ALLOWED_HOSTS", ""),
+)
+
+app.include_router(folder_router(lambda: db))
+app.include_router(attachment_router(lambda: db, lambda: get_attachments_dir()))
+
+
 @app.get("/api/history")
 async def get_history(
     limit: int = 50,
@@ -3349,6 +3790,7 @@ async def get_history(
 
         enriched = []
         for item in history:
+            item["paper_title"] = display_pasted_text_title(item)
             if item.get("status") == "in_progress":
                 session_id = _session_id_for_check(item["id"])
                 if session_id:
@@ -3380,6 +3822,8 @@ async def get_check_detail(
                 # A genuinely running check — hand the FE its live session so
                 # it can keep streaming. NEVER reconcile this one.
                 check["session_id"] = session_id
+                if message := active_checks[session_id].get("status_message"):
+                    check["status_message"] = message
             else:
                 # Orphaned: in_progress but not in the live active_checks map.
                 # If it's also stale (refs done, or last activity too old),
@@ -3402,6 +3846,12 @@ async def get_check_detail(
                 except Exception as e:  # noqa: BLE001 — read must still return
                     logger.warning("On-demand reconcile failed for check %s: %s", check_id, e)
         check.pop("retraction_lookup", None)
+        owner_filter = get_user_id_filter(current_user)
+        if owner_filter is not None and check.get("user_id") != owner_filter:
+            # Undo snapshots serve Restore, which is owner-only; team readers
+            # get the same counters but not the removed rows.
+            check.pop("removed_references", None)
+        check["paper_title"] = display_pasted_text_title(check)
         return check
     except HTTPException:
         raise
@@ -3418,11 +3868,9 @@ async def export_check_html(check_id: int, download: bool = True,
         check = await _get_accessible_check_or_404(check_id, current_user)
         from backend.export import serialize_check_to_html
         html_str = serialize_check_to_html(check)
-        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title)[:80].strip("-") or f"sourceverifier-{check_id}"
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{safe}.html"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), "html")}"'
         return HTMLResponse(content=html_str, headers=headers)
     except HTTPException:
         raise
@@ -3535,7 +3983,10 @@ async def _extract_paper_text_for_check(
 async def _source_pdf_path_for_check(check: Dict[str, Any]) -> Optional[str]:
     """Return the original/cached PDF path for a stored check when available."""
     paper_source = check.get("paper_source", "") or ""
-    if paper_source and os.path.exists(paper_source) and paper_source.lower().endswith(".pdf"):
+    if (
+        check.get("source_type") != "url"  # a link never names a file of the server
+        and paper_source and os.path.exists(paper_source) and paper_source.lower().endswith(".pdf")
+    ):
         return paper_source
     if not paper_source:
         return None
@@ -3572,6 +4023,55 @@ async def get_citation_integrity(check_id: int, current_user: UserInfo = Depends
     except Exception as e:
         logger.error(f"Error checking citation integrity for {check_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _recompute_citation_order(check_id: int, check: dict, references: list) -> dict:
+    from backend.refchecker_wrapper import _audit_converted_citations, _audit_docx_citations, _converted_original
+    from refchecker.core.inline_citation_checker import audit_citation_numbering
+
+    source = check.get("paper_source") or ""
+    if check.get("source_type") == "file" and source.lower().endswith((".docx", ".docx.txt")):
+        docx = Path(source)
+        if docx.suffix.lower() == ".txt":
+            docx = docx.with_suffix("")
+        # A plain-text conversion can lose superscript markers; don't replace a
+        # saved Word verdict with one from lossy text if the source is missing.
+        return await asyncio.to_thread(_audit_docx_citations, docx, references)
+    text = await _extract_paper_text_for_check(check_id, check)
+    if check.get("source_type") == "file" and (original := _converted_original(source)):
+        return await asyncio.to_thread(_audit_converted_citations, original, text, references)
+    return await asyncio.to_thread(audit_citation_numbering, text, references)
+
+
+@app.post("/api/check/{check_id}/citation-integrity")
+async def recheck_citation_integrity(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """Recalculate citation numbering in place without re-verifying any references."""
+    check = await _get_owned_check_or_404(check_id, current_user)
+    try:
+        db._require_terminal_bibliography(check)
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    unchecked = check.get("unchecked_references") or []
+    report = await _recompute_citation_order(check_id, check, [*(check.get("results") or []), *unchecked])
+    if not report["has_text"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The document text is unavailable for re-checking citation numbering. The saved report was not changed.",
+        )
+
+    try:
+        saved = await db.save_check_citation_order(
+            check_id, report, user_id=get_user_id_filter(current_user),
+            expected_results_json=check.get("results_json"), expected_unchecked=unchecked,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not saved:
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -3672,6 +4172,15 @@ async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int):
     )
 
 
+async def _ask_article_assistant(assistant, ask, *args) -> dict:
+    try:
+        return await asyncio.to_thread(ask, *args)
+    except Exception as exc:  # Without a traceback, which would repeat the original message.
+        message = without_key(str(exc), assistant.api_key)
+        logger.error("Article assistant failed: %s: %s", type(exc).__name__, message)
+        raise HTTPException(status_code=500, detail=message) from None
+
+
 @app.post("/api/check/{check_id}/summarize")
 async def summarize_article(
     check_id: int,
@@ -3691,8 +4200,7 @@ async def summarize_article(
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
-        result = await asyncio.to_thread(assistant.summarize, grounding, source)
-        return result
+        return await _ask_article_assistant(assistant, assistant.summarize, grounding, source)
     except HTTPException:
         raise
     except Exception as e:
@@ -3722,8 +4230,7 @@ async def chat_article(
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user))
         if not assistant.available:
             raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
-        result = await asyncio.to_thread(assistant.chat, req.messages, grounding, source)
-        return result
+        return await _ask_article_assistant(assistant, assistant.chat, req.messages, grounding, source)
     except HTTPException:
         raise
     except Exception as e:
@@ -3792,9 +4299,25 @@ async def get_reference_fulltext(
         return {"source": "tldr", "grounding": None}
 
 
-def _export_filename(title: str, check_id: int, ext: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "")[:80].strip("-") or f"sourceverifier-{check_id}"
-    return f"{safe}.{ext}"
+def _export_title(check: Dict[str, Any], check_id: int) -> str:
+    # Same read-time label as the history (B12b): legacy "Pasted Text" rows get the derived title.
+    return display_pasted_text_title(check) or check.get("custom_label") or f"sourceverifier-{check_id}"
+
+
+def _safe_download_stem(name: Optional[str], fallback: str) -> str:
+    # ASCII-only, max 80 chars, never a leading/trailing "." or "-" (same rule as folder_routes).
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "")[:80].strip(".-") or fallback
+
+
+def _report_filename(title: Optional[str], ext: str) -> str:
+    # B26: a report must never carry the uploaded manuscript's name ("paper.docx"
+    # exported as Word was "paper.docx" again). Drop the upload's extension and
+    # mark every format as a report; mirrors reportDownloadName in the WebUI.
+    name = title or ""
+    if name.lower().endswith(_SINGLE_UPLOAD_SUFFIXES):
+        name = name.rsplit(".", 1)[0]
+    stem = _safe_download_stem(name, "")
+    return f"{stem}-SourceVerifier-report.{ext}" if stem else f"SourceVerifier-report.{ext}"
 
 
 def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -3811,6 +4334,14 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
     except Exception:
         logger.debug("export: ignoring unparseable summary param")
         return None
+
+
+@app.get("/api/export/capabilities")
+async def get_export_capabilities(current_user: UserInfo = Depends(require_user)):
+    """Report which optional export engines this server can use."""
+    from backend.export import export_capabilities
+
+    return export_capabilities()
 
 
 @app.get("/api/export/{check_id}/file")
@@ -3844,10 +4375,11 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                 summary=canonical_summary, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
-        title = check.get("paper_title") or check.get("custom_label") or f"sourceverifier-{check_id}"
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(_export_title(check, check_id), ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -3886,10 +4418,11 @@ async def export_batch_file(batch_id: str, fmt: str = "html", corrections: bool 
                 checks, fmt, corrections=corrections, label=label, review_lists=review_lists)
         except _export.PdfEngineUnavailableError as e:
             raise HTTPException(status_code=501, detail=str(e))
+        except _export.PdfPageLimitError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         headers = {}
         if download:
-            safe = re.sub(r"[^A-Za-z0-9._-]+", "-", label)[:80].strip("-") or "batch-report"
-            headers["Content-Disposition"] = f'attachment; filename="{safe}.{ext}"'
+            headers["Content-Disposition"] = f'attachment; filename="{_report_filename(label, ext)}"'
         return Response(content=content, media_type=media_type, headers=headers)
     except HTTPException:
         raise
@@ -3938,6 +4471,18 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             'arxiv.org' not in paper_source.lower()
         )
         force_pdf_thumbnail_regen = False
+        remember_thumbnail = True
+        # Non-PDF uploads and pasted text are rendered by get_text_thumbnail below.
+        is_text_source = not is_direct_pdf_url and not arxiv_match and (
+            source_type == 'text'
+            or (source_type == 'file' and not paper_source.lower().endswith('.pdf'))
+        )
+        stale_text_thumbnail = None
+        refresh_text_thumbnail = False
+        readable_path = None
+        text_preview = paper_source if (
+            is_text_source and source_type == 'text' and len(paper_source) > 200 and not os.path.exists(paper_source)
+        ) else ""
 
         # Check if we already have a cached thumbnail path
         thumbnail_path = check.get('thumbnail_path')
@@ -3945,7 +4490,17 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
             if is_direct_pdf_url and is_probably_placeholder_thumbnail(thumbnail_path):
                 logger.info(f"Regenerating placeholder PDF thumbnail for check {check_id}: {thumbnail_path}")
                 force_pdf_thumbnail_regen = True
-            else:
+            elif is_text_source and is_blank_text_thumbnail(thumbnail_path):
+                logger.info(f"Regenerating blank text thumbnail for check {check_id}: {thumbnail_path}")
+                stale_text_thumbnail = thumbnail_path
+            elif is_text_source and not has_current_text_card_font(thumbnail_path):
+                if source_type == 'file':
+                    readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+                local_text = readable_path if source_type == 'file' else paper_source
+                if text_preview or (local_text and os.path.isfile(local_text)):
+                    stale_text_thumbnail = thumbnail_path
+                    refresh_text_thumbnail = True
+            if not force_pdf_thumbnail_regen and not stale_text_thumbnail:
                 return FileResponse(
                     thumbnail_path,
                     media_type="image/png",
@@ -3953,7 +4508,7 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 )
 
         # Stale thumbnail path — clear it from DB so we regenerate cleanly
-        if thumbnail_path:
+        if thumbnail_path and not stale_text_thumbnail:
             logger.info(f"Thumbnail file missing for check {check_id}, regenerating: {thumbnail_path}")
             await db.update_check_thumbnail(check_id, "")
         
@@ -4001,9 +4556,11 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     f"ArXiv: {arxiv_id}",
-                    source_identifier=paper_source,
+                    source_identifier=f"{paper_source}#pdf-placeholder",
                     cache_dir=cache_dir,
                 )
+                # With the PDF at hand, the page can probably be drawn next time.
+                remember_thumbnail = not os.path.exists(get_pdf_storage_path(f"arxiv_{arxiv_id}", cache_dir=cache_dir))
         elif source_type == 'file' and paper_source.lower().endswith('.pdf'):
             # Generate thumbnail from uploaded PDF
             if os.path.exists(paper_source):
@@ -4024,7 +4581,8 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'file':
             # For non-PDF file uploads, generate thumbnail with file content
             logger.info(f"Generating text content thumbnail for uploaded file check {check_id}")
-            readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
+            if not readable_path:
+                readable_path = await asyncio.to_thread(_resolve_readable_text_source_path, paper_source)
             if readable_path and os.path.exists(readable_path):
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
@@ -4032,8 +4590,9 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                     readable_path,
                     source_identifier=readable_path,
                     cache_dir=cache_dir,
+                    require_text=refresh_text_thumbnail,
                 )
-            else:
+            elif not refresh_text_thumbnail:
                 thumbnail_path = await get_text_thumbnail_async(
                     check_id,
                     "Uploaded file",
@@ -4043,14 +4602,16 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
         elif source_type == 'text':
             # Generate thumbnail with actual text content for pasted text
             logger.info(f"Generating text content thumbnail for check {check_id}")
-            text_preview = paper_source if (paper_source and not os.path.exists(paper_source) and len(paper_source) > 200) else ""
             thumbnail_path = await get_text_thumbnail_async(
                 check_id,
                 text_preview,
                 paper_source,
                 source_identifier=paper_source,
                 cache_dir=cache_dir,
+                require_text=refresh_text_thumbnail,
             )
+            # Without the text this is a placeholder.
+            remember_thumbnail = bool(text_preview) or os.path.isfile(paper_source)
         else:
             # Default placeholder for other sources
             thumbnail_path = await get_text_thumbnail_async(
@@ -4059,10 +4620,14 @@ async def get_thumbnail(check_id: int, current_user: UserInfo = Depends(require_
                 source_identifier=f"check_{check_id}_{source_type}",
                 cache_dir=cache_dir,
             )
+
+        if stale_text_thumbnail and not (thumbnail_path and os.path.exists(thumbnail_path)):
+            thumbnail_path = stale_text_thumbnail
         
         if thumbnail_path and os.path.exists(thumbnail_path):
             # Cache the thumbnail path in the database
-            await db.update_check_thumbnail(check_id, thumbnail_path)
+            if remember_thumbnail:
+                await db.update_check_thumbnail(check_id, thumbnail_path)
             
             return FileResponse(
                 thumbnail_path,
@@ -4386,82 +4951,55 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
 
     For each correction target, locate the cited text via
     ``locate_text_spans_in_pdf`` (the same locator the highlight path uses),
-    strike it out (``page.add_strikeout_annot``) and attach a text note
-    (``page.add_text_annot``) carrying the verified corrected line. For inline
+    strike it out and attach a text note carrying the verified corrected line. For inline
     renumber, each ``marker_shifts`` row's OLD marker (e.g. ``[9]``) is located on
     its page and annotated with its NEW form (e.g. ``[10]``).
 
     Never fabricates a position: a target/marker that can't be located is simply
     skipped. Returns the annotated PDF path, or None when nothing was annotated."""
     try:
-        import fitz
+        from backend.pdf_annotations import CorrectionMarks
+        from backend.pdf_text import PdfPages
         from backend.thumbnail import locate_text_spans_in_pdf
+        marks = CorrectionMarks(pdf_path)
         added = 0
-        doc = fitz.open(pdf_path)
-        try:
-            located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
-            by_index = {i: t for i, t in enumerate(targets)}
-            for i, r in enumerate(located):
-                if not r.get("found"):
-                    continue
-                t = by_index.get(i, {})
-                corrected = (t.get("corrected") or "").strip()
-                page = doc.load_page(r["page"])
-                pw, ph = float(page.rect.width), float(page.rect.height)
-                note_pt = None
-                for nx0, ny0, nx1, ny1 in r["rects"]:
-                    rect = fitz.Rect(nx0 * pw, ny0 * ph, nx1 * pw, ny1 * ph)
-                    try:
-                        page.add_strikeout_annot(rect)
-                    except Exception:
-                        pass
-                    if note_pt is None:
-                        note_pt = fitz.Point(rect.x1, rect.y0)
+        located = locate_text_spans_in_pdf(pdf_path, targets) if targets else []
+        for target, place in zip(targets, located):
+            if not place.get("found"):
+                continue
+            for rect in place["rects"]:
+                marks.strike_out(place["page"], rect)
+                added += 1
+            # Attach the corrected line as a sticky text note anchored at the
+            # end of the struck text (the should-be side of the change).
+            corrected = (target.get("corrected") or "").strip()
+            if corrected and place["rects"]:
+                marks.note(place["page"], place["rects"][0], "SourceVerifier correction", f"Should be: {corrected}")
+        # Inline renumber: annotate each OLD marker with its NEW form.
+        pages = PdfPages(pdf_path) if marker_shifts else []
+        for sm in (marker_shifts or []):
+            if not isinstance(sm, dict):
+                continue
+            old_m = (sm.get("marker") or "").strip()
+            new_m = (sm.get("new_marker") or "").strip()
+            if not old_m or not new_m or old_m == new_m:
+                continue
+            for number, page in enumerate(pages):
+                if not page.readable:  # The first occurrence may be there.
+                    break
+                hits = page.search(old_m)
+                if hits:  # annotate the first occurrence only (the marker's offset)
+                    marks.strike_out(number, hits[0])
+                    marks.note(number, hits[0], "SourceVerifier renumber", f"Renumber: {old_m} -> {new_m}")
                     added += 1
-                # Attach the corrected line as a sticky text note anchored at the
-                # end of the struck text (the should-be side of the change).
-                if corrected and note_pt is not None:
-                    try:
-                        annot = page.add_text_annot(note_pt, f"Should be: {corrected}")
-                        annot.set_info(title="SourceVerifier correction")
-                        annot.update()
-                    except Exception:
-                        pass
-            # Inline renumber: annotate each OLD marker with its NEW form.
-            for sm in (marker_shifts or []):
-                if not isinstance(sm, dict):
-                    continue
-                old_m = (sm.get("marker") or "").strip()
-                new_m = (sm.get("new_marker") or "").strip()
-                if not old_m or not new_m or old_m == new_m:
-                    continue
-                for page in doc:
-                    try:
-                        hits = page.search_for(old_m)
-                    except Exception:
-                        hits = []
-                    if not hits:
-                        continue
-                    rect = hits[0]
-                    try:
-                        page.add_strikeout_annot(rect)
-                        annot = page.add_text_annot(
-                            fitz.Point(rect.x1, rect.y0), f"Renumber: {old_m} -> {new_m}")
-                        annot.set_info(title="SourceVerifier renumber")
-                        annot.update()
-                        added += 1
-                    except Exception:
-                        pass
-                    break  # annotate the first occurrence only (the marker's offset)
-            if not added:
-                return None
-            out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
-            os.makedirs(out_dir, exist_ok=True)
-            out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
-            doc.save(out_path, garbage=3, deflate=True)
-            return out_path
-        finally:
-            doc.close()
+                    break
+        if not added:
+            return None
+        out_dir = os.path.join(cache_dir or os.path.dirname(pdf_path), "annotated")
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"{check_id}-corrections.pdf")
+        marks.save(out_path)
+        return out_path
     except Exception as e:
         logger.warning("PDF correction annotation failed: %s", e)
         return None
@@ -4508,7 +5046,7 @@ async def get_corrections_annotated_pdf(
     if not out_path or not os.path.exists(out_path):
         # Nothing could be located on the page -> honest 404, not a 500.
         raise HTTPException(status_code=404, detail="No corrections could be located in the PDF")
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", (check.get("paper_title") or f"sourceverifier-{check_id}"))[:80].strip("-")
+    safe = _safe_download_stem(_export_title(check, check_id), f"sourceverifier-{check_id}")
     return FileResponse(out_path, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{safe}-corrections.pdf"'})
 
@@ -4630,14 +5168,25 @@ def _write_cached_paper_text(path: str, text: str) -> None:
         pass
 
 
+def _publish_preview_pdf(render, source: str, pdf_path: str, title: Optional[str]) -> None:
+    """Publish only a complete PDF; the render worker owns its temporary files."""
+    text_dir = os.path.dirname(pdf_path)
+    os.makedirs(text_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=text_dir) as work_dir:
+        temp_pdf = os.path.join(work_dir, "preview.pdf")
+        render(source, temp_pdf, title)
+        if os.path.getsize(temp_pdf) == 0:
+            raise ValueError("PDF conversion produced an empty file")
+        os.replace(temp_pdf, pdf_path)
+
+
 @app.get("/api/paper-pdf/{check_id}")
 async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_user)):
     """Serve the original source PDF for a check (uploaded file or the PDF cached
     during the check), so the frontend can render it natively with PDF.js.
 
-    Returns 404 when the source isn't a PDF (pasted text, .bib/.tex) or the cached
-    file was cleared — the viewer then falls back to the extracted-text view.
-    Real-data only: never synthesises a PDF.
+    Non-PDF sources can render their original text as a PDF. If no preview is
+    available, the viewer falls back to the extracted-text view.
     """
     check = await _get_owned_check_or_404(check_id, current_user)
     source_type = check.get('source_type', '') or ''
@@ -4666,12 +5215,12 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
     if pdf_path:
         return FileResponse(pdf_path, media_type="application/pdf", headers=_private_artifact_headers())
 
-    # 2b) R02 — uploaded non-PDF document (.docx / .html / .htm): convert the
+    # 2b) R02 — uploaded office/HTML document: convert the
     #     real document text to a self-contained PDF so the SAME native pdf.js
     #     viewer renders it (highlights + back-links included). Cached as
     #     {check_id}.gen.pdf. Honesty: only the document's own text is rendered.
     if (source_type == 'file' and paper_source and os.path.exists(paper_source)
-            and paper_source.lower().endswith(('.docx', '.html', '.htm'))):
+            and paper_source.lower().endswith(('.docx', '.odt', '.html', '.htm'))):
         try:
             cache_dir = await _get_configured_cache_dir()
             if cache_dir:
@@ -4681,12 +5230,12 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
                     return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
                 from backend.pdf_convert import convert_to_pdf
                 title = check.get('title') or check.get('paper_title') or None
-                os.makedirs(text_dir, exist_ok=True)
-                await asyncio.to_thread(convert_to_pdf, paper_source, gen_path, title)
-                if os.path.exists(gen_path) and os.path.getsize(gen_path) > 0:
-                    return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
+                await asyncio.to_thread(_publish_preview_pdf, convert_to_pdf, paper_source, gen_path, title)
+                return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
+        except DocumentXmlBudgetExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as _e:  # noqa: BLE001
-            logger.debug("paper-pdf docx/html→PDF conversion failed: %s", _e)
+            logger.debug("paper-pdf office/HTML conversion failed: %s", _e)
             # fall through to the extracted-text render below
 
     # 3) No original PDF (pasted text / .tex / .bib / .txt / .md) — render the
@@ -4710,8 +5259,10 @@ async def get_paper_pdf(check_id: int, current_user: UserInfo = Depends(require_
                 text = await _extract_paper_text_for_check(check_id, check)
             if (text or "").strip():
                 from backend.pdf_convert import text_to_pdf
-                title = check.get('title') or check.get('paper_title') or None
-                await asyncio.to_thread(text_to_pdf, text, gen_path, title)
+                # Legacy "Pasted Text" rows get the derived label (B12b). PDFs
+                # already cached as {check_id}.gen.pdf keep their old heading.
+                title = check.get('title') or display_pasted_text_title(check) or None
+                await asyncio.to_thread(_publish_preview_pdf, text_to_pdf, text, gen_path, title)
                 return FileResponse(gen_path, media_type="application/pdf", headers=_private_artifact_headers())
     except Exception as _e:  # noqa: BLE001
         logger.debug("paper-pdf text→PDF conversion failed: %s", _e)
@@ -4811,7 +5362,7 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
         # Persist the freshly-extracted text so the next open is instant.
         if text.strip() and _text_cache_path:
             try:
-                await asyncio.to_thread(_write_cached_paper_text, _text_cache_path, text)
+                await _keep_paper_text(check_id, _text_cache_path, text)
             except Exception as _e:
                 logger.debug("paper-text cache write skipped: %s", _e)
         MAX = 600_000  # cap so a whole book can't bloat the response
@@ -4876,11 +5427,50 @@ async def get_bibliography_source(check_id: int, current_user: UserInfo = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _recheck_settings(
+    check: Dict[str, Any], user_id: Optional[int], keys: RecheckRequest,
+) -> tuple[Optional[LLMConfigId], Dict[str, Any]]:
+    """The profile and the options of run_check that repeat the first run of a saved check."""
+    profile_id, (
+        provider, model, api_key, endpoint, reasoning_effort, max_tokens, context_length, timeout_seconds,
+    ) = await _llm_settings_of_saved_check(check, user_id, keys.llm_config_id, keys.api_key)
+    return profile_id, {
+        "llm_provider": provider,
+        "llm_model": model,
+        "api_key": api_key,
+        "endpoint": endpoint,
+        "use_llm": bool(provider),
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "context_length": context_length,
+        "timeout_seconds": timeout_seconds,
+        "semantic_scholar_api_key": await _resolve_semantic_scholar_api_key(keys.semantic_scholar_api_key),
+        "google_books_api_key": await _resolve_google_books_api_key(keys.google_books_api_key),
+        "paperclip_api_key": await _resolve_paperclip_api_key(keys.paperclip_api_key),
+        "springer_nature_api_key": await _resolve_springer_nature_api_key(keys.springer_nature_api_key),
+    }
+
+
+def _lost_source_problem(source: str, source_type: str) -> Optional[str]:
+    """Why the stored upload or paste of a check cannot be read again, or None."""
+    if source_type not in ("file", "text") or (os.path.isfile(source) and os.path.getsize(source) > 0):
+        return None
+    if source_type == "text":
+        # Very old checks hold the pasted text itself instead of a path.
+        is_path = os.path.isabs(source) or os.path.basename(source).startswith("pasted_")
+        if source.strip() and ("\n" in source or not is_path):
+            return None
+        return "The pasted text of this check is no longer stored. Paste the text again in a new check."
+    return "The uploaded file of this check is no longer stored. Upload the file again in a new check."
+
+
 @app.post("/api/recheck/{check_id}")
+@_with_source_files
 async def recheck(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    keys: Optional[RecheckRequest] = None,
 ):
     """Re-run a previous check"""
     slot_acquired = False
@@ -4898,8 +5488,9 @@ async def recheck(
             "url" if source.startswith("http") or "arxiv" in source.lower() else "file"
         )
         
-        llm_provider = original.get("llm_provider", "anthropic")
-        llm_model = original.get("llm_model")
+        if problem := _lost_source_problem(source, source_type):
+            raise HTTPException(status_code=409, detail=problem)
+        profile_id, settings = await _recheck_settings(original, user_id, keys or RecheckRequest())
 
         if not await _acquire_user_check_slot(user_id):
             await _log_usage_event_safe(
@@ -4929,8 +5520,9 @@ async def recheck(
             paper_title=original.get("paper_title", "Re-checking..."),
             paper_source=source,
             source_type=source_type,
-            llm_provider=llm_provider,
-            llm_model=llm_model,
+            llm_provider=settings["llm_provider"],
+            llm_model=settings["llm_model"],
+            llm_config_id=profile_id,
             original_filename=original.get("original_filename"),
             user_id=user_id,
             started_at=utcnow_sqlite(),
@@ -4941,6 +5533,7 @@ async def recheck(
             paper_key=original.get("paper_key"),
             batch_size=1,
         )
+        await _copy_attachments(check_id, new_check_id)
 
         await _log_usage_event_safe(
             "check.started",
@@ -4956,9 +5549,9 @@ async def recheck(
             status_code=202,
             payload={
                 "recheck_of": check_id,
-                "use_llm": True,
-                "llm_provider": llm_provider,
-                "llm_model": llm_model,
+                "use_llm": settings["use_llm"],
+                "llm_provider": settings["llm_provider"],
+                "llm_model": settings["llm_model"],
             },
         )
 
@@ -4970,14 +5563,10 @@ async def recheck(
                 new_check_id,
                 source,
                 source_type,
-                llm_provider,
-                llm_model,
-                None,  # no API key for recheck (not available without re-auth)
-                None,  # no endpoint for recheck
-                True,
-                cancel_event,
-                user_id,
-                            )
+                cancel_event=cancel_event,
+                user_id=user_id,
+                **settings,
+            )
         )
         slot_acquired = False
         active_checks[session_id] = {"task": task, "cancel_event": cancel_event, "check_id": new_check_id, "user_id": user_id}
@@ -5000,6 +5589,38 @@ async def recheck(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _stop_cancelled_scan(active):
+    """Signal cancellation without interrupting setup or terminal IO."""
+    active["cancel_event"].set()
+    if discard := active.get("discard_database_progress"):
+        discard()
+    if active.get("started") and not active.get("folder_upload") and not active.get("terminalizing"):
+        active["task"].cancel()
+
+
+async def _cancel_active_scan(active) -> bool:
+    """Cancel one running scan with its partial snapshot; False if it is no longer in progress.
+
+    Freezes new result frames until SQLite picks the terminal winner and, if
+    we win, saves the complete partial snapshot before the worker is stopped.
+    """
+    async with active.setdefault("progress_lock", asyncio.Lock()):
+        scan_rows = active.get("scan_rows")
+        snapshot = None
+        if scan_rows:
+            finished = active["accumulated_results"]
+            checked_uids = {row["ref_uid"] for row in finished}
+            unchecked = [{**row, "status": "pending"} for uid, row in scan_rows.items() if uid not in checked_uids]
+            snapshot = (finished, unchecked)
+        if not await db.update_check_status(
+            active["check_id"], "cancelled", cancel_reason="user_requested",
+            completed_at=utcnow_sqlite(), only_in_progress=True, cancelled_snapshot=snapshot,
+        ):
+            return False
+        _stop_cancelled_scan(active)
+    return True
+
+
 @app.post("/api/cancel/{session_id}")
 async def cancel_check(
     session_id: str,
@@ -5011,10 +5632,11 @@ async def cancel_check(
     if not active:
         raise HTTPException(status_code=404, detail="Active check not found")
     user_id = get_user_id_filter(current_user)
-    if user_id is not None and active.get("user_id") != user_id:
+    folder_upload = active.get("folder_upload", False)
+    if (folder_upload or user_id is not None) and active.get("user_id") != user_id:
         raise HTTPException(status_code=404, detail="Active check not found")
-    active["cancel_event"].set()
-    active["task"].cancel()
+    if not await _cancel_active_scan(active):
+        return {"message": "Check already finished", "cancelled": False}
     await _log_usage_event_safe(
         "check.cancel_requested",
         current_user=current_user,
@@ -5025,10 +5647,60 @@ async def cancel_check(
         status_code=202,
         reason_code="user_requested",
     )
-    return {"message": "Cancellation requested"}
+    return {"message": "Cancellation requested", "cancelled": True}
 
 
 # ============ Batch Operations ============
+
+_BATCH_DNS_WORKERS = 8
+_BATCH_DNS_TIMEOUT = 5.0
+_BATCH_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=_BATCH_DNS_WORKERS, thread_name_prefix="batch-dns")
+_BATCH_REMOTE_HOST_ERROR = "The host is not publicly reachable"
+
+
+async def _remote_source_problems(urls: List[str], skip=frozenset()) -> List[Dict[str, Any]]:
+    """Validate each HTTP(S) authority and resolve each distinct host once."""
+    hosts: dict[str, list[int]] = {}
+    problems: dict[int, str] = {}
+    for index, url in enumerate(urls):
+        entry = url.strip()
+        if index in skip or not entry:
+            continue
+        try:
+            if urlparse(entry).scheme not in {"http", "https"}:
+                continue
+            host, _port = remote_fetch_endpoint(entry)
+        except ValueError as exc:
+            logger.info("Batch remote source rejected at index %d: %s", index, exc)
+            problems[index] = _BATCH_REMOTE_HOST_ERROR
+        else:
+            hosts.setdefault(host, []).append(index)
+
+    if hosts:
+        loop = asyncio.get_running_loop()
+        slots = asyncio.Semaphore(_BATCH_DNS_WORKERS)
+        completed = set()
+
+        async def resolve(host: str, indices: list[int]) -> None:
+            async with slots:
+                try:
+                    await loop.run_in_executor(_BATCH_DNS_EXECUTOR, validate_remote_fetch_url, urls[indices[0]].strip())
+                except ValueError as exc:
+                    logger.info("Batch DNS preflight rejected host %s: %s", host, exc)
+                    problems.update(dict.fromkeys(indices, _BATCH_REMOTE_HOST_ERROR))
+                completed.add(host)
+
+        try:
+            async with asyncio.timeout(_BATCH_DNS_TIMEOUT):
+                await asyncio.gather(*(resolve(host, indices) for host, indices in hosts.items()))
+        except TimeoutError:
+            unresolved = hosts.keys() - completed
+            logger.info("Batch DNS preflight timed out with %d unresolved hosts", len(unresolved))
+            for host in unresolved:
+                problems.update(dict.fromkeys(hosts[host], _BATCH_REMOTE_HOST_ERROR))
+
+    return [{"index": index, "value": urls[index], "reason": problems[index]} for index in sorted(problems)]
+
 
 @app.post("/api/check/batch")
 async def start_batch_check(
@@ -5051,7 +5723,23 @@ async def start_batch_check(
                 status_code=400, 
                 detail=f"Batch size exceeds maximum of {MAX_BATCH_SIZE} papers"
             )
-        
+
+        # Refuse the whole batch before creating checks: an entry that is no
+        # URL or arXiv ID can only end as an error check.
+        invalid = [
+            {"index": index, "value": url, "reason": reason}
+            for index, url in enumerate(request.urls)
+            if url.strip() and (reason := paper_source_problem(url))
+        ]
+        syntax_rejected = {item["index"] for item in invalid}
+        invalid += await _remote_source_problems(request.urls, skip=syntax_rejected)
+        invalid.sort(key=lambda item: item["index"])
+        if invalid:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Some entries are not URLs or arXiv IDs", "invalid": invalid},
+            )
+
         # Generate unique batch ID
         batch_id = str(uuid.uuid4())
         batch_label = request.batch_label or f"Batch of {len(request.urls)} papers"
@@ -5080,6 +5768,9 @@ async def start_batch_check(
             llm_model=request.llm_model,
             api_key=request.api_key,
         )
+        profile_id = await _used_llm_config_id(
+            user_id, request.llm_config_id, llm_provider, llm_model,
+        ) if request.use_llm else None
         valid_urls = [u.strip() for u in request.urls if u.strip()]
 
         # Pre-acquire one slot per URL to enforce per-user rate limit atomically
@@ -5139,6 +5830,7 @@ async def start_batch_check(
                 source_type='url',
                 llm_provider=llm_provider if request.use_llm else None,
                 llm_model=llm_model if request.use_llm else None,
+                llm_config_id=profile_id,
                 batch_id=batch_id,
                 batch_label=batch_label,
                 user_id=user_id,
@@ -5234,11 +5926,15 @@ async def start_batch_check_files(
     springer_nature_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    target_folder_id: Optional[int] = Form(None, gt=0, le=check_folders.MAX_SQLITE_ID),
 ):
     """
     Start a batch of reference checks from uploaded files.
     
     Accepts multiple files or a single ZIP file containing documents.
+    Empty (0-byte) files are not started: they are listed in
+    ``skipped_files`` and the other files start normally. A batch whose
+    files are all empty is refused with 422 "The files are empty.".
     """
     try:
         batch_label = _form_default_value(batch_label)
@@ -5263,11 +5959,17 @@ async def start_batch_check_files(
         started_at = utcnow_sqlite()
 
         user_id = get_user_id_filter(current_user)
+        target_folder_id = _form_default_value(target_folder_id)
+        await _validate_upload_folder(target_folder_id, user_id)
         uploads_dir = get_uploads_dir() / str(user_id)
         uploads_dir.mkdir(parents=True, exist_ok=True)
         
         files_to_process = []
         created_paths: list[Path] = []
+        # Empty files are skipped one by one (and reported) so they do not
+        # sink a batch that also holds valid files; only an all-empty batch
+        # is refused with 422.
+        skipped_files: list[dict[str, str]] = []
         
         # Check if single ZIP file
         if len(files) == 1 and files[0].filename.lower().endswith('.zip'):
@@ -5275,7 +5977,11 @@ async def start_batch_check_files(
             zip_path = uploads_dir / f"{batch_id}_{zip_name}"
             await _save_upload_file(files[0], zip_path, MAX_BATCH_ARCHIVE_BYTES)
             created_paths.append(zip_path)
-            files_to_process = _extract_zip_batch_files(zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE)
+            files_to_process, skipped_files = await _run_upload_worker(
+                _extract_zip_batch_files, zip_path, uploads_dir, batch_id, MAX_BATCH_SIZE,
+                cleanup_paths=(zip_path,),
+                produced_paths=lambda result: (Path(item['path']) for item in result[0]),
+            )
             created_paths.extend(Path(file_info['path']) for file_info in files_to_process)
             zip_path.unlink(missing_ok=True)
             created_paths.remove(zip_path)
@@ -5286,6 +5992,10 @@ async def start_batch_check_files(
                 safe_filename = file.filename.replace("/", "_").replace("\\", "_")
                 file_path = uploads_dir / f"{batch_id}_{len(files_to_process) + 1}_{safe_filename}"
                 uploaded_bytes = await _save_upload_file(file, file_path, MAX_UPLOAD_FILE_BYTES)
+                if uploaded_bytes == 0:
+                    file_path.unlink(missing_ok=True)
+                    skipped_files.append({"filename": file.filename, "reason": "The file is empty."})
+                    continue
                 total_uploaded_bytes += uploaded_bytes
                 if total_uploaded_bytes > MAX_BATCH_UPLOAD_TOTAL_BYTES:
                     if file_path.exists():
@@ -5301,6 +6011,8 @@ async def start_batch_check_files(
                     'filename': file.filename
                 })
         
+        if not files_to_process and skipped_files:
+            raise HTTPException(status_code=422, detail="The files are empty.")
         if not files_to_process:
             raise HTTPException(status_code=400, detail="No valid files found")
 
@@ -5327,6 +6039,7 @@ async def start_batch_check_files(
             api_key=api_key,
         )
         
+        profile_id = await _used_llm_config_id(user_id, llm_config_id, llm_provider, llm_model) if use_llm else None
         label = batch_label or f"Batch of {len(files_to_process)} files"
 
         # Pre-acquire one slot per file to enforce per-user rate limit atomically
@@ -5384,6 +6097,7 @@ async def start_batch_check_files(
                 source_type='file',
                 llm_provider=llm_provider if use_llm else None,
                 llm_model=llm_model if use_llm else None,
+                llm_config_id=profile_id,
                 batch_id=batch_id,
                 batch_label=label,
                 original_filename=file_info['filename'],
@@ -5391,6 +6105,7 @@ async def start_batch_check_files(
                 started_at=started_at,
                 input_bytes=file_size,
                 batch_size=len(files_to_process),
+                pending_folder_id=target_folder_id,
             )
 
             await _log_usage_event_safe(
@@ -5428,6 +6143,7 @@ async def start_batch_check_files(
                     context_length=llm_context_length,
                     timeout_seconds=llm_timeout_seconds,
                     paperclip_api_key=paperclip_api_key,
+                    folder_upload=target_folder_id is not None,
                 )
             )
             active_checks[session_id] = {
@@ -5437,6 +6153,8 @@ async def start_batch_check_files(
                 "batch_id": batch_id,
                 "user_id": user_id,
             }
+            if target_folder_id is not None:
+                active_checks[session_id]["folder_upload"] = True
 
             checks.append({
                 "session_id": session_id,
@@ -5450,7 +6168,8 @@ async def start_batch_check_files(
             "batch_id": batch_id,
             "batch_label": label,
             "total_papers": len(checks),
-            "checks": checks
+            "checks": checks,
+            "skipped_files": skipped_files,
         }
     
     except HTTPException:
@@ -5515,17 +6234,25 @@ async def cancel_batch(
     try:
         user_id = get_user_id_filter(current_user)
         await _get_owned_batch_or_404(batch_id, current_user)
-        # Flip the DB first — covers queued/pending children that haven't
+        # Running children first, each like cancel_check: under its
+        # progress_lock the DB flip stores the partial snapshot, so no result
+        # frame slips in between and the checked rows survive.
+        children = [meta for meta in list(active_checks.values()) if meta.get("batch_id") == batch_id]
+        stopped = set()
+        for meta in children:
+            if await _cancel_active_scan(meta):
+                stopped.add(meta["check_id"])
+        # Then flip the rest — covers queued/pending children that haven't
         # yet acquired a concurrency slot, and stops any running task's
         # next status write from racing past us.
-        db_cancelled = await db.cancel_batch(batch_id, user_id=user_id)
-        # Now interrupt every active task that belongs to this batch.
-        cancelled_sessions = 0
-        for session_id, meta in list(active_checks.items()):
-            if meta.get("batch_id") == batch_id and (user_id is None or meta.get("user_id") == user_id):
-                meta["cancel_event"].set()
-                meta["task"].cancel()
-                cancelled_sessions += 1
+        cancelled_ids = await db.cancel_batch(batch_id, user_id=user_id, return_ids=True)
+        for meta in list(active_checks.values()):
+            if meta.get("batch_id") == batch_id and meta.get("check_id") in cancelled_ids:
+                _stop_cancelled_scan(meta)
+                stopped.add(meta["check_id"])
+        cancelled_ids |= stopped
+        db_cancelled = len(cancelled_ids)
+        cancelled_sessions = len(stopped)
         
         logger.info(f"Cancelled batch {batch_id}: {cancelled_sessions} active, {db_cancelled} in DB")
         await _log_usage_event_safe(
@@ -5555,6 +6282,7 @@ async def cancel_batch(
 
 
 @app.delete("/api/batch/{batch_id}")
+@_with_source_files
 async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
     """Delete all checks in a batch"""
     try:
@@ -5568,12 +6296,15 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
                 active_checks.pop(session_id, None)
         
         # Delete from database
-        deleted_count = await db.delete_batch(batch_id, user_id=user_id)
+        deleted = await db.delete_batch(batch_id, user_id=user_id)
+        deleted_count = len(deleted)
         
         if deleted_count == 0:
             raise HTTPException(status_code=404, detail="Batch not found")
         
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
+        await _delete_unused_attachments()
+        await _delete_check_files(deleted)
         
         return {
             "message": "Batch deleted successfully",
@@ -5630,47 +6361,68 @@ async def update_batch_label(batch_id: str, update: BatchLabelUpdate, current_us
 
 
 @app.post("/api/recheck/batch/{batch_id}")
-async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
+@_with_source_files
+async def recheck_batch(
+    batch_id: str,
+    current_user: UserInfo = Depends(require_user),
+    keys: Optional[RecheckRequest] = None,
+):
     """Re-run all checks in a batch"""
+    user_id = get_user_id_filter(current_user)
+    slots_acquired = 0
     try:
         # Get original batch checks
-        user_id = get_user_id_filter(current_user)
         original_checks = await db.get_batch_checks(batch_id, user_id=user_id)
         if not original_checks:
             raise HTTPException(status_code=404, detail="Batch not found")
-        
+
+        # Validate every source and profile before creating any new checks.
+        runs = []
+        keys = keys or RecheckRequest()
+        for original in original_checks:
+            source_type = original.get("source_type") or "url"
+            if problem := _lost_source_problem(original["paper_source"], source_type):
+                name = original.get("original_filename") or original.get("paper_title")
+                raise HTTPException(status_code=409, detail=f"{name}: {problem}")
+            runs.append((original, source_type, *await _recheck_settings(original, user_id, keys)))
+
+        for _ in runs:
+            if not await _acquire_user_check_slot(user_id):
+                raise HTTPException(429, f"Maximum concurrent checks ({MAX_CHECKS_PER_USER}) reached")
+            slots_acquired += 1
+
         # Create new batch
         new_batch_id = str(uuid.uuid4())
         original_label = original_checks[0].get("batch_label", "Re-checked batch")
         new_label = f"Re-check: {original_label}"
         
         checks = []
-        for original in original_checks:
+        for original, source_type, profile_id, settings in runs:
             session_id = str(uuid.uuid4())
             source = original["paper_source"]
-            source_type = original.get("source_type", "url")
-            llm_provider = original.get("llm_provider", "anthropic")
-            llm_model = original.get("llm_model")
-            
+
             check_id = await db.create_pending_check(
                 paper_title=original.get("paper_title", "Re-checking..."),
                 paper_source=source,
                 source_type=source_type,
-                llm_provider=llm_provider,
-                llm_model=llm_model,
+                llm_provider=settings["llm_provider"],
+                llm_model=settings["llm_model"],
+                llm_config_id=profile_id,
                 batch_id=new_batch_id,
                 batch_label=new_label,
                 original_filename=original.get("original_filename"),
                 user_id=user_id,
             )
-            
+            await _copy_attachments(original["id"], check_id)
+
             cancel_event = asyncio.Event()
             task = asyncio.create_task(
                 run_check(
                     session_id, check_id, source, source_type,
-                    llm_provider, llm_model, None, None, True, cancel_event, user_id
+                    cancel_event=cancel_event, user_id=user_id, **settings,
                 )
             )
+            slots_acquired -= 1  # run_check releases its own slot
             active_checks[session_id] = {
                 "task": task,
                 "cancel_event": cancel_event,
@@ -5700,12 +6452,16 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
     except Exception as e:
         logger.error(f"Error rechecking batch: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        for _ in range(slots_acquired):
+            await _release_user_check_slot(user_id)
 
 
 # ============ End Batch Operations ============
 
 
 @app.delete("/api/history/{check_id}")
+@_with_source_files
 async def delete_check(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
@@ -5713,8 +6469,14 @@ async def delete_check(
     """Delete a check from history"""
     try:
         user_id = get_user_id_filter(current_user)
-        success = await db.delete_check(check_id, user_id=user_id)
-        if success:
+        # First stop a running scan, which would store its bibliography after the deletion.
+        for meta in list(active_checks.values()):
+            if meta.get("check_id") == check_id and (user_id is None or meta.get("user_id") == user_id):
+                _stop_cancelled_scan(meta)
+        deleted = await db.delete_check(check_id, user_id=user_id)
+        if deleted:
+            await _delete_unused_attachments()
+            await _delete_check_files(deleted)
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")
@@ -5995,6 +6757,7 @@ async def validate_llm_config(
     Returns success or error message.
     """
     _ensure_allowed_web_llm_provider(config.provider)
+    _refuse_server_key_for_user_endpoint(config.provider, config.model, config.endpoint, config.api_key)
 
     # Map providers to their required packages
     PROVIDER_PACKAGES = {
@@ -6069,9 +6832,12 @@ async def validate_llm_config(
     except HTTPException:
         raise
     except Exception as e:
+        from refchecker.config.settings import resolve_api_key
+
         error_msg = str(e)
         error_lower = error_msg.lower()
-        logger.error(f"LLM validation failed: {error_msg}")
+        shown = without_key(error_msg, config.api_key, resolve_api_key(config.provider))
+        logger.error(f"LLM validation failed: {shown}")
 
         # 429 / quota / rate-limit errors mean the key IS valid but the
         # account has a billing or rate issue.  Return success with a warning
@@ -6097,7 +6863,7 @@ async def validate_llm_config(
                 )
             raise HTTPException(status_code=400, detail=f"Provider initialization failed. Check that required packages are installed.")
         else:
-            raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+            raise HTTPException(status_code=400, detail=f"Validation failed: {shown}")
 
 
 # Semantic Scholar API Key endpoints
@@ -6844,7 +7610,8 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": str(DEFAULT_MAX_CONCURRENT),
                 "type": "number",
                 "label": "Max Concurrent Checks",
-                "description": "Maximum number of references to check simultaneously across all papers",
+                "description": "Maximum number of references of one document to check simultaneously. "
+                               f"Until changed, documents of a batch use {BATCH_MAX_CONCURRENT}.",
                 "min": 1,
                 "max": 20,
                 "section": "Performance"
@@ -7153,11 +7920,33 @@ async def update_setting(
                 await db.set_setting(setting_key, "")
                 logger.info("Cleared cache_dir setting")
                 return {"key": setting_key, "value": "", "message": "Cache disabled"}
+            # A folder already in use may be saved again, even if it holds other files.
+            in_use = {
+                os.path.normcase(os.path.realpath(os.path.expanduser(folder)))
+                for folder in (
+                    os.environ.get("REFCHECKER_CACHE_DIR"),
+                    await db.get_setting(setting_key),
+                    str(get_data_dir() / "cache"),
+                )
+                if folder
+            }
             # Create the directory if it doesn't exist
             try:
-                os.makedirs(path, exist_ok=True)
+                path = str(Path(path).expanduser())
+                has_other_files = (
+                    os.path.isdir(path)
+                    and os.path.normcase(os.path.realpath(path)) not in in_use
+                    and (await asyncio.to_thread(scan_cache_dir, path))[2]
+                )
+                if not has_other_files:
+                    os.makedirs(path, exist_ok=True)
             except Exception as e:
                 raise HTTPException(status_code=400, detail=f"Cannot create cache directory: {e}")
+            if has_other_files:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This folder contains other files. Choose an empty folder.",
+                )
             if not os.access(path, os.W_OK):
                 raise HTTPException(status_code=400, detail=f"Cache directory is not writable: {path}")
             await db.set_setting(setting_key, path)
@@ -7379,7 +8168,7 @@ async def clear_cached_files(current_user: UserInfo = Depends(require_user)):
         disk_count = await asyncio.to_thread(
             _clear_cache_directory,
             cache_dir,
-            [Path(db.db_path)],
+            await _get_protected_cache_paths(),
         )
         database_counts = await db.clear_reference_caches()
         logger.info(
@@ -7465,6 +8254,9 @@ async def _start_db_download(db_name: str, db_path: Path, openalex_min_year: Opt
         elif t.exception() is not None:
             state.status = "failed"
             state.error = str(t.exception())
+        elif t.result() is not None:
+            state.status = "failed"
+            state.error = f"The database update failed ({t.result()}); see the log for the reason."
         else:
             state.status = "success"
 
@@ -7653,9 +8445,7 @@ class _AddReferenceRequest(BaseModel):
     doi: Optional[str] = None
     arxiv_id: Optional[str] = None
     cited_url: Optional[str] = None
-    # Insertion position. None = append (default, "Add reference"
-    # button). The "Undo Remove" flow passes the original position so
-    # the restored ref lands back where it was, not at the bottom.
+    # Optional position for legacy manual inserts; Undo uses the restore route.
     insert_at_index: Optional[int] = None
 
 
@@ -7942,7 +8732,6 @@ async def add_reference_to_check(
 
     new_ref = {
         "id": f"manual-{int(time.time() * 1000)}",
-        "index": (max((r.get("index") or 0) for r in refs) + 1) if refs else 1,
         "title": title,
         "authors": authors,
         "year": year,
@@ -7959,25 +8748,17 @@ async def add_reference_to_check(
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
     before_index = {r.get("id"): r.get("index") for r in refs if r.get("id") is not None}
-    # Insert at the requested position when the caller specified one
-    # (Undo Remove sends the original index). Append otherwise so the
-    # default "Add reference" button keeps adding at the bottom.
-    if payload.insert_at_index is not None and 0 <= payload.insert_at_index <= len(refs):
-        refs.insert(payload.insert_at_index, new_ref)
-        # Re-number every ref's `index` field so the visible numbering
-        # stays contiguous after the insertion. Without this the
-        # restored ref would have the next-available number but sit
-        # earlier in the list, which confuses citation-number lookups.
-        for i, r in enumerate(refs):
-            r["index"] = i + 1
-        new_ref["index"] = payload.insert_at_index + 1
-    else:
-        refs.append(new_ref)
-    refs = ensure_reference_uids(refs)
-    new_ref = next(r for r in refs if r.get("id") == new_ref["id"])
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist reference")
+    try:
+        inserted = await db.insert_check_reference(
+            check_id, new_ref, user_id=user_id, expected_uids=[r.get("ref_uid") for r in refs],
+            insert_at_index=payload.insert_at_index,
+        )
+    except CheckRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if inserted is None:
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
+    refs, position = inserted
+    new_ref = refs[position]
     # Additive renumber map: which existing references changed printed index.
     renumbering = []
     for r in refs:
@@ -8006,20 +8787,29 @@ async def remove_reference_from_check(
     ref_id: str,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Remove a reference from a check (and recompute the rolled-up
-    counters so the history sidebar stays in sync)."""
+    """Remove one active reference, retaining its original row for Undo."""
     user_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=user_id)
-    if refs is None:
-        raise HTTPException(status_code=404, detail="Check not found")
-    idx = _find_ref_index(refs, ref_id)
-    if idx is None:
-        raise HTTPException(status_code=404, detail="Reference not found in check")
-    refs.pop(idx)
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist removal")
-    return {"removed": True, "total_refs": len(refs)}
+    try:
+        snapshot, available = await db.remove_check_reference(check_id, user_id, lambda refs: _find_ref_index(refs, ref_id))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"removed": True, "total_refs": available, "removed_reference": snapshot}
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/restore")
+async def restore_reference_to_check(check_id: int, ref_id: str, current_user: UserInfo = Depends(require_user)):
+    """Undo by saved UID only; the client cannot supply reference metadata."""
+    if not ref_id.startswith("uid:"):
+        raise HTTPException(status_code=404, detail="Removed reference not found in check")
+    try:
+        reference, position, available = await db.restore_check_reference(check_id, get_user_id_filter(current_user), ref_id[4:])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"reference": reference, "position": position, "total_refs": available}
 
 
 class _ReferenceListNameRequest(BaseModel):
@@ -8067,6 +8857,30 @@ async def delete_reference_list(
     return await _update_reference_lists(check_id, current_user, list_id=list_id)
 
 
+_CHECK_RUNNING_DETAIL = 'Wait for the check to finish, then try again.'
+
+
+def _refuse_edit_of_running_check(outcome: str) -> None:
+    """Map the single-row write's refusal of an unfinished check to 409."""
+    if outcome == 'check_running':
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+
+
+_USER_VERDICT_BLOCKS_CORRECTION_DETAIL = 'You kept this reference as cited. Undo that decision before applying a correction.'
+
+
+def _refuse_correction_of_user_verdict(body, reference) -> None:
+    """Answer 409 when a correction is applied to a row the user kept as cited.
+
+    The verdict holds the checker's suggestion in ``user_verdict.original``, so the
+    request would apply nothing, re-verify the row and thereby discard the user's
+    decision. Re-verify without ``apply_correction`` stays the deliberate way to
+    supersede a verdict (backend/user_verdict.py).
+    """
+    if body and body.apply_correction and reference.get('user_verdict'):
+        raise HTTPException(status_code=409, detail=_USER_VERDICT_BLOCKS_CORRECTION_DETAIL)
+
+
 class _ReferenceReviewListRequest(BaseModel):
     destination: str = Field(min_length=1, max_length=64)
 
@@ -8092,12 +8906,13 @@ async def move_reference_to_review_list(
     decision = await db.replace_check_reference_if_unchanged(check_id, target, updated, user_id=user_id)
     if decision == "list_not_found":
         raise HTTPException(status_code=404, detail="Reference list not found.")
+    _refuse_edit_of_running_check(decision)
     if decision != "saved":
         raise HTTPException(status_code=409, detail="The reference changed. Reload the check and try the move again.")
     return {"reference": updated}
 
 
-class _VerifySingleRequest(BaseModel):
+class _VerifySingleRequest(SourceKeysRequest):
     # Document re-extraction is normally performed by the central batch action.
     reextract_from_document: bool = False
     # When true, merge ``corrected_reference`` fields into the stored ref
@@ -8159,32 +8974,36 @@ async def _run_queued_reference_search_job(**kwargs: Any) -> None:
             await _run_reference_search_job(**kwargs)
 
 
-async def _create_document_reextractor(check_id, check, user_id, **kwargs):
+async def _create_document_reextractor(check_id, settings, **kwargs):
+    """The reader of a saved document, with the options of :func:`_recheck_settings`."""
     from backend.refchecker_wrapper import ProgressRefChecker
 
-    settings = await _resolve_llm_config_for_request(
-        user_id=user_id, use_llm=bool(check.get('llm_provider')),
-        llm_config_id=None, llm_provider=check.get('llm_provider'),
-        llm_model=check.get('llm_model'), api_key=None,
-    )
-    provider, model, key, endpoint, reasoning, tokens, context, timeout = settings
     mode = await db.get_setting('extraction_mode') or os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade'
     return await asyncio.to_thread(
-        ProgressRefChecker, llm_provider=provider, llm_model=model,
-        api_key=key, endpoint=endpoint, use_llm=bool(provider),
-        reasoning_effort=reasoning, max_tokens=tokens, context_length=context,
-        timeout_seconds=timeout, extraction_mode=mode, check_id=check_id, **kwargs,
+        ProgressRefChecker, extraction_mode=mode, check_id=check_id, **settings, **kwargs,
     )
+
+
+def _open_reference_positions(refs):
+    """Rows "Re-check open references" works on: automated error/unverified rows.
+
+    A row the user verified after "Keep original" carries status ``verified``
+    and is therefore not reopened; one marked unverified stays open.
+    """
+    return [i for i, ref in enumerate(refs)
+            if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
 
 
 async def _run_reference_reextraction_job(
-    *, operation_id, session_id, check_id, current_user, cancel_event,
+    *, operation_id, session_id, check_id, current_user, cancel_event, settings=None,
 ):
-    """Read one source document and re-extract its error/unverified rows."""
+    """Read one source document, re-extract its error/unverified rows and check its unchecked ones."""
     owner_id = get_user_id_filter(current_user)
+    settings = settings or {}
+    source_keys = {name: settings.get(name) for name in SourceKeysRequest.model_fields}
     progress = {
         'operation_type': 'reextract-errors', 'status': 'queued', 'sequence': 0,
-        'completed': 0, 'updated': 0, 'unchanged': 0, 'total': 0, 'failures': [],
+        'completed': 0, 'updated': 0, 'unchanged': 0, 'checked': 0, 'total': 0, 'failures': [],
         'message': 'Waiting to re-extract error and unverified references…',
     }
     reference_key = 'check:reextract-errors'
@@ -8214,15 +9033,17 @@ async def _run_reference_reextraction_job(
                 refs = await db.get_check_references(check_id, user_id=owner_id)
                 if check is None or refs is None:
                     raise ValueError('Check not found')
-                targets = [(i, dict(ref)) for i, ref in enumerate(refs)
-                           if not ref.get('review_list') and ref.get('status') in {'error', 'unverified'}]
-                source_numbers = [ref.get('entry_number') or ref.get('index') for ref in refs]
+                # A cancelled check keeps the rows its scan never reached apart
+                # from its results. They are open too, and continue here.
+                rows = [*refs, *(check.get('unchecked_references') or [])]
+                targets = [(i, dict(rows[i])) for i in (*_open_reference_positions(refs), *range(len(refs), len(rows)))]
+                source_numbers = [ref.get('entry_number') or ref.get('index') for ref in rows]
                 progress.update(status='running', total=len(targets), message='Reading the original document…')
                 await db.update_reference_search_operation(operation_id, status='running', progress=progress)
                 await emit()
                 if targets:
                     extractor = await _create_document_reextractor(
-                        check_id, check, owner_id, cancel_event=cancel_event,
+                        check_id, settings, cancel_event=cancel_event,
                         progress_callback=extraction_progress,
                     )
                     pdf_path = await _source_pdf_path_for_check(check)
@@ -8255,22 +9076,35 @@ async def _run_reference_reextraction_job(
                                 and len(numbered) == 1 and source_numbers.count(number) == 1
                             )
                             candidates = numbered if anchored else fresh_refs
-                            match = 0 if anchored else find_reextracted_reference_index(
-                                candidates, target, preferred_index=position,
-                            )
+                            # The saved rows are grouped by check state, not
+                            # source order; never use their position to break a tie.
+                            match = 0 if anchored else find_reextracted_reference_index(candidates, target)
                             if match is None:
                                 raise ValueError('The source entry could not be matched safely.')
-                            current_refs = await db.get_check_references(check_id, user_id=owner_id)
+                            unchecked = position >= len(refs)
+                            read = db.get_unchecked_references if unchecked else db.get_check_references
+                            current_refs = await read(check_id, user_id=owner_id)
                             uid = target['ref_uid']
                             current = next((ref for ref in current_refs or [] if ref.get('ref_uid') == uid), None)
                             if current is None or _reference_search_fingerprint(current) != _reference_search_fingerprint(target):
                                 raise ValueError('The reference changed while re-extraction was running.')
                             fresh_reference = candidates[match]
-                            if cited_metadata_changed(citation_verification_input(target), fresh_reference):
+                            if unchecked:
+                                # The first check is the ordinary one of the scan.
+                                progress['message'] = f'Checking reference [{number}] for the first time…'
+                                await emit()
+                                result = await _verify_single_reference_impl(
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(**source_keys), current_user,
+                                    source_reference=fresh_reference, cancel_event=cancel_event,
+                                    expected_reference=current, unchecked=True,
+                                )
+                                progress['checked'] += 1
+                                await emit(reference=result['reference'], updated_reference_key=f'uid:{uid}')
+                            elif cited_metadata_changed(citation_verification_input(target), fresh_reference):
                                 progress['message'] = f'Searching all databases for changed reference [{number}]…'
                                 await emit()
                                 result = await _verify_single_reference_impl(
-                                    check_id, f'uid:{uid}', _VerifySingleRequest(force_all_databases=True),
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(force_all_databases=True, **source_keys),
                                     current_user, source_reference=fresh_reference, cancel_event=cancel_event,
                                     expected_reference=current,
                                 )
@@ -8286,6 +9120,7 @@ async def _run_reference_reextraction_job(
                                     decision = await db.replace_check_reference_if_unchanged(
                                         check_id, current, updated, user_id=owner_id,
                                     )
+                                    _refuse_edit_of_running_check(decision)
                                     if decision != 'saved':
                                         raise ValueError('The reference changed while re-extraction was running.')
                                     await emit(reference=updated, updated_reference_key=f'uid:{uid}')
@@ -8303,6 +9138,8 @@ async def _run_reference_reextraction_job(
                     f'Searched all databases for {progress["updated"]} changed references; '
                     f'{progress["unchanged"]} unchanged.'
                 )
+                if progress['checked']:
+                    progress['message'] += f' Checked {progress["checked"]} references for the first time.'
                 if progress['failures']:
                     progress['message'] += f' {len(progress["failures"])} references need review.'
                 await emit('reference_reextract_completed')
@@ -8334,11 +9171,17 @@ async def get_reference_reextractions(check_id: int, current_user: UserInfo = De
 
 
 @app.post('/api/history/{check_id}/reextract-errors', status_code=202)
-async def start_reference_reextraction(check_id: int, current_user: UserInfo = Depends(require_user)):
+async def start_reference_reextraction(
+    check_id: int,
+    current_user: UserInfo = Depends(require_user),
+    keys: Optional[RecheckRequest] = None,
+):
     owner_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=owner_id)
-    if refs is None:
+    check = await db.get_check_by_id(check_id, user_id=owner_id)
+    if check is None:
         raise HTTPException(status_code=404, detail='Check not found')
+    if check['status'] not in db.FINISHED_CHECK_STATUSES:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
     reference_key = 'check:reextract-errors'
     for op in await db.list_active_reference_search_operations(owner_id):
         if op['check_id'] == check_id and op['reference_key'] == reference_key:
@@ -8348,27 +9191,41 @@ async def start_reference_reextraction(check_id: int, current_user: UserInfo = D
                 op['operation_id'], status='error', error_code='server_restarted',
                 error_message='The server restarted before re-extraction completed.', terminal=True,
             )
+    # Refuse here what the job could only end with as an error.
+    if not (
+        await _source_pdf_path_for_check(check)
+        or (await _extract_paper_text_for_check(check_id, check, fresh_from_document=True)).strip()
+    ):
+        raise HTTPException(status_code=409, detail=(
+            _lost_source_problem(check.get('paper_source') or '', check.get('source_type') or '')
+            or 'The original document of this check is no longer available. Start a new check.'
+        ))
+    _, settings = await _recheck_settings(check, owner_id, keys or RecheckRequest())
     operation_id, session_id = str(uuid.uuid4()), f'reference-reextract-{uuid.uuid4()}'
+    cancel_event = threading.Event()
+    # SQLite serializes duplicate starts. Register before its insert is visible
+    # so another start or the active-job listing cannot mistake it for an orphan.
+    registration = active_reference_searches[session_id] = {
+        'cancel_event': cancel_event, 'check_id': check_id,
+        'user_id': owner_id, 'operation_id': operation_id,
+    }
     try:
         operation, created = await db.create_reference_search_operation(
             operation_id, session_id, check_id, reference_key, user_id=owner_id,
             max_active_per_user=MAX_REFERENCE_JOBS_PER_USER,
         )
+        if created:
+            await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
+            registration['task'] = asyncio.create_task(_run_reference_reextraction_job(
+                operation_id=operation_id, session_id=session_id, check_id=check_id,
+                current_user=current_user, cancel_event=cancel_event, settings=settings,
+            ))
+        return {**operation, 'operation_type': 'reextract-errors'}
     except ReferenceSearchLimitReached:
         raise HTTPException(status_code=429, detail='Too many queued reference operations')
-    if not created:
-        return {**operation, 'operation_type': 'reextract-errors'}
-    cancel_event = threading.Event()
-    await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
-    task = asyncio.create_task(_run_reference_reextraction_job(
-        operation_id=operation_id, session_id=session_id, check_id=check_id,
-        current_user=current_user, cancel_event=cancel_event,
-    ))
-    active_reference_searches[session_id] = {
-        'task': task, 'cancel_event': cancel_event, 'check_id': check_id,
-        'user_id': owner_id, 'operation_id': operation_id,
-    }
-    return {**operation, 'operation_type': 'reextract-errors'}
+    finally:
+        if 'task' not in registration:
+            active_reference_searches.pop(session_id, None)
 
 
 async def _run_single_reference_verify_job(
@@ -8457,6 +9314,7 @@ async def _create_reference_search_checker(
     semantic_scholar_api_key: Optional[str],
     google_books_api_key: Optional[str],
     paperclip_api_key: Optional[str],
+    springer_nature_api_key: Optional[str] = None,
     progress_callback: Callable[[Dict[str, Any]], None],
     cancel_event: threading.Event,
 ):
@@ -8468,6 +9326,7 @@ async def _create_reference_search_checker(
         semantic_scholar_api_key=semantic_scholar_api_key,
         google_books_api_key=google_books_api_key,
         paperclip_api_key=paperclip_api_key,
+        springer_nature_api_key=springer_nature_api_key,
         db_path=db_paths.get("s2"),
         db_paths=db_paths,
         debug_mode=False,
@@ -8598,11 +9457,13 @@ async def _run_reference_search_job(
         )
         if saved == 'reference_changed':
             raise RuntimeError("reference_changed")
+        if saved == 'check_running':
+            raise RuntimeError(_CHECK_RUNNING_DETAIL)
         if saved != 'saved':
             raise RuntimeError("Failed to persist verified reference")
         screen_changed_doi(db, check_id, target, updated)
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 
@@ -8657,7 +9518,28 @@ async def _run_reference_search_job(
         active_reference_searches.pop(session_id, None)
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/search-all", status_code=202)
+# A check may have several concurrent reference requests, or one library removal, never both.
+_checks_verifying_in_request: "Counter[int]" = Counter()
+_checks_removing_from_library: set[int] = set()
+
+
+async def _verifies_in_request(check_id: int, _user: UserInfo = Depends(require_user)):
+    if check_id in _checks_removing_from_library:
+        if await db.library_check_status(check_id, get_user_id_filter(_user), include_teams=False) is None:
+            raise HTTPException(status_code=404, detail="Check not found")
+        if check_id in _checks_removing_from_library:
+            raise HTTPException(status_code=409, detail="Wait for the library removal to finish, then try again.")
+    _checks_verifying_in_request[check_id] += 1
+    try:
+        yield
+    finally:
+        _checks_verifying_in_request[check_id] -= 1
+        if not _checks_verifying_in_request[check_id]:
+            del _checks_verifying_in_request[check_id]
+
+
+@app.post("/api/history/{check_id}/references/{ref_id}/search-all", status_code=202,
+          dependencies=[Depends(_verifies_in_request)])
 async def start_reference_search(
     check_id: int, ref_id: str, body: _ReferenceSearchRequest,
     current_user: UserInfo = Depends(require_user),
@@ -8734,12 +9616,13 @@ async def start_reference_search(
     }
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/verify-async", status_code=202)
+@app.post("/api/history/{check_id}/references/{ref_id}/verify-async", status_code=202,
+          dependencies=[Depends(_verifies_in_request)])
 async def start_single_reference_verification(
     check_id: int, ref_id: str, body: _VerifySingleRequest,
     current_user: UserInfo = Depends(require_user),
 ):
-    """Queue ordinary re-verification and return before expensive work starts."""
+    """Accept verification; created is false if this request's body was not queued."""
     owner_id = get_user_id_filter(current_user)
     refs = await db.get_check_references(check_id, user_id=owner_id)
     if refs is None:
@@ -8750,6 +9633,8 @@ async def start_single_reference_verification(
     )
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
+    # Refuse now instead of accepting a job that can only fail; the job checks again when it runs.
+    _refuse_correction_of_user_verdict(body, refs[idx])
     reference_key = f"uid:{refs[idx]['ref_uid']}"
 
     existing_ops = await db.list_active_reference_search_operations(owner_id)
@@ -8761,7 +9646,7 @@ async def start_single_reference_verification(
         return {
             "operation_id": existing["operation_id"], "session_id": existing["session_id"],
             "operation_type": existing.get("progress", {}).get("operation_type", "verify"),
-            "check_id": check_id, "reference_key": reference_key, "status": existing["status"],
+            "check_id": check_id, "reference_key": reference_key, "status": existing["status"], "created": False,
         }
     if existing:
         await db.update_reference_search_operation(
@@ -8782,13 +9667,14 @@ async def start_single_reference_verification(
         return {
             "operation_id": operation["operation_id"], "session_id": operation["session_id"],
             "operation_type": operation.get("progress", {}).get("operation_type", "verify"),
-            "check_id": check_id, "reference_key": reference_key, "status": operation["status"],
+            "check_id": check_id, "reference_key": reference_key, "status": operation["status"], "created": False,
         }
 
     cancel_event = threading.Event()
     task = asyncio.create_task(_run_single_reference_verify_job(
         operation_id=operation_id, session_id=session_id, check_id=check_id,
-        ref_id=ref_id, reference_key=reference_key, owner_id=owner_id,
+        # A legacy position may have shifted by the time the worker starts.
+        ref_id=reference_key, reference_key=reference_key, owner_id=owner_id,
         body=body, current_user=current_user, cancel_event=cancel_event,
     ))
     active_reference_searches[session_id] = {
@@ -8797,7 +9683,7 @@ async def start_single_reference_verification(
     }
     return {
         "operation_id": operation_id, "session_id": session_id, "operation_type": "verify",
-        "check_id": check_id, "reference_key": reference_key, "status": "queued",
+        "check_id": check_id, "reference_key": reference_key, "status": "queued", "created": True,
     }
 
 
@@ -8840,7 +9726,8 @@ async def cancel_reference_search(operation_id: str, current_user: UserInfo = De
 
 
 class _WarningDecisionRequest(BaseModel):
-    warning_type: str
+    # Required for warning decisions; unused for the Keep-original verdicts.
+    warning_type: Optional[str] = None
     decision: str
     expected_id: Optional[Any] = None
     expected_index: Optional[int] = None
@@ -8860,6 +9747,40 @@ async def get_citation_comparison(check_id: int, ref_id: str, current_user: User
             if (w.get('warning_type') or w.get('error_type')) == 'cache_inconsistency']
 
 
+_USER_VERDICT_DECISIONS = {'kept_verified': 'verified', 'kept_unverified': 'unverified', 'undo_kept': None}
+
+
+async def _decide_user_verdict(check_id, ref_id, body, current_user):
+    """Persist or undo the user's verdict, scoped like the other decisions."""
+    if body.decision not in _USER_VERDICT_DECISIONS:
+        raise HTTPException(status_code=400, detail='Unsupported decision')
+    user_id = get_user_id_filter(current_user)
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail='Check not found')
+    idx = _find_ref_index_precise(
+        refs, ref_id, expected_id=body.expected_id,
+        expected_index=body.expected_index, expected_title=body.expected_title,
+    )
+    if idx is None:
+        raise HTTPException(status_code=404, detail='Reference not found in check')
+    verdict = _USER_VERDICT_DECISIONS[body.decision]
+    original = refs[idx]
+    if verdict and original.get('status') in {'pending', 'checking', 'unchecked', 'in_progress', 'queued', 'processing', 'started'}:
+        raise HTTPException(status_code=409, detail='Wait for the reference check to finish, then try again.')
+    try:
+        updated = apply_user_verdict(original, verdict) if verdict else revert_user_verdict(original)
+    except LookupError:
+        raise HTTPException(status_code=409, detail='There is no decision to undo. Refresh and try again.')
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, updated, user_id=user_id)
+    if outcome == 'not_found':
+        raise HTTPException(status_code=404, detail='Check not found')
+    _refuse_edit_of_running_check(outcome)
+    if outcome != 'saved':
+        raise HTTPException(status_code=409, detail='The reference changed. Refresh and try again.')
+    return {'decision': body.decision, 'reference': updated}
+
+
 @app.post("/api/history/{check_id}/references/{ref_id}/warning-decision")
 async def decide_reference_warning(
     check_id: int,
@@ -8872,7 +9793,14 @@ async def decide_reference_warning(
     Approval is handled by the existing apply-correction + reverify route.
     This endpoint records dismissal of a speculative candidate while keeping
     the warning in an audit list rather than silently losing it.
+
+    ``kept_verified`` / ``kept_unverified`` record the user's verdict after
+    "Keep original" and ``undo_kept`` reverts it (backend/user_verdict.py).
     """
+    if body.decision in _USER_VERDICT_DECISIONS or body.decision.startswith('kept_'):
+        return await _decide_user_verdict(check_id, ref_id, body, current_user)
+    if not body.warning_type:
+        raise HTTPException(status_code=400, detail='warning_type is required')
     if body.warning_type == 'cache_inconsistency':
         from refchecker.utils.citation_choices import choice_key, resolve_citation_warning
         await _get_owned_check_or_404(check_id, current_user)
@@ -8896,6 +9824,7 @@ async def decide_reference_warning(
             check_id, refs[idx], updated, user_id=user_id,
             citation_choice=(current_user.id, choice_key(comparison['current_citation'], comparison['previous_citation']), choice),
         )
+        _refuse_edit_of_running_check(outcome)
         if outcome != 'saved':
             raise HTTPException(status_code=409, detail='Reference changed. Refresh and try again.')
         return {'decision': body.decision, 'reference': updated}
@@ -8917,7 +9846,10 @@ async def decide_reference_warning(
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
 
-    target = refs[idx]
+    # Only this row is written back, compared against what was read here, so a
+    # decision saved meanwhile on another reference is preserved.
+    original = refs[idx]
+    target = dict(original)
     kept = []
     dismissed = list(target.get("dismissed_warnings") or [])
     found = False
@@ -8960,13 +9892,16 @@ async def decide_reference_warning(
     else:
         target["status"] = "verified"
 
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist warning decision")
+    outcome = await db.replace_check_reference_if_unchanged(check_id, original, target, user_id=user_id)
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Check not found")
+    _refuse_edit_of_running_check(outcome)
+    if outcome != "saved":
+        raise HTTPException(status_code=409, detail="The reference changed. Refresh and try again.")
     return {"decision": "dismissed", "reference": target}
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/verify")
+@app.post("/api/history/{check_id}/references/{ref_id}/verify", dependencies=[Depends(_verifies_in_request)])
 async def verify_single_reference(
     check_id: int,
     ref_id: str,
@@ -8979,10 +9914,16 @@ async def verify_single_reference(
 
 async def _verify_single_reference_impl(
     check_id, ref_id, body, current_user, *, source_reference=None, cancel_event=None, expected_reference=None,
+    unchecked=False,
 ):
-    """Shared single-row verification used by card and batch orchestration."""
+    """Shared single-row verification used by card and batch orchestration.
+
+    ``unchecked`` selects a row the cancelled scan never reached; its first
+    result moves it into the results of the check.
+    """
     user_id = get_user_id_filter(current_user)
-    refs = await db.get_check_references(check_id, user_id=user_id)
+    read = db.get_unchecked_references if unchecked else db.get_check_references
+    refs = await read(check_id, user_id=user_id)
     if refs is None:
         raise HTTPException(status_code=404, detail="Check not found")
     idx = _find_ref_index_precise(
@@ -8997,7 +9938,14 @@ async def _verify_single_reference_impl(
     original_reference = refs[idx]
     if expected_reference is not None and original_reference != expected_reference:
         raise HTTPException(status_code=409, detail="The reference changed before verification started.")
+    _refuse_correction_of_user_verdict(body, original_reference)
+    expected_uids = [r.get("ref_uid") for r in refs]
     target = citation_verification_input(original_reference)
+    # This provenance belongs to the saved citation, not to the verifier.
+    target.pop("correction_applied", None)
+    original_citation = cited_metadata_snapshot(target)
+    correction_applied = False
+    correction_overwritten = False
     logger.info(
         "Per-ref verify target resolved: route_ref_id=%r idx=%s stored_index=%r title=%r",
         ref_id,
@@ -9015,6 +9963,7 @@ async def _verify_single_reference_impl(
     if body and body.restore_extracted:
         try:
             restore_extracted_reference_metadata(target)
+            correction_overwritten = True
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -9025,6 +9974,7 @@ async def _verify_single_reference_impl(
                 body.overrides or {},
                 edited_by=getattr(current_user, "id", None),
             )
+            correction_overwritten = original_citation != cited_metadata_snapshot(target)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -9034,7 +9984,9 @@ async def _verify_single_reference_impl(
             target, findings, candidate=target.get("corrected_reference"),
         )
         if corrected:
+            before_apply = cited_metadata_snapshot(target)
             target = apply_correction_patch(target, corrected)
+            correction_applied = before_apply != cited_metadata_snapshot(target)
             # Drop the cached "errors / warnings" from the previous run so
             # the badge isn't penalised by stale issues that the fix resolved.
             target["errors"] = []
@@ -9051,7 +10003,10 @@ async def _verify_single_reference_impl(
         and isinstance(getattr(body, 'overrides', None), dict)
         and body.overrides
     ):
+        before_overrides = cited_metadata_snapshot(target)
         apply_reference_overrides(target, body.overrides, replace_components=True)
+        if before_overrides != cited_metadata_snapshot(target):
+            correction_overwritten = True
         # Reset the verify cache so the verifier runs fresh against the
         # restored metadata rather than replaying the last result.
         target["errors"] = []
@@ -9081,7 +10036,10 @@ async def _verify_single_reference_impl(
             raise HTTPException(status_code=404, detail="Check not found")
 
         try:
-            extractor = await _create_document_reextractor(check_id, check, user_id)
+            _, settings = await _recheck_settings(check, user_id, RecheckRequest())
+            extractor = await _create_document_reextractor(check_id, settings)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.exception("Single-reference extractor initialization failed")
             raise HTTPException(
@@ -9153,11 +10111,14 @@ async def _verify_single_reference_impl(
             )
         fresh_reference = extracted_references[fresh_idx]
     if fresh_reference is not None:
+        before_extraction = cited_metadata_snapshot(target)
         for field in (*CITED_REFERENCE_FIELDS, *REFERENCE_SOURCE_FIELDS, "raw", "type"):
             if field in fresh_reference:
                 target[field] = fresh_reference[field]
             else:
                 target.pop(field, None)
+        if before_extraction != cited_metadata_snapshot(target):
+            correction_overwritten = True
         # These describe a previous verification, correction, or document
         # context and must not survive a new source extraction.
         for field in (
@@ -9167,6 +10128,31 @@ async def _verify_single_reference_impl(
             "matched_db", "enrichment", "citation_context", "errors", "warnings",
         ):
             target.pop(field, None)
+
+    async def persist_verified_row(updated):
+        # Both replay and fresh verification must derive the same per-check
+        # marker. A provider outage is not a successful correction check.
+        updated.pop("correction_applied", None)
+        if not correction_overwritten:
+            citation_changed = original_citation != cited_metadata_snapshot(citation_verification_input(updated))
+            if citation_changed and correction_applied:
+                provider_failure = any(
+                    finding.get("verification_reason") == "provider_failure"
+                    for finding in [*(updated.get("errors") or []), *(updated.get("warnings") or [])]
+                )
+                if not provider_failure:
+                    updated["correction_applied"] = True
+            elif not citation_changed and original_reference.get("correction_applied") is True:
+                updated["correction_applied"] = True
+        if cancel_event and cancel_event.is_set():
+            from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
+            raise VerificationCancelled('Reference verification cancelled')
+        save = db.save_first_reference_check if unchecked else db.replace_check_reference_if_unchanged
+        decision = await save(check_id, original_reference, updated, user_id=user_id)
+        _refuse_edit_of_running_check(decision)
+        if decision != "saved":
+            raise HTTPException(status_code=409, detail="The reference changed during verification; its newer data was preserved.")
+        screen_changed_doi(db, check_id, original_reference, updated)
 
     # Try the global identity cache first unless caller explicitly forced a
     # fresh all-databases re-search.
@@ -9229,10 +10215,7 @@ async def _verify_single_reference_impl(
                 updated["corrected_reference"],
                 [*(updated.get("errors") or []), *(updated.get("warnings") or [])],
             )
-        decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
-        if decision != 'saved':
-            raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
-        screen_changed_doi(db, check_id, original_reference, updated)
+        await persist_verified_row(updated)
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -9243,14 +10226,16 @@ async def _verify_single_reference_impl(
         from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
         from refchecker.core.refchecker import ArxivReferenceChecker
 
-        ss_api_key = await _resolve_semantic_scholar_api_key(None)
+        keys = body or SourceKeysRequest()
+        ss_api_key = await _resolve_semantic_scholar_api_key(keys.semantic_scholar_api_key)
         # Later card-detail and year lookups of this request use the same key.
         from refchecker.utils.semantic_scholar_rate_limiter import set_semantic_scholar_key
         set_semantic_scholar_key(ss_api_key)
         checker = await _create_reference_search_checker(
             semantic_scholar_api_key=ss_api_key,
-            google_books_api_key=await _resolve_google_books_api_key(None),
-            paperclip_api_key=await _resolve_paperclip_api_key(None),
+            google_books_api_key=await _resolve_google_books_api_key(keys.google_books_api_key),
+            paperclip_api_key=await _resolve_paperclip_api_key(keys.paperclip_api_key),
+            springer_nature_api_key=await _resolve_springer_nature_api_key(keys.springer_nature_api_key),
             progress_callback=None, cancel_event=cancel_event,
         )
         def _run_verify():
@@ -9291,13 +10276,7 @@ async def _verify_single_reference_impl(
         enrich_enabled=True,
     )
     updated = merge_fresh_verification(target, projection)
-    if cancel_event and cancel_event.is_set():
-        from refchecker.checkers.enhanced_hybrid_checker import VerificationCancelled
-        raise VerificationCancelled('Reference verification cancelled')
-    decision = await db.replace_check_reference_if_unchanged(check_id, original_reference, updated, user_id=user_id)
-    if decision != 'saved':
-        raise HTTPException(status_code=409, detail='The reference changed during verification; its newer data was preserved.')
-    screen_changed_doi(db, check_id, original_reference, updated)
+    await persist_verified_row(updated)
 
     # Manual-edit provenance belongs to the current check; do not copy it to
     # the global identity cache.
@@ -9310,7 +10289,7 @@ async def _verify_single_reference_impl(
         )
     ):
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 
@@ -9375,9 +10354,9 @@ async def _verify_single_reference_impl(
             logger.debug("enrichment extraction failed: %s", e)
 
     refs[idx] = updated
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
+    ok = await db.replace_check_references(check_id, refs, user_id=user_id, expected_uids=expected_uids)
     if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+        raise HTTPException(status_code=409, detail="The reference list changed. Refresh and try again.")
 
     # Push the freshly-verified ref into the global identity cache so the
     # next check that touches it gets an instant hit.
@@ -9386,7 +10365,7 @@ async def _verify_single_reference_impl(
     # replayed into an unrelated check.
     if not (body and (body.manual_edit or body.restore_extracted)):
         try:
-            await db.upsert_verified_reference(updated)
+            await db.upsert_verified_reference(updated, check_id=check_id)
         except Exception:
             pass
 
@@ -9599,6 +10578,9 @@ async def suggest_alternative_reference(
         if default_config and default_config.get("provider"):
             from refchecker.llm.base import create_llm_provider
 
+            _refuse_server_key_for_user_endpoint(
+                *(default_config.get(key) for key in ("provider", "model", "endpoint", "api_key")),
+            )
             llm_config = {
                 key: default_config[key]
                 for key in (
@@ -9708,7 +10690,7 @@ class _InvestigateSuggestionRequest(BaseModel):
     observations: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-@app.post("/api/history/{check_id}/references/{ref_id}/investigate-suggestion")
+@app.post("/api/history/{check_id}/references/{ref_id}/investigate-suggestion", dependencies=[Depends(_verifies_in_request)])
 async def investigate_reference_suggestion(
     check_id: int, ref_id: str, body: _InvestigateSuggestionRequest,
     current_user: UserInfo = Depends(require_user),
@@ -9758,7 +10740,8 @@ async def investigate_reference_suggestion(
     from refchecker.utils.reference_evidence import compare_reference_evidence
     from copy import deepcopy
     retrieved_metadata = deepcopy(verified_data)
-    comparison = compare_reference_evidence(target, retrieved_metadata)
+    citation = citation_verification_input(target)
+    comparison = compare_reference_evidence(citation, retrieved_metadata)
     # Candidate-relative bibliographic discrepancies are replaced by findings
     # comparing the original citation directly with the retrieved record.
     bibliographic_fields = ('title', 'author', 'year', 'venue', 'doi', 'arxiv', 'pmid', 'isbn')
@@ -9767,7 +10750,7 @@ async def investigate_reference_suggestion(
         if not str(finding.get('error_type') or finding.get('warning_type') or '').lower().startswith(bibliographic_fields)
     ]
     projection = project_verification_result(candidate, verified_data, findings, url, enrich_enabled=True)
-    original_projection = project_verification_result(target, deepcopy(retrieved_metadata), original_findings, url, enrich_enabled=True)
+    original_projection = project_verification_result(citation, deepcopy(retrieved_metadata), original_findings, url, enrich_enabled=True)
     web_metadata = (verified_data or {}).get('web_metadata')
     accessibility_only = bool(web_metadata) and (
         web_metadata.get('access_blocked') or not web_metadata.get('page_title')
@@ -9801,6 +10784,7 @@ async def investigate_reference_suggestion(
             key: evidence[key] for key in ('id', 'retrieved_at', 'method', 'source_url', 'matched_database', 'retrieved_metadata', 'comparison', 'accepted_changes')
         }
     decision = await db.commit_reference_investigation(check_id, target, updated, evidence, user_id=owner_id)
+    _refuse_edit_of_running_check(decision)
     if decision == 'reference_changed':
         raise HTTPException(status_code=409, detail="The original reference changed during investigation; evidence was retained but the reference was not overwritten")
     if decision == 'not_found':
@@ -10230,6 +11214,8 @@ async def list_seen_references(
     limit: int = 200,
     offset: int = 0,
     q: Optional[str] = None,
+    status: Optional[Literal["verified", "unverified"]] = None,
+    check_id: Optional[int] = None,
     current_user: UserInfo = Depends(require_user),
 ):
     """Page through the global identity-keyed reference cache.
@@ -10237,29 +11223,56 @@ async def list_seen_references(
     Powers the 'Seen References' tab: every reference SourceVerifier has ever
     verified, deduped by DOI / ArXiv / normalized title, with how many
     times it's been seen across checks. `q` does a substring match on
-    title/authors/doi when supplied."""
+    title/authors/doi/venue/year when supplied. status narrows the page to verified or
+    unverified rows; matched is the number of rows for the search and status,
+    and counts gives the rows per status for the search. check_id narrows all
+    of this to the rows of one check: `check` then says how many of them its
+    removal would delete and keep, and `stays` marks the kept rows."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    rows = await db.list_verified_references(limit=limit, offset=offset, q=q)
-    total = await db.count_verified_references()
-    # v0.7.69: surface recent-growth so the FE chip can answer "is the
-    # count actually stuck or just an old snapshot?" without forcing
-    # users to dig through logs.
-    recent_growth = await db.verified_references_recent_growth()
+    params = dict(limit=limit, offset=offset, q=q, status=status, user_id=get_user_id_filter(current_user))
+    if check_id is None:
+        page = await db.seen_references_page(**params)
+    else:
+        page = await library_check_removal.filtered_page(db, check_id, **params)
+        if page is None:
+            raise HTTPException(status_code=404, detail="Check not found")
+    rows, total, counts = page["items"], page["total"], page["counts"]
     return {
+        **({"check": page["check"]} if check_id is not None else {}),
         "total": total,
+        "matched": counts[status or "all"],
+        "counts": counts,
         "limit": limit,
         "offset": offset,
         "items": rows,
         # Expose where the cache lives so users can spot a path mismatch
         # between an old install's cache_dir and the new install.
         "db_path": str(getattr(db, "db_path", "")),
-        "recent_growth": recent_growth,
+        "recent_growth": page["recent_growth"],
     }
 
 
-@app.delete("/api/references/seen")
-async def clear_seen_references(current_user: UserInfo = Depends(require_user)):
+@app.get("/api/references/seen/checks")
+async def list_library_checks(current_user: UserInfo = Depends(require_user)):
+    """The checks the library can be filtered by. Recent checks hold only the newest ones."""
+    checks = await db.list_library_checks(get_user_id_filter(current_user))
+    return {"checks": [
+        {"id": check["id"], "title": check["custom_label"] or display_pasted_text_title(check), "timestamp": check["timestamp"]}
+        for check in checks
+    ]}
+
+
+async def _require_seen_reference_delete_admin(
+    current_user: UserInfo = Depends(require_user),
+) -> None:
+    # This identity cache is shared, not owned by the user of the last check
+    # that saw an entry. Single-user mode already supplies a local admin.
+    _require_admin(current_user)
+
+
+@app.delete("/api/references/seen", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def clear_seen_references():
     """Wipe the entire Seen References cache. Powers the 'Clear cache'
     button on the Seen Refs tab."""
     removed = await db.clear_verified_references()
@@ -10273,34 +11286,88 @@ class _RemoveSeenReferenceRequest(BaseModel):
     reference: Optional[Dict[str, Any]] = None
 
 
-@app.delete("/api/references/seen/{identity_key:path}")
-async def remove_seen_reference(identity_key: str,
-                                current_user: UserInfo = Depends(require_user)):
+@app.delete(
+    "/api/references/seen/{identity_key:path}",
+    dependencies=[Depends(_require_seen_reference_delete_admin)],
+)
+async def remove_seen_reference(identity_key: str):
     """'Remove from Library' — drop a single reference from the global
     Seen-References cache by its identity key (DOI / arXiv / normalized
     title — the same key the add/upsert path computes). Counterpart to the
     whole-cache wipe above. Idempotent: returns {removed: False} when no
-    matching row exists. Same auth gating as the other /references/seen
-    endpoints."""
+    matching row exists."""
     removed = await db.delete_verified_reference((identity_key or "").strip())
     return {"removed": removed}
 
 
-@app.post("/api/references/seen/remove")
-async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest,
-                                        current_user: UserInfo = Depends(require_user)):
+@app.post("/api/references/seen/remove", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest):
     """Body-based variant of the per-reference removal: accepts a full
-    reference dict, resolves its identity key exactly like the add/upsert
-    path (Database.reference_identity_key), and deletes that one row.
+    reference dict, resolves its stored identity key (including numbered
+    legacy aliases), and deletes that one row.
     Returns {removed: bool}; removed=False when the ref yields no safe
-    identity key or no matching row exists. Same auth gating as the other
-    /references/seen endpoints."""
+    identity key or no matching row exists."""
     ref = req.reference if isinstance(req.reference, dict) else {}
     ident = db.reference_identity_key(ref)
     if not ident:
         return {"removed": False, "reason": "no identity key"}
+    stored = await db.lookup_reference_identity(ref)
+    if not stored:
+        return {"removed": False, "identity_key": ident}
+    ident = stored["identity_key"]
     removed = await db.delete_verified_reference(ident)
     return {"removed": removed, "identity_key": ident}
+
+
+async def _require_idle_check(check_id: int, current_user: UserInfo) -> None:
+    """Refuse while a scan or a recheck may still store references of this check in the library."""
+    status = await db.library_check_status(check_id, get_user_id_filter(current_user))
+    if status is None:
+        raise HTTPException(status_code=404, detail="Check not found")
+    # A scan stays registered until its last write; a recheck leaves the check "completed".
+    rechecked = any(job.get("check_id") == check_id for job in active_reference_searches.values())
+    if (status not in db.FINISHED_CHECK_STATUSES or rechecked or _checks_verifying_in_request[check_id]
+            or _session_id_for_check(check_id) or check_id in _checks_removing_from_library):
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+
+
+@app.get("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def preview_check_library_removal(check_id: int, response: Response, current_user: UserInfo = Depends(require_user)):
+    """How many library rows the removal below would delete, and how many would stay."""
+    await _require_idle_check(check_id, current_user)
+    try:
+        counts, token = await library_check_removal.confirmation(db, check_id, get_user_id_filter(current_user))
+    except library_check_removal.CheckNotFound:
+        raise HTTPException(status_code=404, detail="Check not found")
+    except library_check_removal.CheckNotFinished:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+    response.headers["ETag"] = token
+    response.headers["Cache-Control"] = "no-store"
+    return counts
+
+
+@app.delete("/api/check/{check_id}/library-references", dependencies=[Depends(_require_seen_reference_delete_admin)])
+async def remove_check_from_library(check_id: int, current_user: UserInfo = Depends(require_user),
+                                    if_match: Optional[str] = Header(default=None)):
+    """Take the references of one check out of the shared library; the check stays as it is."""
+    await _require_idle_check(check_id, current_user)
+    if if_match is None:
+        raise HTTPException(status_code=428, detail="Preview the removal before confirming it.")
+    # No await between the idle check and the reservation. Starting reference
+    # work checks the same reservation before registering its own work.
+    _checks_removing_from_library.add(check_id)
+    try:
+        # The check may have changed since it was found idle, so the transaction looks at it again.
+        return await library_check_removal.remove(
+            db, check_id, expected_plan=if_match, user_id=get_user_id_filter(current_user))
+    except library_check_removal.CheckNotFound:
+        raise HTTPException(status_code=404, detail="Check not found")
+    except library_check_removal.CheckNotFinished:
+        raise HTTPException(status_code=409, detail=_CHECK_RUNNING_DETAIL)
+    except library_check_removal.PlanChanged:
+        raise HTTPException(status_code=412, detail="The library changed. Review the updated preview before confirming again.")
+    finally:
+        _checks_removing_from_library.discard(check_id)
 
 
 class _VenueProfileRequest(BaseModel):
@@ -10400,7 +11467,7 @@ async def get_venue_profile(req: _VenueProfileRequest,
 async def backfill_seen_references(current_user: UserInfo = Depends(require_user)):
     """Re-run the Seen-Refs backfill: walk every completed check_history
     row, upsert every reference into the global identity index. Idempotent
-    — repeated keys just bump times_seen. Used to recover when the
+    — a check counts once per row in times_seen. Used to recover when the
     backstop silently dropped refs in earlier versions (the "120 plateau"
     bug), and as a diagnostic: the response reports how many NEW vs
     DUPLICATE rows landed, so the user can see whether their recent
@@ -10795,9 +11862,16 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
         
-        # Try to serve the exact file if it exists
-        file_path = STATIC_DIR / full_path
-        if file_path.exists() and file_path.is_file():
+        # Serve the exact file if the web UI has it. The path comes from the request
+        # and may be absolute or hold "..": check it by name before touching the disk
+        # (on Windows even looking at a network path contacts that host), then its target.
+        static_root = os.path.abspath(STATIC_DIR)
+        file_path = Path(os.path.abspath(os.path.join(static_root, full_path)))
+        if (
+            file_path.is_relative_to(static_root)
+            and file_path.is_file()
+            and file_path.resolve().is_relative_to(Path(static_root).resolve())
+        ):
             # Determine content type
             suffix = file_path.suffix.lower()
             media_types = {
@@ -10825,4 +11899,4 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

@@ -63,6 +63,28 @@ def test_extract_zip_batch_files_cleans_up_on_oversized_entry(api_main, tmp_path
     assert list(tmp_path.glob("batch_*")) == []
 
 
+def test_empty_zip_members_use_the_batch_limit_without_opening_output_files(api_main, tmp_path, monkeypatch):
+    zip_path = tmp_path / "batch.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("blank.txt", b"")
+        zf.writestr("keep.txt", b"reference")
+        zf.writestr("later-empty.txt", b"")
+        zf.writestr("later-full.txt", b"other reference")
+
+    written = []
+
+    def record_open(path, mode):
+        written.append(path.name)
+        return open(path, mode)
+
+    monkeypatch.setattr(api_main, "open", record_open, raising=False)
+    files, skipped = api_main._extract_zip_batch_files(zip_path, tmp_path, "batch", 2)
+
+    assert [file["filename"] for file in files] == ["keep.txt"]
+    assert skipped == [{"filename": "blank.txt", "reason": "The file is empty."}]
+    assert written == ["batch_1_keep.txt"]
+
+
 def test_start_batch_check_files_rejects_oversized_total_payload(api_main, tmp_path, monkeypatch):
     monkeypatch.setattr(api_main, "MAX_UPLOAD_FILE_BYTES", 8)
     monkeypatch.setattr(api_main, "MAX_BATCH_UPLOAD_TOTAL_BYTES", 10)
@@ -88,3 +110,15 @@ def test_start_batch_check_files_rejects_oversized_total_payload(api_main, tmp_p
 
     assert exc.value.status_code == 413
     assert list(tmp_path.glob("*.pdf")) == []
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_extract_zip_batch_files_refuses_a_compression_that_unpacks_without_a_limit(api_main, tmp_path, compression):
+    zip_path = tmp_path / "batch.zip"
+    with zipfile.ZipFile(zip_path, "w", compression) as zf:
+        zf.writestr("paper.txt", "Synthetic paper")
+
+    with pytest.raises(HTTPException) as refused:
+        api_main._extract_zip_batch_files(zip_path, tmp_path, "batch", 50)
+
+    assert refused.value.status_code == 400 and "paper.txt" in refused.value.detail
+    assert list(tmp_path.iterdir()) == [zip_path]

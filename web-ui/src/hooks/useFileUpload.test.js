@@ -7,6 +7,17 @@ describe('useFileUpload', () => {
     vi.resetAllMocks()
   })
 
+  it('refuses an empty file without staging it', () => {
+    const { result } = renderHook(() => useFileUpload())
+
+    let accepted
+    act(() => { accepted = result.current.handleFile(new File([], 'empty.txt', { type: 'text/plain' })) })
+
+    expect(accepted).toBe(false)
+    expect(result.current.file).toBeNull()
+    expect(result.current.error).toBe('The file is empty. Choose a file with content.')
+  })
+
   it('should initialize with no file and not dragging', () => {
     const { result } = renderHook(() => useFileUpload())
     

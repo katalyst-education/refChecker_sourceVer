@@ -13,6 +13,48 @@ import time
 logger = logging.getLogger(__name__)
 
 
+class PartialReferences(list):
+    """References of a bibliography of which some LLM chunks were lost.
+
+    The counts travel with the result because one provider instance may serve
+    several documents at the same time.
+    """
+
+    def __init__(self, references, failed_chunks: int, total_chunks: int):
+        super().__init__(references)
+        self.failed_chunks = failed_chunks
+        self.total_chunks = total_chunks
+
+
+def error_kind(exc: BaseException) -> str:
+    """What failed, for the log. The text of the error can contain the prompt, and so a private document."""
+    status = getattr(exc, 'status_code', None) or getattr(exc, 'code', None)
+    return type(exc).__name__ + (f' (HTTP {status})' if isinstance(status, int) else '')
+
+
+class CutAnswer(str):
+    """An LLM answer that ends before all references were written."""
+
+
+def incomplete_extraction(references) -> Optional[Dict[str, int]]:
+    """Return the lost and total chunk counts of an extractor result, or None if complete."""
+    if not references or not isinstance(references, PartialReferences):
+        return None
+    return {'failed_chunks': references.failed_chunks, 'total_chunks': references.total_chunks}
+
+
+def incomplete_extraction_summary(lost: Dict[str, Any]) -> str:
+    """Report missing printed entries or unreadable LLM chunks to the user."""
+    if 'missing_entries' in lost:
+        numbers = lost.get('missing_numbers') or []  # Absent in older saved checks.
+        named = ', '.join(f'[{number}]' for number in numbers[:5])
+        more = f' and {len(numbers) - 5} more' if len(numbers) > 5 else ''
+        return ('Reference list is incomplete: {missing_entries} of {total_entries} '
+                'printed entries could not be extracted'.format(**lost) + (f': {named}{more}' if named else ''))
+    return ('Reference list is incomplete: {failed_chunks} of {total_chunks} '
+            'LLM blocks could not be read'.format(**lost))
+
+
 class LLMProvider(ABC):
     """Abstract base class for LLM providers"""
     
@@ -168,7 +210,9 @@ class LLMProvider(ABC):
                 self.progress_callback(0, len(chunks))
             
             # Process chunks in parallel
-            all_references = self._process_chunks_parallel(chunks)
+            chunk_results = self._process_chunks_parallel(chunks)
+            failed_chunks = sum(references is None or isinstance(references, PartialReferences) for references in chunk_results)
+            all_references = [ref for references in chunk_results for ref in references or []]
             
             # Remove duplicates while preserving order based on reference numbers
             seen_ref_nums = set()
@@ -208,7 +252,12 @@ class LLMProvider(ABC):
             
             logger.debug(f"Extracted {len(unique_references)} unique references from {len(chunks)} chunks")
             unique_references = self._repair_truncated_arxiv_dois(unique_references, bibliography_text)
-            return self._restore_et_al(unique_references, bibliography_text)
+            unique_references = self._restore_et_al(unique_references, bibliography_text)
+            if failed_chunks:
+                logger.warning("%d of %d LLM chunks failed; the reference list is incomplete",
+                               failed_chunks, len(chunks))
+                return PartialReferences(unique_references, failed_chunks, len(chunks))
+            return unique_references
         else:
             # Process normally for short bibliographies
             prompt = self._create_extraction_prompt(bibliography_text)
@@ -218,7 +267,8 @@ class LLMProvider(ABC):
             )
             refs = self._parse_llm_response(response_text)
             refs = self._repair_truncated_arxiv_dois(refs, bibliography_text)
-            return self._restore_et_al(refs, bibliography_text)
+            refs = self._restore_et_al(refs, bibliography_text)
+            return PartialReferences(refs, 1, 1) if isinstance(response_text, CutAnswer) else refs
 
     @staticmethod
     def _repair_truncated_arxiv_dois(references: List[str], bibliography_text: str) -> List[str]:
@@ -345,7 +395,38 @@ class LLMProvider(ABC):
                 restored.append(ref)
         return restored
 
-    def _process_chunks_parallel(self, chunks: List[str]) -> List[str]:
+    def _call_was_retried(self, exc: Exception) -> bool:
+        """True if repeating the call that raised 'exc' would only double the provider's own retries.
+
+        The OpenAI, Anthropic and Google clients raise their 'APIError' either
+        after their own retries of transient faults or for faults a repeat
+        cannot fix (key, quota, bad request).
+        """
+        return any(cls.__name__ == 'APIError' for cls in type(exc).__mro__)
+
+    def _extract_chunk(self, chunk: str, number: int, total: int) -> Optional[List[str]]:
+        """Return the references of one chunk, or None if it is lost.
+
+        An empty list is a valid answer: the prompt asks for it when the text
+        has no references.
+        """
+        for last_attempt in (False, True):
+            try:
+                prompt = self._create_extraction_prompt(chunk)
+                response_text = self._call_llm_cached(
+                    prompt,
+                    cache_predicate=lambda text: bool(self._parse_llm_response(text)),
+                )
+                references = self._parse_llm_response(response_text)
+                logger.debug(f"Chunk {number}/{total} extracted {len(references)} references")
+                return PartialReferences(references, 1, 1) if isinstance(response_text, CutAnswer) else references
+            except Exception as e:
+                if last_attempt or self._call_was_retried(e):
+                    logger.error(f"Failed to process chunk {number}/{total}: {error_kind(e)}")
+                    return None
+                logger.warning(f"Chunk {number}/{total} failed, trying once more: {error_kind(e)}")
+
+    def _process_chunks_parallel(self, chunks: List[str]) -> List[Optional[List[str]]]:
         """
         Process chunks in parallel using ThreadPoolExecutor
         
@@ -353,7 +434,7 @@ class LLMProvider(ABC):
             chunks: List of bibliography text chunks to process
             
         Returns:
-            List of all extracted references from all chunks
+            One entry per chunk: its references, or None if the chunk is lost
         """
         # Get configuration for parallel processing
         from refchecker.config.settings import get_config
@@ -374,67 +455,29 @@ class LLMProvider(ABC):
         logger.info(f"Processing {len(chunks)} chunks in parallel with {effective_workers} workers")
         
         start_time = time.time()
-        all_references = []
-        
-        def process_single_chunk(chunk_data):
-            """Process a single chunk and return results"""
-            chunk_index, chunk_text = chunk_data
-            try:
-                logger.debug(f"Processing chunk {chunk_index + 1}/{len(chunks)}")
-                prompt = self._create_extraction_prompt(chunk_text)
-                response_text = self._call_llm_cached(
-                    prompt,
-                    cache_predicate=lambda text: bool(self._parse_llm_response(text)),
-                )
-                chunk_references = self._parse_llm_response(response_text)
-                logger.debug(f"Chunk {chunk_index + 1} extracted {len(chunk_references)} references")
-                return chunk_index, chunk_references
-            except Exception as e:
-                logger.error(f"Failed to process chunk {chunk_index + 1}: {e}")
-                return chunk_index, []
-
-        # Create indexed chunks for processing
-        indexed_chunks = [(i, chunk) for i, chunk in enumerate(chunks)]
 
         # Process chunks in parallel
         with ThreadPoolExecutor(max_workers=effective_workers, thread_name_prefix="LLMChunk") as executor:
             # Submit all chunks for processing
             future_to_chunk = {
-                executor.submit(process_single_chunk, chunk_data): chunk_data[0]
-                for chunk_data in indexed_chunks
+                executor.submit(self._extract_chunk, chunk, index + 1, len(chunks)): index
+                for index, chunk in enumerate(chunks)
             }
             
             # Collect results as they complete
-            chunk_results = {}
-            completed_count = 0
-            for future in as_completed(future_to_chunk):
-                chunk_index = future_to_chunk[future]
-                try:
-                    result_index, references = future.result()
-                    chunk_results[result_index] = references
-                    completed_count += 1
-                    logger.debug(f"Completed chunk {result_index + 1}/{len(chunks)}")
-                    if self.progress_callback:
-                        self.progress_callback(completed_count, len(chunks))
-                except Exception as e:
-                    logger.error(f"Chunk {chunk_index + 1} processing failed: {e}")
-                    chunk_results[chunk_index] = []
-                    completed_count += 1
-                    if self.progress_callback:
-                        self.progress_callback(completed_count, len(chunks))
-        
-        # Combine results in original order
-        for i in range(len(chunks)):
-            if i in chunk_results:
-                all_references.extend(chunk_results[i])
+            chunk_results = [None] * len(chunks)
+            for completed_count, future in enumerate(as_completed(future_to_chunk), 1):
+                chunk_results[future_to_chunk[future]] = future.result()
+                if self.progress_callback:
+                    self.progress_callback(completed_count, len(chunks))
         
         processing_time = time.time() - start_time
         logger.debug(f"Parallel chunk processing completed in {processing_time:.2f}s, "
-                   f"extracted {len(all_references)} total references")
+                   f"extracted {sum(len(refs or []) for refs in chunk_results)} total references")
         
-        return all_references
+        return chunk_results
     
-    def _process_chunks_sequential(self, chunks: List[str]) -> List[str]:
+    def _process_chunks_sequential(self, chunks: List[str]) -> List[Optional[List[str]]]:
         """
         Process chunks sequentially (fallback method)
         
@@ -442,33 +485,23 @@ class LLMProvider(ABC):
             chunks: List of bibliography text chunks to process
             
         Returns:
-            List of all extracted references from all chunks
+            One entry per chunk: its references, or None if the chunk is lost
         """
         logger.info(f"Processing {len(chunks)} chunks sequentially")
         start_time = time.time()
         
-        all_references = []
+        chunk_results = []
         for i, chunk in enumerate(chunks):
             logger.info(f"Processing chunk {i+1}/{len(chunks)}")
-            try:
-                prompt = self._create_extraction_prompt(chunk)
-                response_text = self._call_llm_cached(
-                    prompt,
-                    cache_predicate=lambda text: bool(self._parse_llm_response(text)),
-                )
-                chunk_references = self._parse_llm_response(response_text)
-                all_references.extend(chunk_references)
-                logger.debug(f"Chunk {i+1} extracted {len(chunk_references)} references")
-            except Exception as e:
-                logger.error(f"Failed to process chunk {i+1}: {e}")
+            chunk_results.append(self._extract_chunk(chunk, i + 1, len(chunks)))
             if self.progress_callback:
                 self.progress_callback(i + 1, len(chunks))
         
         processing_time = time.time() - start_time
         logger.info(f"Sequential chunk processing completed in {processing_time:.2f}s, "
-                   f"extracted {len(all_references)} total references")
+                   f"extracted {sum(len(refs or []) for refs in chunk_results)} total references")
         
-        return all_references
+        return chunk_results
 
 
 class ReferenceExtractor:
@@ -504,10 +537,13 @@ class ReferenceExtractor:
                 references = self.llm_provider.extract_references(bibliography_text)
                 if references:
                     return references
+                # An empty partial answer still says that output was cut off.
+                if isinstance(references, PartialReferences) and not (self.fallback_enabled and fallback_func):
+                    return references
                 else:
                     self.logger.warning("LLM returned no references")
             except Exception as e:
-                self.logger.error(f"LLM reference extraction failed: {e}")
+                self.logger.error(f"LLM reference extraction failed: {error_kind(e)}")
         
         # If LLM was specified but failed, check if fallback is allowed
         if not self.fallback_enabled:

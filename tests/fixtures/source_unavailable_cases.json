@@ -1,0 +1,149 @@
+[
+ {
+  "name": "provider failure",
+  "unavailable": true,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "provider_failure"
+    }
+   ]
+  }
+ },
+ {
+  "name": "timeout",
+  "unavailable": true,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "timeout"
+    }
+   ]
+  }
+ },
+ {
+  "name": "provider failure beside a drafting warning",
+  "unavailable": true,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "provider_failure"
+    }
+   ],
+   "warnings": [
+    {
+     "error_type": "author"
+    }
+   ]
+  }
+ },
+ {
+  "name": "no match",
+  "unavailable": false,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "no_match"
+    }
+   ]
+  }
+ },
+ {
+  "name": "unverified without a reason",
+  "unavailable": false,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "error_details": "Verification timed out"
+    }
+   ]
+  }
+ },
+ {
+  "name": "locator outcome",
+  "unavailable": false,
+  "reference": {
+   "status": "unverified",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "locator_no_match"
+    }
+   ]
+  }
+ },
+ {
+  "name": "real error beside a provider failure",
+  "unavailable": false,
+  "reference": {
+   "status": "error",
+   "errors": [
+    {
+     "error_type": "url"
+    },
+    {
+     "error_type": "unverified",
+     "verification_reason": "provider_failure"
+    }
+   ]
+  }
+ },
+ {
+  "name": "verified",
+  "unavailable": false,
+  "reference": {
+   "status": "verified",
+   "errors": []
+  }
+ },
+ {
+  "name": "warning",
+  "unavailable": false,
+  "reference": {
+   "status": "warning",
+   "errors": [],
+   "warnings": [
+    {
+     "error_type": "year"
+    }
+   ]
+  }
+ },
+ {
+  "name": "still being checked",
+  "unavailable": false,
+  "reference": {
+   "status": "checking"
+  }
+ },
+ {
+  "name": "never checked",
+  "unavailable": false,
+  "reference": {
+   "status": "unchecked",
+   "errors": [
+    {
+     "error_type": "unverified",
+     "verification_reason": "timeout"
+    }
+   ]
+  }
+ },
+ {
+  "name": "findings missing",
+  "unavailable": false,
+  "reference": {
+   "status": "unverified"
+  }
+ }
+]

@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from refchecker.utils.doi_utils import extract_doi_from_url
 from refchecker.utils.text_utils import are_venues_substantially_different
 
-from refchecker.utils.venue_abbreviations import matches_cited_venue
+from refchecker.utils.venue_abbreviations import (
+    matches_cited_venue, venue_place, venues_identity_match, venues_name_different_titles,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +205,80 @@ def crossref_container_titles(work_data: Dict[str, Any], *, include_short: bool 
         items = value if isinstance(value, list) else [value]
         titles.extend(item.strip() for item in items if isinstance(item, str) and item.strip())
     return list(dict.fromkeys(titles))
+
+
+# Conferences that citations and databases name in different ways.
+_CONFERENCE_NAMES = (
+    ('Neural Information Processing Systems', 'Advances in Neural Information Processing Systems', 'NeurIPS', 'NIPS'),
+    ('Computer Vision and Pattern Recognition', 'IEEE Conference on Computer Vision and Pattern Recognition',
+     'IEEE/CVF Conference on Computer Vision and Pattern Recognition', 'CVPR'),
+    ('International Conference on Machine Learning', 'ICML'),
+    ('International Conference on Learning Representations', 'ICLR'),
+)
+# OpenReview adds the kind of presentation: 'ICLR 2024 poster'.
+_PRESENTATION = re.compile(r'(?<=\d{4})\s+(?:poster|oral|spotlight)\b.*$', re.IGNORECASE)
+_PREPRINT_SERVER = re.compile(r'\W*(arxiv|corr|biorxiv|medrxiv|chemrxiv)\b', re.IGNORECASE)
+
+
+def _publisher_words(name: Any) -> set[str]:
+    """'Springer' and 'Springer Berlin Heidelberg' share every word of the shorter name."""
+    words = re.findall(r'\w+', name.casefold()) if isinstance(name, str) else []
+    return set(words) - {'and', 'co', 'gmbh', 'inc', 'ltd', 'sons', 'the', 'verlag'}
+
+
+def _preprint_server(venue: str) -> Optional[str]:
+    match = _PREPRINT_SERVER.match(venue)
+    return match and match[1].lower().replace('corr', 'arxiv')
+
+
+def record_venue_names(record: Dict[str, Any]) -> list[str]:
+    """Every venue name a database record itself carries, in any provider's shape."""
+    names = crossref_container_titles(record, include_short=True)
+
+    def add(value: Any) -> None:
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, dict):
+                for key in ('name', 'display_name', 'alternate_names'):
+                    add(item.get(key))
+            elif isinstance(item, str) and item.strip():
+                names.append(_PRESENTATION.sub('', item.strip()))
+
+    for key in ('venue', 'venue_candidates', 'journal', 'booktitle', 'publicationVenue', 'host_venue', 'event', 'institution'):
+        add(record.get(key))
+    location = record.get('primary_location')
+    add(location.get('source') if isinstance(location, dict) else None)
+    for group in _CONFERENCE_NAMES:
+        if any(venues_identity_match(name, known) for name in names for known in group):
+            names.extend(group)
+    return list(dict.fromkeys(names))
+
+
+def record_confirms_venue(cited_venue: Any, record: Dict[str, Any]) -> bool:
+    """Whether the record names the cited venue; False when it names none.
+
+    Stricter than the checkers' comparison, which only decides on a finding.
+    """
+    if not isinstance(cited_venue, str) or not cited_venue.strip():
+        return False
+    # A cited book names its publisher in the venue slot (see get_crossref_venue).
+    if resolve_publication_type(verified_data=record).publication_type == 'whole-book':
+        cited_words = _publisher_words(cited_venue)
+        for publisher in (record.get('publisher'), *(record.get('publisher_values') or ())):
+            words = _publisher_words(publisher)
+            if cited_words and words and (cited_words <= words or words <= cited_words):
+                return True
+    names = record_venue_names(record)
+    # Meetings of different years are different venues.
+    years, found_years = (set(re.findall(r'\b(?:19|20)\d{2}\b', text)) for text in (cited_venue, ' '.join(names)))
+    if years and found_years and years.isdisjoint(found_years):
+        return False
+    server = _preprint_server(cited_venue)
+    if server and server in map(_preprint_server, names):
+        return True
+    return matches_cited_venue(cited_venue, [
+        name for name in names if venue_place(cited_venue) == venue_place(name)
+        and (venues_identity_match(cited_venue, name) or not venues_name_different_titles(cited_venue, name))
+    ])
 
 
 def get_crossref_venue_candidates(

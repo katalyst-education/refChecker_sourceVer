@@ -66,11 +66,21 @@ export function reconcileCorrectionResponse(previous, updated, restoring = false
   return result
 }
 
-// The number printed beside a correction is the one the reader sees in the
-// References list and in the paper: the bibliography entry number when the
-// extractor recorded it, otherwise the zero-based row index plus one.
-export function correctionDisplayNumber(ref) {
-  const entry = ref?.extraction_provenance?.entry_number ?? ref?.entry_number
-  if (entry != null && String(entry) !== '') return entry
-  return typeof ref?.index === 'number' ? ref.index + 1 : '?'
+// A row position describes the UI, not a citation printed in the source.
+export function referenceLabel(ref, position = ref?.index) {
+  const sourceNumber = [ref?.extraction_provenance?.entry_number, ref?.entry_number]
+    .find(value => /^\d+$/.test(String(value).trim()) && Number.isSafeInteger(Number(value)) && Number(value) > 0) ?? null
+  const row = Number.isInteger(position) && position >= 0 ? position + 1 : null
+  const effectiveNumber = sourceNumber == null ? row ?? Infinity : Number(sourceNumber)
+  const displayNumber = sourceNumber == null ? row : String(sourceNumber).trim()
+  const fallbackHint = sourceNumber == null && row != null ? 'List position, not a citation number' : undefined
+  const entry = displayNumber == null ? 'Unnumbered reference' : '[' + displayNumber + ']'
+  const name = displayNumber == null ? entry : 'Reference ' + entry
+  const gridName = displayNumber == null ? entry : 'Reference ' + displayNumber + (fallbackHint ? ' (list position)' : '')
+  return { sourceNumber, effectiveNumber, entry, name, grid: displayNumber == null ? '—' : entry, gridName, fallbackHint }
+}
+
+// Sort display cells only; ties stay in the original document order.
+export function sortReferenceCells(cells) {
+  return [...cells].sort((a, b) => a.label.effectiveNumber - b.label.effectiveNumber)
 }

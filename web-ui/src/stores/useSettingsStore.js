@@ -17,13 +17,16 @@ export const useSettingsStore = create((set, get) => ({
   // Optional initial section name read by SettingsPanel when it opens
   // (set by callers that want to deep-link, e.g. the OnboardingBanner).
   initialSection: null,
+  // Counts openSettings() calls, so routing can tell a repeated request for
+  // the section that is already open from an unrelated store update.
+  openRequests: 0,
 
   /**
    * Open the settings panel. Pass a section name ('General', 'LLM',
    * 'API Keys', ...) to deep-link.
    */
   openSettings: (section) => {
-    set({ isSettingsOpen: true, initialSection: section || null })
+    set({ isSettingsOpen: true, initialSection: section || null, openRequests: get().openRequests + 1 })
     // Fetch latest settings when opening
     get().fetchSettings()
     get().fetchVersion()

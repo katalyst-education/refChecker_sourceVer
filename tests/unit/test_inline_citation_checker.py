@@ -6,6 +6,7 @@ from backend.inline_citation_checker import (
     inline_citation_report,
     renumber_preview,
 )
+from refchecker.core.inline_citation_checker import citation_numbering_summary
 
 
 # --------------------------------------------------------------------------- #
@@ -145,9 +146,9 @@ def test_out_of_order_detected():
     assert any(o["ref_index"] == 2 for o in ooo)
 
 
-def test_alphabetical_bibliography_suppresses_out_of_order():
+def test_alphabetical_bibliography_reports_out_of_order():
     # Reference list sorted by author surname (Adams, Brown, Clark, Davis, Evans);
-    # non-ascending first mention is CORRECT for alphabetical numbering.
+    # the first mentions must still ascend.
     refs = [
         {"index": 1, "title": "A", "authors": ["Adams, J"]},
         {"index": 2, "title": "B", "authors": ["Brown, K"]},
@@ -163,8 +164,11 @@ def test_alphabetical_bibliography_suppresses_out_of_order():
     )
     report = inline_citation_report(body, refs)
     assert report["abstained"] is False
-    # Out-of-order must be suppressed for alphabetical-by-author numbering.
-    assert "out_of_order" not in _types(report)
+    assert [(issue["ref_index"], issue["severity"]) for issue in _issues_of(report, "out_of_order")] == [
+        (1, "medium"), (2, "medium"), (4, "medium"),
+    ]
+    assert report["counts"]["out_of_order"] == 3
+    assert citation_numbering_summary(report) == "Citation numbering: 3 issues found"
 
 
 # --------------------------------------------------------------------------- #
@@ -491,12 +495,11 @@ def test_uncited_coverage_gate_suppresses_low_recall():
 
 
 # --------------------------------------------------------------------------- #
-# Ordering-consistency check (alphabetical vs order-of-appearance)            #
+# Ordering consistency by first occurrence                                   #
 # --------------------------------------------------------------------------- #
 
 def _nonalpha_refs(n):
-    # Surnames deliberately NOT in alphabetical order so _looks_alphabetical is
-    # False and the appearance-order convention can be judged.
+    # Include a bibliography whose first authors are not alphabetically sorted.
     names = ["Zegna", "Apexx", "Mintz", "Delos", "Yara", "Bronn", "Quill", "Ferro"]
     return [{"index": i + 1, "title": f"Ref {i + 1}", "authors": [f"{names[i % len(names)]} {chr(65 + i)}"]}
             for i in range(n)]
@@ -512,8 +515,7 @@ def test_ordering_appearance_ascending_is_consistent():
 
 
 def test_ordering_appearance_inversion_is_inconsistent():
-    # First-mention order 1,3,2,4 (not ascending) and the list is NOT alphabetical
-    # -> the numbering matches neither convention.
+    # First-mention order 1,3,2,4 is not ascending.
     body = "We use [1] and then [3], later [2], and finally [4] across the experiments here."
     rep = inline_citation_report(body, _nonalpha_refs(4))
     assert rep["abstained"] is False
@@ -522,15 +524,28 @@ def test_ordering_appearance_inversion_is_inconsistent():
     assert rep["counts"]["ordering_inconsistent"] == 1
 
 
-def test_ordering_alphabetical_is_consistent_and_suppresses_out_of_order():
+@pytest.mark.parametrize("first_mentions, consistent, out_of_order", [
+    ((3, 1, 4, 2, 5), False, 2),
+    ((5, 4, 3, 2, 1), False, 4),
+    ((1, 2, 3, 4, 5), True, 0),
+])
+def test_ordering_alphabetical_is_judged_by_first_occurrence(first_mentions, consistent, out_of_order):
     refs = [{"index": i + 1, "title": f"Ref {i + 1}", "authors": [f"{s} {chr(65 + i)}"]}
             for i, s in enumerate(["Adams", "Brown", "Clark", "Davis", "Evans"])]
-    body = "See [3] and [1], also [4], then [2], and finally [5] in the discussion section."
+    body = "See [{}] and [{}], also [{}], then [{}], and finally [{}] in the discussion section.".format(*first_mentions)
     rep = inline_citation_report(body, refs)
     assert rep["abstained"] is False
-    assert rep["ordering"]["convention"] == "alphabetical"
-    assert rep["ordering"]["consistent"] is True
-    assert all(i["type"] != "out_of_order" for i in rep["issues"])
+    assert rep["ordering"]["convention"] == "appearance"
+    assert rep["ordering"]["consistent"] is consistent
+    assert rep["counts"]["ordering_inconsistent"] == int(not consistent)
+    assert len(_issues_of(rep, "out_of_order")) == out_of_order
+
+
+def test_ordering_inversion_with_three_markers_is_inconsistent():
+    body = "We rely on [2], [1] and [3] throughout the analysis and the discussion of methods."
+    rep = inline_citation_report(body, _nonalpha_refs(3))
+    assert rep["ordering"]["consistent"] is False
+    assert rep["counts"]["ordering_inconsistent"] == 1
 
 
 def test_ordering_ambiguous_when_too_few_markers():
@@ -648,6 +663,133 @@ def test_alpha_key_duplicate_key():
     assert "duplicate" in _types(rep)
     dups = _issues_of(rep, "duplicate")
     assert any("[Smi04]" == d["marker"] for d in dups)
+
+
+_PRINTED_REFS = [
+    {"index": 1, "title": "Art of Programming", "authors": ["Donald Knuth"], "year": 1997},
+    {"index": 2, "title": "Compilers", "authors": ["A. Aho", "J. Hopcroft", "J. Ullman"], "year": 1974},
+    {"index": 3, "title": "Algorithms", "authors": ["T. Cormen"], "year": 2009},
+    {"index": 4, "title": "Concrete", "authors": ["R. Graham"], "year": 1994},
+]
+_SMITH_REFS = [
+    {"index": 5, "title": "First Smith paper", "authors": ["A. Smith"], "year": 2004},
+    {"index": 6, "title": "Second Smith paper", "authors": ["A. Smith"], "year": 2004},
+]
+# The keys of these cannot be derived from the parsed names: "ag", "nn".
+_EXAMPLE_REFS = [
+    {"index": 5, "title": "First page", "authors": ["Example AG"], "year": 2020},
+    {"index": 6, "title": "Second page", "authors": ["Example AG"], "year": 2020},
+    {"index": 7, "title": "Synthetic forces and self assembly", "authors": ["B. Ninham", "P. Lo Nostro"], "year": 2010},
+]
+_PRINTED = (
+    "[AHU74] Aho, A.; Hopcroft, J.; Ullman, J.: Compilers. 1974.\n"
+    "[Cor09] Cormen, T.: Algorithms. 2009.\n"
+    "[Gra94] Graham, R.: Concrete. 1994.\n"
+    "[Knu97] Knuth, D.: Art of Programming. 1997.\n"
+)
+_SMITH_A = "[Smi04a] Smith, A.: First Smith paper. 2004.\n"
+_SMITH_B = "[Smi04b] Smith, A.: Second Smith paper. 2004.\n"
+_EXAMPLES = (
+    "[Exa20a] Example AG: First page. https://example.org/a. 2020.\n"
+    "[Exa20b] Example AG: Second\npage. https://example.org/b. 2020.\n"
+    "[NLN10]\nNinham, B.; Lo Nostro, P.: Synthetic forces and self assem-\nbly. 2010.\n"
+)
+
+
+def _printed_report(cited, printed, refs, heading="References"):
+    body = f"We cite [Knu97], [AHU74], [Cor09] and [Gra94] in the running text of this work, and {cited}."
+    return inline_citation_report(f"{body}\n\n{heading}\n{printed}", _PRINTED_REFS + refs)
+
+
+def _found(report):
+    assert (report["scheme"], report["abstained"]) == ("alpha-key", False)
+    return [(issue["type"], issue["marker"] or issue["ref_index"]) for issue in report["issues"]]
+
+
+@pytest.mark.parametrize("heading", ["References", "Literaturverzeichnis", "12 Sources used"])
+def test_alpha_key_printed_before_the_title_of_a_reference_is_defined(heading):
+    report = _printed_report("[Exa20a], [Exa20b] and [NLN10]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS, heading)
+    assert _found(report) == []
+
+
+def test_alpha_keys_of_one_author_and_year_are_told_apart_by_the_printed_letter():
+    assert _found(_printed_report("[Smi04a] and [Smi04b]", _PRINTED + _SMITH_A + _SMITH_B, _SMITH_REFS)) == []
+
+
+def test_alpha_keys_survive_a_running_head_between_the_entries():
+    printed = _PRINTED + _SMITH_A + "12\nReferences\n" + _SMITH_B
+    assert _found(_printed_report("[Smi04a] and [Smi04b]", printed, _SMITH_REFS)) == []
+
+
+@pytest.mark.parametrize("after", [
+    "\nAppendix A\nSource Energy Length\n[Xyz99] 12.5 1.3\n[Knu97] 11.0 1.2\n",
+    "\nA Messwerte\nQuelle Wert\n[Xyz99] 12,5 13,1\n",
+    "\nTabellen\n[Xyz99] Das ist ein Wert.\n",
+    "\nAppendix\nas in\n[Xyz99]  and more.\n",
+    "\nAppendix\n[Xyz99] The proof follows from this.\n",
+])
+@pytest.mark.parametrize("heading", ["References", "Literaturverzeichnis"])
+def test_alpha_key_missing_from_the_list_is_undefined_wherever_else_it_stands(heading, after):
+    assert _found(_printed_report("[Xyz99]", _PRINTED + after, [], heading)) == [("undefined", "[Xyz99]")]
+
+
+def test_alpha_key_at_a_line_start_of_the_body_is_not_an_entry():
+    report = _printed_report("more.\n[Xyz99] Another sentence starts with its source", _PRINTED, [])
+    assert _found(report) == [("undefined", "[Xyz99]")]
+
+
+def test_alpha_key_of_an_entry_that_was_not_extracted_stays_undefined():
+    report = _printed_report("[Exa20a] and [Exa20b]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS[:1])
+    assert _found(report) == [("undefined", "[Exa20b]")]
+
+
+@pytest.mark.parametrize("entry", [
+    "[Rev20] Example AG: First page revisited. 2020.\n",
+    "[Rev20] Example AG: Review of First page. 2020.\n",
+    "[Rev20] Example AG: Review of “First page”. 2020.\n",
+    "[Rev21] Example AG: First page. 2021.\n",
+])
+def test_a_title_inside_another_entry_does_not_define_its_key(entry):
+    key = entry.split()[0]
+    assert ("undefined", key) in _found(_printed_report(key, _PRINTED + _EXAMPLES + entry, _EXAMPLE_REFS))
+
+
+def test_a_short_title_without_a_year_does_not_define_a_key():
+    refs = [{"index": 5, "title": "Introduction", "authors": ["Example AG"]}]
+    report = _printed_report("[Exa20]", _PRINTED + "[Exa20] Example AG: Introduction. 2020.\n", refs)
+    assert _found(report) == [("undefined", "[Exa20]")]
+
+
+@pytest.mark.parametrize("printed", [
+    _SMITH_A + "[Smi04b]Smith, A.: Second. 2004.\n",
+    _SMITH_A.strip() + " [Smi04b] Smith, A.: Second. 2004.\n",
+    "",
+])
+def test_alpha_keys_without_a_confirmed_title_are_judged_by_author_and_year(printed):
+    found = _found(_printed_report("[Smi04a] and [Smi04b]", _PRINTED + printed, _SMITH_REFS))
+    assert [kind for kind, _marker in found] == ["duplicate"]
+
+
+def test_a_key_printed_for_two_references_is_ambiguous():
+    printed = _PRINTED + _SMITH_A.replace("04a", "04") + _SMITH_B.replace("04b", "04")
+    assert _found(_printed_report("[Smi04]", printed, _SMITH_REFS)) == [("duplicate", "[Smi04]")]
+
+
+def test_a_reference_cited_by_its_printed_key_is_not_reported_as_uncited():
+    report = _printed_report("[Exa20a] and [NLN10]", _PRINTED + _EXAMPLES, _EXAMPLE_REFS)
+    assert _found(report) == [("uncited", 6)]
+
+
+def test_printed_keys_do_not_turn_an_abstention_into_errors():
+    """Most keys of this list cannot be derived, so one that is not confirmed may just be read differently."""
+    refs = [{"index": 5 + n, "title": f"{word} page about widgets", "authors": ["Example AG"], "year": 2020}
+            for n, word in enumerate(("First", "Second", "Third", "Fourth", "Fifth", "Sixth"))]
+    keys = [f"[Exa20{letter}]" for letter in "abcdef"]
+    keys = [key.replace("Exa", stem) for key, stem in zip(keys, ("Exa", "Web", "Net", "Org", "Std", "Doc"))]
+    printed = "".join(f"{key} Example AG: {ref['title']}. 2020.\n" for key, ref in zip(keys, refs))
+    assert _found(_printed_report(", ".join(keys), _PRINTED + printed, refs)) == []
+    refs[5] = {**refs[5], "title": "A title that was read differently"}
+    assert _printed_report(", ".join(keys), _PRINTED + printed, refs)["abstained"]
 
 
 def test_alpha_letter_form_abstains():

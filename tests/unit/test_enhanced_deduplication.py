@@ -111,6 +111,35 @@ class TestEnhancedDeduplication:
         # Should be considered duplicates because titles match (primary criterion)
         assert len(unique_refs) == 1
     
+    @pytest.mark.parametrize('first, second', [
+        ("Ada Adler*Carl Chen#Introduction#Journal A#2017#", "Ben Baker#Introduction#Journal B#2019#"),
+        # Without a venue the year moves into the venue segment
+        ("Ada Adler#Introduction##2017#", "Ben Baker#Introduction##2019#https://example.org/b"),
+        ("A. Adler#Introduction#Journal A#2017a", "B. Baker#Introduction#Journal B#2019"),
+    ])
+    def test_same_title_with_other_authors_and_other_year_is_kept(self, first, second):
+        """Two works may share a title; both must survive"""
+        references = self.checker._process_llm_extracted_references([first, second, first])
+
+        assert [ref['year'] for ref in references] == [2017, 2019]
+
+    @pytest.mark.parametrize('copy', [
+        "Ada Adler*Carl Chen#Introduction#Journal A#2017#",
+        "#Introduction#Journal A#2017#",  # chunk starts after the authors
+        "#Introduction#Journal A#2019#",
+        "Ben Baker#Introduction#Journal A##",  # chunk ends before the year
+        "Ada Adler#Introduction##",
+        "arl Chen#Introduction#Journal A#2017#",  # chunk starts inside a name
+        "Adler, A.*Chen, C.#Introduction#Journal A#2018#",  # same people, other notation
+        "et al.#Introduction#Journal A#2018#",
+    ])
+    def test_copy_from_an_overlapping_chunk_is_still_merged(self, copy):
+        """Missing or differently written details do not contradict the full entry"""
+        full = "Ada Adler*Carl Chen#Introduction#Journal A#2017#"
+
+        assert self.checker._deduplicate_references_with_segment_matching([full, copy]) == [full]
+        assert self.checker._deduplicate_references_with_segment_matching([copy, full]) == [copy]
+
     def test_segment_parsing(self):
         """Test that reference segment parsing works correctly"""
         ref_str = "John Smith, Jane Doe # A Survey of ML # JMLR # 2020"

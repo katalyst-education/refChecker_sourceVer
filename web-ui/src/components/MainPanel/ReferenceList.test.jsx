@@ -43,10 +43,18 @@ const rowFor = (text) => within(screen.getByText(text).parentElement)
 beforeEach(() => {
   vi.clearAllMocks()
   useHistoryStore.setState({
-    selectedCheckId: 17, selectedCheck: { id: 17, results: [last, first, second] }, history: [], detailCache: {},
+    selectedCheckId: 17, selectedCheck: { id: 17, status: 'completed', results: [last, first, second] }, history: [], detailCache: {},
   })
   useCheckStore.setState({ currentCheckId: null, statusFilter: [] })
   useReferenceSearchStore.setState({ operations: {} })
+})
+
+it('visibly labels the suggestion citation-style picker', () => {
+  render(<SavedReferenceList />)
+
+  const picker = screen.getByRole('combobox', { name: /^Citation style/ })
+  expect(picker.labels).toHaveLength(1)
+  expect(picker.labels[0]).toBeVisible()
 })
 
 it('files citations in document order and returns a searched citation to its original place', async () => {
@@ -75,4 +83,28 @@ it('files citations in document order and returns a searched citation to its ori
   expect(citations()).toEqual(['3. Third citation'])
   rerender(<SavedReferenceList />)
   expect(citations()).toEqual(['1. First citation', '2. Second citation'])
+})
+
+it('disables Remove and Undo in the legacy list until the check is terminal', () => {
+  useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'in_progress',
+    removed_references: [{ position: 3, reference: { ref_uid: 'removed', title: 'Removed example' } }],
+  } }))
+  render(<SavedReferenceList />)
+  const remove = rowFor('1. First citation').getByRole('button', { name: 'Remove', exact: true })
+  const undo = screen.getByRole('button', { name: /Removed example/ })
+  expect(remove).toBeDisabled()
+  expect(undo).toBeDisabled()
+  act(() => useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'cancelled' } })))
+  expect(remove).toBeEnabled()
+  expect(undo).toBeEnabled()
+})
+
+it('offers no Remove or Edit metadata for references a cancelled check never checked', () => {
+  const unchecked = { index: 1, ref_uid: 'unchecked', title: 'Unchecked citation', status: 'pending' }
+  useHistoryStore.setState(state => ({ selectedCheck: { ...state.selectedCheck, status: 'cancelled', results: [first, unchecked] } }))
+  render(<SavedReferenceList />)
+  expect(rowFor('2. Unchecked citation').getByRole('button', { name: 'Remove', exact: true })).toBeDisabled()
+  expect(rowFor('2. Unchecked citation').getByRole('button', { name: 'Edit metadata' })).toBeDisabled()
+  expect(rowFor('1. First citation').getByRole('button', { name: 'Remove', exact: true })).toBeEnabled()
+  expect(rowFor('1. First citation').getByRole('button', { name: 'Edit metadata' })).toBeEnabled()
 })

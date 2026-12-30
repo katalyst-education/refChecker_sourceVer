@@ -1,19 +1,22 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import { useShallow } from 'zustand/react/shallow'
 import * as api from '../../utils/api'
-import { logger } from '../../utils/logger'
 import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import Button from '../common/Button'
+import DetailButton from '../Detail/DetailButton'
+import { ShareIcon } from '../Detail/DetailIcons'
 import ShareModal from '../Modals/ShareModal'
 import ActionPanelGrid from './ActionPanelGrid'
 import ArticleAssistant from './ArticleAssistant'
 import ReferenceReextractionButton from './ReferenceReextractionButton'
+import useCancelCheck from '../../hooks/useCancelCheck'
 import DocumentViewer from './DocumentViewer'
+import { buildCitationViewerSpans } from '../../utils/citationViewer'
 
 // API base URL for thumbnails - use empty string to use relative URLs via Vite proxy
 const API_BASE = ''
@@ -38,29 +41,6 @@ const extractionValueStyle = { color: 'var(--color-text-secondary)', fontWeight:
 //     flashes that entry INSIDE the same PDF (hyperlinking to the reference list
 //     in-document) rather than switching a React tab.
 // Returns [] for no target so callers can render nothing without branching.
-function buildCitationViewerSpans(citationTarget) {
-  if (!citationTarget?.text) return []
-  const hasRefTitle = !!citationTarget.refTitle
-  const spans = [{
-    quote: citationTarget.text,
-    status: citationTarget.status,
-    refId: citationTarget.refId,
-    refTitle: citationTarget.refTitle,
-    label: citationTarget.label,
-    refEntryIndex: hasRefTitle ? 1 : undefined,
-  }]
-  if (hasRefTitle) {
-    spans.push({
-      quote: citationTarget.refTitle,
-      refId: citationTarget.refId,
-      refTitle: citationTarget.refTitle,
-      label: 'Reference-list entry',
-      kind: 'ref-entry',
-    })
-  }
-  return spans
-}
-
 // Raster page-image overlay for preview and search.
 function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount, onClose, onPreviewError }) {
   // Seeded from the parent's prefetched probe when available so the overlay
@@ -80,18 +60,66 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   const findInputRef = useRef(null)
   const scrollRef = useRef(null)
   const pageRefs = useRef([])
+  const zoomAnchor = useRef(null)
+  const zoomLevel = useRef(1)
 
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
-  const zoomIn = () => setZoom(z => Math.min(ZOOM_MAX, +(z + ZOOM_STEP).toFixed(2)))
-  const zoomOut = () => setZoom(z => Math.max(ZOOM_MIN, +(z - ZOOM_STEP).toFixed(2)))
+  // Zooms and keeps the visible search match, or else the centre of the window, where it is.
+  const zoomTo = (level) => {
+    // Several events can arrive before the next rendering, so the level is not read from the state.
+    if (typeof level === 'function') level = level(zoomLevel.current)
+    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, +level.toFixed(3)))
+    if (next === zoomLevel.current) return
+    zoomLevel.current = next
+    const view = scrollRef.current
+    if (view && pageRefs.current.length) {
+      const { left, top } = view.getBoundingClientRect()
+      const right = left + view.clientWidth, bottom = top + view.clientHeight
+      let x = (left + right) / 2, y = (top + bottom) / 2
+      let anchorPage = null
+      // Use the rendered PDF location, not the page estimated from the text offset.
+      for (const mark of view.querySelectorAll('[data-find-match]')) {
+        const box = mark.getBoundingClientRect()
+        const l = Math.max(left, box.left), r = Math.min(right, box.right)
+        const t = Math.max(top, box.top), b = Math.min(bottom, box.bottom)
+        if (l >= r || t >= b) continue
+        x = (l + r) / 2
+        y = (t + b) / 2
+        anchorPage = mark.closest('[data-page-index]')
+        break
+      }
+      anchorPage ||= pageRefs.current.find(el => el?.getBoundingClientRect().bottom >= y) ?? pageRefs.current.at(-1)
+      const box = anchorPage?.getBoundingClientRect()
+      if (box?.width && box.height) {
+        zoomAnchor.current = { page: anchorPage, x, y, u: (x - box.left) / box.width, v: (y - box.top) / box.height }
+      }
+    }
+    setZoom(next)
+  }
+  const zoomIn = () => zoomTo(zoom + ZOOM_STEP)
+  const zoomOut = () => zoomTo(zoom - ZOOM_STEP)
+  useLayoutEffect(() => {
+    const anchor = zoomAnchor.current
+    zoomAnchor.current = null
+    if (!anchor) return
+    const { left, top, width, height } = anchor.page.getBoundingClientRect()
+    scrollRef.current?.scrollBy({
+      left: left + anchor.u * width - anchor.x,
+      top: top + anchor.v * height - anchor.y,
+      behavior: 'instant', // Do not animate the compensation with the viewer's smooth scrolling.
+    })
+  }, [zoom])
   // R31: trackpad/touch pinch-to-zoom on the per-ref overlay page image, via the
   // SAME shared hook the native DocumentViewer uses (ctrl+wheel + WebKit gesture
   // events, non-passive so the browser's own page zoom never engages).
-  useGesturePinchZoom(scrollRef, setZoom, { min: ZOOM_MIN, max: ZOOM_MAX })
-  // Image sizing: at 100% fit to viewport; when zoomed, grow past the
-  // viewport and let the (now two-axis) scroll container pan.
+  const pinchTo = useRef(null)
+  useLayoutEffect(() => { pinchTo.current = zoomTo })
+  const [pinchZoom] = useState(() => (update) => pinchTo.current(update))
+  useGesturePinchZoom(scrollRef, pinchZoom, { min: ZOOM_MIN, max: ZOOM_MAX })
+  // Image sizing: at 100% fit to the viewport width; when zoomed, grow past
+  // the viewport and let the (now two-axis) scroll container pan.
   const imgStyle = zoom === 1
-    ? { maxWidth: '95vw', maxHeight: '92vh', objectFit: 'contain' }
+    ? { maxWidth: '95vw', objectFit: 'contain' }
     : { width: `${Math.round(zoom * 90)}vw`, maxWidth: 'none', height: 'auto', objectFit: 'contain' }
 
   useEffect(() => {
@@ -136,10 +164,12 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   // Recompute matches when the query changes. Estimate each match's page from
   // its character offset (chars are roughly evenly distributed across pages).
   useEffect(() => {
-    const q = (findQuery || '').trim().toLowerCase()
+    // PDF text can hold ligatures ("ﬂ") and other compatibility forms; the server finds them as well.
+    const plain = value => value.normalize('NFKC').toLowerCase()
+    const q = plain((findQuery || '').trim())
     const text = docTextRef.current
     if (q.length < 2 || !text) { setMatches([]); setCurrentMatch(0); return }
-    const lower = text.toLowerCase()
+    const lower = plain(text)
     const pages = Math.max(1, pageCount || 1)
     const out = []
     let i = 0
@@ -159,7 +189,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   }
 
   // Show WHERE the query is on the page (not just which page): locate it on the
-  // native pages via PyMuPDF search and highlight the rects (debounced).
+  // native pages via the server's PDF search and highlight the rects (debounced).
   useEffect(() => {
     const q = (findQuery || '').trim()
     setFindHl({})
@@ -178,7 +208,11 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
             }
           }
           setFindHl(byPage)
-          if (firstPage !== null) setTimeout(() => jumpToPage(firstPage), 60)
+          if (firstPage !== null) setTimeout(() => {
+            const mark = pageRefs.current[firstPage]?.querySelector('[data-find-match]')
+            if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            else jumpToPage(firstPage)
+          }, 60)
         })
         .catch(() => { /* find-highlight is best-effort; ignore lookup errors */ })
     }, 350)
@@ -224,7 +258,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
       if (e.key === 'Escape') { if (findOpen) { setFindOpen(false); setFindQuery('') } else onClose() }
       else if (e.key === '+' || e.key === '=') { zoomIn() }
       else if (e.key === '-' || e.key === '_') { zoomOut() }
-      else if (e.key === '0') { setZoom(1) }
+      else if (e.key === '0') { zoomTo(1) }
       else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         if (pageCount > 1) jumpToPage(Math.min(activePage + 1, pageCount - 1))
       } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
@@ -233,7 +267,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [activePage, pageCount, findOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activePage, pageCount, findOpen, zoom]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const multiPage = pageCount && pageCount > 1
 
@@ -298,7 +332,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
           zoom={zoom}
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}
-          onReset={() => setZoom(1)}
+          onReset={() => zoomTo(1)}
           min={ZOOM_MIN}
           max={ZOOM_MAX}
           dark
@@ -354,6 +388,8 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
         ) : multiPage ? (
           <div
             className="flex flex-col items-center gap-3 py-8 px-4"
+            // Enclose wide pages so the left edge stays horizontally scrollable.
+            style={zoom > 1 ? { width: 'max-content', minWidth: '100%' } : undefined}
             onClick={(e) => e.stopPropagation()}
           >
             {Array.from({ length: pageCount }, (_, i) => (
@@ -369,7 +405,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
                 />
                 {/* Find-query highlight overlay (yellow) — shows where it is. */}
                 {(findHl[i] || []).map(([x0, y0, x1, y1], ri) => (
-                  <div key={`find-${ri}`} title="Search match"
+                  <div key={`find-${ri}`} title="Search match" data-find-match
                     style={{
                       position: 'absolute', left: `${x0 * 100}%`, top: `${y0 * 100}%`,
                       width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,
@@ -389,7 +425,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
             <img
               src={previewUrl || thumbnailUrl}
               alt="Paper preview"
-              style={imgStyle}
+              style={zoom === 1 ? { ...imgStyle, maxHeight: '92vh' } : imgStyle}
               className="rounded-lg shadow-2xl"
               onError={(e) => {
                 const image = e.currentTarget
@@ -620,7 +656,8 @@ function renderSourceMethodLine({
     )
   }
 
-  if (lowerKind === 'text' && checkId) {
+  // Converted uploads have a text bibliography, but use the uploaded-file link below.
+  if (lowerKind === 'text' && sourceType !== 'file' && checkId) {
     return (
       <p 
         className="text-sm"
@@ -669,8 +706,6 @@ export default function StatusSection({ reextraction }) {
     currentCheckId,
     sessionId,
     stats: checkStoreStats,
-    cancelCheck: storeCancelCheck,
-    setError,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     statusMessage: s.statusMessage,
@@ -681,10 +716,9 @@ export default function StatusSection({ reextraction }) {
     currentCheckId: s.currentCheckId,
     sessionId: s.sessionId,
     stats: s.stats,
-    cancelCheck: s.cancelCheck,
-    setError: s.setError,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, updateHistoryProgress, history } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, history } = useHistoryStore()
+  const { cancel: cancelViewedCheck } = useCancelCheck()
 
   // Get the history item for the current check (may have the correct title from addToHistory)
   const historyItem = history.find(h => h.id === selectedCheckId)
@@ -828,7 +862,7 @@ export default function StatusSection({ reextraction }) {
   }, [citationRequest?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The locatable spans handed to DocumentViewer for the citation view.
-  const citationSpans = buildCitationViewerSpans(citationTarget)
+  const citationSpans = useMemo(() => buildCitationViewerSpans(citationTarget), [citationTarget])
   const closeCitationViewer = () => { setCitationTarget(null); clearCitationRequest() }
 
   // Close thumbnail overlay on Escape key
@@ -1320,7 +1354,7 @@ export default function StatusSection({ reextraction }) {
           {renderThumbnail()}
           <div className="flex-1 min-w-0">
             {displayTitle && (
-              <h3
+              <p
                 className="font-medium"
                 style={{
                   color: 'var(--color-text-primary)',
@@ -1329,7 +1363,7 @@ export default function StatusSection({ reextraction }) {
                 }}
               >
                 {displayTitle}
-              </h3>
+              </p>
             )}
             {/* Hide source info for pasted text since it shows the file path or text content */}
             {sourceInfo && thumbnailInfo?.type !== 'text' && (
@@ -1459,50 +1493,17 @@ export default function StatusSection({ reextraction }) {
               size="pill"
               variant="outline"
               style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}
-              onClick={async () => {
-                if (!viewedCheckSessionId) return
-                try {
-                  logger.info('StatusSection', `Cancelling check ${viewedCheckSessionId}`)
-                  await api.cancelCheck(viewedCheckSessionId)
-                  // Update history item status
-                  if (selectedCheckId) {
-                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                  }
-                  // Only update checkStore if cancelling the current session
-                  if (viewedCheckSessionId === sessionId) {
-                    storeCancelCheck()
-                  }
-                } catch (error) {
-                  logger.error('StatusSection', 'Failed to cancel', error)
-                  // Still mark as cancelled since the check may have already finished
-                  if (selectedCheckId) {
-                    updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                  }
-                  if (viewedCheckSessionId === sessionId) {
-                    storeCancelCheck()
-                  }
-                  setError(error.response?.data?.detail || error.message || 'Failed to cancel')
-                }
-              }}
+              onClick={cancelViewedCheck}
             >
               Cancel
             </Button>
           )}
         </div>
         {isCompleted && (
-          <button
-            type="button"
-            onClick={() => setShowShare(true)}
-            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-            style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
-            title="Download these results as HTML, PDF, Markdown, or Word"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-            </svg>
+          <DetailButton kind="primary" icon={ShareIcon} className="ml-auto" onClick={() => setShowShare(true)}
+            title="Download these results as HTML, PDF, Markdown, or Word">
             Share results
-          </button>
+          </DetailButton>
         )}
         {feedback && (
           <div className="w-full min-w-0 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>

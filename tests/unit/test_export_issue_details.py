@@ -6,6 +6,7 @@ import unicodedata
 import zipfile
 
 import pytest
+from pypdf import PdfReader
 
 from backend import export
 
@@ -42,9 +43,7 @@ def _text(body, fmt):
             xml = z.read('word/document.xml').decode('utf8')
         return re.sub(r'<[^>]+>', ' ', xml)
     if fmt == 'pdf':
-        fitz = pytest.importorskip('fitz')
-        with fitz.open(stream=body, filetype='pdf') as doc:
-            return ' '.join(page.get_text() for page in doc)
+        return ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(body)).pages)
     return body if isinstance(body, str) else body.decode('utf8', 'ignore')
 
 
@@ -63,6 +62,61 @@ def test_complete_report_includes_summary_and_all_reference_details(fmt, batch):
     assert 'Issues to address' not in text
     for detail in ALL_DETAILS:
         assert detail in text
+
+
+@pytest.mark.parametrize('fmt', ['html', 'md'])
+@pytest.mark.parametrize('with_summary', [False, True])
+def test_verdict_counts_the_warning_references_the_summary_counts(fmt, with_summary):
+    """A reference with only a minor warning is still one of the warnings."""
+    check = {
+        'references': [
+            {'title': 'First warning', 'warnings': [{'warning_type': 'doi'}]},
+            {'title': 'Second warning', 'warnings': [{'warning_type': 'url'}]},
+            {'title': 'Minor warning', 'warnings': [{'warning_type': 'year'}]},
+            {'title': 'Verified reference', 'status': 'verified'},
+        ],
+    }
+    # With and without the summary the web UI passes along (R48).
+    summary = {
+        'totalRefs': 4,
+        'references': {'verified': 1, 'warnings': 3},
+    } if with_summary else None
+    body, _, _ = export.render_export(check, fmt, summary=summary)
+
+    report = _text(body, fmt)
+    assert '3 of 4 references have warnings to review; 1 verified.' in report
+    if fmt == 'md':
+        assert '| Warnings | 3 |' in report
+    else:
+        assert '<div class="num">3</div><div class="lbl">warnings</div>' in report
+
+
+def test_verdict_names_minor_warnings_only_when_all_are_minor():
+    stats = {'total': 4, 'verified': 1, 'warning': 3}
+    assert export._verdict({**stats, 'warning_major': 0}) == (
+        '3 of 4 references have only minor warnings; 1 verified.', 'low')
+    assert export._verdict({**stats, 'warning_major': 1}) == (
+        '3 of 4 references have warnings to review; 1 verified.', 'medium')
+
+
+@pytest.mark.parametrize('fmt', ['html', 'md', 'pdf', 'docx'])
+@pytest.mark.parametrize('batch', [False, True])
+def test_report_distinguishes_unavailable_sources_from_an_answered_no_match(fmt, batch):
+    detail = 'Paper not found by any checker'
+    check = {'references': [
+        {'title': title, 'index': index, 'status': 'unverified', 'errors': [
+            {'error_type': 'unverified', 'error_details': detail, 'verification_reason': reason},
+        ]}
+        for index, (title, reason) in enumerate([
+            ('Provider failure', 'provider_failure'), ('Time expired', 'timeout'), ('No match', 'no_match'),
+        ], start=1)
+    ]}
+    render = export.render_batch_export if batch else export.render_export
+    body, _, _ = render([check] if batch else check, fmt)
+    report = ' '.join(unicodedata.normalize('NFKC', _text(body, fmt)).split())
+    assert report.count('Source unavailable') == 2
+    assert report.count(detail) == 1
+    assert 'Vorläufig' not in report
 
 
 class TestFindingsAreNeverSilentlyDropped:

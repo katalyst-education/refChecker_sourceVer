@@ -83,6 +83,8 @@ def supported_institutional_citation(reference, record):
 
 
 def _frontmatter(url):
+    from refchecker.utils import pdfium
+
     now = time.monotonic()
     with _LOCK:
         cached = _CACHE.get(url)
@@ -91,10 +93,10 @@ def _frontmatter(url):
     text = None
     try:
         from refchecker.utils.url_utils import download_pdf_bytes
-        import fitz
         data = download_pdf_bytes(url, timeout=8, max_retry_seconds=0)
-        with fitz.open(stream=data, filetype='pdf') as doc:
-            text = '\n'.join(doc[index].get_text() for index in range(min(4, len(doc))))[:32000]
+        text = pdfium.extract_text(data, stop=4)[:32000]
+    except pdfium.PdfiumUnavailable:
+        raise  # The worker may be available on the next try.
     except Exception:
         pass
     with _LOCK:
@@ -106,6 +108,8 @@ def _frontmatter(url):
 
 def resolve_institutional_authorship(reference, record):
     """Inspect a matched report's deposited OA PDF for its institutional self-citation."""
+    from refchecker.utils import pdfium
+
     if not isinstance(record, dict):
         return record
     diff = record.get('_author_list_diff') or {}
@@ -124,9 +128,14 @@ def resolve_institutional_authorship(reference, record):
             location = data.get(field) or {}
             if isinstance(location, dict):
                 urls.append(location.get('pdf_url'))
+    unavailable = False
     for url in dict.fromkeys(value for value in urls if isinstance(value, str) and value):
-        text = _frontmatter(url)
+        try:
+            text = _frontmatter(url)
+        except pdfium.PdfiumUnavailable as error:
+            unavailable = True
+            text = error.text[:32000]
         evidence = recommended_citation_evidence(reference, record, text, url) if text else None
         if evidence:
             return {**record, '_institutional_author_evidence': deepcopy(evidence)}
-    return record
+    return {**record, '_institutional_pdf_unavailable': True} if unavailable else record

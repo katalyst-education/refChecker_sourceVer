@@ -1,0 +1,23 @@
+@use 'sass:meta';
+
+@layer carbon {
+  @include meta.load-css('@carbon/react/scss/layout');
+  @include meta.load-css('@carbon/react/scss/zone');
+  @include meta.load-css('@carbon/react/scss/components/button');
+}
+
+// Square icon-only footprint without hasIconOnly, which would need tooltip/popover styles.
+@layer components {
+  .sv-shell-menu-button.cds--btn {
+    justify-content: center;
+    inline-size: 2rem;
+    min-inline-size: 2rem;
+    padding: 0;
+    color: var(--cds-icon-primary, currentColor);
+  }
+
+  .sv-shell-menu-button .cds--btn__icon {
+    position: static;
+    margin: 0;
+  }
+}

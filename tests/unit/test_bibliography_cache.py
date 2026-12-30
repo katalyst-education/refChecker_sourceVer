@@ -2,6 +2,8 @@ import json
 
 from refchecker.utils.cache_utils import (
     BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION,
+    cache_llm_response,
+    cached_llm_response,
     bibliography_cache_filename,
     cache_bibliography,
     cache_key_for_spec,
@@ -55,12 +57,41 @@ def test_llm_cache_identity_from_extractor_includes_provider_model_and_endpoint(
 
 
 def test_bibliography_cache_ignores_previous_extraction_version(tmp_path):
-    input_spec = "https://arxiv.org/pdf/2602.06718"
-    stale_bibliography = [{"title": "Stale 46-reference extraction"}]
+    input_spec = 'workshop.pdf'
+    stale_bibliography = [{'title': 'Axioms', 'venue': ''}]
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v13:mode=cascade'
 
-    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, "_Provider:gpt-4.1:https://api.example.test/v1")
+    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, stale_identity)
 
-    assert cached_bibliography(str(tmp_path), input_spec, llm_cache_identity_from_extractor(_Extractor())) is None
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+
+
+def test_bibliography_cache_ignores_intermediate_document_kind_extraction_version(tmp_path):
+    # refparse-v14 rows were cached while the thesis, report and wrap handling still changed.
+    input_spec = 'workshop.pdf'
+    stale_bibliography = [{'title': 'Tables of zorp constants', 'type': 'report', 'institution': 'Nordstadt'}]
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v14:mode=cascade'
+
+    cache_bibliography(str(tmp_path), input_spec, stale_bibliography, stale_identity)
+
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert identity == stale_identity.replace('refparse-v14', BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION)
+    assert identity != stale_identity
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+
+
+def test_lists_cached_with_gaps_are_read_again(tmp_path):
+    # Until refparse-v15 a list was cached although LLM blocks of it were lost.
+    input_spec = 'workshop.pdf'
+    stale_identity = '_Provider:gpt-4.1:https://api.example.test/v1:refparse-v15:mode=cascade'
+    cache_bibliography(str(tmp_path), input_spec, [{'title': 'The only block that was read'}], stale_identity)
+    cache_llm_response(str(tmp_path), 'gpt-4.1', 'prompt of one block', response={'text': 'answer'})
+
+    identity = llm_cache_identity_from_extractor(_Extractor(), 'cascade')
+    assert cached_bibliography(str(tmp_path), input_spec, identity) is None
+    # Reading again only asks the LLM for the blocks it has not answered yet.
+    assert cached_llm_response(str(tmp_path), 'gpt-4.1', 'prompt of one block') == {'text': 'answer'}
 
 
 def test_bibliography_cache_reextracts_after_unicode_and_ditto_author_fix(tmp_path):

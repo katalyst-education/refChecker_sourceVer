@@ -99,8 +99,19 @@ History:
         inside a venue was read as part of the author list.
    38 - keep all deposited Crossref container titles and accept a citation
         that names both its proceedings and its series.
+   39 - do not store the DOI, arXiv ID or PubMed ID of an earlier match as
+        the identifier of the citation when a new search finds another work.
+   40 - check a chapter or paper cited with the DOI of its book or
+        proceedings against its own record instead of the editors, keep a DOI
+        finding unless an ISBN or DOI proves that it belongs to that book,
+        report it as unverified when only the book is found, and repair
+        OpenAlex author names whose UTF-8 was read as Latin-1.
+   41 - accept a volume of CCIS, LNCS, LNAI or LNBI in the cited venue also
+        without 'Vol.' ('2694 CCIS') and after the name of its own series, and
+        mark a match without a common author for a cited web page of an
+        organization as possibly another work.
 """
 
-VERIFICATION_LOGIC_VERSION = 38
+VERIFICATION_LOGIC_VERSION = 41
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

@@ -2,7 +2,7 @@
 # Multi-stage build for a self-contained application with bundled frontend
 #
 # Build: docker build -t refchecker .
-# Run:   docker run -p 8000:8000 refchecker
+# Run:   docker run -p 127.0.0.1:8000:8000 refchecker
 
 # =============================================================================
 # Stage 1: Build the frontend
@@ -15,7 +15,7 @@ WORKDIR /build
 COPY web-ui/package*.json ./
 
 # Install dependencies
-RUN npm ci --no-audit --no-fund
+RUN IBM_TELEMETRY_DISABLED=true npm ci --no-audit --no-fund
 
 # Copy source and build
 COPY web-ui/ ./
@@ -43,6 +43,9 @@ COPY requirements-docker.txt .
 RUN pip install --no-cache-dir --upgrade pip wheel && \
     pip install --no-cache-dir -r requirements-docker.txt
 
+# ReportLab's unused DarkGarden example font is GPL-licensed.
+RUN find /opt/venv -path '*/reportlab/fonts/DarkGarden*' -type f -delete
+
 # =============================================================================
 # Stage 3: Runtime image
 # =============================================================================
@@ -50,19 +53,15 @@ FROM python:3.11-slim AS runtime
 
 LABEL org.opencontainers.image.title="SourceVerifier"
 LABEL org.opencontainers.image.description="Academic paper reference validation tool"
-LABEL org.opencontainers.image.source="https://github.com/markrussinovich/refchecker"
+LABEL org.opencontainers.image.source="https://github.com/katalyst-education/refChecker_sourceVer"
 LABEL org.opencontainers.image.licenses="MIT"
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    # PDF processing
-    libmupdf-dev \
     # Fonts for thumbnail generation
     fonts-dejavu-core \
     # Health check
     curl \
-    # The acl-anthology library fetches the Anthology's metadata with git
-    git \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -82,6 +81,7 @@ COPY --chown=refchecker:refchecker src/ ./src/
 COPY --chown=refchecker:refchecker backend/ ./backend/
 COPY --chown=refchecker:refchecker scripts/ ./scripts/
 COPY --chown=refchecker:refchecker pyproject.toml ./
+COPY --chown=refchecker:refchecker LICENSE THIRD_PARTY_NOTICES.md ./
 
 # Copy bundled frontend from node builder
 COPY --from=node-builder --chown=refchecker:refchecker /build/dist ./backend/static/
@@ -92,12 +92,12 @@ RUN mkdir -p /app/data && chown refchecker:refchecker /app/data
 # Environment variables
 ENV PYTHONPATH="/app/src:/app" \
     PYTHONUNBUFFERED=1 \
-    REFCHECKER_DATA_DIR="/app/data" \
-    UVICORN_LIMIT_MAX_REQUESTS=5000
+    REFCHECKER_DATA_DIR="/app/data"
 
 # Commit the image was built from; recorded in debug run metadata (meta.json).
 # Declared late so a new commit only invalidates this cheap layer.
-ARG REFCHECKER_GIT_SHA=""
+ARG REFCHECKER_GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=${REFCHECKER_GIT_SHA}
 ENV REFCHECKER_GIT_SHA=${REFCHECKER_GIT_SHA}
 
 # Switch to non-root user
@@ -108,7 +108,7 @@ EXPOSE 8000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health || exit 1
+    CMD curl --noproxy "*" -fsS "http://127.0.0.1:${PORT:-8000}/api/health" || exit 1
 
 # Default command — reads PORT env var at runtime (Render, Railway, etc.)
 # Falls back to 8000 if PORT is not set

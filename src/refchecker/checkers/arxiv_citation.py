@@ -36,11 +36,12 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Tuple, Optional, Any
 
-from bs4 import BeautifulSoup
 from pybtex.database import parse_string
 from pybtex.exceptions import PybtexError
 
-from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
+from refchecker.utils import provider_http
+from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get, arxiv_page_is_missing
+from refchecker.utils.arxiv_versions import submission_years
 from refchecker.utils.text_utils import (
     normalize_text,
     compare_authors,
@@ -210,6 +211,7 @@ class ArXivCitationChecker:
         try:
             self.rate_limiter.wait()
             response = requests.get(url, timeout=self.timeout)
+            provider_http.note_scan_retry_after('arxiv_citation', response)
             response.raise_for_status()
         except requests.exceptions.RequestException as exc:
             logger.debug("ArXiv title search failed: %s", exc)
@@ -537,21 +539,7 @@ class ArXivCitationChecker:
 
     def _get_version_years(self, arxiv_id: str) -> set[int]:
         """Return the years of dated entries in the arXiv submission history."""
-        text = arxiv_cached_get(f"{self.abs_url}/{arxiv_id}", timeout=self.timeout)
-        if not text:
-            return set()
-
-        history = BeautifulSoup(text, 'html.parser').select_one('.submission-history')
-        if history is None:
-            return set()
-
-        # Match the timestamp, not unrelated four-digit numbers such as file sizes.
-        years = re.findall(
-            r'\[v\d+\]\s+[A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+'
-            r'((?:19|20)\d{2})\s+\d{2}:\d{2}:\d{2}',
-            history.get_text(' ', strip=True),
-        )
-        return {int(year) for year in years}
+        return submission_years(arxiv_cached_get(f"{self.abs_url}/{arxiv_id}", timeout=self.timeout))
 
     def _calculate_match_score(
             self, cited_title: str, cited_authors: List[str],
@@ -796,8 +784,11 @@ class ArXivCitationChecker:
         # Fetch authoritative BibTeX (latest version)
         bibtex_content = self.fetch_bibtex(arxiv_id)
         
+        only_identifier = not (cited_title or cited_authors or cited_year)
         if not bibtex_content:
             logger.debug(f"ArXivCitationChecker: Could not fetch BibTeX for {arxiv_id}")
+            if arxiv_page_is_missing(f"{self.base_url}/{arxiv_id}"):
+                return None, [], None
             return None, [{"error_type": "api_failure", "error_details": f"Could not fetch ArXiv BibTeX for {arxiv_id}"}], None
         
         latest_data = self.parse_bibtex(bibtex_content)
@@ -843,7 +834,7 @@ class ArXivCitationChecker:
             use_flexible_validation=True,
             context={'arxiv_match': True,
                      'cited_doi': reference.get('doi') or reference.get('DOI')}
-        )
+        ) if not only_identifier else None
         if year_warning:
             try:
                 cited_year_int = int(cited_year)

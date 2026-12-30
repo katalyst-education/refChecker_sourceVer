@@ -1,4 +1,4 @@
-"""Inline-citation numbering parser + checker (pure stdlib + ``re``).
+"""Inline-citation numbering parser + checker.
 
 Public API
 ----------
@@ -27,16 +27,20 @@ Design principles (a synthesis of four adversarial designs):
       plausibility bound (drops years / page-numbers / CIs), table/header noise
       filtering, and scheme-locking to a single dominant marker form.
 
-The module is self-contained (stdlib + ``re`` only) so it can be unit-tested in
+The module needs only the stdlib and the shared text normalization, so it can be unit-tested in
 isolation and pushed to a thread without blocking the event loop.
 """
 
 from __future__ import annotations
 
 import re
+from collections import defaultdict
+
+from refchecker.utils.text_normalization import compose_spacing_accents, normalize_pdf_typography
 
 __all__ = [
     "audit_citation_numbering",
+    "audit_converted_document_citations",
     "citation_numbering_summary",
     "inline_citation_report",
     "renumber_preview",
@@ -85,6 +89,7 @@ _BRACKET_PAT = re.compile(r"\[\s*\d{1,3}(?:\s*[\-–,;]\s*\d{1,3})*\s*\]")
 _PAREN_PAT = re.compile(r"(?<![\w.])\(\s*\d{1,3}(?:\s*[\-–,;]\s*\d{1,3})*\s*\)(?!:)")
 # Superscript: must follow a word char (the existing guard); covers runs and
 # comma/dash-joined superscript groups.
+_SUPERSCRIPT_DIGIT_RE = re.compile(r"[⁰-⁹¹²³]")
 _SUPER_PAT = re.compile(r"(?<=\w)[⁰-⁹¹²³]+(?:[·,‐‑‒–—][⁰-⁹¹²³]+)*")
 
 # Author-year families (mirrors refchecker_wrapper.au_yr_patterns). Surname
@@ -121,15 +126,21 @@ _ALPHA_LETTER_PAT = re.compile(r"\[\s*[A-Za-z]\s*\]")
 
 # Bibliography heading -> truncate the body here so reference-list digits
 # ('276(2):553', '9. Smith...') never count as in-body citations.
-_BIB_HEADER_RE = re.compile(
-    r"(?im)^\s*("
-    r"references"
+_BIB_HEADINGS = (
+    r"(references"
     r"|bibliography"
     r"|literature\s+cited"
     r"|cited\s+literature"
     r"|works\s+cited"
-    r"|reference\s+list"
-    r")\s*[:.]?\s*$"
+    r"|reference\s+list)"
+)
+_BIB_HEADER_RE = re.compile(r"(?im)^\s*" + _BIB_HEADINGS + r"\s*[:.]?\s*$")
+_CONVERTED_BIB_HEADER_RE = re.compile(
+    r"(?im)^[^\S\r\n]*(?:[0-9]+\.[^\S\r\n]+)?" + _BIB_HEADINGS + r"[^\S\r\n]*[:.]?[^\S\n]*$"
+)
+_CONVERTED_LIST_MARKER_RE = re.compile(
+    r"(?m)^[^\S\r\n]*(?:[-–—*+•‣◦▪●○◉■□·∙\uf0b7][^\S\r\n]*)?"
+    r"(?:" + _BRACKET_PAT.pattern + "|" + _PAREN_PAT.pattern + ")"
 )
 
 _TABLE_NOISE_RE = re.compile(r"(?i)\b(?:table|fig(?:ure)?|appendix|supplementary)\s*\d")
@@ -712,7 +723,7 @@ def _extract_numeric_occurrences(body, scheme, ref_count, max_index=0):
 
 
 # --------------------------------------------------------------------------- #
-# Ordering detection (citation-order vs alphabetical-by-author)               #
+# Numeric citation order                                                       #
 # --------------------------------------------------------------------------- #
 
 def _first_author_surname(ref):
@@ -733,8 +744,7 @@ def _first_author_surname(ref):
 
 
 def _looks_alphabetical(references, index_by_pos):
-    """True when reference list is sorted by first-author surname, i.e. the
-    numbering is alphabetical-by-author (non-ascending first mention is OK)."""
+    """Detect first-author sorting for the existing reverse-appearance guard."""
     surnames = []
     for pos, ref in enumerate(references):
         idx = index_by_pos.get(pos)
@@ -747,7 +757,7 @@ def _looks_alphabetical(references, index_by_pos):
     ordered = [s for _, s in surnames]
     # Require genuine surname variety: an all-identical (or near-identical)
     # list is degenerate placeholder data, not a sorted alphabetical
-    # bibliography, and must NOT suppress the out-of-order check.
+    # bibliography.
     distinct = len(set(ordered))
     if distinct < max(3, int(0.5 * len(ordered))):
         return False
@@ -756,26 +766,16 @@ def _looks_alphabetical(references, index_by_pos):
     return (non_dec / float(pairs)) >= 0.8
 
 
-def _classify_ordering(references, index_by_pos, first_mention_order, cited_indices):
-    """Classify the bibliography's ordering convention and whether the inline
-    citations are CONSISTENT with it.
-
-    Two conventions: ALPHABETICAL (sorted by first-author surname — inline
-    numbers are NOT expected to ascend by first mention) and APPEARANCE
-    (order-of-first-use — the first-cited reference has the lowest number, so
-    first-mention order should ascend). Returns
-    ``{convention, consistent, appearance_ratio, alphabetical, reason}``.
-
-    Conservative / abstain-first: when neither signal is strong (or both are),
-    convention='ambiguous' and consistent=None — no affirmative claim.
-    """
+def _classify_ordering(references, index_by_pos, first_mention_order):
+    """Check whether numeric citations ascend by first occurrence."""
     alphabetical = _looks_alphabetical(references, index_by_pos)
 
+    pairs = list(zip(first_mention_order, first_mention_order[1:]))
+    ascending_pairs = sum(1 for a, b in pairs if a <= b)
     appearance_ratio = None
     descending_ratio = None
     if len(first_mention_order) >= 4:
-        pairs = list(zip(first_mention_order, first_mention_order[1:]))
-        appearance_ratio = sum(1 for a, b in pairs if a <= b) / float(len(pairs))
+        appearance_ratio = ascending_pairs / float(len(pairs))
         descending_ratio = sum(1 for a, b in pairs if a >= b) / float(len(pairs))
 
     strong_appearance = appearance_ratio is not None and appearance_ratio >= 0.999
@@ -785,9 +785,8 @@ def _classify_ordering(references, index_by_pos, first_mention_order, cited_indi
     # DESCENDING. This is non-standard and, critically, a perfectly descending
     # run is indistinguishable from a deliberate reverse-appearance scheme — so
     # rather than emit a wrong 'out-of-order' badge we recognise it explicitly
-    # and treat it as consistent (mirrors the alphabetical branch on descending
-    # pairs). Only when it is NOT also strongly ascending (a 4-marker tie would
-    # be ambiguous, handled below).
+    # and treat it as consistent. Keep the existing alphabetical guard so
+    # removing the alphabetical exemption does not widen reverse-appearance.
     if (not alphabetical and not strong_appearance
             and descending_ratio is not None and descending_ratio >= 0.999):
         return {
@@ -798,38 +797,26 @@ def _classify_ordering(references, index_by_pos, first_mention_order, cited_indi
                       "convention, so not flagged as out-of-order.",
         }
 
-    # Alphabetical list — but NOT if it is also strictly ascending (then we can't
-    # tell the two conventions apart -> ambiguous below).
-    if alphabetical and not strong_appearance:
+    if ascending_pairs < len(pairs):
         return {
-            "convention": "alphabetical", "consistent": True,
-            "appearance_ratio": appearance_ratio, "alphabetical": True,
-            "reason": "The reference list is alphabetical by first author, so inline "
-                      "numbers are not expected to ascend by first mention.",
+            "convention": "appearance", "consistent": False,
+            "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
+            "reason": "Citation numbers should increase the first time each reference is cited. "
+                      "Some references are first cited after a higher-numbered reference.",
         }
 
-    if not alphabetical and appearance_ratio is not None:
-        if appearance_ratio >= 0.999:
-            return {
-                "convention": "appearance", "consistent": True,
-                "appearance_ratio": appearance_ratio, "alphabetical": False,
-                "reason": "Inline numbers ascend in order of first appearance — consistent "
-                          "with an order-of-appearance bibliography.",
-            }
-        if appearance_ratio >= 0.6:
-            return {
-                "convention": "appearance", "consistent": False,
-                "appearance_ratio": appearance_ratio, "alphabetical": False,
-                "reason": "Numbering looks appearance-ordered, but some citations appear "
-                          "out of sequence (first-mention order is not ascending) and the "
-                          "reference list is not alphabetical — the numbering does not match "
-                          "either convention.",
-            }
+    if appearance_ratio is not None:
+        return {
+            "convention": "appearance", "consistent": True,
+            "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
+            "reason": "Inline numbers ascend in order of first appearance — consistent "
+                      "with an order-of-appearance bibliography.",
+        }
 
     return {
         "convention": "ambiguous", "consistent": None,
         "appearance_ratio": appearance_ratio, "alphabetical": alphabetical,
-        "reason": "Ordering convention is ambiguous; not flagging order mismatches.",
+        "reason": "Too few first mentions to confirm the order.",
     }
 
 
@@ -901,12 +888,19 @@ def _badge_for(issues, abstained):
 # --------------------------------------------------------------------------- #
 
 class _AlphaOccurrence:
-    __slots__ = ("key", "offset", "marker")
+    __slots__ = ("key", "suffix", "offset", "marker")
 
-    def __init__(self, key, offset, marker):
+    def __init__(self, key, suffix, offset, marker):
         self.key = key
+        self.suffix = suffix
         self.offset = offset
         self.marker = marker
+
+
+# '[Lum20a]' at the start of a line, with the text up to the next key: perhaps an entry of the bibliography.
+_ALPHAKEY_LABEL = re.compile(rf"(?m)^[ \t]*\[({_ALPHAKEY_TOKEN})\]((?:(?!\[{_ALPHAKEY_TOKEN}\])[\s\S]){{1,500}})")
+# A title without a year to compare must be this long to tell references apart.
+_MIN_TITLE_LETTERS = 20
 
 
 def _norm_alpha_key(stem, year2):
@@ -926,9 +920,53 @@ def _extract_alpha_occurrences(body):
         if _is_header_noise(context) or _is_table_noise(context):
             continue
         for tok in _ALPHAKEY_ONE.finditer(marker):
-            stem, _plus, yr, _suffix = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
-            occ.append(_AlphaOccurrence(_norm_alpha_key(stem, yr), offset, marker))
+            stem, _plus, yr, suffix = tok.group(1), tok.group(2), tok.group(3), tok.group(4)
+            occ.append(_AlphaOccurrence(_norm_alpha_key(stem, yr), suffix, offset, marker))
     return occ
+
+
+def _plain(text):
+    """*text* on one line, without the artifacts of a PDF text layer."""
+    return " ".join(compose_spacing_accents(normalize_pdf_typography(text)).casefold().split())
+
+
+def _letters(text):
+    return "".join(char for char in text if char.isalnum())
+
+
+def _prints_title(entry, letters):
+    """Whether *entry* has the title on its own, not as a part of a longer one. Its words may be wrapped."""
+    return letters in _letters(entry) and bool(re.search(
+        r"(?<![^\W\d_])(?<![^\W\d_] )" + r"[\W_]*".join(letters) + r"(?![- ]?[^\W\d_])", entry))
+
+
+def _printed_alpha_keys(text, references):
+    """Map each key that *text* prints before the title of a reference to the positions of these references.
+
+    A table or a sentence can start with a key as well, so only a title that was extracted confirms an entry.
+    A title found behind several keys confirms none, unless as many references share it.
+    """
+    entries = []
+    for label, entry in _ALPHAKEY_LABEL.findall(text):
+        stem, _plus, yr, suffix = _ALPHAKEY_ONE.fullmatch(label).groups()
+        entries.append(((_norm_alpha_key(stem, yr), suffix), _plain(entry)))
+    same_title = defaultdict(list)
+    for pos, ref in enumerate(references):
+        letters = _letters(_plain(_ref_title(ref)))
+        year2 = _ref_alpha_keys(ref, pos + 1)[1]
+        if len(letters) >= (3 if year2 else _MIN_TITLE_LETTERS):
+            same_title[letters, year2].append(pos)
+
+    printed = defaultdict(set)
+    for (letters, year2), positions in same_title.items():
+        keys = list(dict.fromkeys(
+            key for key, entry in entries if year2 in (None, key[0][1]) and _prints_title(entry, letters)))
+        if len(keys) == len(positions):
+            for key, pos in zip(keys, positions):
+                printed[key].add(pos)
+        elif len(keys) == 1:
+            printed[keys[0]].update(positions)
+    return printed
 
 
 def _build_alpha_key_map(references, index_by_pos):
@@ -950,8 +988,10 @@ def _build_alpha_key_map(references, index_by_pos):
     return key_to_positions, derivable
 
 
-def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_count):
+def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_count, printed):
     """Validate an alphabetic-key paper against the author/year -> key map.
+
+    A key in *printed* (see ``_printed_alpha_keys``) needs no derivation.
 
     Honesty discipline (ABSTAIN beats a wrong badge):
       * abstain when too few resolved keys, OR when the reference list cannot be
@@ -977,15 +1017,17 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
 
     defined_keys = set(key_to_positions)
     cited_defined = distinct_cited & defined_keys
-    undefined_keys = distinct_cited - defined_keys
-    # Guard: if most cited keys are undefined, the derivation/reference list is
-    # unreliable -> abstain rather than dump false errors.
-    if undefined_keys and len(undefined_keys) > 0.5 * len(distinct_cited):
+    undefined_keys = {o.key for o in occurrences if (o.key, o.suffix) not in printed} - defined_keys
+    # Guard: if most cited keys cannot be derived, the derivation/reference list is
+    # unreliable -> abstain rather than dump false errors for those not confirmed in print.
+    if undefined_keys and len(distinct_cited - defined_keys) > 0.5 * len(distinct_cited):
         return _abstain_report(scheme, confidence * 0.6, ref_count,
                                "alpha-key reference list likely incomplete")
 
-    first_offset = {}
+    first_offset = {}  # Of the markers that do not name exactly one reference.
     for o in occurrences:
+        if len(printed.get((o.key, o.suffix), ())) == 1:
+            continue
         if o.key not in first_offset or o.offset < first_offset[o.key][0]:
             first_offset[o.key] = (o.offset, o.marker)
 
@@ -1003,7 +1045,7 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
     # --- DUPLICATE (medium): two references collapse to the same key ----------
     for key in sorted(k for k, ps in key_to_positions.items() if len(ps) >= 2):
         positions = sorted(key_to_positions[key])
-        if key not in cited_defined:
+        if key not in first_offset:
             continue  # only flag keys actually used in the body (ambiguous target)
         ta = _short_title(_ref_title(references[positions[0]]))
         tb = _short_title(_ref_title(references[positions[1]]))
@@ -1024,6 +1066,8 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
     for key in cited_defined:
         cited_positions |= key_to_positions.get(key, set())
     coverage = (len(cited_positions) / float(derivable)) if derivable else 0.0
+    for o in occurrences:
+        cited_positions |= printed.get((o.key, o.suffix), set())
     if coverage >= 0.5:
         for pos, ref in enumerate(references):
             stems, year2 = _ref_alpha_keys(ref, index_by_pos.get(pos, pos + 1))
@@ -1079,13 +1123,45 @@ def _alpha_key_report(body, references, index_by_pos, scheme, confidence, ref_co
 # Public API                                                                   #
 # --------------------------------------------------------------------------- #
 
-def audit_citation_numbering(paper_text, references):
+def audit_citation_numbering(paper_text, references, full_text=None):
     """Return the document-level numbering result for an initial check."""
     text = _coerce_text(paper_text)
     return {
-        **inline_citation_report(text, references),
+        **inline_citation_report(text, references, full_text),
         "has_text": bool(text.strip()),
     }
+
+
+def audit_converted_document_citations(paper_text, references, *, styles_may_superscript=False):
+    """Audit office text only if we can separate a body from its bibliography."""
+    text = _coerce_text(paper_text)
+    heading = _CONVERTED_BIB_HEADER_RE.search(text)
+    body = text[:heading.start()] if heading else ""
+    # An isolated heading is not enough: a bibliography can have numbered
+    # entries in subsections before that heading. Flat DOCX text cannot tell
+    # line-leading citation-like labels apart from reference-list numbers.
+    if len(body.strip()) < _MIN_BODY_CHARS:
+        reason = "no document body"
+    elif _CONVERTED_LIST_MARKER_RE.search(body):
+        reason = "ambiguous numbered list before bibliography"
+    else:
+        report = audit_citation_numbering(body, references, full_text=text)
+        if report["abstained"]:
+            return report
+        # Even a superscript verdict may omit markers after punctuation or
+        # space. A competing scheme, in turn, did not validate any of them.
+        unscanned = _SUPER_PAT.sub("", body) if report["scheme"] == "superscript" else body
+        if styles_may_superscript and re.search(r"\d", body):
+            reason = "ambiguous Word superscript styles"
+        elif _SUPERSCRIPT_DIGIT_RE.search(unscanned):
+            reason = "ambiguous superscript digits"
+        else:
+            return report
+        return {
+            **_abstain_report(None, 0.0, report["counts"]["references"], reason),
+            "has_text": True,
+        }
+    return {**audit_citation_numbering("", references), "abstain_reason": reason}
 
 
 def citation_numbering_summary(report):
@@ -1099,7 +1175,7 @@ def citation_numbering_summary(report):
     return "Citation numbering: consistent"
 
 
-def inline_citation_report(paper_text, references):
+def inline_citation_report(paper_text, references, full_text=None):
     """Audit a paper's inline-citation numbering.
 
     Parameters
@@ -1109,6 +1185,9 @@ def inline_citation_report(paper_text, references):
     references : list[dict]
         Reference entries; each may carry ``ref_num``/``entry_number``/``index``, ``title``,
         ``authors``, ``year``. Missing indices are assigned positionally.
+    full_text : str, optional
+        The document with its bibliography if *paper_text* is only the body.
+        Read for the citation keys printed there, never for citations.
 
     Returns
     -------
@@ -1160,7 +1239,7 @@ def inline_citation_report(paper_text, references):
         # numeric sequence; ordering is alphabetical so the ascending check is
         # skipped. Abstains on its own when keys are under-resolved.
         return _alpha_key_report(body, references, index_by_pos, scheme,
-                                 confidence, ref_count)
+                                 confidence, ref_count, _printed_alpha_keys(full_text or paper_text, references))
 
     # --- STEP 3: enumerate numeric occurrences -------------------------------
     occurrences, raw_out, range_errors = _extract_numeric_occurrences(
@@ -1271,22 +1350,15 @@ def inline_citation_report(paper_text, references):
                     ref_index=idx,
                 ))
 
-    # Ordering convention (alphabetical / appearance / reverse-appearance). Used
-    # both to gate the out-of-order check below and surfaced as the top-level
-    # ``ordering`` field in STEP 6.
-    ordering = _classify_ordering(references, index_by_pos, first_mention_order, cited_indices)
+    ordering = _classify_ordering(references, index_by_pos, first_mention_order)
 
     # --- STEP 5e: OUT-OF-ORDER (low/medium) ----------------------------------
-    # Only meaningful for citation-order numbering. Suppress for alphabetical
-    # bibliographies (legit non-ascending first mention) AND for a recognised
-    # reverse-appearance ("last-mentioned") convention (legit descending order).
-    if (not _looks_alphabetical(references, index_by_pos)
-            and ordering.get("convention") != "reverse-appearance"):
+    if ordering["consistent"] is False:
         running_max = 0
         violations = []
         for n in first_mention_order:
             if n < running_max:
-                off, marker = first_offset.get(n, (None, None))
+                _, marker = first_offset[n]
                 violations.append((n, running_max, marker))
             else:
                 running_max = n
@@ -1315,10 +1387,6 @@ def inline_citation_report(paper_text, references):
     counts["distinct_cited"] = len(distinct_cited)
     counts["total_markers"] = len(occurrences)
 
-    # Ordering convention (alphabetical / appearance / reverse-appearance) +
-    # whether the inline numbering is consistent with it. Computed above (before
-    # STEP 5e); surfaced as a top-level ``ordering`` field. Additive — does not
-    # change the issues/scheme/badge shape.
     counts["ordering_inconsistent"] = 1 if ordering.get("consistent") is False else 0
     counts["issues"] = len(issues)
 

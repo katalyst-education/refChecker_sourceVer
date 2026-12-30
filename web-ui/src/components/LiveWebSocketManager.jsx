@@ -181,7 +181,10 @@ export default function LiveWebSocketManager() {
           logger.info('LiveWebSocketManager', `No WS messages for ${sessionId} in ${STALE_THRESHOLD}ms, polling backend`)
           try {
             const detail = (await getCheckDetail(store.currentCheckId)).data
-            if (detail) {
+            const live = useCheckStore.getState()
+            if (detail?.id === store.currentCheckId && live.currentCheckId === store.currentCheckId
+              && live.sessionId === sessionId && live.status === 'checking'
+              && (!detail.session_id || detail.session_id === sessionId)) {
               if (detail.status === 'completed' || detail.status === 'error' || detail.status === 'cancelled') {
                 logger.info('LiveWebSocketManager', `Recovered stale check ${store.currentCheckId}: status=${detail.status}`)
 
@@ -226,11 +229,11 @@ export default function LiveWebSocketManager() {
                 const processedRefs = detail.results.filter(
                   r => r && r.status && r.status !== 'pending' && r.status !== 'checking'
                 ).length
-                if (processedRefs > (store.stats?.processed_refs || 0)) {
+                if (processedRefs > (live.stats?.processed_refs || 0)) {
                   logger.info('LiveWebSocketManager', `Syncing partial progress: ${processedRefs} refs processed`)
                   lastMessageTimeRef.current.set(sessionId, Date.now())
                   store.setStatusMessage(`Checking references (${processedRefs}/${detail.total_refs || '?'})...`)
-                  store.setReferences(detail.results)
+                  store.mergePolledReferences(detail.results)
 
                   // Sync stats so the progress bar and history card stay current
                   // when the WebSocket connection has stalled.

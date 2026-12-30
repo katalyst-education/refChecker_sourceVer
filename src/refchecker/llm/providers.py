@@ -2,16 +2,18 @@
 LLM provider implementations for reference extraction
 """
 
+import inspect
 import json
 import os
 import re
 import subprocess
 import threading
-from typing import List, Dict, Any, Optional
+import unicodedata
+from typing import List, Dict, Any, Optional, Tuple
 import logging
 
-from .base import LLMProvider
-from .google_retry import call_google_with_retry, extract_google_response_text
+from .base import CutAnswer, LLMProvider, error_kind
+from .google_retry import call_google_with_retry, extract_google_response_text, is_google_retryable_error
 from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
 logger = logging.getLogger(__name__)
@@ -117,7 +119,9 @@ class LLMProviderMixin:
             logger.debug("Raw LLM extraction response (%d chars):\n%s",
                          len(result), result)
             _log_doi_trace("llm_output", self.model, result, "fresh")
-            if cache_predicate is None or cache_predicate(result):
+            if isinstance(result, CutAnswer):
+                logger.info("Not caching LLM extraction response that was cut off")
+            elif cache_predicate is None or cache_predicate(result):
                 cache_llm_response(self.cache_dir, self.model, system, prompt, response={'text': result})
             else:
                 logger.info("Not caching LLM extraction response that parses to zero references")
@@ -319,7 +323,22 @@ class LLMProviderMixin:
                 rf'(?={author_start}\s*#)'
             )
             ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
-            return [part.strip() for part in ref_text.splitlines() if part.strip()]
+            # Rows after "n.d." and before several authors are split as well, if both are complete.
+            name = author_start.replace('[A-Z]', '[A-ZÀ-ÖØ-Þ]', 1)
+            split_before_next_row = re.compile(
+                r'#((?:19|20)\d{2}[a-z]?|n\.\s?d\.|o\.\s?J\.)(#?)\s+' rf'(?={name}(?:\*{name})*\s*#)')
+            rows = []
+            for line in filter(str.strip, ref_text.splitlines()):
+                rows.append('')
+                for part in split_before_next_row.sub(r'#\1#\n', line.strip()).splitlines():
+                    before, fields = ([field.strip() for field in text.split('#') if field.strip()] for text in (rows[-1], part))
+                    if rows[-1] and len(before) >= 3 and len(fields) >= 3 and not date_field.fullmatch(fields[1]):
+                        rows.append(part.strip())
+                    else:
+                        rows[-1] = f'{rows[-1]} {part.strip()}'.strip()
+            return rows
+
+        date_field = re.compile(r'(?:[12]\d{3}[a-z]?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
 
         def looks_like_complete_reference(ref_text: str) -> bool:
             segments = [segment.strip() for segment in ref_text.split('#') if segment.strip()]
@@ -329,7 +348,18 @@ class LLMProviderMixin:
                 return False
 
             last_segment = segments[-1]
-            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http'))
+            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http')
+                        or looks_like_organization_row(ref_text))
+
+        def looks_like_organization_row(ref: str) -> bool:
+            # "The Example Team" looks like prose unless its metadata is structured.
+            if not (ref.startswith('The ') and ref[4:5].isupper()):
+                return False
+            fields = [part.strip() for part in ref.split('#', 4)]
+            if len(fields) < 4 or not fields[1]:
+                return False
+            date = fields[2] if len(fields) == 4 and fields[3].startswith(('http://', 'https://')) else fields[3]
+            return bool(date_field.fullmatch(date))
 
         for raw_line in content.splitlines():
             line = raw_line.strip()
@@ -345,7 +375,10 @@ class LLMProviderMixin:
             current_ref = ' '.join(current_parts)
             current_has_delimiter = '#' in current_ref
             current_is_complete = looks_like_complete_reference(current_ref)
-            line_looks_like_new_ref = '#' in line and len(line) > 30
+            # A short line may be the wrapped end of a reference, but not if both are complete.
+            line_looks_like_new_ref = '#' in line and (
+                len(line) > 30 or current_is_complete and looks_like_complete_reference(line)
+                and any(map(str.isalpha, line.lstrip('#').split('#')[0])))
 
             if line_looks_like_new_ref and (current_is_complete or not current_has_delimiter):
                 flush_current_parts()
@@ -416,7 +449,7 @@ class LLMProviderMixin:
                 continue
 
             # Skip lines starting with common prose patterns
-            if ref_lower.startswith(prose_starters):
+            if ref_lower.startswith(prose_starters) and not looks_like_organization_row(ref):
                 continue
             if ref_lower.startswith('looking at'):
                 continue
@@ -437,7 +470,8 @@ class LLMProviderMixin:
             ref = re.sub(r'^(\d+\.|\[\d+\]|\(\d+\))\s*', '', ref)
 
             # Filter out very short lines (likely not complete references)
-            if len(ref) > 30 or looks_like_complete_reference(ref):
+            fields = [field.strip() for field in ref.split('#') if field.strip()]
+            if len(ref) > 30 or looks_like_complete_reference(ref) or len(fields) >= 3 and date_field.fullmatch(fields[-1]):
                 references.append(ref)
 
         return references
@@ -455,10 +489,9 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
         if self.api_key:
             try:
                 import openai
-                import httpx
                 client_kwargs = {
                     "api_key": self.api_key,
-                    "timeout": httpx.Timeout(60.0, connect=5.0),
+                    "timeout": openai.Timeout(60.0, connect=5.0),  # The type depends on the version of the SDK.
                 }
                 if self.endpoint:
                     base = self.endpoint
@@ -494,7 +527,7 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
             return response.choices[0].message.content or ""
 
         except Exception as e:
-            logger.error(f"OpenAI API call failed: {e}")
+            logger.error(f"OpenAI API call failed: {error_kind(e)}")
             raise
 
 
@@ -523,10 +556,12 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
         """Make the actual Anthropic API call and return the response text"""
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['anthropic']
+            # Version 2 of the SDK no longer takes a temperature.
+            takes_temperature = 'temperature' in inspect.signature(self.client.messages.create).parameters
             response = self.client.messages.create(
                 model=_model,
                 max_tokens=self.max_tokens,
-                temperature=self.temperature,
+                **({'temperature': self.temperature} if takes_temperature else {}),
                 system=[{
                     'type': 'text',
                     'text': self._get_system_prompt(),
@@ -563,7 +598,7 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
             return content
             
         except Exception as e:
-            logger.error(f"Anthropic API call failed: {e}")
+            logger.error(f"Anthropic API call failed: {error_kind(e)}")
             raise
 
 
@@ -582,6 +617,9 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
             except ImportError:
                 logger.error("Google Gen AI library not installed. Install with: pip install google-genai")
     
+    def _call_was_retried(self, exc: Exception) -> bool:
+        return is_google_retryable_error(exc) or super()._call_was_retried(exc)
+
     def is_available(self) -> bool:
         return self.client is not None and self.api_key is not None
     
@@ -617,7 +655,7 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
             return extract_google_response_text(response)
             
         except Exception as e:
-            logger.error(f"Google API call failed: {e}")
+            logger.error(f"Google API call failed: {error_kind(e)}")
             raise
 
 
@@ -673,7 +711,7 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
             return response.choices[0].message.content or ""
 
         except Exception as e:
-            logger.error(f"Azure API call failed: {e}")
+            logger.error(f"Azure API call failed: {error_kind(e)}")
             raise
 
 class vLLMProvider(LLMProviderMixin, LLMProvider):
@@ -684,6 +722,8 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
         self.model_name = config.get("model") or "microsoft/DialoGPT-medium"
         # endpoint (from CLI --llm-endpoint) takes priority over server_url (from config)
         self.server_url = config.get("endpoint") or config.get("server_url") or os.getenv("REFCHECKER_VLLM_SERVER_URL") or "http://localhost:8000"
+        # "/v1" is added to each request, but the address is often given with it.
+        self.server_url = self.server_url.rstrip("/").removesuffix("/v1").rstrip("/")
         # If user explicitly provided an endpoint via CLI or env var, don't
         # auto-start a server — assume the user manages it themselves.
         explicit_endpoint = bool(config.get("endpoint") or os.getenv("REFCHECKER_VLLM_SERVER_URL"))
@@ -1123,41 +1163,67 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
     def extract_references(self, bibliography_text: str) -> List[str]:
         return self.extract_references_with_chunking(bibliography_text)
     
+    # A model that reasons first can use up the limit before it answers, and then
+    # references would be missing without a word. Ask once more, for a direct
+    # answer and with more room. Models without reasoning ignore the switches.
+    _DIRECT_ANSWER = {"extra_body": {"chat_template_kwargs": {"thinking": False, "enable_thinking": False}}}
+    _MORE_ROOM = 4
+
     def _call_llm(self, prompt: str) -> str:
         """Make the actual vLLM API call and return the response text"""
         try:
-            logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
-            
-            # Use chat completions API - vLLM will automatically apply chat templates
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {"role": "system", "content": self._get_system_prompt()},
-                    {"role": "user", "content": prompt}
-                ],
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                stop=None  # Let the model use its default stop tokens
-            )
-
-
-            choice = response.choices[0]
-            content = choice.message.content or ""
-            if not content:
-                logger.warning(
-                    "vLLM returned no final answer text (finish_reason=%s, max_tokens=%s)",
-                    choice.finish_reason, self.max_tokens,
-                )
-            logger.debug(
-                "vLLM response: content_chars=%d, finish_reason=%s",
-                len(content), choice.finish_reason,
-            )
-            
-            return content or ""
-            
+            content, finish_reason = self._complete(prompt, self.max_tokens)
         except Exception as e:
-            logger.error(f"vLLM server API call failed: {e}")
+            logger.error(f"vLLM server API call failed: {error_kind(e)}")
             raise
+        if finish_reason != "length":
+            return content
+        try:
+            again, finish_reason = self._complete(prompt, self.max_tokens * self._MORE_ROOM, **self._DIRECT_ANSWER)
+            if self._count_entries(again) >= self._count_entries(content):
+                if finish_reason == "stop" and (again or not content):
+                    return again
+                content = again or content
+        except Exception as e:  # For example more than the context of the model allows.
+            logger.warning("vLLM did not answer when asked again: %s", error_kind(e))
+        logger.warning("The vLLM answer is incomplete; references of this part of the list can be missing")
+        return CutAnswer(content)
+
+    def _count_entries(self, answer: str) -> int:
+        """Different references in an answer; case, spaces and punctuation make no difference."""
+        def normalized(entry):  # Letters, marks, numbers and symbols: "C++" is not "C".
+            return ''.join(char for char in unicodedata.normalize('NFKC', entry).casefold()
+                           if unicodedata.category(char)[0] in 'LMNS') or entry
+        return len({normalized(entry) for entry in self._parse_llm_response(answer)})
+
+    def _complete(self, prompt: str, max_tokens: int, **options: Any) -> Tuple[str, Optional[str]]:
+        """The answer and why it ends."""
+        logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
+
+        # Use chat completions API - vLLM will automatically apply chat templates
+        response = self.client.chat.completions.create(
+            model=self.model_name,
+            messages=[
+                {"role": "system", "content": self._get_system_prompt()},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=max_tokens,
+            temperature=self.temperature,
+            stop=None,  # Let the model use its default stop tokens
+            **options,
+        )
+        choice = response.choices[0]
+        content = choice.message.content or ""
+        if not content:
+            logger.warning(
+                "vLLM returned no final answer text (finish_reason=%s, max_tokens=%s)",
+                choice.finish_reason, max_tokens,
+            )
+        logger.debug(
+            "vLLM response: content_chars=%d, finish_reason=%s",
+            len(content), choice.finish_reason,
+        )
+        return content, choice.finish_reason
 
     def test_server_response(self):
         """Test method to verify server is responding correctly"""
@@ -1258,12 +1324,11 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
         self.client = None
         try:
             import openai
-            import httpx
 
             self.client = openai.OpenAI(
                 api_key=config.get("api_key") or "lm-studio",
                 base_url=f"{self.server_url}/v1",
-                timeout=httpx.Timeout(
+                timeout=openai.Timeout(
                     float(self.timeout_seconds),
                     connect=5.0,
                 ),
@@ -1277,7 +1342,7 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
                 self.timeout_seconds,
             )
         except ImportError:
-            logger.error("OpenAI/httpx libraries not installed. Reinstall requirements.txt")
+            logger.error("OpenAI library not installed. Reinstall requirements.txt")
 
     def is_available(self) -> bool:
         """Return whether LM Studio is reachable and exposes the selected model."""
@@ -1467,5 +1532,5 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
             )
             return content
         except Exception as exc:
-            logger.error("LM Studio API call failed: %s", exc)
+            logger.error("LM Studio API call failed: %s", error_kind(exc))
             raise

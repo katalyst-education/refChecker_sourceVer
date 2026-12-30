@@ -5,9 +5,8 @@ ACL Anthology Client for Reference Verification
 ACL Anthology is the definitive bibliography for computational linguistics and
 NLP papers — ACL, EMNLP, NAACL, EACL, COLING, TACL, and many more venues.
 
-Titles are looked up in a local copy of the Anthology's metadata, read through
-the Anthology's own ``acl-anthology`` library (see
-``refchecker.utils.acl_anthology_index``). The website's search page cannot be
+Titles are looked up in a local index of the Anthology's published metadata
+(see ``refchecker.utils.acl_anthology_index``). The website's search page cannot be
 used: its results are Google Custom Search output drawn by the browser, so a
 downloaded page never contained any, and this checker found nothing.
 

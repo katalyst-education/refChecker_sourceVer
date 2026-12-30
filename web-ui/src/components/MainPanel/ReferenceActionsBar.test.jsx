@@ -265,6 +265,23 @@ describe('ReferenceRowActions progress feedback', () => {
 })
 
 describe('ReferenceRowActions metadata editor', () => {
+  it.each([
+    ['an earlier match', {}, { doi: '', arxiv_id: '' }],
+    ['the citation', { doi: '10.1000/cited', arxiv_id: '2001.00001' }, { doi: '10.1000/cited', arxiv_id: '2001.00001' }],
+  ])('sends the identifiers of the citation when the row shows those of %s', async (_source, identifiers, sent) => {
+    const onEditMetadata = vi.fn().mockResolvedValue({ status: 'verified' })
+    const cited = { title: 'Synthetic widgets', authors: ['Ada Example'], year: 2020, ...identifiers }
+    render(<ReferenceRowActions {...baseProps} onEditMetadata={onEditMetadata}
+      reference={{ id: 'ref-1', doi: '10.1000/found', arxiv_id: '2101.12345', ...cited, cited_metadata: cited, verified_doi: '10.1000/found' }} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit metadata' }))
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Synthetic widgets in practice' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and verify' }))
+
+    await waitFor(() => expect(onEditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ref-1' }), 0, expect.objectContaining({ title: 'Synthetic widgets in practice', ...sent })))
+  })
+
   it('edits title, authors, year, and identifiers before verification', async () => {
     const onEditMetadata = vi.fn().mockResolvedValue({ status: 'verified' })
     render(

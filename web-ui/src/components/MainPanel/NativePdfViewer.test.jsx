@@ -81,6 +81,20 @@ describe('NativePdfViewer find-in-PDF (R42)', () => {
     expect(c.matchCount).toBe(0)
   })
 
+  it('uses the clipped citing sentence in the card overlay, not the assembled preview', async () => {
+    const sentence = '…cat sat on the…'
+    const { container } = await ready({ spans: [
+      { quote: 'An omitted previous sentence ' + sentence + ' An omitted next sentence', citationContext: { sentence } },
+    ] })
+    await waitFor(() => expect(container.querySelectorAll('[data-span="0"]')).toHaveLength(4))
+  })
+
+  it('retains the overlay fallback for a non-clipped structured quote with merged PDF words', async () => {
+    const sentence = 'the catsat on the cat'
+    const { container } = await ready({ spans: [{ quote: sentence, citationContext: { sentence } }] })
+    await waitFor(() => expect(container.querySelectorAll('[data-span="0"]')).toHaveLength(6))
+  })
+
   it('highlights all matches with a live count and renders find overlays', async () => {
     const { container, getController } = await ready()
     await act(async () => { getController().setQuery('cat') })

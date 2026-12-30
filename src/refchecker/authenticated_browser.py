@@ -21,6 +21,10 @@ import sys
 import threading
 from typing import Dict, Iterator, Mapping, Optional
 
+from requests.exceptions import InvalidURL
+
+from refchecker.utils.url_utils import MAX_WEBPAGE_BYTES, validate_remote_fetch_url
+from refchecker.utils.web_access_errors import ReachedNonPublicAddress, ResponseTooLarge
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +75,14 @@ class _BrowserSession:
 
 class AuthenticatedBrowserUnavailable(RuntimeError):
     """Raised when the optional local browser runtime cannot be started."""
+
+
+def _require_public_url(url: str, refusal=InvalidURL) -> None:
+    """Refuse an address as the ordinary page fetch does; InvalidURL is also a ValueError."""
+    try:
+        validate_remote_fetch_url(url)
+    except ValueError as exc:
+        raise refusal(str(exc)) from exc
 
 
 class AuthenticatedBrowserManager:
@@ -228,7 +240,12 @@ class AuthenticatedBrowserManager:
         raise AuthenticatedBrowserUnavailable("Could not reopen the authenticated browser session.")
 
     def fetch(self, profile_key: str, url: str) -> BrowserPageResponse:
-        """Navigate the active authenticated browser and snapshot its HTML."""
+        """Navigate the active authenticated browser and snapshot its HTML.
+
+        Raises InvalidURL for an address, requested or reached, that is not
+        public, and ResponseTooLarge for a page above the size limit.
+        """
+        _require_public_url(url)
         key = str(profile_key or "local")
         for attempt in range(2):
             # CLI/bulk runs can reuse a profile established previously in the
@@ -242,7 +259,11 @@ class AuthenticatedBrowserManager:
                     self._wait_for_dynamic_content(session.driver)
                     html = session.driver.page_source or ""
                     current_url = str(session.driver.current_url or url)
-                return BrowserPageResponse(url=current_url, content=html.encode("utf-8"))
+                _require_public_url(current_url, ReachedNonPublicAddress)
+                content = html.encode("utf-8")
+                if len(content) > MAX_WEBPAGE_BYTES:
+                    raise ResponseTooLarge()
+                return BrowserPageResponse(url=current_url, content=content)
             except Exception as exc:
                 if attempt == 0 and self._is_closed_session_error(exc):
                     self._discard_session(key, session)

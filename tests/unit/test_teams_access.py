@@ -239,6 +239,35 @@ def test_team_member_opens_shared_single_check_200_nonmember_404(auth_db):
     assert exc.value.status_code == 404
 
 
+def test_only_the_owner_receives_removed_references_of_a_shared_check(auth_db):
+    """Only the owner can restore, so the Undo snapshots are not sent to team readers."""
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-removed"))
+    member = _run(_create_user(api_main, db, "member-removed"))
+    team = _run(db.create_team("Removal team", owner.id))
+    _run(db.add_team_member(team["id"], member.id))
+    check_id = _run(db.create_pending_check(
+        paper_title="Shared with a removal", paper_source="fixture.pdf", source_type="file", user_id=owner.id,
+    ))
+    refs = [dict(ref_uid=f"ref-{i}", index=i + 1, title=f"Source {i}", status="verified") for i in range(3)]
+    _run(db.replace_check_references(check_id, refs, user_id=owner.id))
+    _run(db.update_check_status(check_id, "completed"))
+    _run(api_main.remove_reference_from_check(check_id, "uid:ref-1", owner))
+    _run(api_main.share_check_with_team(check_id, api_main.CheckShareRequest(team_id=team["id"]), owner))
+
+    owner_view = _run(api_main.get_check_detail(check_id, owner))
+    member_view = _run(api_main.get_check_detail(check_id, member))
+
+    assert [item["reference"]["ref_uid"] for item in owner_view["removed_references"]] == ["ref-1"]
+    assert "removed_references" not in member_view
+    assert "Source 1" not in str(member_view)
+    # The removed row still counts towards the reported total for every reader.
+    for key in ("total_refs", "processed_refs", "refs_verified"):
+        assert member_view[key] == owner_view[key]
+    assert (member_view["total_refs"], member_view["processed_refs"]) == (3, 2)
+    assert [ref["ref_uid"] for ref in member_view["results"]] == ["ref-0", "ref-2"]
+
+
 def test_team_member_exports_and_scores_shared_check(auth_db):
     """R26 regression: sibling read endpoints on the shared-check detail view
     (export + health) are also team-aware, so the member's view has no dead

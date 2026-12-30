@@ -220,6 +220,23 @@ describe('useHistoryStore', () => {
     expect(updated.results).toEqual([{ index: 0, title: 'Live ref', status: 'verified' }])
   })
 
+  it('does not turn a reported total into placeholder results when updating a saved row', async () => {
+    const { useHistoryStore } = await import('./useHistoryStore')
+    const check = {
+      id: 45, status: 'completed', total_refs: 262,
+      results: Array.from({ length: 196 }, (_, index) => ({ index, ref_uid: 'result-' + index, status: 'verified' })),
+    }
+    act(() => {
+      useHistoryStore.setState({ history: [check], selectedCheckId: 45, selectedCheck: check })
+      useHistoryStore.getState().updateHistoryReference(45, 193, { title: 'Corrected synthetic reference' })
+    })
+    for (const updated of [useHistoryStore.getState().history[0], useHistoryStore.getState().selectedCheck]) {
+      expect(updated.total_refs).toBe(262)
+      expect(updated.results).toHaveLength(196)
+      expect(updated.results[193]).toMatchObject({ ref_uid: 'result-193', title: 'Corrected synthetic reference' })
+    }
+  })
+
   it('preserves a server citation index when updating an array position', async () => {
     const { useHistoryStore } = await import('./useHistoryStore')
     const { result } = renderHook(() => useHistoryStore())

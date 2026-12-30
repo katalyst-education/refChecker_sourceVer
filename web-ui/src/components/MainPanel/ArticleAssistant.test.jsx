@@ -28,6 +28,7 @@ vi.mock('../../stores/useSettingsStore', () => ({
 }))
 
 import ArticleAssistant from './ArticleAssistant'
+import { useKeyStore } from '../../stores/useKeyStore'
 
 const CHECK_ID = 42
 
@@ -46,7 +47,7 @@ beforeEach(() => {
 
 function open() {
   render(<ArticleAssistant checkId={CHECK_ID} />)
-  fireEvent.click(screen.getByRole('button', { name: /Chat & Summarize/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Chat & summarize' }))
 }
 
 describe('ArticleAssistant — no model configured (honest empty-state)', () => {
@@ -126,6 +127,16 @@ describe('ArticleAssistant — per-feature model routing (R34)', () => {
     // Distinct configs per feature so we can prove they don't cross-wire.
     configState.getSelectedChatConfig = vi.fn(() => ({ id: 1 }))
     configState.getSelectedSummaryConfig = vi.fn(() => ({ id: 2 }))
+    useKeyStore.setState({ keys: {} })
+  })
+
+  it('sends the browser key of the profile, as the start of a check does', async () => {
+    useKeyStore.setState({ keys: { 'llm:2': 'browser-key' } })
+    getArticleSummary.mockResolvedValue({ data: { source: 'pdf', summary: 'A summary.' } })
+    open()
+    fireEvent.click(screen.getByRole('button', { name: /Summarize this article/i }))
+    await waitFor(() => expect(getArticleSummary).toHaveBeenCalledWith(CHECK_ID, { llm_config_id: 2, api_key: 'browser-key' }))
+    useKeyStore.setState({ keys: {} })
   })
 
   it('Summarize sends the Summarize config id (not the Chat config id)', async () => {

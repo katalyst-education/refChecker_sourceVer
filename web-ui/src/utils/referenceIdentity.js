@@ -14,6 +14,10 @@ export function referenceRowIdentity(reference, fallbackPosition = -1) {
   return `pos:${fallbackPosition}`
 }
 
+export function isTypedReferenceRowIdentity(value) {
+  return /^(uid|id|legacy-index|pos):/.test(value)
+}
+
 export function toApiReferenceId(reference, fallbackPosition = -1) {
   if (present(reference?.ref_uid)) return `uid:${String(reference.ref_uid)}`
   if (present(reference?.id)) return `id:${String(reference.id)}`

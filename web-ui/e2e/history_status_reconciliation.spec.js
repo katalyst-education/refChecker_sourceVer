@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { recentCheckRow } from './helpers.js'
 
 const json = (status, body) => ({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -53,9 +54,16 @@ test('reconciles in-progress history with completed detail on load', async ({ pa
 
   await page.goto('/')
 
-  const sidebar = page.locator('aside.sidebar-desktop')
+  // The Recent-checks row replaced the history sidebar entry.
+  const row = recentCheckRow(page, 'Reconciled Paper')
 
-  // Should eventually flip from "Verifying" to completed refs after reconciliation
-  await expect(sidebar.getByText('14 refs')).toBeVisible({ timeout: 5000 })
-  await expect(sidebar.getByText(/Verifying 14 refs/)).toHaveCount(0)
+  // Should eventually flip from "Checking" to the completed result after reconciliation.
+  // The detail has counters only (no references, no stored verified count), so
+  // the row derives its counts like the Summary: 14 references minus the one
+  // reported issue are verified. Before the fix the store kept 0 processed
+  // references and the row showed "0 verified" with an empty strip.
+  await expect(row.getByText('All good.')).toBeVisible({ timeout: 5000 })
+  await expect(row.getByText('13 verified')).toBeVisible()
+  await expect(row.getByRole('img', { name: '13 references: 13 verified' })).toBeVisible()
+  await expect(row.getByText(/Checking|Finding references/)).toHaveCount(0)
 })

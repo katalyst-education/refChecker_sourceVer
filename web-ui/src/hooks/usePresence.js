@@ -12,10 +12,10 @@ import { logger } from '../utils/logger'
  * socket for someone else's check, so without this the stream would be dropped.
  *
  * It reuses the same idempotent history-store entry points the concurrent-
- * session path uses (`updateHistoryReference` / `updateHistoryProgress`), which
+ * session path uses (`mergeHistoryScanReferences` / `updateHistoryProgress`), which
  * also update `selectedCheck` when the member has that check open. Both are
  * upserts/last-writer-wins, so a duplicate delivery (e.g. the owner also has a
- * manager socket open) is harmless; `seen` only avoids redundant writes.
+ * manager socket open) is harmless; `seen` only avoids repeating unchanged results.
  *
  * Returns true if the message was a live-results event we handled.
  */
@@ -27,15 +27,13 @@ function routeBatchRoomEvent(msg, seen) {
   if (msg.type === 'reference_result' && typeof msg.index === 'number') {
     const refIndex = msg.index - 1
     if (refIndex < 0) return true
-    // Dedup on check_id + ref index against double-delivery.
-    const key = `${checkId}:${refIndex}`
-    if (seen.has(key)) return true
-    seen.add(key)
-    const { type: _t, check_id: _c, index: _i, ...refData } = msg
-    history.updateHistoryReference(checkId, refIndex, {
-      ...refData,
-      status: msg.status || 'checked',
-    })
+    // Prefer the stable row UID; only old senders need the position key.
+    const key = `${checkId}:${msg.ref_uid ? `uid:${msg.ref_uid}` : refIndex}`
+    const { type, check_id: _checkId, ...data } = msg
+    const snapshot = JSON.stringify(data)
+    if (seen.get(key) === snapshot) return true
+    seen.set(key, snapshot)
+    history.mergeHistoryScanReferences(checkId, [{ type, data }])
     return true
   }
 
@@ -80,7 +78,6 @@ export function usePresence(roomId) {
   const { user, authRequired } = useAuthStore()
   const [users, setUsers] = useState([])
   const wsRef = useRef(null)
-  const seenRef = useRef(null)
 
   useEffect(() => {
     // No identity → no presence (and nothing to show).
@@ -90,8 +87,8 @@ export function usePresence(roomId) {
     }
 
     setUsers([])
-    // Per-room dedup set for batch-room live results (check_id + ref index).
-    seenRef.current = new Set()
+    // Dedup identical frames, not a new verdict for the same row after rechecking.
+    const seen = new Map()
     const ws = createPresenceWebSocket(String(roomId), {
       onMessage: (msg) => {
         // Presence roster events (presence_state/join/leave) carry `users`.
@@ -99,7 +96,7 @@ export function usePresence(roomId) {
         // Live per-check results the server fanned out to this batch room
         // (reference_result / summary_update) — route them into the stores so
         // team members see the stream, not just presence avatars (R26).
-        else routeBatchRoomEvent(msg, seenRef.current)
+        else routeBatchRoomEvent(msg, seen)
       },
       onClose: () => setUsers([]),
       onError: (e) => logger.warn('usePresence', 'WebSocket error', e),

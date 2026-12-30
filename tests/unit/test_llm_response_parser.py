@@ -78,6 +78,34 @@ def test_parse_llm_response_splits_adjacent_four_part_references():
     ]
 
 
+def test_parse_llm_response_keeps_a_short_complete_reference_on_its_own_line():
+    provider = DummyLLMProvider()
+    rows = [
+        'Example Foundation#Example Manual##2023#https://example.org/manual/make.pdf',
+        '王小明#示例学习#示例出版社, 北京#2016#',
+        'A. Li#Ice#ACM#2016#',
+        '#Undated ice#ACM#2017#',
+        '山田太郎#例題は人間を超えるか とても長い題名の例#例社, 東京#2015#',
+    ]
+
+    assert provider._parse_llm_response('\n'.join(rows)) == rows
+
+
+def test_parse_llm_response_joins_a_short_line_to_an_incomplete_reference():
+    provider = DummyLLMProvider()
+    content = 'Author One*Author Two*\nAuthor Three#Ice#ACM#2016#'
+
+    assert provider._parse_llm_response(content) == ['Author One*Author Two* Author Three#Ice#ACM#2016#']
+
+
+def test_parse_llm_response_joins_the_end_of_a_title_wrapped_before_a_number():
+    provider = DummyLLMProvider()
+    content = '王小明#示例学习#示例出版社, 北京#1984#\nCarla Example#A study of ice\n38#ACM#1976#'
+
+    assert provider._parse_llm_response(content) == [
+        '王小明#示例学习#示例出版社, 北京#1984#', 'Carla Example#A study of ice 38#ACM#1976#']
+
+
 def test_parse_llm_response_splits_fused_same_line_references_after_year():
     provider = DummyLLMProvider()
     content = (
@@ -111,6 +139,19 @@ def test_parse_llm_response_wrapped_line_does_not_hit_local_re_shadowing():
         'Anthropic#Claude 4 sonnet system card Technical Report#2025#https://www-cdn.anthropic.com/system-card.pdf',
         'OpenAI#GPT-5 System Card#2025#https://cdn.openai.com/gpt-5-system-card.pdf',
     ]
+
+
+def test_structured_organization_author_is_not_discarded_as_prose():
+    provider = DummyLLMProvider()
+    rows = [
+        'The Example Tools Team#Synthetic logo##n.d.#https://example.org/logo',
+        'The Example Standards Board#Unpublished draft##o. J.#',
+        'The Example Library#Undated electronic edition#n.d.#https://example.org/book',
+    ]
+    prose = ['The formatted answer follows # here.', 'The Output Format is Author#Title#Venue#Year#URL']
+    answer = '\n\n'.join([*prose, '\n'.join(rows)])
+
+    assert provider._parse_llm_response(answer) == rows
 
 
 def test_empty_extraction_response_is_not_cached(tmp_path):

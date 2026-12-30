@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -41,6 +42,10 @@ def main() -> int:
     # importable before anything else (needed for the --pip-install mode too).
     if hasattr(sys, "_MEIPASS"):
         sys.path.insert(0, sys._MEIPASS)
+
+    if sys.argv[1:] == ["--pdfium-worker"]:  # Started by refchecker.utils.pdfium.
+        runpy.run_path(str(Path(sys._MEIPASS) / "refchecker" / "utils" / "pdfium_worker.py"), run_name="__main__")
+        return 0
 
     parser = argparse.ArgumentParser(prog="refchecker-server")
     parser.add_argument("--host", default="127.0.0.1")
