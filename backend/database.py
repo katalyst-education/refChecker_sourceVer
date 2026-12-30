@@ -4060,6 +4060,7 @@ class Database:
                           WHERE alias.identity_key = verified_reference_identity.identity_key
                             AND alias.alias_key NOT GLOB 'doi:*' AND alias.alias_key NOT GLOB 'arxiv:*'
                       ))
+                    ORDER BY last_seen DESC, identity_key  -- The first of equally good rows is used.
                     LIMIT 25
                     """,
                     (f"{prefix}%", f"{_LIBRARY_LOCAL_KEY_PREFIX}*", strong_key),

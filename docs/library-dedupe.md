@@ -155,3 +155,15 @@ file backup in that case.
   by their exact keys. The restored row has priority for its original key.
   Formatting differences that change the computed old key, and different
   author lists (including abbreviated given names), do not imply identity.
+
+## Two rows after a new match
+
+If a new search, such as "Search all DBs", matches a reference to another
+record than before, the library gets a second row for the work. The earlier
+row is not replaced: nothing proves that it belongs to this reference only,
+since other checks can have used it. This command does not merge the two rows
+either, because their identifiers differ.
+
+When a later reference has no identifier and both rows match it equally well,
+the row seen last is used. A row that is no longer wanted can be deleted in the
+library.
