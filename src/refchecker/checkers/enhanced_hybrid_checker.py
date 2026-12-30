@@ -894,6 +894,14 @@ class EnhancedHybridReferenceChecker:
             return 'dblp'
         return source
 
+    @staticmethod
+    def _names_another_venue(reference, data) -> bool:
+        from refchecker.utils.candidate_identity import _candidate_journal_name
+        from refchecker.utils.text_utils import are_venues_substantially_different
+
+        cited, actual = _candidate_journal_name(reference), _candidate_journal_name(data)
+        return bool(cited and actual) and are_venues_substantially_different(cited, actual)
+
     def _assess_candidate_identity(
         self,
         reference: Dict[str, Any],
@@ -991,6 +999,9 @@ class EnhancedHybridReferenceChecker:
         elif short_title and has_author_overlap is False and not in_cited_book:
             status = 'wrong_match'
             reason = 'generic title with no personal-author overlap'
+        elif short_title and cited_authors and not actual_authors and not in_cited_book and self._names_another_venue(reference, data):
+            status = 'wrong_match'
+            reason = 'generic title without authors in another publication'
         elif year_gap is not None and year_gap >= 5 and has_author_overlap is False:
             status = 'wrong_match'
             reason = f'{year_gap}-year gap with no personal-author overlap'

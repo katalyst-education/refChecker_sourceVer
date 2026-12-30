@@ -23,6 +23,7 @@ from backend.reference_status import (
     SOURCE_UNAVAILABLE_REASONS, effective_reference_status as _get_effective_reference_status,
 )
 from backend.user_verdict import revert_user_verdict
+from refchecker.utils.venue_abbreviations import venues_identity_match
 from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -4296,7 +4297,8 @@ class Database:
                         "cited": ref_authors_str[:120],
                     })
             cached_venue = (r["venue"] or "").strip().lower()
-            if not version_pair and cached_venue and ref_venue and cached_venue != ref_venue:
+            if (not version_pair and cached_venue and ref_venue and cached_venue != ref_venue
+                    and not venues_identity_match(r["venue"], ref.get("venue"))):
                 diffs.append({"field": "venue", "cached": r["venue"], "cited": ref.get("venue")})
             if diffs and all(diffs != entry["diffs"] for entry in out):
                 from refchecker.utils.citation_choices import citation_snapshot, citation_signature, choice_key

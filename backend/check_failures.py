@@ -14,6 +14,12 @@ class UnreadableFileError(ValueError):
     failure_class = "unreadable_file"
 
 
+class DocumentTooLargeError(UnreadableFileError):
+    """The text of an office document is larger than the reader accepts."""
+
+    failure_class = "document_too_large"
+
+
 class SourceUnavailableError(ValueError):
     """The URL or arXiv ID could not be fetched."""
 

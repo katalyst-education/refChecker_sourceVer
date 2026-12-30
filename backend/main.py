@@ -79,11 +79,11 @@ from .database import (
 from .request_origin import RequestOriginMiddleware
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
-from .document_xml import DocumentXmlBudgetExceeded, unpacks_in_steps
+from .document_xml import DocumentXmlBudgetExceeded, UnsupportedCompression, unpacks_in_steps
 from .docx_text import extract_docx_text
 from .markup_text import extract_html_text, extract_rtf_text
 from .odt_text import extract_odt_text
-from .check_failures import UnreadableFileError, classify_failure, without_key
+from .check_failures import DocumentTooLargeError, UnreadableFileError, classify_failure, without_key
 from .debug_artifacts import ScanRun, git_commit  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -3230,7 +3230,7 @@ async def _convert_document(check_id: int, source: str) -> Optional[str]:
     try:
         converted = await asyncio.to_thread(_maybe_convert_to_text, Path(source))
     except DocumentXmlBudgetExceeded as exc:
-        raise UnreadableFileError(str(exc)) from exc
+        raise (UnreadableFileError if isinstance(exc, UnsupportedCompression) else DocumentTooLargeError)(str(exc)) from exc
     return str(converted) if converted else None
 
 

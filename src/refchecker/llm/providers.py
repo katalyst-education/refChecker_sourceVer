@@ -2,6 +2,7 @@
 LLM provider implementations for reference extraction
 """
 
+import inspect
 import json
 import os
 import re
@@ -474,10 +475,9 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
         if self.api_key:
             try:
                 import openai
-                import httpx
                 client_kwargs = {
                     "api_key": self.api_key,
-                    "timeout": httpx.Timeout(60.0, connect=5.0),
+                    "timeout": openai.Timeout(60.0, connect=5.0),  # The type depends on the version of the SDK.
                 }
                 if self.endpoint:
                     base = self.endpoint
@@ -542,10 +542,12 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
         """Make the actual Anthropic API call and return the response text"""
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['anthropic']
+            # Version 2 of the SDK no longer takes a temperature.
+            takes_temperature = 'temperature' in inspect.signature(self.client.messages.create).parameters
             response = self.client.messages.create(
                 model=_model,
                 max_tokens=self.max_tokens,
-                temperature=self.temperature,
+                **({'temperature': self.temperature} if takes_temperature else {}),
                 system=[{
                     'type': 'text',
                     'text': self._get_system_prompt(),
@@ -1308,12 +1310,11 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
         self.client = None
         try:
             import openai
-            import httpx
 
             self.client = openai.OpenAI(
                 api_key=config.get("api_key") or "lm-studio",
                 base_url=f"{self.server_url}/v1",
-                timeout=httpx.Timeout(
+                timeout=openai.Timeout(
                     float(self.timeout_seconds),
                     connect=5.0,
                 ),
@@ -1327,7 +1328,7 @@ class LMStudioProvider(LLMProviderMixin, LLMProvider):
                 self.timeout_seconds,
             )
         except ImportError:
-            logger.error("OpenAI/httpx libraries not installed. Reinstall requirements.txt")
+            logger.error("OpenAI library not installed. Reinstall requirements.txt")
 
     def is_available(self) -> bool:
         """Return whether LM Studio is reachable and exposes the selected model."""
