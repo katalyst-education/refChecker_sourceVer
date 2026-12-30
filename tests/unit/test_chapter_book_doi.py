@@ -365,6 +365,29 @@ def test_chapter_registered_in_another_part_is_not_in_the_cited_one(check, conta
     assert confirmed or result['status'] != 'verified'
 
 
+PART_FORMS = [', Part {}', ' – Part {}', ' — Part {}', ' - Part {}', '. Part {}', ': Part {}', '; Part {}', ' (Part {})', ' Part {}', ' – Teil {}', ', part {}']
+
+
+@pytest.mark.parametrize('form', PART_FORMS)
+def test_part_number_is_read_however_it_is_separated(check, form):
+    second, third = ('Widget Studies' + form.format(number) for number in ('II', 'III'))
+    book = {**BOOK, 'subtitle': ['Fifth Meeting, Exampletown, Part II']}
+    editors = ['Erika Muster', 'Hans Beispiel']
+    plain = check(_reference(title='Widget Studies', venue='Widget Studies', authors=editors), [book], [CHAPTER])
+    for venue in ('Widget Studies', second):  # The whole volume stays the book.
+        whole = check(_reference(title=second, venue=venue, authors=editors), [book], [CHAPTER])
+        assert (whole['status'], _kinds(whole)) == (plain['status'], _kinds(plain))
+    for container, confirmed in ((second, True), (third, False)):
+        result = check(_reference(venue=second), [book], [{**CHAPTER, 'container-title': [container]}])
+        assert ('doi' not in _kinds(result)) is confirmed, container
+        assert confirmed or result['status'] != 'verified'
+    if form[0] in '.:;' or '(' in form:
+        return  # A title may be cut there, so "Widget Studies. Part II: Methods" can also name the volume.
+    title = second + ': Measurement Techniques'
+    chapter = check(_reference(title=title, venue='Widget Studies'), [book], [{**CHAPTER, 'title': [title]}])
+    assert chapter['verified_doi'] == CHAPTER['DOI'] and 'author' not in _kinds(chapter)
+
+
 @pytest.mark.parametrize('venue', ['Widget Studies', 'Widget Studies, Part II'])
 @pytest.mark.parametrize('title', ['Widget Studies', 'Widget Studies, Part II'])
 def test_volume_cited_as_a_whole_with_its_part_number_stays_the_book(check, title, venue):

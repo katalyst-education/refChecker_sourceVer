@@ -40,8 +40,9 @@ _CARDINALS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'n
 _NUMBER = r"\b\.?\s*(\d+|[ivxlcdm]+|[a-z]|" + '|'.join(_CARDINALS) + r")\b"
 _VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band)' + _NUMBER, re.I)
 _PART = re.compile(r'\b(?:part|teil)' + _NUMBER, re.I)
-_PART_LABEL = re.compile(r',\s*(?:part|teil)\b', re.I)
-_PART_END = re.compile(r',\s*(?:part|teil)' + _NUMBER + r'\s*$', re.I)
+# ", Part II", " – Part II", ". Part II", " (Part II)"
+_PART_LABEL = re.compile(r'[\s,.:;(–—-]+(?:part|teil)' + _NUMBER, re.I)
+_PART_END = re.compile(_PART_LABEL.pattern + r'[\s).]*$', re.I)
 _TITLE_YEAR = re.compile(r'\b((?:19|20)\d{2})\b')
 _MEETING = re.compile(r'\b(\d+)(?:st|nd|rd|th)\b', re.I)
 # Springer "_11" and "_12-1", De Gruyter and Taylor & Francis "-10", ACM ".3025912", IEEE ".00042", Wiley ".ch4"
