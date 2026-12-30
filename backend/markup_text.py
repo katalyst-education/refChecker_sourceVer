@@ -5,21 +5,28 @@ from html.parser import HTMLParser
 import re
 
 _HTML_BLOCKS = frozenset(
-    "address article aside blockquote body br caption center dd div dl dt fieldset figcaption figure footer form "
-    "h1 h2 h3 h4 h5 h6 head header hr html li main nav ol p pre section table tbody td tfoot th thead title tr ul".split())
-_HTML_HIDDEN = frozenset(("noscript", "script", "style", "template"))
+    "address article aside blockquote body br caption center dd details div dl dt fieldset figcaption figure footer form "
+    "h1 h2 h3 h4 h5 h6 head header hr html legend li main nav noscript ol option p pre section summary table tbody td tfoot "
+    "th thead title tr ul".split())
+_HTML_HIDDEN = frozenset(("script", "style"))
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
 
 
 def decode_html(raw: bytes) -> str:
-    """UTF-8, else the encoding the page declares, else that of Windows."""
+    """UTF-8 with single damaged bytes left out, else the encoding the page declares, else that of Windows."""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    text = raw.decode("utf-8-sig", errors="replace")
+    damaged = text.count("\ufffd")
+    if not damaged or sum(1 for char in text if char > "\x7f") > 2 * damaged:
+        return text.replace("\ufffd", "")
     declared = _CHARSET.search(raw[:4096])
-    for encoding in ("utf-8-sig", declared[1].decode("ascii") if declared else "cp1252"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            pass
-    return raw.decode("cp1252", errors="replace")
+    try:
+        encoding = codecs.lookup(declared[1].decode("ascii")).name if declared else "cp1252"
+    except LookupError:
+        encoding = "cp1252"
+    # Browsers read Latin-1 as the encoding of Windows, which adds dashes and quotation marks.
+    return raw.decode("cp1252" if encoding in ("iso8859-1", "ascii", "utf-8") else encoding, errors="replace")
 
 
 class _HtmlText(HTMLParser):
@@ -60,34 +67,43 @@ def extract_html_text(source: str | bytes) -> str:
 # A control word with its parameter, a byte in hex, another control symbol, a brace, or plain text.
 _RTF_TOKEN = re.compile(rb"\\([a-zA-Z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|([^\\{}\r\n]+)|[\r\n]+")
 _RTF_SKIPPED = frozenset(
-    "colortbl filetbl fonttbl footer footerf footerl footerr header headerf headerl headerr info listoverridetable "
-    "listtable nonshppict object pict rsidtbl stylesheet themedata xmlnstbl".split())
-_RTF_WORDS = {
-    "par": "\n", "sect": "\n", "page": "\n", "cell": "\n", "nestcell": "\n", "row": "\n", "line": "\n", "tab": "\t",
+    "colortbl filetbl fldinst fonttbl footer footerf footerl footerr header headerf headerl headerr info "
+    "listoverridetable listtable nonshppict objclass objdata objname pict rsidtbl shprslt sp stylesheet themedata "
+    "xmlnstbl".split())
+# Destinations marked as optional that hold text of the document.
+_RTF_OPTIONAL_TEXT = frozenset(("footnote", "shpinst", "shptxt"))
+_RTF_CHARACTERS = {
     "emdash": "—", "endash": "–", "bullet": "•", "lquote": "‘", "rquote": "’", "ldblquote": "“", "rdblquote": "”",
     "emspace": " ", "enspace": " ", "qmspace": " ",
 }
+_RTF_BREAKS = {"par": "\n", "sect": "\n", "page": "\n", "cell": "\n", "nestcell": "\n", "row": "\n", "line": "\n", "tab": "\t"}
 _RTF_SYMBOLS = {b"~": "\u00a0", b"_": "-", b"{": "{", b"}": "}", b"\\": "\\", b"\n": "\n", b"\r": "\n"}
+_RTF_CHARSETS = {
+    0: "cp1252", 77: "mac_roman", 128: "cp932", 129: "cp949", 134: "gbk", 136: "big5", 161: "cp1253", 162: "cp1254",
+    163: "cp1258", 177: "cp1255", 178: "cp1256", 186: "cp1257", 204: "cp1251", 222: "cp874", 238: "cp1250",
+}
+_RTF_DEPTH = 1000
 
 
 class _RtfGroup:
     """The state that a closing brace restores."""
 
-    __slots__ = ("skipped", "hidden", "fallback", "text")
+    __slots__ = ("skipped", "hidden", "fallback", "font", "text")
 
     def __init__(self, parent=None):
         self.skipped = parent.skipped if parent else False
         self.hidden = parent.hidden if parent else False
         self.fallback = parent.fallback if parent else 1  # How many characters replace a \u.
+        self.font = parent.font if parent else None
         self.text = parent.text if parent else []
 
 
 def extract_rtf_text(raw: bytes) -> str:
-    """The text of the body and its footnotes, each footnote after the paragraph that cites it."""
+    """The text of the body; a footnote or text box follows the paragraph it belongs to."""
     group, groups = _RtfGroup(), []
     body, notes, lines = group.text, [], []
-    codepage, pending, replaced = "cp1252", bytearray(), 0
-    position = 0
+    codepage, fonts = "cp1252", {}
+    pending, replaced, optional, position = bytearray(), 0, False, 0
 
     def add(text):
         if not (group.skipped or group.hidden):
@@ -95,7 +111,7 @@ def extract_rtf_text(raw: bytes) -> str:
 
     def flush():
         if pending:
-            add(pending.decode(codepage, errors="replace"))
+            add(pending.decode(fonts.get(group.font) or codepage, errors="replace"))
             pending.clear()
 
     while position < len(raw):
@@ -115,26 +131,31 @@ def extract_rtf_text(raw: bytes) -> str:
             replaced -= taken
             if plain[taken:]:
                 flush()
-                add(plain[taken:].decode(codepage, errors="replace"))
+                add(_rtf_plain(plain[taken:], fonts.get(group.font) or codepage))
             continue
         flush()
+        starred, optional = optional, False
         if brace:
             replaced = 0
             if brace == b"{":
+                if len(groups) >= _RTF_DEPTH:
+                    raise ValueError("The RTF file is nested too deeply.")
                 groups.append(group)
                 group = _RtfGroup(group)
             elif groups:
                 group = groups.pop()
         elif symbol:
             if symbol == b"*":
-                group.skipped = True  # A destination that older readers may leave out.
+                optional = True
             elif replaced and symbol in _RTF_SYMBOLS:
                 replaced -= 1
             else:
                 add(_RTF_SYMBOLS.get(symbol, ""))
         elif word:
             word, value = word.decode(), int(number) if number else None
-            if word == "bin":
+            if word in _RTF_SKIPPED or starred and word not in _RTF_OPTIONAL_TEXT:
+                group.skipped = True
+            elif word == "bin":
                 position += max(0, value or 0)
             elif word == "u" and value is not None:
                 add(chr(value % 65536))
@@ -146,17 +167,25 @@ def extract_rtf_text(raw: bytes) -> str:
                     codepage = codecs.lookup(f"cp{value}").name
                 except LookupError:
                     pass
+            elif word == "f":
+                group.font = value
+            elif word == "fcharset" and value in _RTF_CHARSETS:
+                # A font of the ANSI set uses the code page of the document.
+                fonts[group.font] = _RTF_CHARSETS[value] if value else None
             elif word in ("v", "deleted"):
                 group.hidden = value != 0
             elif word == "plain":
-                group.hidden = False
-            elif word in _RTF_SKIPPED:
-                group.skipped = True
-            elif word == "footnote":
+                group.hidden, group.font = False, None
+            elif word in ("footnote", "shptxt"):
                 group.text = []
                 notes.append(group.text)
-            elif word in _RTF_WORDS:
-                add(_RTF_WORDS[word])
+            elif word in _RTF_CHARACTERS:
+                if replaced:
+                    replaced -= 1
+                else:
+                    add(_RTF_CHARACTERS[word])
+            elif word in _RTF_BREAKS:
+                add(_RTF_BREAKS[word])
                 if word == "par" and group.text is body and not group.skipped:
                     lines += ["".join(part) for part in (body, *notes)]
                     body.clear()
@@ -165,6 +194,14 @@ def extract_rtf_text(raw: bytes) -> str:
     lines += ["".join(part) for part in (body, *notes)]
     # Characters outside the basic plane are written as two \u.
     return _lines("\n".join(lines).encode("utf-16", "surrogatepass").decode("utf-16", errors="replace"))
+
+
+def _rtf_plain(text: bytes, codepage: str) -> str:
+    """RTF is ASCII, but some programs write UTF-8."""
+    try:
+        return text.decode("utf-8")
+    except UnicodeDecodeError:
+        return text.decode(codepage, errors="replace")
 
 
 def _lines(text: str) -> str:

@@ -76,3 +76,59 @@ def test_rtf_symbols(tmp_path, body, text):
     path = tmp_path / "paper.rtf"
     path.write_bytes((r"{\rtf1\ansi " + body + r"\par}").encode("ascii"))
     assert _maybe_convert_to_text(path).read_text(encoding="utf-8").strip() == text
+
+
+def _read(tmp_path, name, raw):
+    (tmp_path / name).write_bytes(raw)
+    converted = _maybe_convert_to_text(tmp_path / name)
+    return converted.read_text(encoding="utf-8").split("\n") if converted else None
+
+
+@pytest.mark.parametrize("body, lines", [
+    # LibreOffice and Pandoc mark footnotes as optional.
+    (r"Text{\super\chftn{\*\footnote\chftn\pard\plain Mueller, 2020, Book.}} goes on.\par", ["Text goes on.", "Mueller, 2020, Book."]),
+    # Word writes a text box twice, the second time for older readers.
+    (r"Before{\shp{\*\shpinst\shpleft1{\sp{\sn shapeType}{\sv 202}}{\shptxt\pard Fig. 1: Source (Mueller 2020)\par}}"
+     r"{\shprslt{\*\do\dptxbx{\dptxbxtext\pard Fig. 1: Source (Mueller 2020)\par}}}} after.\par",
+     ["Before after.", "Fig. 1: Source (Mueller 2020)"]),
+    (r"See {\object\objemb{\*\objclass Excel}{\*\objdata 0105}{\result Table 1}}.\par", ["See Table 1."]),
+    (r"{\field{\fldinst HYPERLINK x}{\fldrslt a link}}\par", ["a link"]),
+    (r"pages 857\u8211\endash 863\par", ["pages 857–863"]),
+    # Older programs name the character set by the font only.
+    (r"{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset204 Arial Cyr;}{\f2\fcharset238 Arial CE;}}{\f1 \'cf\'f0\'e8\'e2\'e5\'f2} {\f2 Dvo\'f8\'e1k} \f0 M\'fcller\par",
+     ["Привет Dvořák Müller"]),
+])
+def test_rtf_keeps_every_text_a_reader_sees(tmp_path, body, lines):
+    assert _read(tmp_path, "paper.rtf", (r"{\rtf1\ansi\ansicpg1252 " + body + "}").encode("ascii")) == lines
+
+
+def test_rtf_written_as_utf8(tmp_path):
+    assert _read(tmp_path, "paper.rtf", r"{\rtf1 Müller – Söhne\par}".encode()) == ["Müller – Söhne"]
+
+
+def test_rtf_nested_without_end_is_refused(tmp_path):
+    assert _read(tmp_path, "paper.rtf", b"{" * 200_000) is None
+
+
+@pytest.mark.parametrize("raw, line", [
+    (b"<meta charset=utf-8><p>M\xc3\xbcller \xe2\x80\x93 S\xc3\xb6hne\xff</p>", "Müller – Söhne"),
+    (b"<p>M\xc3\xbcller \xe2\x80\x93 S\xc3\xb6hne\xff</p>", "Müller – Söhne"),
+    ("<meta charset=iso-8859-1><p>Müller – “Söhne”</p>".encode("cp1252"), "Müller – “Söhne”"),
+    ("<p>Müller – Söhne</p>".encode("utf-16"), "Müller – Söhne"),
+])
+def test_html_encodings(tmp_path, raw, line):
+    assert _read(tmp_path, "paper.html", raw) == [line]
+
+
+def test_html_text_after_an_open_noscript_and_in_a_summary(tmp_path):
+    raw = b"<details><summary>Title</summary>Text</details><noscript>Enable scripts<p>[1] A. Asai. 2025.</p>"
+    assert _read(tmp_path, "paper.html", raw) == ["Title", "Text", "Enable scripts", "[1] A. Asai. 2025."]
+
+
+def test_odt_numbers_in_paragraphs_and_embedded_images(tmp_path):
+    content = (f'<office:document-content {_ODT_NS}><office:body><office:text><text:h><text:number>1.1</text:number>Title</text:h>'
+               '<text:p><text:number>[1]</text:number>Entry<draw:frame><draw:image><office:binary-data>iVBORw0KGgo=</office:binary-data>'
+               '</draw:image></draw:frame></text:p></office:text></office:body></office:document-content>')
+    with zipfile.ZipFile(tmp_path / "paper.odt", "w") as archive:
+        archive.writestr("content.xml", content)
+    assert _maybe_convert_to_text(tmp_path / "paper.odt").read_text(encoding="utf-8").split("\n") == ["1.1 Title", "[1] Entry"]

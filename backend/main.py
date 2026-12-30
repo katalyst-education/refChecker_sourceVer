@@ -1254,11 +1254,12 @@ def _is_invalid_model_error(error: Exception) -> bool:
     )
 
 
-def _without_key(message: str, api_key: Optional[str]) -> str:
+def _without_key(message: str, *api_keys: Optional[str]) -> str:
     """An error of an LLM provider, which can repeat the key it was called with."""
-    if not api_key or api_key in ("EMPTY", "lm-studio"):  # Placeholders for servers without a key.
-        return message
-    return message.replace(api_key, "[API key]")
+    for key in api_keys:
+        if key and key not in ("EMPTY", "lm-studio"):  # Placeholders for servers without a key.
+            message = message.replace(key, "[API key]")
+    return message
 
 
 async def _validate_llm_connection_or_raise(
@@ -1304,9 +1305,10 @@ async def _validate_llm_connection_or_raise(
     except HTTPException:
         raise
     except Exception as exc:
-        error_msg = _without_key(str(exc), api_key)
+        error_msg = str(exc)
         error_lower = error_msg.lower()
-        logger.error("LLM validation failed: %s", error_msg)
+        shown = _without_key(error_msg, api_key)
+        logger.error("LLM validation failed: %s", shown)
 
         if _is_invalid_model_error(exc):
             raise HTTPException(
@@ -1317,7 +1319,7 @@ async def _validate_llm_connection_or_raise(
             raise HTTPException(status_code=400, detail="Invalid API key")
         if "429" in error_msg or "quota" in error_lower or "rate limit" in error_lower or "rate-limit" in error_lower or "rate_limit" in error_lower or "billing" in error_lower:
             return
-        raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+        raise HTTPException(status_code=400, detail=f"Validation failed: {shown}")
 
 
 def _require_admin(current_user: UserInfo) -> None:
@@ -3365,7 +3367,7 @@ async def run_check(
                 return
             if event_type == "error":
                 if error_event is None:
-                    error_event = {**data, "check_id": check_id}
+                    error_event = {**data, "message": _without_key(str(data.get("message", "")), api_key), "check_id": check_id}
                 return  # run_check emits after persisting the terminal status.
             if event_type == "reference_database_progress" and session_id not in manager.active_connections:
                 return  # Live-only: do not displace legacy result/terminal replay frames.
@@ -3678,7 +3680,9 @@ async def run_check(
         await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
     except Exception as e:
         active_scan["terminalizing"] = True
-        logger.error(f"Error in run_check: {e}", exc_info=True)
+        reason = _without_key(str(e), api_key)
+        # A traceback would repeat the original message.
+        logger.error("Error in run_check: %s", reason, exc_info=reason == str(e))
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
         failure_class = classify_failure(e)
@@ -3714,7 +3718,7 @@ async def run_check(
             },
         )
         await manager.send_message(session_id, "error", error_event or {
-            "message": f"Check failed: {str(e)}",
+            "message": f"Check failed: {reason}",
             "details": type(e).__name__,
             "check_id": check_id
         })
@@ -6834,9 +6838,12 @@ async def validate_llm_config(
     except HTTPException:
         raise
     except Exception as e:
+        from refchecker.config.settings import resolve_api_key
+
         error_msg = str(e)
         error_lower = error_msg.lower()
-        logger.error(f"LLM validation failed: {error_msg}")
+        shown = _without_key(error_msg, config.api_key, resolve_api_key(config.provider))
+        logger.error(f"LLM validation failed: {shown}")
 
         # 429 / quota / rate-limit errors mean the key IS valid but the
         # account has a billing or rate issue.  Return success with a warning
@@ -6862,7 +6869,7 @@ async def validate_llm_config(
                 )
             raise HTTPException(status_code=400, detail=f"Provider initialization failed. Check that required packages are installed.")
         else:
-            raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+            raise HTTPException(status_code=400, detail=f"Validation failed: {shown}")
 
 
 # Semantic Scholar API Key endpoints

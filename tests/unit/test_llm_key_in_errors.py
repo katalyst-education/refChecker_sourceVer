@@ -55,3 +55,28 @@ async def test_connection_test(monkeypatch, caplog):
         await main._validate_llm_connection_or_raise(provider="openai", model="synthetic", api_key=KEY)
     assert error.value.status_code == 400
     _clean(error, caplog)
+
+
+async def test_connection_test_is_not_misled_by_the_placeholder(monkeypatch):
+    class Provider:
+        @staticmethod
+        def _call_llm(*_args):
+            raise RuntimeError(f"Request invalid: {KEY} has no access to this region")
+
+    monkeypatch.setattr("refchecker.llm.base.create_llm_provider", lambda *_args: Provider())
+    with pytest.raises(HTTPException) as error:
+        await main._validate_llm_connection_or_raise(provider="openai", model="synthetic", api_key=KEY)
+    assert error.value.detail == "Validation failed: Request invalid: [API key] has no access to this region"
+
+
+@pytest.mark.parametrize("sent, stored", [(KEY, None), (None, KEY)])
+async def test_validation_of_a_profile(monkeypatch, caplog, sent, stored):
+    class Provider:
+        _call_llm = staticmethod(_fail)
+
+    monkeypatch.setattr("refchecker.llm.base.create_llm_provider", lambda *_args: Provider())
+    monkeypatch.setattr("refchecker.config.settings.resolve_api_key", lambda *_args: stored)
+    config = main.LLMConfigValidate(provider="openai", model="synthetic", api_key=sent)
+    with pytest.raises(HTTPException) as error:
+        await main.validate_llm_config(config, UserInfo(id=0, provider="local", name="Local"))
+    _clean(error, caplog)

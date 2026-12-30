@@ -9,8 +9,8 @@ from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
 
 _ODT_XML_BYTES = DOCUMENT_TEXT_XML_BYTES
 _SPACES = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}c"
-# Comments, deleted text, the mark of a footnote and alternative texts of images.
-_SKIPPED = {"annotation", "tracked-changes", "note-citation", "desc"}
+# Comments, deleted text, the mark of a footnote, and the data and alternative texts of images.
+_SKIPPED = {"annotation", "tracked-changes", "note-citation", "binary-data", "desc"}
 
 
 def extract_odt_text(path: Path) -> str:
@@ -36,8 +36,12 @@ def _collect(node: ET.Element, paragraph: list[str] | None, paragraphs: list[lis
             paragraph.append("\t" if name == "tab" else "\n")
         paragraph.append(_spaces(node.text))
     for child in node:
-        if _name(child) == "number" and paragraph is None:
-            label = [_spaces(child.text), " "]  # The printed number of the list item that follows.
+        if _name(child) == "number":
+            # The printed number of a heading, or of the list item that follows.
+            label = [_spaces(child.text), " "]
+            if paragraph is not None:
+                paragraph += label
+                label = []
         elif _name(child) not in _SKIPPED and not child.tag.endswith("svg-compatible:1.0}title"):
             before = len(paragraphs)
             _collect(child, paragraph, paragraphs)
