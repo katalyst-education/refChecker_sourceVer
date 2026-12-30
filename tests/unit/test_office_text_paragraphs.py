@@ -1,0 +1,78 @@
+"""Formatting inside a paragraph must not split the text of ODT, RTF and HTML uploads."""
+
+import zipfile
+
+import pytest
+
+from backend.main import _maybe_convert_to_text
+
+ENTRY = "[2] M. Müller and D’Arcy. 2026. Reading – of widgets. Nature 650, 857–863."
+CITING = "Widgets are common [2, 3] in practice."
+NOTE = "A footnote with https://example.org/note"
+EXPECTED = [CITING, NOTE, "Cell one", "Cell two", "References", "[1] A. Asai. 2025. First.", ENTRY]
+
+_ODT_NS = " ".join(f'xmlns:{name}="urn:oasis:names:tc:opendocument:xmlns:{uri}:1.0"' for name, uri in (
+    ("office", "office"), ("text", "text"), ("table", "table"), ("draw", "drawing"), ("svg", "svg-compatible")))
+ODT = f"""<office:document-content {_ODT_NS}><office:body><office:text>
+<text:tracked-changes><text:changed-region><text:deletion><text:p>Deleted words</text:p></text:deletion></text:changed-region></text:tracked-changes>
+<text:p><text:span>Widgets are common [</text:span><text:a><text:span>2</text:span></text:a>, <text:span>3</text:span>] in<office:annotation><text:p>A comment</text:p></office:annotation>
+  practice.<text:note><text:note-citation>1</text:note-citation><text:note-body><text:p>A footnote with <text:a>https://example.org/note</text:a></text:p></text:note-body></text:note></text:p>
+<text:p><draw:frame><draw:image/><svg:desc>Alternative text</svg:desc></draw:frame></text:p>
+<table:table><table:table-row><table:table-cell><text:p>Cell one</text:p></table:table-cell><table:table-cell><text:p>Cell two</text:p></table:table-cell></table:table-row></table:table>
+<text:h>Refer<text:span>ences</text:span></text:h>
+<text:list><text:list-item><text:number>[1]</text:number><text:p>A. Asai.<text:s/>2025. <text:span>First.</text:span></text:p></text:list-item></text:list>
+<text:p>[2]<text:tab/>M. <text:span>Müller</text:span> and D’Arcy.<text:s text:c="2"/>2026. Reading – of widgets. <text:span>Nature</text:span> 650, 857–863.</text:p>
+</office:text></office:body></office:document-content>"""
+RTF = r"""{\rtf1\ansi\ansicpg1252\uc1\deff0{\fonttbl{\f0\froman Times New Roman;}{\f1 Calibri;}}{\colortbl;\red0\green0\blue0;}
+{\stylesheet{\s0 Normal;}{\s1 heading 1;}}{\*\generator Synthetic}{\info{\title Hidden title}{\author Nobody}}
+{\header Running header\par}\pard\plain Widgets are {\b common} [{\field{\*\fldinst HYPERLINK "#bib_2"}{\fldrslt 2}}, 3] in{\v hidden words}
+ practice.{\super\chftn{\footnote\pard\plain\chftn  A footnote with https://example.org/note}}\par
+{\pict\pngblip\picw10\pich10 89504e470d0a1a0a0000000d49484452}{\*\shppict{\pict\bin4 {}}{}}\par
+\trowd\cellx100\cellx200\intbl Cell one\cell Cell two\cell\row\pard
+{\b Refer}ences\par{\listtext\pard\plain [1]\tab}A. Asai. 2025. {\i First.}\par
+[2]\tab M. M\'fcller and D\rquote Arcy.  2026. Reading \endash  of widgets. {\i Na}ture 650, 857\u8211?863.\par}"""
+HTML = f"""<html><head><meta charset="utf-8"><title></title><style>p {{ color: red }}</style><script>var x = "<p>script</p>"</script></head><body>
+<p><font size="2">Widgets are
+common [<a href="#bib_2"><i>2</i></a>, 3] in</font> practice.</p><div>A footnote with <a href="#">https://example.org/note</a></div>
+<table><tr><td>Cell one</td><td>Cell two</td></tr></table><h2>Refer<b>ences</b></h2>
+<p>[1] A. Asai. 2025. <i>First.</i><br>[2]&nbsp;M. M&uuml;ller and D’Arcy. 2026.
+Reading – of widgets. <i>Nature</i> 650, 857–863.</p><!-- comment --></body></html>"""
+
+
+def _odt(path):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("content.xml", ODT)
+
+
+@pytest.mark.parametrize("name, write", [
+    ("paper.odt", _odt),
+    ("paper.rtf", lambda path: path.write_bytes(RTF.encode("ascii"))),
+    ("paper.html", lambda path: path.write_text(HTML, encoding="utf-8")),
+])
+def test_a_paragraph_stays_one_line(tmp_path, name, write):
+    write(tmp_path / name)
+    text = _maybe_convert_to_text(tmp_path / name).read_text(encoding="utf-8")
+    assert [" ".join(line.split()) for line in text.splitlines() if line.strip()] == EXPECTED
+
+
+@pytest.mark.parametrize("raw", [
+    "<meta charset=windows-1252><p>Müller – Söhne</p>".encode("cp1252"),
+    "<p>Müller – Söhne</p>".encode("cp1252"),
+    "\ufeff<p>Müller – Söhne</p>".encode("utf-8"),
+])
+def test_html_of_word_keeps_its_umlauts(tmp_path, raw):
+    path = tmp_path / "paper.htm"
+    path.write_bytes(raw)
+    assert _maybe_convert_to_text(path).read_text(encoding="utf-8").strip() == "Müller – Söhne"
+
+
+@pytest.mark.parametrize("body, text", [
+    (r"\uc2\u8217\'92\'92s", "’s"),
+    (r"{\uc0\u-10179\u-8640}", "\U0001f640"),
+    (r"a\{b\}c\\d\~e\_f\-g", "a{b}c\\d\u00a0e-fg"),
+    (r"one\line two", "one\ntwo"),
+])
+def test_rtf_symbols(tmp_path, body, text):
+    path = tmp_path / "paper.rtf"
+    path.write_bytes((r"{\rtf1\ansi " + body + r"\par}").encode("ascii"))
+    assert _maybe_convert_to_text(path).read_text(encoding="utf-8").strip() == text

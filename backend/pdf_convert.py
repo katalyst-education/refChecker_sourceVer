@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from .docx_text import extract_docx_preview_text
+from .markup_text import extract_html_text
 from .odt_text import extract_odt_text
 
 
@@ -112,8 +113,7 @@ def text_to_pdf(text: str, out_path: str, title: Optional[str] = None) -> str:
 #
 # So the SAME pdf.js viewer (with highlights + back-links) renders office/HTML
 # sources too, we extract their real body text and reuse text_to_pdf.
-# DOCX and ODT use the upload reader's XML budget; HTML uses BeautifulSoup when
-# present and has a stdlib fallback.
+# DOCX and ODT use the upload reader's XML budget.
 # ---------------------------------------------------------------------------
 
 
@@ -122,67 +122,9 @@ def docx_to_text(path: str) -> str:
     return extract_docx_preview_text(Path(path))
 
 
-def html_to_text(html: str) -> str:
-    """Extract readable text from an HTML string (drops script/style/markup).
-
-    Uses BeautifulSoup when available; otherwise a small stdlib HTMLParser that
-    strips tags and skips <script>/<style> content. Block-level tags become line
-    breaks so the rendered PDF keeps a sensible paragraph structure.
-    """
-    if not html:
-        return ""
-
-    try:
-        from bs4 import BeautifulSoup  # type: ignore
-
-        soup = BeautifulSoup(html, "html.parser")
-        for tag in soup(["script", "style", "noscript"]):
-            tag.decompose()
-        # Newlines around block elements so paragraphs survive get_text.
-        for br in soup.find_all("br"):
-            br.replace_with("\n")
-        text = soup.get_text("\n")
-        # Collapse runs of blank lines but keep paragraph separation.
-        lines = [ln.strip() for ln in text.splitlines()]
-        return "\n".join(ln for ln in lines if ln).strip()
-    except ImportError:
-        pass
-
-    from html.parser import HTMLParser
-    import html as _htmllib
-
-    _BLOCK = {
-        "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
-        "section", "article", "header", "footer", "ul", "ol", "table", "blockquote",
-    }
-
-    class _TextExtractor(HTMLParser):
-        def __init__(self) -> None:
-            super().__init__(convert_charrefs=True)
-            self._chunks: list[str] = []
-            self._skip = 0
-
-        def handle_starttag(self, tag, attrs):  # noqa: D401
-            if tag in ("script", "style", "noscript"):
-                self._skip += 1
-            elif tag in _BLOCK:
-                self._chunks.append("\n")
-
-        def handle_endtag(self, tag):
-            if tag in ("script", "style", "noscript") and self._skip:
-                self._skip -= 1
-            elif tag in _BLOCK:
-                self._chunks.append("\n")
-
-        def handle_data(self, data):
-            if not self._skip and data:
-                self._chunks.append(data)
-
-    parser = _TextExtractor()
-    parser.feed(_htmllib.unescape(html))
-    raw = "".join(parser._chunks)
-    lines = [ln.strip() for ln in raw.splitlines()]
-    return "\n".join(ln for ln in lines if ln).strip()
+def html_to_text(html: str | bytes) -> str:
+    """Readable text of an HTML page as the upload reader sees it, one line for each paragraph."""
+    return extract_html_text(html)
 
 
 def docx_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) -> str:
@@ -195,9 +137,7 @@ def docx_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) -> st
 
 def html_to_pdf(src_path: str, out_path: str, title: Optional[str] = None) -> str:
     """Convert an .html/.htm file at ``src_path`` to a native PDF at ``out_path``."""
-    with open(src_path, "r", encoding="utf-8", errors="replace") as fh:
-        html = fh.read()
-    text = html_to_text(html)
+    text = html_to_text(Path(src_path).read_bytes())
     if not text.strip():
         raise ValueError("no extractable text in HTML")
     return text_to_pdf(text, out_path, title=title)

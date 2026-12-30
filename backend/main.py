@@ -81,6 +81,7 @@ from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
 from .document_xml import DocumentXmlBudgetExceeded, unpacks_in_steps
 from .docx_text import extract_docx_text
+from .markup_text import extract_html_text, extract_rtf_text
 from .odt_text import extract_odt_text
 from .check_failures import UnreadableFileError, classify_failure
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
@@ -1390,22 +1391,11 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         if suffix == ".docx":
             text = extract_docx_text(source_path)
         elif suffix == ".rtf":
-            raw = source_path.read_text(encoding="utf-8", errors="ignore")
-            # Strip RTF control words conservatively — enough to surface
-            # citation strings to the LLM/regex parsers.
-            import re as _re
-            text = _re.sub(r"\\[a-z]+-?\d*\s?", "", raw)
-            text = _re.sub(r"[{}]", "", text)
+            text = extract_rtf_text(source_path.read_bytes())
         elif suffix in (".md", ".markdown"):
             text = source_path.read_text(encoding="utf-8", errors="ignore")
         elif suffix in (".html", ".htm"):
-            raw = source_path.read_text(encoding="utf-8", errors="ignore")
-            try:
-                from bs4 import BeautifulSoup
-                text = BeautifulSoup(raw, "html.parser").get_text("\n")
-            except Exception:
-                import re as _re
-                text = _re.sub(r"<[^>]+>", "", raw)
+            text = extract_html_text(source_path.read_bytes())
         elif suffix == ".odt":
             text = extract_odt_text(source_path)
 
