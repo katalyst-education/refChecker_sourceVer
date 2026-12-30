@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useDocViewerStore } from '../../stores/useDocViewerStore'
@@ -60,9 +60,47 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   const findInputRef = useRef(null)
   const scrollRef = useRef(null)
   const pageRefs = useRef([])
+  const zoomAnchor = useRef(null)
 
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
-  const zoomIn = () => setZoom(z => Math.min(ZOOM_MAX, +(z + ZOOM_STEP).toFixed(2)))
+  const zoomIn = () => {
+    if (zoom >= ZOOM_MAX) return
+    const view = scrollRef.current
+    if (view && pageRefs.current.length) {
+      const { left, top } = view.getBoundingClientRect()
+      const right = left + view.clientWidth, bottom = top + view.clientHeight
+      let x = (left + right) / 2, y = (top + bottom) / 2
+      let anchorPage = null
+      // Use the rendered PDF location, not the page estimated from the text offset.
+      for (const mark of view.querySelectorAll('[data-find-match]')) {
+        const box = mark.getBoundingClientRect()
+        const l = Math.max(left, box.left), r = Math.min(right, box.right)
+        const t = Math.max(top, box.top), b = Math.min(bottom, box.bottom)
+        if (l >= r || t >= b) continue
+        x = (l + r) / 2
+        y = (t + b) / 2
+        anchorPage = mark.closest('[data-page-index]')
+        break
+      }
+      anchorPage ||= pageRefs.current.find(el => el?.getBoundingClientRect().bottom >= y) ?? pageRefs.current.at(-1)
+      const box = anchorPage?.getBoundingClientRect()
+      if (box?.width && box.height) {
+        zoomAnchor.current = { page: anchorPage, x, y, u: (x - box.left) / box.width, v: (y - box.top) / box.height }
+      }
+    }
+    setZoom(z => Math.min(ZOOM_MAX, +(z + ZOOM_STEP).toFixed(2)))
+  }
+  useLayoutEffect(() => {
+    const anchor = zoomAnchor.current
+    zoomAnchor.current = null
+    if (!anchor) return
+    const { left, top, width, height } = anchor.page.getBoundingClientRect()
+    scrollRef.current?.scrollBy({
+      left: left + anchor.u * width - anchor.x,
+      top: top + anchor.v * height - anchor.y,
+      behavior: 'instant', // Do not animate the compensation with the viewer's smooth scrolling.
+    })
+  }, [zoom])
   const zoomOut = () => setZoom(z => Math.max(ZOOM_MIN, +(z - ZOOM_STEP).toFixed(2)))
   // R31: trackpad/touch pinch-to-zoom on the per-ref overlay page image, via the
   // SAME shared hook the native DocumentViewer uses (ctrl+wheel + WebKit gesture
@@ -213,7 +251,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [activePage, pageCount, findOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activePage, pageCount, findOpen, zoom]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const multiPage = pageCount && pageCount > 1
 
@@ -334,6 +372,8 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
         ) : multiPage ? (
           <div
             className="flex flex-col items-center gap-3 py-8 px-4"
+            // Enclose wide pages so the left edge stays horizontally scrollable.
+            style={zoom > 1 ? { width: 'max-content', minWidth: '100%' } : undefined}
             onClick={(e) => e.stopPropagation()}
           >
             {Array.from({ length: pageCount }, (_, i) => (
@@ -349,7 +389,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
                 />
                 {/* Find-query highlight overlay (yellow) — shows where it is. */}
                 {(findHl[i] || []).map(([x0, y0, x1, y1], ri) => (
-                  <div key={`find-${ri}`} title="Search match"
+                  <div key={`find-${ri}`} title="Search match" data-find-match
                     style={{
                       position: 'absolute', left: `${x0 * 100}%`, top: `${y0 * 100}%`,
                       width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`,

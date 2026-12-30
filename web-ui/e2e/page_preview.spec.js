@@ -84,6 +84,43 @@ test('pages of the preview do not cover each other and a match is marked where i
   }
 });
 
+for (const mode of ['search match', 'window centre']) {
+  test(`zoom in keeps the ${mode} in the same place`, async ({ page }) => {
+    await openPreview(page, PAGES);
+    const images = page.getByAltText(/^Page \d of 3$/);
+    for (let index = 0; index < PAGES; index += 1) await images.nth(index).scrollIntoViewIfNeeded();
+    await expect.poll(() => images.evaluateAll(all => all.every(image => image.naturalWidth === 1600))).toBe(true);
+    const second = images.nth(1);
+    const mark = page.getByTitle('Search match');
+    const withMatch = mode === 'search match';
+    if (withMatch) {
+      await page.getByTitle('Find in document').click();
+      await page.getByPlaceholder('Find in document').fill('synthetic word');
+      await expect(mark).toHaveCount(1);
+      // Let the search's smooth jump finish before setting the scroll position.
+      await expect.poll(() => second.evaluate(element => Math.abs(element.getBoundingClientRect().top))).toBeLessThan(2);
+    }
+    await second.evaluate((element, top) => {
+      const view = element.closest('[data-page-index]').parentElement.parentElement;
+      view.scrollBy({ top: element.getBoundingClientRect().top - top, behavior: 'instant' });
+    }, withMatch ? -35 : -620);
+    const point = withMatch ? async () => {
+      const { x, y, width, height } = await mark.boundingBox();
+      return [x + width / 2, y + height / 2];
+    } : () => second.evaluate(element => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return [(innerWidth / 2 - left) / width, (innerHeight / 2 - top) / height];
+    });
+    const before = await point();
+    await page.getByTitle('Zoom in (+)').click();
+    await expect(page.getByTitle('Reset zoom / fit')).toHaveText('125%');
+    const after = await point();
+    console.log(`Zoom anchor (${mode}):`, JSON.stringify({ before, after }));
+    const tolerance = withMatch ? 2 : 0.003;
+    for (const axis of [0, 1]) expect(Math.abs(after[axis] - before[axis])).toBeLessThan(tolerance);
+  });
+}
+
 test('a single preview image fits the window', async ({ page }) => {
   await openPreview(page, 0);
   const image = page.getByAltText('Paper preview');
