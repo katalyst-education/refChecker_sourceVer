@@ -342,6 +342,26 @@ def test_volume_whose_part_is_in_the_registered_subtitle(check, cited, confirmed
     assert 'author' not in _kinds(result)
 
 
+@pytest.mark.parametrize('title', [
+    'Widget Studies, Part II: Measurement Techniques', 'Widget Studies, Teil 2: Messverfahren', 'Widget Studies, Part II. Measurement'])
+@pytest.mark.parametrize('venue', ['Widget Studies', HOST])
+@pytest.mark.parametrize('kind', ['non-arxiv', 'incollection'])
+def test_part_number_in_a_chapter_title_does_not_name_the_volume(check, title, venue, kind):
+    """Only the title of the book may lose its part number, the chapter is still looked up."""
+    result = check(_reference(title=title, venue=venue, type=kind), [BOOK], [{**CHAPTER, 'title': [title]}])
+    assert result['status'] == 'verified', result
+    assert 'author' not in _kinds(result)
+
+
+@pytest.mark.parametrize('title', ['Widget Studies', 'Widget Studies, Part II'])
+def test_volume_cited_as_a_whole_with_its_part_number_stays_the_book(check, title):
+    book = {**BOOK, 'subtitle': ['Fifth Meeting, Exampletown, Proceedings, Part II']}
+    whole = {'title': title, 'authors': ['Erika Muster', 'Hans Beispiel']}
+    result = check(_reference(venue='Widget Studies, Part II', **whole), [book], [CHAPTER])
+    plain = check(_reference(venue='Widget Studies', **{**whole, 'title': 'Widget Studies'}), [book], [CHAPTER])
+    assert (result['status'], _kinds(result)) == (plain['status'], _kinds(plain)) == ('warning', ['author'])
+
+
 @pytest.mark.parametrize('suffix', ['-20supplement', '.2.ch15', '-2_3', '.2', '_11/suppl', '.ch', '_x1', '20'])
 def test_unknown_doi_suffix_is_no_proof(check, suffix):
     chapter = _work(BOOK_DOI + suffix, CHAPTER['title'][0], 'book-chapter', authors=['Anna Probe', 'Bernd Test'],

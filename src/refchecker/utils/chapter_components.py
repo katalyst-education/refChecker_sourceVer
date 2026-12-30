@@ -35,7 +35,8 @@ _CHAPTER_DOI = re.compile(r'(?:\.ch\d+(?:\b|$)|/b978[-.])', re.I)
 _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
-_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|(?:band|part|teil)\b|pp?\.|[12]\d{{3}})', re.I)
+_TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
+_PART_LABEL = re.compile(r',\s*(?:part|teil)\b', re.I)
 _CARDINALS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 _NUMBER = r"\b\.?\s*(\d+|[ivxlcdm]+|[a-z]|" + '|'.join(_CARDINALS) + r")\b"
 _VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band)' + _NUMBER, re.I)
@@ -220,6 +221,14 @@ def _same_title(left, right):
                for a in (left, _TITLE_END.split(left)[0]) for b in (right, _TITLE_END.split(right)[0]))
 
 
+def _without_part(book_title):
+    """A book title without ", Part II", which registries often keep in the subtitle.
+
+    Not for the title of the cited work: "Widgets, Part II: Methods" is a chapter.
+    """
+    return _PART_LABEL.split(book_title)[0]
+
+
 def _host_fields(titles, *records):
     """What a citation or record states about a book, by title and by structured field."""
     return {'titles': titles, **{
@@ -291,12 +300,14 @@ def containing_book(reference, record):
     host = normalize_citation_components(reference)['host_book'].get('title')
     for cited in (host, *(_text(reference.get(key)) for key in ('venue', 'journal', *_HOST_ALIASES['title']))):
         cited = container_title_candidate(_IN_PREFIX.sub('', cited)) if isinstance(cited, str) else ''
-        if not title or not cited or not (_same_title(cited, book_title) or venues_identity_match(cited, book_title)):
+        if not title or not cited or not (
+                _same_title(cited, book_title) or _same_title(_without_part(cited), _without_part(book_title))
+                or venues_identity_match(cited, book_title)):
             continue
         # The title can name the whole volume without its wrapper, or by its subtitle.
         subtitle = _text(record.get('subtitle')) or ''
         subtitles = [subtitle, *(name.partition(':')[2].strip() for name in (cited, book_title))]
-        if any(_same_title(name, cited) or venues_identity_match(name, cited)
+        if any(_same_title(name, cited) or _same_title(name, _without_part(cited)) or venues_identity_match(name, cited)
                or titles_match_with_typo_tolerance(name, book_title)
                or any(titles_match_with_typo_tolerance(name, subtitle) for subtitle in subtitles)
                for name in _printed_titles(reference, title)):
