@@ -84,7 +84,7 @@ from .docx_text import extract_docx_text
 from .markup_text import extract_html_text, extract_rtf_text
 from .odt_text import extract_odt_text
 from .check_failures import UnreadableFileError, classify_failure, without_key
-from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
+from .debug_artifacts import ScanRun, git_commit  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
     apply_display_titles,
@@ -2083,8 +2083,8 @@ async def health():
 
 @app.get("/api/version")
 async def version():
-    """Return server/CLI version from refchecker package."""
-    return {"version": __version__}
+    """Return server/CLI version from refchecker package and the commit it runs from."""
+    return {"version": __version__, "commit": await asyncio.to_thread(git_commit)}
 
 
 @app.post("/api/databases/health")
