@@ -10457,7 +10457,8 @@ async def investigate_reference_suggestion(
     from refchecker.utils.reference_evidence import compare_reference_evidence
     from copy import deepcopy
     retrieved_metadata = deepcopy(verified_data)
-    comparison = compare_reference_evidence(target, retrieved_metadata)
+    citation = citation_verification_input(target)
+    comparison = compare_reference_evidence(citation, retrieved_metadata)
     # Candidate-relative bibliographic discrepancies are replaced by findings
     # comparing the original citation directly with the retrieved record.
     bibliographic_fields = ('title', 'author', 'year', 'venue', 'doi', 'arxiv', 'pmid', 'isbn')
@@ -10466,7 +10467,7 @@ async def investigate_reference_suggestion(
         if not str(finding.get('error_type') or finding.get('warning_type') or '').lower().startswith(bibliographic_fields)
     ]
     projection = project_verification_result(candidate, verified_data, findings, url, enrich_enabled=True)
-    original_projection = project_verification_result(target, deepcopy(retrieved_metadata), original_findings, url, enrich_enabled=True)
+    original_projection = project_verification_result(citation, deepcopy(retrieved_metadata), original_findings, url, enrich_enabled=True)
     web_metadata = (verified_data or {}).get('web_metadata')
     accessibility_only = bool(web_metadata) and (
         web_metadata.get('access_blocked') or not web_metadata.get('page_title')
