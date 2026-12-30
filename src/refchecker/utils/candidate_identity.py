@@ -1,6 +1,7 @@
 """Structured identity safeguards shared by candidate admission and attribution."""
 
 import re
+from urllib.parse import urlparse
 
 from refchecker.utils.venue_utils import resolve_publication_type
 
@@ -85,6 +86,24 @@ def cited_as_whole_book(reference) -> bool:
         return False
     venues = [reference.get(field) for field in ('journal', 'venue', 'publisher') if reference.get(field)]
     return bool(venues) and all(looks_like_publisher(venue) for venue in venues)
+
+
+def cites_web_page_of_organization(reference) -> bool:
+    """Only organizations and a link are cited: no journal, publisher, identifier, pages or PDF."""
+    from refchecker.checkers.webpage_checker import WebPageChecker
+    from refchecker.utils.contributors import author_names
+    from refchecker.utils.corporate_authorship import is_corporate_author
+    from refchecker.utils.text_utils import is_no_date_placeholder
+
+    if resolve_publication_type(reference).publication_type != 'unknown' or any(
+            reference.get(field) and not is_no_date_placeholder(reference[field]) for field in (
+                'venue', 'journal', 'booktitle', 'container_title', 'publisher', 'volume',
+                *_JOURNAL_LOCATOR_FIELDS, 'doi', 'DOI', 'arxiv_id', 'pmid')):
+        return False
+    names, checker = author_names(reference), WebPageChecker()
+    return (bool(names) and all(is_corporate_author(name) for name in names)
+            and checker.is_explicit_web_reference(reference)
+            and not urlparse(checker.reference_url(reference)).path.lower().endswith('.pdf'))
 
 
 def _candidate_journal_name(candidate) -> str:

@@ -107,7 +107,9 @@ History:
         report it as unverified when only the book is found, and repair
         OpenAlex author names whose UTF-8 was read as Latin-1.
    41 - accept a volume of CCIS, LNCS, LNAI or LNBI in the cited venue also
-        without 'Vol.' ('2694 CCIS') and after the name of its own series.
+        without 'Vol.' ('2694 CCIS') and after the name of its own series, and
+        mark a match without a common author for a cited web page of an
+        organization as possibly another work.
 """
 
 VERIFICATION_LOGIC_VERSION = 41

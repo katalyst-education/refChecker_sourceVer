@@ -148,7 +148,8 @@ def _review_only_authors(record, issues):
 
 def _identity_unresolved(record, issues):
     identity = record.get('_candidate_identity_assessment') or record.get('candidate_identity_assessment') or {}
-    if identity.get('status') == 'same_work_identifier_conflict' or identity.get('conflicting_identifiers'):
+    if (identity.get('status') == 'same_work_identifier_conflict' or identity.get('conflicting_identifiers')
+            or identity.get('possible_other_work')):
         return True
     type_assessment = identity.get('type_assessment') or {}
     if type_assessment == 'incompatible' or (

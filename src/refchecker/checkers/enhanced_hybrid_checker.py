@@ -1018,7 +1018,13 @@ class EnhancedHybridReferenceChecker:
                 reason = (f"incompatible publication types: {type_assessment['cited']} "
                           f"and {type_assessment['actual']}")
 
+        from refchecker.utils.candidate_identity import cites_web_page_of_organization
+        # An article about a cited page can have its title. The status and the findings stay; nothing is offered to apply.
+        other_work = (status == 'same_work' and has_author_overlap is False and not matching_ids
+                      and not data.get('web_metadata') and cites_web_page_of_organization(reference))
+
         return {
+            **({'possible_other_work': True} if other_work else {}),
             'status': status,
             'reason': reason,
             'title_similarity': round(title_similarity, 3) if title_similarity is not None else None,
