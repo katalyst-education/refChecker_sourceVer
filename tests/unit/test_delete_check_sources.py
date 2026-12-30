@@ -204,6 +204,54 @@ async def test_a_bibliography_that_is_just_being_saved_goes_too(api, monkeypatch
     assert uploads(api) == []
 
 
+async def test_a_link_deleted_before_its_scan_is_registered_gets_no_bibliography(api, monkeypatch):
+    """The row is already listed, but there is no scan yet that the deletion could stop."""
+    created, resume = asyncio.Event(), asyncio.Event()
+    log = api.main._log_usage_event_safe
+
+    async def pause(kind, **details):
+        if kind == "check.started":
+            created.set()
+            await resume.wait()
+        await log(kind, **details)
+
+    monkeypatch.setattr(api.main, "_log_usage_event_safe", pause)
+    starting = asyncio.create_task(start_link(api, monkeypatch, lambda _: "@article{synthetic, title={Synthetic paper}}"))
+    await asyncio.wait_for(created.wait(), 8)
+    (listed,) = await api.database.get_history()
+    assert not any(meta["check_id"] == listed["id"] for meta in api.main.active_checks.values())
+    await delete(api, listed["id"])
+    resume.set()
+    _, active = await asyncio.wait_for(starting, 10)
+    await asyncio.wait_for(active["task"], 10)
+    assert uploads(api) == []
+
+
+async def test_a_text_that_is_still_extracted_is_not_stored_after_the_deletion(api, tmp_path, monkeypatch):
+    check_id, _ = await start(api, "notes.txt", b"Synthetic")
+    kept = tmp_path / "cache" / "paper_text" / f"{check_id}.txt"
+    assert (await api.request("GET", f"/api/paper-text/{check_id}")).json()["text"] == "Synthetic"
+    assert kept.exists()
+    kept.unlink()
+    reading, resume, read = threading.Event(), threading.Event(), api.main._read_source_text_file
+
+    def slow(path):
+        text = read(path)
+        reading.set()
+        assert resume.wait(10)
+        return text
+
+    monkeypatch.setattr(api.main, "_read_source_text_file", slow)
+    opened = asyncio.create_task(api.request("GET", f"/api/paper-text/{check_id}"))
+    assert await asyncio.to_thread(reading.wait, 8)
+    try:
+        await delete(api, check_id)
+    finally:
+        resume.set()
+    assert (await asyncio.wait_for(opened, 10)).status_code == 200
+    assert not kept.exists()
+
+
 async def test_deleting_an_uploaded_document_stops_its_scan_only(api):
     (first, _), (second, _) = await start(api), await start(api)
     stops = {meta["check_id"]: meta["cancel_event"] for meta in api.main.active_checks.values()}

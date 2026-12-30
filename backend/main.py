@@ -3121,6 +3121,12 @@ def _with_source_files(handler):
     return locked
 
 
+@_with_source_files
+async def _keep_paper_text(check_id: int, path: str, text: str) -> None:
+    if await db.get_check_by_id(check_id):  # Else it was deleted while its text was extracted.
+        await asyncio.to_thread(_write_cached_paper_text, path, text)
+
+
 async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
     """The checks are gone in any case; a file that could not be deleted stays."""
     try:
@@ -3316,6 +3322,8 @@ async def run_check(
         @_with_source_files
         async def bibliography_source_callback(check_id: int, content: str, arxiv_id: str):
             try:
+                if not await db.get_check_by_id(check_id):
+                    return  # Deleted before this scan could be stopped.
                 # Save the bibliography content to a file
                 bib_dir = get_uploads_dir() / "bibliography"
                 bib_dir.mkdir(parents=True, exist_ok=True)
@@ -5227,7 +5235,7 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
         # Persist the freshly-extracted text so the next open is instant.
         if text.strip() and _text_cache_path:
             try:
-                await asyncio.to_thread(_write_cached_paper_text, _text_cache_path, text)
+                await _keep_paper_text(check_id, _text_cache_path, text)
             except Exception as _e:
                 logger.debug("paper-text cache write skipped: %s", _e)
         MAX = 600_000  # cap so a whole book can't bloat the response
