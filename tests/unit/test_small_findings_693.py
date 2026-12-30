@@ -48,10 +48,20 @@ def test_other_matches_stay(cited, found):
     assert _status({**INTRODUCTION, **cited}, {"title": "Introduction", "year": 2009, **found}) != "wrong_match"
 
 
-@pytest.mark.parametrize("now, warns", [("Nature 521", False), ("Nature", False), ("Science", True)])
-def test_a_volume_in_the_venue_is_no_other_citation(tmp_path, now, warns):
+SPRINGER = "Springer Science and Business Media Deutschland GmbH"
+
+
+@pytest.mark.parametrize("before, now, warns", [
+    ("Nature", "Nature 521", False), ("Nature", "Nature", False), ("Nature", "Science", True),
+    (SPRINGER, f"2694 CCIS, {SPRINGER}", False), (f"Vol. 2694 CCIS, {SPRINGER}", SPRINGER, False),
+    ("Lab Technical Report 2007-01", "Lab Technical Report 2007-01. Lab", False),
+    ("ICT for Systems (Smart Innovation)", "ICT for Systems", False),
+    ("Nature", "Nature Communications", True), ("Nature Communications", "Nature", True),
+    ("Physical Review A", "Physical Review", True), (f"2694 CCIS, {SPRINGER}", f"16483 LNCS, {SPRINGER}", True),
+])
+def test_the_same_venue_read_differently_is_no_other_citation(tmp_path, before, now, warns):
     database = Database(str(tmp_path / "seen.db"))
-    cited = {"title": "Deep synthetic learning of widgets", "authors": ["Yann Muster"], "year": 2015, "venue": "Nature"}
+    cited = {"title": "Deep synthetic learning of widgets", "authors": ["Yann Muster"], "year": 2015, "venue": before}
 
     async def compare():
         await database.init_db()

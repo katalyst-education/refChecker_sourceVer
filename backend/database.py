@@ -23,7 +23,7 @@ from backend.reference_status import (
     SOURCE_UNAVAILABLE_REASONS, effective_reference_status as _get_effective_reference_status,
 )
 from backend.user_verdict import revert_user_verdict
-from refchecker.utils.venue_abbreviations import venues_identity_match
+from refchecker.utils.venue_abbreviations import container_title_candidate, venues_identity_match
 from refchecker.utils.web_citations import URL_REFERENCE, without_url_stand_in
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -4189,6 +4189,15 @@ class Database:
             row = await (await conn.execute('SELECT user_id FROM check_history WHERE id = ?', (check_id,))).fetchone()
             return row[0] if row else None
 
+    @staticmethod
+    def _same_venue_read_differently(first: str, second: str) -> bool:
+        """Extraction adds the volume, the publisher or the series to a venue in one run and not in another."""
+        names = [" ".join(container_title_candidate(venue).casefold().split()) for venue in (first, second)]
+        if not all(names) or venues_identity_match(first, second):
+            return True  # A publisher alone names no venue.
+        shorter, longer = sorted(names, key=len)
+        return longer.startswith(shorter) and longer[len(shorter):].lstrip()[:1] in tuple(",.;:(")
+
     async def cross_check_seen_refs(self, ref: Dict[str, Any], user_id=None) -> List[Dict[str, Any]]:
         """Cross-reference a cited ref against the Seen-Refs cache.
 
@@ -4298,7 +4307,7 @@ class Database:
                     })
             cached_venue = (r["venue"] or "").strip().lower()
             if (not version_pair and cached_venue and ref_venue and cached_venue != ref_venue
-                    and not venues_identity_match(r["venue"], ref.get("venue"))):
+                    and not self._same_venue_read_differently(r["venue"], ref["venue"])):
                 diffs.append({"field": "venue", "cached": r["venue"], "cited": ref.get("venue")})
             if diffs and all(diffs != entry["diffs"] for entry in out):
                 from refchecker.utils.citation_choices import citation_snapshot, citation_signature, choice_key
