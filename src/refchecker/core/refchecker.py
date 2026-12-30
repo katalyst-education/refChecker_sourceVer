@@ -99,11 +99,8 @@ from refchecker.llm.base import (
     create_llm_provider, error_kind, incomplete_extraction, incomplete_extraction_summary, PartialReferences, ReferenceExtractor,
 )
 
-# After "[8]" an entry starts with a name or a title, and the rest of a sentence with punctuation or a word in lower case.
-_GOES_ON_AS_SENTENCE = re.compile(
-    r"\[\d+\]\s*(?:[.,;:)]|(?!(?:van|von|vom|zu[mr]?|de[lnr]?|d[iaou]|dos|la|le|el|al|ten|ter|bin|ibn)\b)[a-zäöüß]+[\s,.;])")
-# Longer entries, with thousands of authors at most, would occupy the title patterns for minutes.
-_MAX_ENTRY_CHARS = 10_000
+# Longer entries would occupy the title patterns for minutes.
+_MAX_ENTRY_CHARS = 20_000
 _COMPACT_AUTHOR_YEAR = re.compile(
     r"^(?P<authors>[^\W\d_][\w .,'’-]*?)\s+\((?:19|20)\d{2}[a-z]?\)[.,]?\s+"
     r"(?P<title>[^\s.][^.\n]*?)\.?$"
@@ -4947,15 +4944,13 @@ class ArxivReferenceChecker:
         entries = [bibliography_text[match.start():end].strip() for match, end in zip(matches, ends)]
         likely = [include_invalid or self._is_likely_reference(entry) for entry in entries]
 
-        # Citations at the start of a line of the body are no entries of the list that starts after them.
+        # "[8]" at the start of a line that goes on with ". In ..." is a citation, if the list has an entry with its number.
         numbers = [int(match.group(1)) for match in matches]
-        pairs = list(zip(numbers, numbers[1:]))
-        if (1, 2) in pairs:
-            start = pairs.index((1, 2))
-            # Only what goes on like a sentence or is no reference by itself is dropped: a list can precede another.
-            if len(matches) - start >= 3 and set(numbers[:start]) <= set(numbers[start:]) and not any(
-                    self._is_likely_reference(entry) and not _GOES_ON_AS_SENTENCE.match(entry) for entry in entries[:start]):
-                matches, entries, likely, numbers = (part[start:] for part in (matches, entries, likely, numbers))
+        citations = [index for index, match in enumerate(matches) if likely[index] and numbers.count(numbers[index]) > 1
+                     and bibliography_text[match.end():match.end() + 1] in tuple('.,;:)')]
+        if sum(likely) - len(citations) >= 3:
+            for index in citations:
+                likely[index] = False
 
         full_run = len(matches) >= 3 and min(numbers) <= 2
         if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
@@ -6322,7 +6317,7 @@ class ArxivReferenceChecker:
             for field in fields:
                 if re.match(r'https?://\S+$', field):
                     url = re.sub(r'^https?://(?:www\.|dx\.(?=doi\.org))?|[/.,;]+$', '', field)
-                    urls.append(re.sub(r'^arxiv\.org/(?:abs|pdf)/([^v]+)(?:v\d+)?(?:\.pdf)?$', r'arxiv.org/\1', url))
+                    urls.append(re.sub(r'^arxiv\.org/(?:abs|pdf)/(.+?)(?:v\d+)?(?:\.pdf)?$', r'arxiv.org/\1', url))
             return years[:1], urls[:1]
 
         (years1, urls1), (years2, urls2) = details(seg1), details(seg2)
@@ -7110,14 +7105,18 @@ class ArxivReferenceChecker:
         # Common publishers for standards: SAE International, BSI Standards, ISO, Beuth Verlag, etc.
         # Skip when we have many authors (>10) to avoid false positives from large author lists.
         # '*' separates people, so such an author field is no title.
-        publisher_pattern = (r'(?:(?:sae|bsi|iso|ieee|acm)(?:[/ ](?:international|standards?|press|iec|sae|pas|inc\.?|computer society))*'
-                             r'|(?:gesellschaft|stiftung|verein|verband)\b.*\bförderung\b.*)')
+        publisher_patterns = ['sae international', 'bsi standards', 'beuth verlag', 'iso/', 'ieee',
+                             'acm', 'springer', 'elsevier', 'wiley', 'oxford university press',
+                             'cambridge university press', 'mit press', 'verlag']
         title_lower = title.lower() if title else ''
         if authors and 0 < len(authors) <= 10 and '*' not in parts[0]:
             combined_authors = ' '.join(authors) if isinstance(authors, list) else str(authors)
             # Check if title looks like a short publisher name and authors looks like a real title
-            from refchecker.utils.candidate_identity import looks_like_publisher
-            is_publisher = looks_like_publisher(title) or re.fullmatch(publisher_pattern, title_lower) is not None
+            is_publisher = any(pub in title_lower for pub in publisher_patterns) or re.search(
+                r'\b(?:gesellschaft|stiftung|verein|verband)\b.*förderung', title_lower)
+            # "Springer im Schach" is a title: the name of a publisher has none of these words.
+            is_publisher = bool(is_publisher) and not re.search(
+                r'\b(?:im|in|am|ein|eine|the|an?|of|on|with|from|to|by)\b', title_lower)
             is_short_title = len(title) < 30
             # Use word-boundary matching for standards keywords
             standard_kw_patterns = [r'\biso\b', r'\bsae\b', r'\bpas\b', r'\basam\b', r'\barp\b',

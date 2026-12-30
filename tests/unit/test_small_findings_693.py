@@ -61,6 +61,8 @@ SPRINGER = "Springer Science and Business Media Deutschland GmbH"
     (SPRINGER, f"2694 CCIS, {SPRINGER}", False), (f"Vol. 2694 CCIS, {SPRINGER}", SPRINGER, False),
     ("Lab Technical Report 2007-01", "Lab Technical Report 2007-01. Lab", False),
     ("ICT for Systems (Smart Innovation)", "ICT for Systems", False),
+    ("Journal of Physics", "Journal of Physics: Condensed Matter", True), ("Lancet", "Lancet, Oncology", True),
+    ("Lab Technical Report 2007-01", "Lab Technical Report 2007-01, Lab", False),
     ("Nature", "Nature Communications", True), ("Nature Communications", "Nature", True),
     ("Physical Review A", "Physical Review", True), (f"2694 CCIS, {SPRINGER}", f"16483 LNCS, {SPRINGER}", True),
 ])

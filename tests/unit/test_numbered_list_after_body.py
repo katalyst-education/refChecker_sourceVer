@@ -19,7 +19,7 @@ def _entries(text):
     return _make_cli_checker(None, "cascade")._split_numbered_reference_entries(text, allow_partial=True)
 
 
-@pytest.mark.parametrize("before", ["[3]\n. " + BODY * 3, "[1] and by others. " + BODY + "\n[3], too. " + BODY,
+@pytest.mark.parametrize("before", ["[3]\n. " + BODY * 3, "[1], by others. " + BODY + "\n[3]; too. " + BODY,
                                     "[2] and more recent work.\n[3]\n. " + BODY * 3])
 def test_citations_of_the_body_are_no_entries(before):
     assert _entries("Title\n" + before + "\nReferences\n" + "\n".join(LIST)) == LIST
@@ -36,7 +36,11 @@ def test_entries_of_a_short_list_before_another_list_are_kept(numbers, length):
     assert all(any(entry.startswith(line) for entry in entries) for line in second)
 
 
-@pytest.mark.parametrize("name", ["van Dijk, T. and de Boer, K.", "von Muster, A."])
+def test_a_citation_does_not_cost_a_list_of_two_entries():
+    assert set(LIST[:2]) <= set(_entries("[2]\n. " + BODY + "\n" + "\n".join(LIST[:2])))
+
+
+@pytest.mark.parametrize("name", ["van Dijk, T. and de Boer, K.", "pandas development team.", "danah boyd.", "dpa."])
 def test_a_name_in_lower_case_starts_an_entry(name):
     first = f"[1] {name} 2020. Synthetic title about widgets. Journal of Tests 4, 1 (2020), 1-9."
     assert _entries(first + "\n" + "\n".join(LIST))[0] == first

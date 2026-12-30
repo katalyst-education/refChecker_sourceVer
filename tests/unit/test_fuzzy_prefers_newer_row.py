@@ -38,3 +38,10 @@ def test_a_better_match_wins_over_a_newer_one(tmp_path):
     with sqlite3.connect(database.db_path) as db:
         db.execute("UPDATE verified_reference_identity SET status = 'warning' WHERE identity_key = 'doi:10.1000/b.1'")
     assert asyncio.run(database.find_verified_by_fuzzy(CITED))["identity_key"] == "doi:10.1000/a.1"
+
+
+def test_the_exact_title_wins_over_a_newer_longer_one(tmp_path):
+    database = _library(tmp_path, {"10.1000/a.1": 10, "10.1000/b.1": 20})
+    with sqlite3.connect(database.db_path) as db:
+        db.execute("UPDATE verified_reference_identity SET title = title || ' and at home' WHERE identity_key = 'doi:10.1000/b.1'")
+    assert asyncio.run(database.find_verified_by_fuzzy(CITED))["identity_key"] == "doi:10.1000/a.1"

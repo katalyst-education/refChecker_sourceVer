@@ -317,18 +317,25 @@ class LLMProviderMixin:
 
         def split_fused_same_line_references(ref_text: str) -> List[str]:
             """Split one physical line that contains adjacent structured refs."""
-            author_start = r'(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*(?:\s+(?:et\s+al\.?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*)){0,8})'
+            author_start = r'(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*(?:\s+(?:et\s+al\.?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*)){0,8})'
             split_before_next_author = re.compile(
-                r'#((?:19|20)\d{2}[a-z]?|n\.\s?d\.|o\.\s?J\.)(#?)\s+'
-                rf'(?={author_start}(?:\*{author_start})*\s*#)'
+                r'#((?:19|20)\d{2}[a-z]?)(#?)\s+'
+                rf'(?={author_start}\s*#)'
             )
+            ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
+            # Rows after "n.d." and before several authors are split as well, if both are complete.
+            name = author_start.replace('[A-Z]', '[A-ZÀ-ÖØ-Þ]', 1)
+            split_before_next_row = re.compile(
+                r'#((?:19|20)\d{2}[a-z]?|n\.\s?d\.|o\.\s?J\.)(#?)\s+' rf'(?={name}(?:\*{name})*\s*#)')
             rows = []
-            for part in split_before_next_author.sub(r'#\1#\n', ref_text).splitlines():
-                # A row has an author, a title and one more field; less belongs to the row before.
-                if rows and min(sum(bool(field.strip()) for field in text.split('#')) for text in (rows[-1], part)) < 3:
-                    rows[-1] += ' ' + part.strip()
-                elif part.strip():
-                    rows.append(part.strip())
+            for line in filter(str.strip, ref_text.splitlines()):
+                rows.append('')
+                for part in split_before_next_row.sub(r'#\1#\n', line.strip()).splitlines():
+                    before, fields = ([field.strip() for field in text.split('#') if field.strip()] for text in (rows[-1], part))
+                    if rows[-1] and len(before) >= 3 and len(fields) >= 3 and not date_field.fullmatch(fields[1]):
+                        rows.append(part.strip())
+                    else:
+                        rows[-1] = f'{rows[-1]} {part.strip()}'.strip()
             return rows
 
         date_field = re.compile(r'(?:[12]\d{3}[a-z]?|n\.d\.|o\.\s*j\.)', re.IGNORECASE)
@@ -341,7 +348,7 @@ class LLMProviderMixin:
                 return False
 
             last_segment = segments[-1]
-            return bool(date_field.fullmatch(last_segment) or last_segment.startswith('http')
+            return bool(re.match(r'^(19|20)\d{2}$', last_segment) or last_segment.startswith('http')
                         or looks_like_organization_row(ref_text))
 
         def looks_like_organization_row(ref: str) -> bool:
@@ -463,7 +470,8 @@ class LLMProviderMixin:
             ref = re.sub(r'^(\d+\.|\[\d+\]|\(\d+\))\s*', '', ref)
 
             # Filter out very short lines (likely not complete references)
-            if len(ref) > 30 or looks_like_complete_reference(ref):
+            fields = [field.strip() for field in ref.split('#') if field.strip()]
+            if len(ref) > 30 or looks_like_complete_reference(ref) or len(fields) >= 3 and date_field.fullmatch(fields[-1]):
                 references.append(ref)
 
         return references

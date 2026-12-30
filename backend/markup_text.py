@@ -126,7 +126,7 @@ def has_raised_text(path: Path) -> bool:
 
 
 def _odt_has_raised_text(path: Path) -> bool:
-    raised, used = set(), set()
+    raised, used, parents = set(), set(), {}
     with ZipFile(path) as archive:
         for part in ("styles.xml", "content.xml"):
             if part not in archive.namelist():
@@ -135,13 +135,21 @@ def _odt_has_raised_text(path: Path) -> bool:
             for node in root.iter():
                 names = {key.rpartition("}")[2]: value for key, value in node.attrib.items()}
                 if node.tag.endswith("}style"):
-                    if names.get("parent-style-name") in raised or any(
+                    parents[names.get("name")] = names.get("parent-style-name")
+                    if any(
                             re.match(r"super|[1-9]", value) for child in node for key, value in child.attrib.items()
                             if key.endswith("}text-position")):
                         raised.add(names.get("name"))
                 elif part == "content.xml" and node.tag.endswith("}span"):
                     used.add(names.get("style-name"))
-    return not raised.isdisjoint(used)
+    for style in used:
+        seen = set()
+        while style and style not in seen:
+            if style in raised:
+                return True
+            seen.add(style)
+            style = parents.get(style)
+    return False
 
 
 def extract_rtf_text(raw: bytes) -> str:

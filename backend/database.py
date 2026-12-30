@@ -4060,10 +4060,11 @@ class Database:
                           WHERE alias.identity_key = verified_reference_identity.identity_key
                             AND alias.alias_key NOT GLOB 'doi:*' AND alias.alias_key NOT GLOB 'arxiv:*'
                       ))
-                    ORDER BY last_seen DESC, identity_key  -- The first of equally good rows is used.
+                    -- The first of equally good rows is used.
+                    ORDER BY LOWER(title) = ? DESC, last_seen DESC, identity_key
                     LIMIT 25
                     """,
-                    (f"{prefix}%", f"{_LIBRARY_LOCAL_KEY_PREFIX}*", strong_key),
+                    (f"{prefix}%", f"{_LIBRARY_LOCAL_KEY_PREFIX}*", strong_key, title),
                 )
                 rows = await cursor.fetchall()
         except Exception:
@@ -4197,7 +4198,10 @@ class Database:
         if not all(names) or venues_identity_match(first, second):
             return True  # A publisher alone names no venue.
         shorter, longer = sorted(names, key=len)
-        return longer.startswith(shorter) and longer[len(shorter):].lstrip()[:1] in tuple(",.;:(")
+        rest = longer[len(shorter):].lstrip()
+        # "Journal of Physics: Condensed Matter" is another journal, "Report 7. Lab" by the same lab is not.
+        return longer.startswith(shorter) and (rest[:1] == "(" or rest[:1] in tuple(",.;:") and set(
+            re.findall(r"\w+", rest)) <= set(re.findall(r"\w+", shorter)))
 
     async def cross_check_seen_refs(self, ref: Dict[str, Any], user_id=None) -> List[Dict[str, Any]]:
         """Cross-reference a cited ref against the Seen-Refs cache.

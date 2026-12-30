@@ -61,13 +61,16 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, initialPageCount,
   const scrollRef = useRef(null)
   const pageRefs = useRef([])
   const zoomAnchor = useRef(null)
+  const zoomLevel = useRef(1)
 
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
   // Zooms and keeps the visible search match, or else the centre of the window, where it is.
   const zoomTo = (level) => {
-    if (typeof level === 'function') level = level(zoom)
+    // Several events can arrive before the next rendering, so the level is not read from the state.
+    if (typeof level === 'function') level = level(zoomLevel.current)
     const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, +level.toFixed(3)))
-    if (next === zoom) return
+    if (next === zoomLevel.current) return
+    zoomLevel.current = next
     const view = scrollRef.current
     if (view && pageRefs.current.length) {
       const { left, top } = view.getBoundingClientRect()
