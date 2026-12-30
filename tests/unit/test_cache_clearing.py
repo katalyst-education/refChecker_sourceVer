@@ -18,7 +18,7 @@ from refchecker.utils import cache_utils
 from tests.unit.reference_file_samples import pdf
 
 ADMIN = SimpleNamespace(is_admin=True)
-REFUSED = "This folder contains other files. Choose an empty folder or an existing SourceVerifier cache."
+REFUSED = "This folder contains other files. Choose an empty folder."
 LLM_FILE = "a" * 64 + ".json"
 
 

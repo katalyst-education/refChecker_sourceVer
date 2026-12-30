@@ -182,7 +182,7 @@ describe('Batch summary navigation and failures', () => {
 
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(remove)
-    expect(confirm).toHaveBeenCalled()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('An uploaded file or pasted text is deleted too'))
     expect(api.deleteCheck).not.toHaveBeenCalled()
     confirm.mockRestore()
   })

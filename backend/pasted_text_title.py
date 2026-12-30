@@ -206,7 +206,7 @@ def paste_dir() -> Path:
     return get_data_dir() / "uploads" / "texts"
 
 
-def _former_paste_dir() -> Path:
+def former_paste_dir() -> Path:
     """Checks from before the move still name a file in here."""
     return Path(tempfile.gettempdir()) / "refchecker_texts"
 
@@ -220,7 +220,7 @@ def _read_legacy_paste(paper_source: str) -> Optional[str]:
         try:
             resolved = Path(paper_source).resolve()
             # Only server-written paste files, never arbitrary paths.
-            folders = (paste_dir().resolve(), _former_paste_dir().resolve())
+            folders = (paste_dir().resolve(), former_paste_dir().resolve())
             if resolved.parent not in folders or resolved.suffix != ".txt":
                 return None
             with open(resolved, "r", encoding="utf-8", errors="replace") as fh:

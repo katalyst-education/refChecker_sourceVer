@@ -51,6 +51,18 @@ describe('My folders', () => {
     expect(api.deleteCheck).not.toHaveBeenCalled()
   })
 
+  it('says before deleting a check that its file is deleted too', async () => {
+    api.getFolderChecks.mockResolvedValue({ data: [ready] })
+    render(<MyFolders />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Course' }))
+    fireEvent.click(await screen.findByLabelText('Actions for Ready paper'))
+    click('Delete check')
+    const modal = within(screen.getByRole('dialog'))
+    expect(modal.getByText(/An uploaded file or pasted text is deleted too, unless another check uses it. This cannot be undone/)).toBeInTheDocument()
+    click('Delete check', modal)
+    await waitFor(() => expect(api.deleteCheck).toHaveBeenCalledWith(2))
+  })
+
   it('creates a folder with an optional semester and private note', async () => {
     api.getFolders.mockResolvedValueOnce({ data: [] }).mockResolvedValue({ data: [{ ...folder, term: 'Winter', note: 'Private' }] })
     api.createFolder.mockResolvedValue({ data: folder })

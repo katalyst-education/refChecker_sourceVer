@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 import asyncio
+import functools
 import time
 import uuid
 import os
@@ -93,6 +94,7 @@ from .pasted_text_title import (
 from .reference_status import classify_verification_result, split_errors_and_warnings
 from .reference_urls import build_authoritative_urls
 from . import check_attachments
+from . import check_sources
 from .attachment_routes import attachment_router
 from .folder_routes import folder_router
 from .reference_result import (
@@ -541,14 +543,14 @@ async def _get_configured_cache_dir() -> Optional[str]:
     return str(cache_dir)
 
 
-def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) -> int:
-    """Remove our own cache files; protected and all other files stay."""
+def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None, layout: Optional[Dict[str, Any]] = None) -> int:
+    """Remove our own cache files, or those of the layout; protected and all other files stay."""
     if not cache_dir.is_dir():
         return 0
 
     protected = {path.resolve() for path in (protected_paths or [])}
-    files, folders, _ = scan_cache_dir(str(cache_dir))
-    removed = 0
+    files, folders, _ = scan_cache_dir(str(cache_dir), layout)
+    removed, failure = 0, None
     for path in files:
         if Path(path) in protected:
             continue
@@ -556,13 +558,25 @@ def _clear_cache_directory(cache_dir: Path, protected_paths: List[Path] = None) 
             os.unlink(path)
         except FileNotFoundError:
             continue
+        except OSError as exc:  # One file in use must not keep the others.
+            failure = exc
+            continue
         removed += 1
     for folder in folders:
         try:
             os.rmdir(folder)
         except OSError:
             pass  # still holds other files
+    if failure:
+        raise failure
     return removed
+
+
+async def _get_protected_cache_paths() -> List[Path]:
+    """Databases and SQLite's files beside them stay, even in the cache folder under the name of a cache file."""
+    databases = (db.db_path, *(await _get_configured_database_paths()).values())
+    return [Path(f"{spelling}{ending}") for path in databases for spelling in (path, os.path.realpath(path))
+            for ending in ("", "-wal", "-shm", "-journal")]
 
 
 async def _run_semantic_scholar_refresh_subprocess(db_path: Path) -> None:
@@ -1304,7 +1318,7 @@ def _maybe_convert_to_text(source_path: Path) -> Optional[Path]:
         return None
 
 
-_TEXT_CONVERTIBLE_SUFFIXES = {".docx", ".odt", ".rtf", ".md", ".markdown", ".html", ".htm"}
+_TEXT_CONVERTIBLE_SUFFIXES = check_sources.CONVERTIBLE_SUFFIXES
 _DIRECT_TEXT_SUFFIXES = {".txt", ".tex", ".bib", ".bbl"}
 # Single files accepted for checking (WebUI: SINGLE_UPLOAD_EXTENSIONS in utils/uploadFiles.js).
 _SINGLE_UPLOAD_SUFFIXES = (
@@ -3085,6 +3099,47 @@ async def _delete_unused_attachments() -> None:
         logger.warning("Could not delete unused reference files: %s", exc)
 
 
+# A re-check takes over the file of its original, which must not be deleted in between.
+# A lock works in one event loop only, and an app can be started again in another.
+_source_files_locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _with_source_files(handler):
+    @functools.wraps(handler)
+    async def locked(*args, **kwargs):
+        loop = asyncio.get_running_loop()
+        if loop not in _source_files_locks:
+            for closed in [other for other in _source_files_locks if other.is_closed()]:
+                del _source_files_locks[closed]
+            _source_files_locks[loop] = asyncio.Lock()
+        lock = _source_files_locks[loop]
+        await lock.acquire()
+        # A cancelled request cannot stop a thread that already works on the files.
+        task = loop.create_task(handler(*args, **kwargs))
+        task.add_done_callback(lambda _: lock.release())
+        return await asyncio.shield(task)
+    return locked
+
+
+@_with_source_files
+async def _keep_paper_text(check_id: int, path: str, text: str) -> None:
+    if await db.get_check_by_id(check_id):  # Else it was deleted while its text was extracted.
+        await asyncio.to_thread(_write_cached_paper_text, path, text)
+
+
+async def _delete_check_files(deleted: List[Dict[str, Any]]) -> None:
+    """The checks are gone in any case; a file that could not be deleted stays."""
+    try:
+        cache_dir, protected = Path(await _get_configured_cache_dir()), await _get_protected_cache_paths()
+        # Another profile can share a cache elsewhere, and its checks have the same numbers.
+        own_cache = cache_dir.resolve().is_relative_to(get_data_dir().resolve())
+        made_from_them, used = await check_sources.delete_unused(db.db_path, deleted, protected, own_cache)
+        if made_from_them:  # An empty layout would mean the whole cache.
+            await asyncio.to_thread(_clear_cache_directory, cache_dir, [*protected, *used], made_from_them)
+    except Exception as exc:  # Its text would name the file.
+        logger.warning("Could not delete all files of deleted checks: %s", type(exc).__name__)
+
+
 async def run_check(
     session_id: str,
     check_id: int,
@@ -3262,9 +3317,13 @@ async def run_check(
             await db.update_check_title(check_id, paper_title)
             logger.info(f"Updated paper title for check {check_id}: {paper_title}")
 
-        # Create bibliography source callback to save bbl/bib content
+        # Serialize writing and registering the file with deletion. A DELETE
+        # must not cancel the save between those two steps and miss the file.
+        @_with_source_files
         async def bibliography_source_callback(check_id: int, content: str, arxiv_id: str):
             try:
+                if not await db.get_check_by_id(check_id):
+                    return  # Deleted before this scan could be stopped.
                 # Save the bibliography content to a file
                 bib_dir = get_uploads_dir() / "bibliography"
                 bib_dir.mkdir(parents=True, exist_ok=True)
@@ -5176,7 +5235,7 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
         # Persist the freshly-extracted text so the next open is instant.
         if text.strip() and _text_cache_path:
             try:
-                await asyncio.to_thread(_write_cached_paper_text, _text_cache_path, text)
+                await _keep_paper_text(check_id, _text_cache_path, text)
             except Exception as _e:
                 logger.debug("paper-text cache write skipped: %s", _e)
         MAX = 600_000  # cap so a whole book can't bloat the response
@@ -5242,6 +5301,7 @@ async def get_bibliography_source(check_id: int, current_user: UserInfo = Depend
 
 
 @app.post("/api/recheck/{check_id}")
+@_with_source_files
 async def recheck(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
@@ -5367,7 +5427,7 @@ async def recheck(
 
 
 def _stop_cancelled_scan(active):
-    """Signal only after SQLite granted cancellation; do not interrupt terminal IO."""
+    """Signal cancellation without interrupting setup or terminal IO."""
     active["cancel_event"].set()
     if discard := active.get("discard_database_progress"):
         discard()
@@ -6053,6 +6113,7 @@ async def cancel_batch(
 
 
 @app.delete("/api/batch/{batch_id}")
+@_with_source_files
 async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
     """Delete all checks in a batch"""
     try:
@@ -6066,13 +6127,15 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
                 active_checks.pop(session_id, None)
         
         # Delete from database
-        deleted_count = await db.delete_batch(batch_id, user_id=user_id)
+        deleted = await db.delete_batch(batch_id, user_id=user_id)
+        deleted_count = len(deleted)
         
         if deleted_count == 0:
             raise HTTPException(status_code=404, detail="Batch not found")
         
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
         await _delete_unused_attachments()
+        await _delete_check_files(deleted)
         
         return {
             "message": "Batch deleted successfully",
@@ -6129,6 +6192,7 @@ async def update_batch_label(batch_id: str, update: BatchLabelUpdate, current_us
 
 
 @app.post("/api/recheck/batch/{batch_id}")
+@_with_source_files
 async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
     """Re-run all checks in a batch"""
     try:
@@ -6206,6 +6270,7 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
 
 
 @app.delete("/api/history/{check_id}")
+@_with_source_files
 async def delete_check(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
@@ -6213,9 +6278,14 @@ async def delete_check(
     """Delete a check from history"""
     try:
         user_id = get_user_id_filter(current_user)
-        success = await db.delete_check(check_id, user_id=user_id)
-        if success:
+        # First stop a running scan, which would store its bibliography after the deletion.
+        for meta in list(active_checks.values()):
+            if meta.get("check_id") == check_id and (user_id is None or meta.get("user_id") == user_id):
+                _stop_cancelled_scan(meta)
+        deleted = await db.delete_check(check_id, user_id=user_id)
+        if deleted:
             await _delete_unused_attachments()
+            await _delete_check_files(deleted)
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")
@@ -7680,7 +7750,7 @@ async def update_setting(
             if has_other_files:
                 raise HTTPException(
                     status_code=400,
-                    detail="This folder contains other files. Choose an empty folder or an existing SourceVerifier cache.",
+                    detail="This folder contains other files. Choose an empty folder.",
                 )
             if not os.access(path, os.W_OK):
                 raise HTTPException(status_code=400, detail=f"Cache directory is not writable: {path}")
@@ -7903,7 +7973,7 @@ async def clear_cached_files(current_user: UserInfo = Depends(require_user)):
         disk_count = await asyncio.to_thread(
             _clear_cache_directory,
             cache_dir,
-            [Path(db.db_path)],
+            await _get_protected_cache_paths(),
         )
         database_counts = await db.clear_reference_caches()
         logger.info(

@@ -7,6 +7,7 @@ import { useDatabaseHealthStore } from '../../stores/useDatabaseHealthStore'
 import { sourceCountText, summarizeHealth } from '../../utils/databaseHealth'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { DELETES_SOURCE } from '../../utils/uploadFiles'
 import ShareModal from '../Modals/ShareModal'
 import RecentCheckRow from './RecentCheckRow'
 import StartDialog from './StartDialog'
@@ -293,8 +294,8 @@ export default function RecentChecks({ onOpenCheck }) {
           {dialog.row.type === 'batch' && !dialog.members
             ? !dialog.error && <p role="status">Loading the documents of this batch…</p>
             : dialog.retry
-              ? <p>Delete the remaining {documents(dialog.members.length)} of “{dialog.row.title}” from SourceVerifier? This cannot be undone.</p>
-              : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + documents(dialog.members.length) : ''} from SourceVerifier? This cannot be undone.</p>}
+              ? <p>Delete the remaining {documents(dialog.members.length)} of “{dialog.row.title}” from SourceVerifier? {DELETES_SOURCE} This cannot be undone.</p>
+              : <p>Delete “{dialog.row.title}”{dialog.row.type === 'batch' ? ' and all ' + documents(dialog.members.length) : ''} from SourceVerifier? {DELETES_SOURCE} This cannot be undone.</p>}
         </StartDialog>
       )}
       {(dialog?.type === 'rename' || dialog?.type === 'folder') && (

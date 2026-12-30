@@ -3,6 +3,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { createFolder, exportFolderFile, getFolders, getFolderChecks, moveFolderChecks, renameFolder, unlinkFolderCheck } from '../../utils/api'
 import { downloadBlob, downloadName, FORMATS } from '../../utils/reportDownload'
+import { DELETES_SOURCE } from '../../utils/uploadFiles'
 import EmptyPanel from '../Pages/EmptyPanel'
 import StartDialog from '../Start/StartDialog'
 import StatusStrip, { StatusLegend } from '../Start/StatusStrip'
@@ -292,7 +293,7 @@ export default function MyFolders({ mainId, onOpenCheck, onUpload, recentToFile 
           </label>)}
           <p>Downloads the completed checks in this folder without the private note or semester.</p>
         </fieldset>}
-        {dialog.type === 'delete' && <p>Delete “{checkTitle(dialog.check)}” from SourceVerifier, including Recent? This cannot be undone.</p>}
+        {dialog.type === 'delete' && <p>Delete “{checkTitle(dialog.check)}” from SourceVerifier, including Recent? {DELETES_SOURCE} This cannot be undone.</p>}
       </StartDialog>}
     </main>
   )

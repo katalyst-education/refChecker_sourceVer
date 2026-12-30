@@ -4,6 +4,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { openExternal } from '../../utils/tauriBridge'
+import { DELETES_SOURCE } from '../../utils/uploadFiles'
 import ShareModal from '../Modals/ShareModal'
 import PresenceAvatars from '../Presence/PresenceAvatars'
 import DetailButton from '../Detail/DetailButton'
@@ -208,8 +209,8 @@ export default function BatchSummaryView() {
   const handleCancelAndDelete = async () => {
     if (!batchId || isCancelling) return
     const confirmMsg = agg.inProgress > 0
-      ? `Cancel ${agg.inProgress} in-progress AND delete all ${agg.total} papers in this batch? This can't be undone.`
-      : `Delete all ${agg.total} papers in this batch? This can't be undone.`
+      ? `Cancel ${agg.inProgress} in-progress AND delete all ${agg.total} papers in this batch? ${DELETES_SOURCE} This can't be undone.`
+      : `Delete all ${agg.total} papers in this batch? ${DELETES_SOURCE} This can't be undone.`
     if (!window.confirm(confirmMsg)) return
     setIsCancelling(true)
     setDeleteProblem(null)
