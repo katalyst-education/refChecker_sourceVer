@@ -43,7 +43,7 @@ vi.mock('./CitationIntegrity', () => ({
 }))
 
 beforeEach(() => {
-  useAuthStore.setState({ user: null })
+  useAuthStore.setState({ user: null, localModeConfirmed: false })
   data.check = { status: 'idle', references: [], stats: {}, currentCheckId: null, clearStatusFilter: vi.fn(), statusFilter: [] }
   data.history = { selectedCheckId: 12, selectedCheck: { id: 12, status: 'completed', total_refs: 1, paper_title: 'Paper A', results: [{ id: 'ref-a', title: 'Reference A', status: 'verified', errors: [], warnings: [] }] } }
 })
@@ -106,14 +106,14 @@ describe('library view', () => {
 // Shared checks are readable for the team, but the server re-checks for the owner only.
 describe('re-checking the citation numbering', () => {
   it.each([
-    ['the owner', { id: 7 }, 7, true],
-    ['a team member', { id: 8 }, 7, false],
-    ['an admin who does not own the check', { id: 8, is_admin: true }, 7, false],
-    ['the local user', { id: 0 }, null, true],
-    ['the local user of a check saved with an account', { id: 0 }, 7, true],
-    ['a user without sign-in', null, null, true],
-  ])('is decided by ownership for %s', (_who, user, owner, offered) => {
-    useAuthStore.setState({ user })
+    ['the owner', { user: { id: 7 } }, 7, true],
+    ['a team member', { user: { id: 8 } }, 7, false],
+    ['an admin who does not own the check', { user: { id: 8, is_admin: true } }, 7, false],
+    ['the local user', { localModeConfirmed: true }, null, true],
+    ['the local user of a check saved with an account', { localModeConfirmed: true }, 7, true],
+    ['a reader whose sign-in could not be confirmed', {}, 7, false],
+  ])('is decided by ownership for %s', (_who, auth, owner, offered) => {
+    useAuthStore.setState(auth)
     data.history.selectedCheck.user_id = owner
     render(<MainPanel />)
 

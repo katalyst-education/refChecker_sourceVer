@@ -64,10 +64,9 @@ export default function MainPanel({ mainId, checkNavigation = 0, uploadFolder, o
     clearStatusFilter: s.clearStatusFilter,
   })))
   const { selectedCheck, selectedCheckId, isLoadingDetail, detailError, detailErrorStatus, selectedBatchId, backToBatch, selectCheck } = useHistoryStore()
-  const userId = useAuthStore(s => s.user?.id)
   // Team members can open a shared check, only its owner can change it.
-  // User id 0 is the local user, who owns every check.
-  const ownsCheck = !userId || selectedCheck?.user_id == null || selectedCheck.user_id === userId
+  // History rows have no user_id: they list the user's own checks only.
+  const ownsCheck = useAuthStore(s => s.localModeConfirmed || selectedCheck?.user_id == null || selectedCheck.user_id === s.user?.id)
   // Track scroll position to show/hide scroll-to-top button
   useEffect(() => {
     const mainElement = mainRef.current

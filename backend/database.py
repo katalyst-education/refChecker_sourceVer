@@ -1333,7 +1333,7 @@ class Database:
                 "llm_provider, llm_model, "
                 "status, source_type, batch_id, batch_label, "
                 "bibliography_source_kind, original_filename, results_json, reference_lists_json, provider_health_json, "
-                "incomplete_extraction_json, removed_references_json IS NOT NULL AS has_removed_references"
+                "incomplete_extraction_json, citation_order_json, removed_references_json IS NOT NULL AS has_removed_references"
             )
             if user_id is not None:
                 query = f"""
@@ -1358,10 +1358,12 @@ class Database:
                 for row in rows:
                     item = dict(row)
                     # Completed checks open directly from history on startup.
-                    # Include their saved lists alongside the reference rows.
+                    # Include their saved lists and citation numbering report
+                    # alongside the reference rows.
                     item["reference_lists"] = _read_reference_lists(item.pop("reference_lists_json", None))
                     item["provider_health"] = _read_provider_health(item.pop("provider_health_json", None))
                     item["incomplete_extraction"] = json.loads(item.pop("incomplete_extraction_json") or "null")
+                    item["citation_order"] = json.loads(item.pop("citation_order_json") or "null")
                     raw_results = item.pop('results_json', None)
                     has_removed = item.pop('has_removed_references')
                     # v0.7.65: recompute display stats from results_json

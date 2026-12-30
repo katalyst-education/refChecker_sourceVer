@@ -58,6 +58,20 @@ def test_recheck_uses_cached_body_and_current_refs_and_only_updates_the_report(a
     assert asyncio.run(database.get_check_by_id(check_id + 1)) is None
 
 
+def test_history_row_carries_the_saved_report_like_the_detail(api, tmp_path):
+    """The app opens a finished check from its history row without loading the detail."""
+    client, database = api
+    check_id, path = _check(database, tmp_path / "missing.pdf")
+    unaudited = asyncio.run(database.create_pending_check("Older check", "older.pdf", "file", user_id=1))
+
+    rows = {row["id"]: row for row in client.get("/api/history").json()}
+
+    assert rows[check_id]["citation_order"] == OLD_REPORT
+    assert rows[check_id]["citation_order"] == client.get(f"/api/history/{check_id}").json()["citation_order"]
+    assert rows[unaudited]["citation_order"] is None
+    assert "citation_order_json" not in rows[check_id]
+
+
 def test_recheck_without_available_body_keeps_saved_report(api, tmp_path):
     client, database = api
     check_id, path = _check(database, tmp_path / "missing.pdf")
