@@ -80,3 +80,24 @@ async def test_validation_of_a_profile(monkeypatch, caplog, sent, stored):
     with pytest.raises(HTTPException) as error:
         await main.validate_llm_config(config, UserInfo(id=0, provider="local", name="Local"))
     _clean(error, caplog)
+
+
+async def test_a_failed_check(monkeypatch, caplog):
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    sent = []
+
+    async def collect(kind, data):
+        sent.append((kind, data))
+
+    async def fail(self, *_args, **_kwargs):
+        raise RuntimeError(REJECTED)
+
+    caplog.set_level("INFO")
+    monkeypatch.setattr(ProgressRefChecker, "_extract_references", fail)
+    checker = ProgressRefChecker(use_llm=False, progress_callback=collect)
+    checker.api_key = KEY
+    with pytest.raises(RuntimeError):
+        await checker.check_paper("Synthetic text [1].\n\nReferences\n[1] A. Asai. 2025. First.", "text")
+    assert [data["message"] for kind, data in sent if kind == "error"] == [REJECTED.replace(KEY, "[API key]")]
+    assert "code 7" in caplog.text and KEY not in caplog.text

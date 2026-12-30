@@ -83,7 +83,7 @@ from .document_xml import DocumentXmlBudgetExceeded, unpacks_in_steps
 from .docx_text import extract_docx_text
 from .markup_text import extract_html_text, extract_rtf_text
 from .odt_text import extract_odt_text
-from .check_failures import UnreadableFileError, classify_failure
+from .check_failures import UnreadableFileError, classify_failure, without_key
 from .debug_artifacts import ScanRun  # scan log + opt-in REFCHECKER_DEBUG_DIR artifacts
 from .pasted_text_title import (
     PASTED_TEXT_TITLE,
@@ -1254,14 +1254,6 @@ def _is_invalid_model_error(error: Exception) -> bool:
     )
 
 
-def _without_key(message: str, *api_keys: Optional[str]) -> str:
-    """An error of an LLM provider, which can repeat the key it was called with."""
-    for key in api_keys:
-        if key and key not in ("EMPTY", "lm-studio"):  # Placeholders for servers without a key.
-            message = message.replace(key, "[API key]")
-    return message
-
-
 async def _validate_llm_connection_or_raise(
     *,
     provider: str,
@@ -1307,7 +1299,7 @@ async def _validate_llm_connection_or_raise(
     except Exception as exc:
         error_msg = str(exc)
         error_lower = error_msg.lower()
-        shown = _without_key(error_msg, api_key)
+        shown = without_key(error_msg, api_key)
         logger.error("LLM validation failed: %s", shown)
 
         if _is_invalid_model_error(exc):
@@ -3367,7 +3359,7 @@ async def run_check(
                 return
             if event_type == "error":
                 if error_event is None:
-                    error_event = {**data, "message": _without_key(str(data.get("message", "")), api_key), "check_id": check_id}
+                    error_event = {**data, "message": without_key(str(data.get("message", "")), api_key), "check_id": check_id}
                 return  # run_check emits after persisting the terminal status.
             if event_type == "reference_database_progress" and session_id not in manager.active_connections:
                 return  # Live-only: do not displace legacy result/terminal replay frames.
@@ -3680,7 +3672,7 @@ async def run_check(
         await manager.send_message(session_id, "cancelled", {"message": "Check cancelled", "check_id": check_id})
     except Exception as e:
         active_scan["terminalizing"] = True
-        reason = _without_key(str(e), api_key)
+        reason = without_key(str(e), api_key)
         # A traceback would repeat the original message.
         logger.error("Error in run_check: %s", reason, exc_info=reason == str(e))
         completed_at = utcnow_sqlite()
@@ -4182,7 +4174,7 @@ async def _ask_article_assistant(assistant, ask, *args) -> dict:
     try:
         return await asyncio.to_thread(ask, *args)
     except Exception as exc:  # Without a traceback, which would repeat the original message.
-        message = _without_key(str(exc), assistant.api_key)
+        message = without_key(str(exc), assistant.api_key)
         logger.error("Article assistant failed: %s: %s", type(exc).__name__, message)
         raise HTTPException(status_code=500, detail=message) from None
 
@@ -6842,7 +6834,7 @@ async def validate_llm_config(
 
         error_msg = str(e)
         error_lower = error_msg.lower()
-        shown = _without_key(error_msg, config.api_key, resolve_api_key(config.provider))
+        shown = without_key(error_msg, config.api_key, resolve_api_key(config.provider))
         logger.error(f"LLM validation failed: {shown}")
 
         # 429 / quota / rate-limit errors mean the key IS valid but the

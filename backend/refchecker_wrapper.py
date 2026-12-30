@@ -28,11 +28,12 @@ _src_path = str(Path(__file__).parent.parent / "src")
 if _src_path not in sys.path and os.path.exists(_src_path):
     sys.path.insert(0, _src_path)
 
-from backend.check_failures import SourceUnavailableError, UnreadableFileError
+from backend.check_failures import SourceUnavailableError, UnreadableFileError, without_key
 from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
 from backend.docx_text import extract_docx_citation_text
+from backend.markup_text import extract_html_text
 from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
 from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
@@ -2322,7 +2323,7 @@ class ProgressRefChecker:
                                 "[id*='supplementary']"
                             ):
                                 noisy.decompose()
-                            paper_text = soup.get_text("\n", strip=True)
+                            paper_text = extract_html_text(str(soup))
                         except Exception as _parse_err:
                             logger.warning("HTML parse failed (%s); using raw text", _parse_err)
                             paper_text = html_text
@@ -2821,9 +2822,11 @@ class ProgressRefChecker:
         except Exception as e:
             if getattr(self, "_database_progress", None) is not None:
                 await self._database_progress.abort()
-            logger.error(f"Error checking paper: {e}", exc_info=True)
+            message = without_key(str(e), getattr(self, "api_key", None))
+            # A traceback would repeat the original message.
+            logger.error("Error checking paper: %s", message, exc_info=message == str(e))
             await self.emit_progress("error", {
-                "message": str(e),
+                "message": message,
                 "details": type(e).__name__
             })
             raise
@@ -3288,7 +3291,7 @@ class ProgressRefChecker:
             logger.warning("No references could be extracted")
             return []
         except Exception as e:
-            error_msg = str(e)
+            error_msg = without_key(str(e), getattr(self, "api_key", None))
             logger.error(f"Error extracting references: {error_msg}")
             # Surface quota/rate-limit errors clearly so the user knows why extraction failed
             error_lower = error_msg.lower()

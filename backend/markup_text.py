@@ -9,6 +9,7 @@ _HTML_BLOCKS = frozenset(
     "h1 h2 h3 h4 h5 h6 head header hr html legend li main nav noscript ol option p pre section summary table tbody td tfoot "
     "th thead title tr ul".split())
 _HTML_HIDDEN = frozenset(("script", "style"))
+_HTML_ENCODINGS = ("cp", "iso8859", "iso2022", "koi8", "mac", "gb", "hz", "big5", "euc", "shift_jis", "johab", "tis")
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
 
 
@@ -16,17 +17,22 @@ def decode_html(raw: bytes) -> str:
     """UTF-8 with single damaged bytes left out, else the encoding the page declares, else that of Windows."""
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="replace")
-    text = raw.decode("utf-8-sig", errors="replace")
-    damaged = text.count("\ufffd")
-    if not damaged or sum(1 for char in text if char > "\x7f") > 2 * damaged:
-        return text.replace("\ufffd", "")
     declared = _CHARSET.search(raw[:4096])
     try:
-        encoding = codecs.lookup(declared[1].decode("ascii")).name if declared else "cp1252"
+        encoding = codecs.lookup(declared[1].decode("ascii")).name if declared else ""
     except LookupError:
-        encoding = "cp1252"
+        encoding = ""
+    text = raw.decode("utf-8-sig", errors="replace")
+    damaged = text.count("\ufffd")
+    # Text in another encoding hardly ever holds valid UTF-8 beyond ASCII.
+    intact = sum(1 for char in text if char > "\x7f") - damaged
+    if not damaged or intact and (encoding == "utf-8" or intact >= damaged):
+        return text.replace("\ufffd", "")
     # Browsers read Latin-1 as the encoding of Windows, which adds dashes and quotation marks.
-    return raw.decode("cp1252" if encoding in ("iso8859-1", "ascii", "utf-8") else encoding, errors="replace")
+    # A page whose declaration was readable as ASCII cannot be UTF-16.
+    if encoding == "iso8859-1" or not encoding.startswith(_HTML_ENCODINGS):
+        encoding = "cp1252"
+    return raw.decode(encoding, errors="replace")
 
 
 class _HtmlText(HTMLParser):
@@ -71,12 +77,13 @@ _RTF_SKIPPED = frozenset(
     "listoverridetable listtable nonshppict objclass objdata objname pict rsidtbl shprslt sp stylesheet themedata "
     "xmlnstbl".split())
 # Destinations marked as optional that hold text of the document.
-_RTF_OPTIONAL_TEXT = frozenset(("footnote", "shpinst", "shptxt"))
+_RTF_OPTIONAL_TEXT = frozenset(("do", "dptxbxtext", "footnote", "shpinst", "shptxt"))
+_RTF_NOTES = frozenset(("dptxbxtext", "footnote", "shptxt"))
 _RTF_CHARACTERS = {
     "emdash": "—", "endash": "–", "bullet": "•", "lquote": "‘", "rquote": "’", "ldblquote": "“", "rdblquote": "”",
     "emspace": " ", "enspace": " ", "qmspace": " ",
 }
-_RTF_BREAKS = {"par": "\n", "sect": "\n", "page": "\n", "cell": "\n", "nestcell": "\n", "row": "\n", "line": "\n", "tab": "\t"}
+_RTF_BREAKS = {"par": "\n", "sect": "\n", "page": "\n", "column": "\n", "cell": "\n", "nestcell": "\n", "row": "\n", "line": "\n", "tab": "\t"}
 _RTF_SYMBOLS = {b"~": "\u00a0", b"_": "-", b"{": "{", b"}": "}", b"\\": "\\", b"\n": "\n", b"\r": "\n"}
 _RTF_CHARSETS = {
     0: "cp1252", 77: "mac_roman", 128: "cp932", 129: "cp949", 134: "gbk", 136: "big5", 161: "cp1253", 162: "cp1254",
@@ -102,16 +109,19 @@ def extract_rtf_text(raw: bytes) -> str:
     """The text of the body; a footnote or text box follows the paragraph it belongs to."""
     group, groups = _RtfGroup(), []
     body, notes, lines = group.text, [], []
-    codepage, fonts = "cp1252", {}
+    codepage, fonts, default_font = "cp1252", {}, None
     pending, replaced, optional, position = bytearray(), 0, False, 0
 
     def add(text):
         if not (group.skipped or group.hidden):
             group.text.append(text)
 
+    def encoding():
+        return fonts.get(default_font if group.font is None else group.font) or codepage
+
     def flush():
         if pending:
-            add(pending.decode(fonts.get(group.font) or codepage, errors="replace"))
+            add(pending.decode(encoding(), errors="replace"))
             pending.clear()
 
     while position < len(raw):
@@ -131,7 +141,7 @@ def extract_rtf_text(raw: bytes) -> str:
             replaced -= taken
             if plain[taken:]:
                 flush()
-                add(_rtf_plain(plain[taken:], fonts.get(group.font) or codepage))
+                add(_rtf_plain(plain[taken:], encoding()))
             continue
         flush()
         starred, optional = optional, False
@@ -169,6 +179,8 @@ def extract_rtf_text(raw: bytes) -> str:
                     pass
             elif word == "f":
                 group.font = value
+            elif word == "deff":
+                default_font = value
             elif word == "fcharset" and value in _RTF_CHARSETS:
                 # A font of the ANSI set uses the code page of the document.
                 fonts[group.font] = _RTF_CHARSETS[value] if value else None
@@ -176,7 +188,7 @@ def extract_rtf_text(raw: bytes) -> str:
                 group.hidden = value != 0
             elif word == "plain":
                 group.hidden, group.font = False, None
-            elif word in ("footnote", "shptxt"):
+            elif word in _RTF_NOTES:
                 group.text = []
                 notes.append(group.text)
             elif word in _RTF_CHARACTERS:

@@ -30,3 +30,11 @@ def classify_failure(error: BaseException) -> str:
     if isinstance(error, requests.exceptions.RequestException):
         return "source_unavailable"
     return "other"
+
+
+def without_key(message: str, *api_keys: str | None) -> str:
+    """An error of an LLM provider, which can repeat the key it was called with."""
+    for key in api_keys:
+        if key and key not in ("EMPTY", "lm-studio"):  # Placeholders for servers without a key.
+            message = message.replace(key, "[API key]")
+    return message

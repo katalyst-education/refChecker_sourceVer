@@ -132,3 +132,57 @@ def test_odt_numbers_in_paragraphs_and_embedded_images(tmp_path):
     with zipfile.ZipFile(tmp_path / "paper.odt", "w") as archive:
         archive.writestr("content.xml", content)
     assert _maybe_convert_to_text(tmp_path / "paper.odt").read_text(encoding="utf-8").split("\n") == ["1.1 Title", "[1] Entry"]
+
+
+@pytest.mark.parametrize("raw, line", [
+    ("<meta charset=utf-8><p>pages 857–863".encode() + b"\xff</p>", "pages 857–863"),
+    ("<p>Müller 857–8".encode() + "–".encode()[:2], "Müller 857–8"),
+    ("<meta charset=UTF-16><p>Müller</p>".encode("cp1252"), "Müller"),
+    ("<meta charset=hex><p>Müller</p>".encode("cp1252"), "Müller"),
+    ("<meta charset=utf-8><p>Müller</p>".encode("cp1252"), "Müller"),
+    ("<meta charset=koi8-r><p>Привет</p>".encode("koi8-r"), "Привет"),
+])
+def test_html_with_a_wrong_or_damaged_encoding(tmp_path, raw, line):
+    assert _read(tmp_path, "paper.html", raw) == [line]
+
+
+@pytest.mark.parametrize("body, lines", [
+    (r"\deff1{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset238 Arial CE;}}Dvo\'f8\'e1k\par", ["Dvořák"]),
+    (r"left\column right\par", ["left", "right"]),
+    (r"Before{\*\do\dobxcolumn\dptxbx{\dptxbxtext\pard Fig. 1: Source 2020\par}\dpx1} after.\par", ["Before after.", "Fig. 1: Source 2020"]),
+])
+def test_rtf_of_older_programs(tmp_path, body, lines):
+    assert _read(tmp_path, "paper.rtf", (r"{\rtf1\ansi " + body + "}").encode("ascii")) == lines
+
+
+@pytest.mark.anyio
+async def test_a_web_page_given_as_link_keeps_its_paragraphs(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    page = "<html><body><nav>Menu</nav><h2>References</h2><p>[1] A. Asai. 2025. <i>First.</i> Nature <b>650</b>,\n 857–863.</p></body></html>"
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    async def extract(self, paper_text, *_args, **_kwargs):
+        seen.append(paper_text)
+        raise Stop
+
+    async def ignore(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("refchecker.utils.url_utils.get_public_url",
+                        lambda *_args, **_kwargs: SimpleNamespace(text=page, raise_for_status=lambda: None))
+    monkeypatch.setattr(ProgressRefChecker, "_extract_references", extract)
+    checker = ProgressRefChecker(use_llm=False, progress_callback=ignore)
+    with pytest.raises(Stop):
+        await checker.check_paper("https://example.org/article", "url")
+    assert seen == ["References\n[1] A. Asai. 2025. First. Nature 650, 857–863."]
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
