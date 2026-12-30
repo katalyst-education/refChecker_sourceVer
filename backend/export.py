@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from refchecker.utils.correction_patch import (
     CORRECTION_FIELDS, apply_correction_patch, build_correction_patch, citation_presentation_values,
 )
+from refchecker.utils.doi_utils import normalize_doi
 from refchecker.utils.publication_fields import DOCUMENT_KIND_TYPES, SPECIFIC_THESIS_TYPES
 from refchecker.utils.venue_utils import resolve_publication_type
 
@@ -303,8 +304,11 @@ def _cited_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
         cited = ref.get("original_reference")
     if not isinstance(cited, dict):
         cited = ref
+    doi = cited.get("doi")
     return {
         **{field: cited.get(field) for field in _CORRECTION_FIELDS},
+        # A bare DOI stays as printed; "https://doi.org/..." would get a second prefix.
+        "doi": normalize_doi(doi) if isinstance(doi, str) and not doi.startswith("10.") else doi,
         "venue": cited.get("venue") or cited.get("journal") or cited.get("booktitle"),
         "url": cited.get("cited_url") or cited.get("url"),
         "issue": cited.get("issue") or cited.get("number"),

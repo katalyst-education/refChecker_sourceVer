@@ -99,8 +99,10 @@ History:
         inside a venue was read as part of the author list.
    38 - keep all deposited Crossref container titles and accept a citation
         that names both its proceedings and its series.
+   39 - do not store the DOI, arXiv ID or PubMed ID of an earlier match as
+        the identifier of the citation when a new search finds another work.
 """
 
-VERIFICATION_LOGIC_VERSION = 38
+VERIFICATION_LOGIC_VERSION = 39
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from refchecker.utils.doi_utils import construct_doi_url
 from refchecker.utils.url_utils import construct_semantic_scholar_url
 
 
@@ -55,7 +56,7 @@ def build_authoritative_urls(
 
     doi = external_ids.get("DOI") or verified_data.get("doi") or verified_data.get("DOI")
     if doi:
-        add("doi", f"https://doi.org/{doi}")
+        add("doi", construct_doi_url(str(doi)))
 
     paper_id = external_ids.get("S2PaperId") or verified_data.get("paperId")
     if paper_id:

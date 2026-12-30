@@ -21,7 +21,7 @@ from refchecker.core.retraction import verified_work_doi
 from refchecker.utils.author_lists import diff_author_lists
 from refchecker.utils.contributors import normalize_contributor_record
 from refchecker.utils.correction_patch import build_correction_patch, sanitize_correction_candidate
-from refchecker.utils.doi_utils import extract_cited_doi
+from refchecker.utils.doi_utils import extract_cited_doi, normalize_doi
 from refchecker.utils.publication_years import _coerce_year
 from refchecker.utils.reference_metadata import CITED_REFERENCE_FIELDS, REFERENCE_SOURCE_FIELDS
 from refchecker.utils.reference_suggestions import suppress_redundant_arxiv_suggestions
@@ -269,13 +269,12 @@ def project_verification_result(
         logger.debug("author recovery failed: %s", exc)
 
     external_ids = {} if is_preprint_evidence else verified.get("externalIds") or {}
-    cited_doi = extract_cited_doi(cited) or cited.get("doi") or (
-        "" if is_preprint_evidence else cited.get("verified_doi") or ""
-    )
+    # Not the verified_* identifiers of a saved row: they belong to an earlier match.
+    cited_doi = extract_cited_doi(cited) or cited.get("doi") or ""
     identity_data = {} if is_preprint_evidence else verified
-    cited_arxiv = cited.get("arxiv_id") or cited.get("verified_arxiv_id") or ""
-    cited_pmid = cited.get("pmid") or cited.get("verified_pmid") or ""
-    doi = str(cited_doi).strip().lower() or str(external_ids.get("DOI") or identity_data.get("doi") or "").strip().lower()
+    cited_arxiv = cited.get("arxiv_id") or ""
+    cited_pmid = cited.get("pmid") or ""
+    doi = str(cited_doi).strip().lower() or normalize_doi(str(external_ids.get("DOI") or identity_data.get("doi") or ""))
     arxiv_id = str(cited_arxiv).strip().lower() or str(external_ids.get("ArXiv") or identity_data.get("arxiv_id") or "").strip().lower()
     pmid = str(cited_pmid).strip() or str(external_ids.get("PubMed") or identity_data.get("pmid") or "").strip()
 

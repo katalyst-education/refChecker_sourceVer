@@ -107,6 +107,29 @@ def test_promotion_compares_original_to_retrieved_record_not_suggestion(monkeypa
         cache.assert_not_called()
 
 
+@pytest.mark.parametrize('cited, found, saved', [({}, '10.1000/new', True), ({'doi': '10.1000/cited'}, '10.1000/new', False), ({}, '10.1000/old', True)])
+def test_doi_of_an_earlier_match_is_not_compared_or_saved_as_cited(monkeypatch, cited, found, saved):
+    monkeypatch.setattr('refchecker.utils.enrichment.backfill_enrichment', lambda *_args: None)
+    citation = {'title': 'The original work', 'authors': ['An Author'], 'year': 2007, **cited}
+    row = {'id': '1', **main.project_verification_result(
+        citation, {**citation, 'doi': '10.1000/old'}, [], 'https://doi.org/10.1000/old', enrich_enabled=False)}
+    monkeypatch.setattr(main.db, 'get_check_references', AsyncMock(return_value=[row]))
+    monkeypatch.setattr(main.db, 'commit_reference_investigation', AsyncMock(side_effect=lambda *args, **_: 'saved' if args[2] else 'recorded'))
+    monkeypatch.setattr(main.db, 'upsert_verified_reference', AsyncMock(return_value='identity'))
+    for name in ('_resolve_semantic_scholar_api_key', '_resolve_google_books_api_key', '_resolve_paperclip_api_key'):
+        monkeypatch.setattr(main, name, AsyncMock(return_value=None))
+    monkeypatch.setattr(main, '_create_reference_search_checker', AsyncMock(return_value=object()))
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference_standard', lambda *args, **kwargs: (
+        [], f'https://doi.org/{found}', {**citation, 'doi': found, '_matched_database': 'CrossRef'}))
+    request = main._InvestigateSuggestionRequest(title=citation['title'], authors=['An Author'], year=2007, doi=found)
+    result = asyncio.run(main.investigate_reference_suggestion(42, '1', request, UserInfo(id=1, provider='test')))
+    assert result['saved'] is saved
+    if saved:
+        updated = result['updated_reference']
+        assert (updated['doi'], updated['verified_doi']) == (found, found)
+        assert 'doi' not in updated['cited_metadata']
+
+
 @pytest.mark.parametrize('changed, cache_failure, web_metadata', [
     (False, False, None), (True, False, None), (False, True, None),
     (False, False, {'status_code': 403, 'access_blocked': True}),
