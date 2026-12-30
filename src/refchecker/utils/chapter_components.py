@@ -36,11 +36,12 @@ _IN_PREFIX = re.compile(r'^\s*[,.;]?\s*(?i:in)(?:\s*:\s*|\s+|(?=[A-Z]))')
 _HOST_END = re.compile(rf',\s*(?:{EDITION_LABEL}|vol\.|pp?\.|[12]\d{{3}}|edited\s+by\b)', re.I)
 _EDITOR_BYLINE = re.compile(r',\s*edited\s+by\s+', re.I)
 _TITLE_END = re.compile(rf'[.;(]|,\s*(?:{EDITION_LABEL}|vol(?:ume|\.)|band\b|pp?\.|[12]\d{{3}})', re.I)
-_PART_LABEL = re.compile(r',\s*(?:part|teil)\b', re.I)
 _CARDINALS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 _NUMBER = r"\b\.?\s*(\d+|[ivxlcdm]+|[a-z]|" + '|'.join(_CARDINALS) + r")\b"
 _VOLUME = re.compile(r'\b(?:vol(?:ume)?|bd|band)' + _NUMBER, re.I)
 _PART = re.compile(r'\b(?:part|teil)' + _NUMBER, re.I)
+_PART_LABEL = re.compile(r',\s*(?:part|teil)\b', re.I)
+_PART_END = re.compile(r',\s*(?:part|teil)' + _NUMBER + r'\s*$', re.I)
 _TITLE_YEAR = re.compile(r'\b((?:19|20)\d{2})\b')
 _MEETING = re.compile(r'\b(\d+)(?:st|nd|rd|th)\b', re.I)
 # Springer "_11" and "_12-1", De Gruyter and Taylor & Francis "-10", ACM ".3025912", IEEE ".00042", Wiley ".ch4"
@@ -221,12 +222,13 @@ def _same_title(left, right):
                for a in (left, _TITLE_END.split(left)[0]) for b in (right, _TITLE_END.split(right)[0]))
 
 
-def _without_part(book_title):
-    """A book title without ", Part II", which registries often keep in the subtitle.
+def _same_book_title(left, right):
+    """Like _same_title for two books, whose ", Part II" registries often keep in the subtitle.
 
-    Not for the title of the cited work: "Widgets, Part II: Methods" is a chapter.
+    Whether the parts agree is left to _contradict. Not for the title of the
+    cited work: "Widgets, Part II: Methods" is a chapter.
     """
-    return _PART_LABEL.split(book_title)[0]
+    return _same_title(left, right) or _same_title(_PART_LABEL.split(left)[0], _PART_LABEL.split(right)[0])
 
 
 def _host_fields(titles, *records):
@@ -300,14 +302,13 @@ def containing_book(reference, record):
     host = normalize_citation_components(reference)['host_book'].get('title')
     for cited in (host, *(_text(reference.get(key)) for key in ('venue', 'journal', *_HOST_ALIASES['title']))):
         cited = container_title_candidate(_IN_PREFIX.sub('', cited)) if isinstance(cited, str) else ''
-        if not title or not cited or not (
-                _same_title(cited, book_title) or _same_title(_without_part(cited), _without_part(book_title))
-                or venues_identity_match(cited, book_title)):
+        if not title or not cited or not (_same_book_title(cited, book_title) or venues_identity_match(cited, book_title)):
             continue
         # The title can name the whole volume without its wrapper, or by its subtitle.
         subtitle = _text(record.get('subtitle')) or ''
         subtitles = [subtitle, *(name.partition(':')[2].strip() for name in (cited, book_title))]
-        if any(_same_title(name, cited) or _same_title(name, _without_part(cited)) or venues_identity_match(name, cited)
+        if any(_same_title(name, cited) or _same_title(_PART_END.sub('', name), _PART_LABEL.split(cited)[0])
+               or venues_identity_match(name, cited)
                or titles_match_with_typo_tolerance(name, book_title)
                or any(titles_match_with_typo_tolerance(name, subtitle) for subtitle in subtitles)
                for name in _printed_titles(reference, title)):
@@ -347,7 +348,7 @@ def record_in_book(record, book):
     if not is_part and stated not in ([], ['reference-entry']):
         return False
     main_title = book['title'].split(':')[0]
-    part = _host_fields([name for name in record_venue_names(record) if _same_title(name.split(':')[0], main_title)], record)
+    part = _host_fields([name for name in record_venue_names(record) if _same_book_title(name.split(':')[0], main_title)], record)
     hosts = (book['cited'], book['record'], part)
     if any(_contradict(left, right) for left, right in combinations(hosts, 2)):
         return False

@@ -353,11 +353,24 @@ def test_part_number_in_a_chapter_title_does_not_name_the_volume(check, title, v
     assert 'author' not in _kinds(result)
 
 
+@pytest.mark.parametrize('proof', [{'DOI': BOOK_DOI + '_1', 'ISBN': []}, {'DOI': '10.1000/separate-chapter', 'ISBN': BOOK['ISBN']}])
+@pytest.mark.parametrize('kind', ['edited-book', 'proceedings'])
+@pytest.mark.parametrize('container, confirmed', [
+    ('Widget Studies, Part II', True), ('Widget Studies', True), ('Widget Studies, Part III', False), ('Widget Studies, Teil 3', False),
+    ('Widget Studies: Part III', False)])
+def test_chapter_registered_in_another_part_is_not_in_the_cited_one(check, container, confirmed, kind, proof):
+    book = {**BOOK, 'type': kind, 'subtitle': ['Fifth Meeting, Exampletown, Part II']}
+    result = check(_reference(venue='Widget Studies, Part II'), [book], [{**CHAPTER, **proof, 'container-title': [container]}])
+    assert ('doi' not in _kinds(result)) is confirmed
+    assert confirmed or result['status'] != 'verified'
+
+
+@pytest.mark.parametrize('venue', ['Widget Studies', 'Widget Studies, Part II'])
 @pytest.mark.parametrize('title', ['Widget Studies', 'Widget Studies, Part II'])
-def test_volume_cited_as_a_whole_with_its_part_number_stays_the_book(check, title):
+def test_volume_cited_as_a_whole_with_its_part_number_stays_the_book(check, title, venue):
     book = {**BOOK, 'subtitle': ['Fifth Meeting, Exampletown, Proceedings, Part II']}
     whole = {'title': title, 'authors': ['Erika Muster', 'Hans Beispiel']}
-    result = check(_reference(venue='Widget Studies, Part II', **whole), [book], [CHAPTER])
+    result = check(_reference(venue=venue, **whole), [book], [CHAPTER])
     plain = check(_reference(venue='Widget Studies', **{**whole, 'title': 'Widget Studies'}), [book], [CHAPTER])
     assert (result['status'], _kinds(result)) == (plain['status'], _kinds(plain)) == ('warning', ['author'])
 
