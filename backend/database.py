@@ -1499,10 +1499,15 @@ class Database:
             await db.execute("PRAGMA busy_timeout=5000")
             db.row_factory = aiosqlite.Row
             owned, values = ("", (value,)) if user_id is None else (" AND user_id = ?", (value, user_id))
-            cursor = await db.execute(
-                f"DELETE FROM check_history WHERE {condition}{owned} "
-                "RETURNING id, source_type, paper_source, bibliography_source_path", values)
-            deleted = [dict(row) for row in await cursor.fetchall()]
+            where = condition + owned
+            # Lock out other writers before reading the rows we will delete.
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute(
+                "SELECT id, source_type, paper_source, bibliography_source_path "
+                f"FROM check_history WHERE {where}", values,
+            ) as cursor:
+                deleted = [dict(row) for row in await cursor.fetchall()]
+            await db.execute(f"DELETE FROM check_history WHERE {where}", values)
             await db.commit()
             return deleted
 

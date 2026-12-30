@@ -33,6 +33,7 @@ class Api:
         self.main, self.database, self.folder = main, database, folder
         self.user = UserInfo(id=0, provider="local", name="Fixture")
         self.scans = []
+        self.run_check = main.run_check
 
     async def request(self, method, path, **options):
         async with AsyncClient(transport=ASGITransport(app=self.main.app), base_url="http://test") as client:

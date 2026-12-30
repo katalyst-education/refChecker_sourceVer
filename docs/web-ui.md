@@ -35,12 +35,26 @@ can use them without signing in unless accounts are set up.
 
 The interface accepts arXiv identifiers and URLs, PDFs, LaTeX, BibTeX, BBL, plain text, and supported URLs. Batch mode accepts multiple papers and directories through the relevant runner.
 
-Deleting a check also deletes its uploaded file or pasted text, its saved source
-bibliography, and the text, images, and PDFs made from the document for display. A file that another check uses, such as a re-check, stays
-until that check is deleted too. With a cache folder outside the data folder, the text and PDFs
-made for display stay there until the cache is cleared. Do not point the cache of another
-installation into this data folder: files made for display are named by the number of the check. The extraction, LLM, and source caches and the debug run
-folders are not touched, nor are files left behind by checks deleted in earlier versions.
+Deleting a check removes its stored upload or pasted text, its saved source
+bibliography, and the generated display files that SourceVerifier can locate. A file
+that another check uses, such as a re-check, stays until that check is deleted too.
+
+- Only the currently configured cache folder is considered. If you change the cache
+  setting, display files in the former cache, including the default `cache` folder
+  under the data folder, stay there. **Clear cached files** also acts only on the
+  current cache. In a cache outside the data folder, deleting a check leaves display
+  text and PDFs named by check ID. Use a separate cache per installation: check IDs
+  can overlap.
+- Moving the data folder does not rewrite the stored absolute paths. The uploads,
+  pasted texts, and saved bibliographies of checks made before the move stay when
+  such a check is deleted.
+- Uploads that earlier versions stored under `backend/uploads` stay as well.
+
+In the last two cases, images made from the document can also stay in the cache.
+
+Deleting a check does not search other directories or clean up files left by checks
+deleted in earlier versions. Extraction, LLM and source caches and debug run folders
+are not touched.
 
 ## Extraction
 

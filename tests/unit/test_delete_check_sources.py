@@ -8,6 +8,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -134,6 +135,98 @@ async def test_the_bibliography_file_of_the_check_goes_too(api):
     bibliography = stored(api, "1_2101.00001_bibliography.txt", "bibliography")
     await delete(api, await add(api, "https://arxiv.org/abs/2101.00001", "url", bibliography=bibliography))
     assert not bibliography.exists()
+
+
+async def start_link(api, monkeypatch, fetch):
+    """The real scan of a link, up to its stored bibliography; only the download is replaced."""
+    from backend import refchecker_wrapper as wrapper
+
+    async def stop_after_bibliography(*_):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(api.main, "run_check", api.run_check)
+    monkeypatch.setattr(wrapper, "get_arxiv_paper_by_id", lambda _: SimpleNamespace(title="Synthetic paper"))
+    monkeypatch.setattr(wrapper, "get_bibtex_content", fetch)
+    monkeypatch.setattr(wrapper.ProgressRefChecker, "_extract_references_from_bibtex", stop_after_bibliography)
+    started = await api.start(document=None, source_type="url", source_value="2101.12345")
+    assert started.status_code == 200, started.text
+    return started.json()["check_id"], api.main.active_checks[started.json()["session_id"]]
+
+
+async def test_deleting_a_running_link_does_not_leave_a_late_bibliography(api, monkeypatch):
+    monkeypatch.setattr(api.main, "get_user_id_filter", lambda user: user.id)
+    loop = asyncio.get_running_loop()
+    fetching, fetched = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+
+    def fetch(_paper):
+        loop.call_soon_threadsafe(fetching.set)
+        if not release.wait(10):
+            raise RuntimeError("The test did not release the offline fetch")
+        loop.call_soon_threadsafe(fetched.set)
+        return "@article{synthetic, title={Synthetic paper}}"
+
+    owner = api.user
+    check_id, active = await start_link(api, monkeypatch, fetch)
+    try:
+        await asyncio.wait_for(fetching.wait(), 8)
+        api.user = UserInfo(id=9, provider="local", name="Other user")
+        await delete(api, check_id, status=404)
+        assert not active["cancel_event"].is_set() and not active["task"].done()
+        api.user = owner
+        await delete(api, check_id)
+        assert await api.database.get_check_by_id(check_id) is None
+    finally:
+        release.set()
+        await asyncio.wait_for(active["task"], 10)
+    await asyncio.wait_for(fetched.wait(), 10)
+    assert uploads(api) == []
+
+
+async def test_a_bibliography_that_is_just_being_saved_goes_too(api, monkeypatch):
+    saving, resume = asyncio.Event(), asyncio.Event()
+    save = api.database.update_check_bibliography_source
+
+    async def slow(*args):
+        saving.set()
+        await resume.wait()
+        await save(*args)
+
+    monkeypatch.setattr(api.database, "update_check_bibliography_source", slow)
+    check_id, active = await start_link(api, monkeypatch, lambda _: "@article{synthetic, title={Synthetic paper}}")
+    await asyncio.wait_for(saving.wait(), 8)
+    assert uploads(api) == ["2101.12345_bibliography.txt"]
+    deletion = asyncio.create_task(delete(api, check_id))
+    await asyncio.sleep(0.3)
+    resume.set()
+    await asyncio.wait_for(deletion, 10)
+    await asyncio.wait_for(active["task"], 10)
+    assert uploads(api) == []
+
+
+async def test_deleting_an_uploaded_document_stops_its_scan_only(api):
+    (first, _), (second, _) = await start(api), await start(api)
+    stops = {meta["check_id"]: meta["cancel_event"] for meta in api.main.active_checks.values()}
+    await delete(api, first)
+    assert stops[first].is_set() and not stops[second].is_set()
+
+
+async def test_delete_methods_return_only_the_removed_sources(api):
+    batch = {"batch_id": "synthetic"}
+    bibliography = str(stored(api, "1_2101.00001_bibliography.txt", "bibliography"))
+    first = await api.database.create_pending_check("Synthetic", "one.pdf", "file", user_id=7, **batch)
+    second = await add(api, "https://example.invalid/paper", "url", owner=7, bibliography=bibliography, **batch)
+    other = await add(api, "other.pdf", owner=9, **batch)
+    assert await api.database.delete_check(first, user_id=9) == []
+    assert await api.database.delete_check(first, user_id=7) == [
+        {"id": first, "source_type": "file", "paper_source": "one.pdf", "bibliography_source_path": None},
+    ]
+    assert await api.database.delete_batch("synthetic", user_id=7) == [
+        {"id": second, "source_type": "url", "paper_source": "https://example.invalid/paper",
+         "bibliography_source_path": bibliography},
+    ]
+    assert (await api.database.get_check_by_id(other))["status"] == "completed"
+    assert await api.database.delete_batch("synthetic", user_id=7) == []
 
 
 async def test_texts_and_images_made_from_the_document_go_too(api, tmp_path):

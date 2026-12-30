@@ -3311,7 +3311,9 @@ async def run_check(
             await db.update_check_title(check_id, paper_title)
             logger.info(f"Updated paper title for check {check_id}: {paper_title}")
 
-        # Create bibliography source callback to save bbl/bib content
+        # Serialize writing and registering the file with deletion. A DELETE
+        # must not cancel the save between those two steps and miss the file.
+        @_with_source_files
         async def bibliography_source_callback(check_id: int, content: str, arxiv_id: str):
             try:
                 # Save the bibliography content to a file
@@ -5417,7 +5419,7 @@ async def recheck(
 
 
 def _stop_cancelled_scan(active):
-    """Signal only after SQLite granted cancellation; do not interrupt terminal IO."""
+    """Signal cancellation without interrupting setup or terminal IO."""
     active["cancel_event"].set()
     if discard := active.get("discard_database_progress"):
         discard()
@@ -6268,6 +6270,10 @@ async def delete_check(
     """Delete a check from history"""
     try:
         user_id = get_user_id_filter(current_user)
+        # First stop a running scan, which would store its bibliography after the deletion.
+        for meta in list(active_checks.values()):
+            if meta.get("check_id") == check_id and (user_id is None or meta.get("user_id") == user_id):
+                _stop_cancelled_scan(meta)
         deleted = await db.delete_check(check_id, user_id=user_id)
         if deleted:
             await _delete_unused_attachments()
@@ -7736,7 +7742,7 @@ async def update_setting(
             if has_other_files:
                 raise HTTPException(
                     status_code=400,
-                    detail="This folder contains other files. Choose an empty folder or an existing SourceVerifier cache.",
+                    detail="This folder contains other files. Choose an empty folder.",
                 )
             if not os.access(path, os.W_OK):
                 raise HTTPException(status_code=400, detail=f"Cache directory is not writable: {path}")
