@@ -6302,9 +6302,20 @@ class ArxivReferenceChecker:
             title2 = seg2['title'].lower()
             
             if (title1 in title2 or title2 in title1):
-                return True
+                return not self._year_or_url_contradict(seg1, seg2)
         
         return False
+
+    @staticmethod
+    def _year_or_url_contradict(seg1, seg2):
+        """True if both references name a year or a URL, and not the same one."""
+        def details(segments):
+            fields = segments.get('raw_segments', [])[2:]
+            years = [match[1] for match in (re.fullmatch(r'\(?(\d{4})[a-z]?\)?', field) for field in fields) if match]
+            urls = [re.sub(r'^https?://(?:www\.)?|/+$', '', field) for field in fields if re.match(r'https?://\S+$', field)]
+            return years[:1], urls[:1]
+
+        return any(first and second and first != second for first, second in zip(details(seg1), details(seg2)))
     
     @staticmethod
     def _authors_and_year_contradict(seg1, seg2):
@@ -7076,14 +7087,14 @@ class ArxivReferenceChecker:
         # FIX: Detect when title is a publisher/organization name and authors contains the actual title
         # Common publishers for standards: SAE International, BSI Standards, ISO, Beuth Verlag, etc.
         # Skip when we have many authors (>10) to avoid false positives from large author lists.
-        publisher_patterns = ['sae international', 'bsi standards', 'beuth verlag', 'iso/', 'ieee',
-                             'acm', 'springer', 'elsevier', 'wiley', 'oxford university press',
-                             'cambridge university press', 'mit press', 'verlag', 'förderung']
+        # '*' separates people, so such an author field is no title.
+        publisher_pattern = (r'\b(?:sae international|bsi standards|iso/|ieee|acm|springer|elsevier|wiley|(?:oxford|cambridge) '
+                             r'university press|mit press|(?:gesellschaft|stiftung|verein|verband)\b.*\bförderung\b)|verlag\b')
         title_lower = title.lower() if title else ''
-        if authors and 0 < len(authors) <= 10:
+        if authors and 0 < len(authors) <= 10 and '*' not in parts[0]:
             combined_authors = ' '.join(authors) if isinstance(authors, list) else str(authors)
             # Check if title looks like a short publisher name and authors looks like a real title
-            is_publisher = any(pub in title_lower for pub in publisher_patterns)
+            is_publisher = re.search(publisher_pattern, title_lower) is not None
             is_short_title = len(title) < 30
             # Use word-boundary matching for standards keywords
             standard_kw_patterns = [r'\biso\b', r'\bsae\b', r'\bpas\b', r'\basam\b', r'\barp\b',

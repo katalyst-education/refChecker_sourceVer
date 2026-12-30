@@ -318,7 +318,7 @@ class LLMProviderMixin:
             """Split one physical line that contains adjacent structured refs."""
             author_start = r'(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*(?:\s+(?:et\s+al\.?|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ0-9.&\'’\-]*)){0,8})'
             split_before_next_author = re.compile(
-                r'#((?:19|20)\d{2}[a-z]?)(#?)\s+'
+                r'#((?:19|20)\d{2}[a-z]?|n\.\s?d\.|o\.\s?J\.)(#?)\s+'
                 rf'(?={author_start}\s*#)'
             )
             ref_text = split_before_next_author.sub(r'#\1#\n', ref_text)
