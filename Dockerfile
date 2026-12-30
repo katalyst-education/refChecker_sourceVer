@@ -92,8 +92,7 @@ RUN mkdir -p /app/data && chown refchecker:refchecker /app/data
 # Environment variables
 ENV PYTHONPATH="/app/src:/app" \
     PYTHONUNBUFFERED=1 \
-    REFCHECKER_DATA_DIR="/app/data" \
-    UVICORN_LIMIT_MAX_REQUESTS=5000
+    REFCHECKER_DATA_DIR="/app/data"
 
 # Commit the image was built from; recorded in debug run metadata (meta.json).
 # Declared late so a new commit only invalidates this cheap layer.

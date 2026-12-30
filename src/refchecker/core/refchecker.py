@@ -2497,6 +2497,9 @@ class ArxivReferenceChecker:
         # Remove any leading reference numbers like [1]
         cleaned_ref = re.sub(r'^\s*\[\d+\]\s*', '', cleaned_ref)
 
+        # The text is one line: a pattern that starts with '.*' finds the same with match() as with search(),
+        # which would try it again from every position and block on long text.
+
         from refchecker.utils.unquoted_books import parse_unquoted_book_boundaries
         unquoted = prefer_inverted_byline(cleaned_ref, parse_unquoted_book_boundaries(cleaned_ref))
         if unquoted.authors and unquoted.title:
@@ -2608,7 +2611,7 @@ class ArxivReferenceChecker:
         
         # Handle references with year between authors and title
         # Pattern: "Authors. YEAR. Title: Subtitle. URL" - for cases like the Hashimoto reference
-        year_between_authors_title_match = re.search(r'(.*?)\.\s+(19|20)\d{2}\.\s+([^:]+:[^.]*?)\.\s+(https?://[^\s]+)', cleaned_ref)
+        year_between_authors_title_match = re.match(r'(.*?)\.\s+(19|20)\d{2}\.\s+([^:]+:[^.]*?)\.\s+(https?://[^\s]+)', cleaned_ref)
         if year_between_authors_title_match:
             authors_text = year_between_authors_title_match.group(1).strip()
             title = year_between_authors_title_match.group(3).strip()
@@ -2623,7 +2626,7 @@ class ArxivReferenceChecker:
                 return authors, title
         
         # First try: Look for arXiv format specifically - most reliable
-        arxiv_specific_match = re.search(r'(.*?)\.\s+([A-Z][^.]{1,100}?[.!?]?)\s+arXiv\s+preprint\s+arXiv:', cleaned_ref)
+        arxiv_specific_match = re.match(r'(.*?)\.\s+([A-Z][^.]{1,100}?[.!?]?)\s+arXiv\s+preprint\s+arXiv:', cleaned_ref)
         if arxiv_specific_match:
             authors_text = arxiv_specific_match.group(1).strip()
             title = arxiv_specific_match.group(2).strip()
@@ -2659,7 +2662,7 @@ class ArxivReferenceChecker:
         # Pattern: "Authors. Title, YEAR." - but NOT "Authors. Title. Journal, Volume:Pages, YEAR." 
         # and NOT "Authors. Title. In Conference, pages X-Y, YEAR."
         # Make sure we don't match references that have journal volume info or conference proceedings
-        year_at_end_match = re.search(r'(.*?)\.\s+([^.]+?),\s+(19|20)\d{2}\.?\s*$', cleaned_ref)
+        year_at_end_match = re.match(r'(.*?)\.\s+([^.]+?),\s+(19|20)\d{2}\.?\s*$', cleaned_ref)
         if year_at_end_match:
             # Check if the "title" contains patterns that indicate this is actually venue/journal info
             potential_title = year_at_end_match.group(2).strip()
@@ -2690,7 +2693,7 @@ class ArxivReferenceChecker:
         
         # Try pattern for references where title ends with period and year is at end
         # Pattern: "Authors. Title. YEAR." 
-        year_at_end_with_period_match = re.search(r'(.*?)\.\s+([^.]+?)\.\s+(19|20)\d{2}\.?\s*$', cleaned_ref)
+        year_at_end_with_period_match = re.match(r'(.*?)\.\s+([^.]+?)\.\s+(19|20)\d{2}\.?\s*$', cleaned_ref)
         if year_at_end_with_period_match:
             authors_text = year_at_end_with_period_match.group(1).strip()
             title = year_at_end_with_period_match.group(2).strip()
@@ -2714,7 +2717,7 @@ class ArxivReferenceChecker:
         ]
         
         for pattern in author_name_patterns:
-            author_name_at_title_match = re.search(pattern, cleaned_ref)
+            author_name_at_title_match = re.match(pattern, cleaned_ref)
             if author_name_at_title_match:
                 authors_text = author_name_at_title_match.group(1).strip()
                 title = author_name_at_title_match.group(2).strip()
@@ -2730,7 +2733,7 @@ class ArxivReferenceChecker:
         
         # Special cases: check for common patterns where the title is incorrectly extracted
         # Check for arXiv preprint format that might confuse the parser
-        arxiv_preprint_match = re.search(r'(.*?)\.\s+(.*?[.!?]?)\s+arXiv\s+preprint\s+arXiv:', cleaned_ref)
+        arxiv_preprint_match = re.match(r'(.*?)\.\s+(.*?[.!?]?)\s+arXiv\s+preprint\s+arXiv:', cleaned_ref)
         if arxiv_preprint_match:
             authors_text = arxiv_preprint_match.group(1).strip()
             title = arxiv_preprint_match.group(2).strip()
@@ -2747,7 +2750,7 @@ class ArxivReferenceChecker:
         # Handle conference proceedings format with improved pattern matching
         # Handle both "In Conference" and cases where "In" is attached to conference name like "InInternational"
         # Be more careful about author name parsing - look for full name patterns
-        conference_match = re.search(r'(.*?(?:\s+[A-Z][a-z]*\.?\s*)*)\.\s+([^.]+?)\.\s+In(?:\s+|(?=[A-Z]))(.*?)(?:,|\s+\(|\s+\d{4})', cleaned_ref)
+        conference_match = re.match(r'(.*?(?:\s+[A-Z][a-z]*\.?\s*)*)\.\s+([^.]+?)\.\s+In(?:\s+|(?=[A-Z]))(.*?)(?:,|\s+\(|\s+\d{4})', cleaned_ref)
         if conference_match:
             authors_text = conference_match.group(1).strip()
             title = conference_match.group(2).strip()
@@ -2762,7 +2765,7 @@ class ArxivReferenceChecker:
                 ]
                 
                 for pattern in author_ending_patterns:
-                    alt_match = re.search(pattern, cleaned_ref)
+                    alt_match = re.match(pattern, cleaned_ref)
                     if alt_match:
                         authors_text = alt_match.group(1).strip()
                         title = alt_match.group(2).strip()
@@ -2805,10 +2808,10 @@ class ArxivReferenceChecker:
 
         # Handle CoRR format specifically - very common in CS papers
         # Pattern: "Authors. Title. CoRR abs/ID, YEAR." - handle titles with question marks
-        corr_match = re.search(r'(.*?)\.\s+([^?]+\?)\s*CoRR\s+abs/([^,\s]+)\s*,?\s+(19|20)\d{2}', cleaned_ref)
+        corr_match = re.match(r'(.*?)\.\s+([^?]+\?)\s*CoRR\s+abs/([^,\s]+)\s*,?\s+(19|20)\d{2}', cleaned_ref)
         if not corr_match:
             # Fallback pattern for titles without question marks
-            corr_match = re.search(r'(.*?)\.\s+([^.]+?)\.\s+CoRR\s+abs/([^,\s]+)\s*,?\s+(19|20)\d{2}', cleaned_ref)
+            corr_match = re.match(r'(.*?)\.\s+([^.]+?)\.\s+CoRR\s+abs/([^,\s]+)\s*,?\s+(19|20)\d{2}', cleaned_ref)
         
         if corr_match:
             authors_text = corr_match.group(1).strip()
@@ -2825,7 +2828,7 @@ class ArxivReferenceChecker:
         
         # Handle references with titles that start with colons and URLs at the end
         # Pattern: "Authors. Title: Subtitle. URL" - specifically for cases like "Stanford Alpaca: An Instruction-following LLaMA model"
-        colon_title_url_match = re.search(r'(.*?)\.\s+([^:]+:[^.]*?)\.\s+(https?://[^\s]+)', cleaned_ref)
+        colon_title_url_match = re.match(r'(.*?)\.\s+([^:]+:[^.]*?)\.\s+(https?://[^\s]+)', cleaned_ref)
         if colon_title_url_match:
             authors_text = colon_title_url_match.group(1).strip()
             title = colon_title_url_match.group(2).strip()
@@ -2840,7 +2843,7 @@ class ArxivReferenceChecker:
                 return authors, title
         
         # Handle journal format with volume:pages - Pattern: "Authors. Title. Journal, Volume:Pages, Year"
-        journal_volume_match = re.search(r'(.*?)\.\s+([^.]+?)\.\s+([^,]+)\s*,\s*\d+(\(\d+\))?:\d+[^,]*,\s+(19|20)\d{2}', cleaned_ref)
+        journal_volume_match = re.match(r'(.*?)\.\s+([^.]+?)\.\s+([^,]+)\s*,\s*\d+(\(\d+\))?:\d+[^,]*,\s+(19|20)\d{2}', cleaned_ref)
         if journal_volume_match:
             authors_text = journal_volume_match.group(1).strip()
             title = journal_volume_match.group(2).strip()
@@ -2856,7 +2859,7 @@ class ArxivReferenceChecker:
         
         # Handle journal format with venue information
         # Pattern: "Authors. Title. Journal/Venue info, Year."
-        journal_match = re.search(r'(.*?)\.\s+([^.]+?)\.\s+([^,]+),\s+(19|20)\d{2}', cleaned_ref)
+        journal_match = re.match(r'(.*?)\.\s+([^.]+?)\.\s+([^,]+),\s+(19|20)\d{2}', cleaned_ref)
         if journal_match:
             authors_text = journal_match.group(1).strip()
             title = journal_match.group(2).strip()
@@ -2893,7 +2896,7 @@ class ArxivReferenceChecker:
                 return authors, title
         
         # Handle journal format
-        journal_match = re.search(r'(.*?)\.\s+(.*?)\.\s+(?:Journal|Proceedings|IEEE|ACM)', cleaned_ref)
+        journal_match = re.match(r'(.*?)\.\s+(.*?)\.\s+(?:Journal|Proceedings|IEEE|ACM)', cleaned_ref)
         if journal_match:
             authors_text = journal_match.group(1).strip()
             title = journal_match.group(2).strip()
@@ -2927,7 +2930,7 @@ class ArxivReferenceChecker:
         title = None
         
         for pattern in author_title_patterns:
-            pattern_match = re.search(pattern, cleaned_ref)
+            pattern_match = re.match(pattern, cleaned_ref)
             if pattern_match:
                 authors_text = pattern_match.group(1).strip()
                 title = pattern_match.group(2).strip()
@@ -4933,13 +4936,24 @@ class ArxivReferenceChecker:
         if not matches:
             return []
 
-        full_run = len(matches) >= 3 and min(int(match.group(1)) for match in matches) <= 2
-        if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
-            return []
-
         ends = [match.start() for match in matches[1:]] + [len(bibliography_text)]
         entries = [bibliography_text[match.start():end].strip() for match, end in zip(matches, ends)]
         likely = [include_invalid or self._is_likely_reference(entry) for entry in entries]
+
+        # Citations at the start of a line of the body are no entries of the list that starts after them.
+        numbers = [int(match.group(1)) for match in matches]
+        pairs = list(zip(numbers, numbers[1:]))
+        if (1, 2) in pairs:
+            start = pairs.index((1, 2))
+            another_list = any(
+                pairs[index][0] + 1 == pairs[index][1] and self._is_likely_reference(entries[index])
+                and self._is_likely_reference(entries[index + 1]) for index in range(start))
+            if not another_list and set(numbers[:start]) <= set(numbers[start:]):
+                matches, entries, likely, numbers = (part[start:] for part in (matches, entries, likely, numbers))
+
+        full_run = len(matches) >= 3 and min(numbers) <= 2
+        if not full_run and (not allow_partial or bibliography_text[:matches[0].start()].strip()):
+            return []
 
         # Short or offset lists are accepted only when the text starts with an
         # entry and every numbered line is bibliography-like.
@@ -4948,7 +4962,6 @@ class ArxivReferenceChecker:
             return []
 
         # A dated entry too short to look like a reference still is one if the numbering runs through it.
-        numbers = [int(match.group(1)) for match in matches]
         return [entry for index, entry in enumerate(entries) if likely[index] or (
             0 < index < len(entries) - 1 and likely[index - 1] and likely[index + 1]
             and numbers[index - 1] + 1 == numbers[index] == numbers[index + 1] - 1
