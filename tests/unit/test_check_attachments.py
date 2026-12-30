@@ -46,7 +46,9 @@ class Api:
         return await self.request("POST", "/api/check", files=parts, data={"source_type": "file", "use_llm": "false", **data})
 
     async def check(self, refs=(WIDGETS, GADGETS), status="completed", owner=None):
-        check_id = await self.database.create_pending_check("Synthetic", "paper.txt", "file", user_id=owner)
+        document = self.folder.parents[1] / "paper.txt"
+        document.write_text("Synthetic document", encoding="utf-8")
+        check_id = await self.database.create_pending_check("Synthetic", str(document), "file", user_id=owner)
         await self.finish(check_id, refs, status)
         return check_id
 

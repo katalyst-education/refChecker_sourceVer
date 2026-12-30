@@ -1022,6 +1022,56 @@ def _env_llm_config_from_id(config_id: LLMConfigId) -> Optional[Dict[str, Any]]:
     return _env_llm_config_for_provider(provider)
 
 
+async def _matching_llm_configs(provider: str, model: Optional[str], user_id: Optional[int]) -> list[Dict[str, Any]]:
+    """The user's profiles for this provider and model: their default first, then the latest one."""
+    return sorted(
+        (
+            config for config in await db.get_llm_configs(user_id=user_id)
+            if _normalize_llm_provider_name(config.get('provider')) == _normalize_llm_provider_name(provider)
+            and (config.get('model') or None) == (model or None)
+        ),
+        key=lambda config: (bool(config.get('is_default')), config['id']),
+        reverse=True,
+    )
+
+
+async def _used_llm_config_id(
+    user_id: Optional[int], llm_config_id: Optional[LLMConfigId], provider: Optional[str], model: Optional[str],
+) -> Optional[LLMConfigId]:
+    """The profile :func:`_resolve_llm_config_for_request` takes, to be stored with the check.
+
+    ``env:<provider>`` stands for a run without a profile of the user: key and
+    endpoint come from the server, provider and model are those of the check.
+    """
+    if llm_config_id and not _is_env_llm_config_id(llm_config_id):
+        if await db.get_llm_config_by_id(int(llm_config_id), user_id=user_id):
+            return llm_config_id
+    elif not llm_config_id and provider and model:
+        if matching := await _matching_llm_configs(provider, model, user_id):
+            return matching[0]['id']
+    return f"{ENV_LLM_CONFIG_ID_PREFIX}{provider}" if provider else None
+
+
+def _refuse_server_key_for_user_endpoint(
+    provider: Optional[str], model: Optional[str], endpoint: Optional[str], api_key: Optional[str],
+) -> None:
+    """In multi-user mode no key of the server may reach an endpoint that a user entered.
+
+    Refuse instead of going on without a key: the provider classes then read
+    the key from the server environment themselves.
+    """
+    from refchecker.config.settings import resolve_endpoint
+
+    name = _normalize_llm_provider_name(provider)
+    if api_key or not endpoint or not is_multiuser_mode() or name in {"vllm", "lmstudio"}:
+        return
+    if endpoint.rstrip('/') != (resolve_endpoint(name) or '').rstrip('/'):
+        raise HTTPException(status_code=409, detail=(
+            f'The LLM profile {" / ".join(filter(None, (provider, model)))} has its own endpoint and needs its own API key. '
+            'Add the key to this profile in Settings.'
+        ))
+
+
 async def _resolve_llm_config_for_request(
     *,
     user_id: Optional[int],
@@ -1056,19 +1106,9 @@ async def _resolve_llm_config_for_request(
     # Saved checks carry provider/model. Recover their matching saved settings
     # so re-extraction uses the configured endpoint and generation limits.
     if not llm_config_id and provider and model:
-        configs = await db.get_llm_configs(user_id=user_id)
-        matching_configs = [
-            config for config in configs
-            if _normalize_llm_provider_name(config.get('provider')) == _normalize_llm_provider_name(provider)
-            and config.get('model') == model
-        ]
+        matching_configs = await _matching_llm_configs(provider, model, user_id)
         if matching_configs:
-            # Use the user's matching default, then their latest saved entry.
-            selected_config = max(
-                matching_configs,
-                key=lambda config: (bool(config.get('is_default')), config['id']),
-            )
-            llm_config_id = selected_config['id']
+            llm_config_id = matching_configs[0]['id']
 
     if llm_config_id:
         config = _env_llm_config_from_id(llm_config_id)
@@ -1094,6 +1134,9 @@ async def _resolve_llm_config_for_request(
             user_id=user_id,
         )
 
+    _ensure_allowed_web_llm_provider(provider)
+    _refuse_server_key_for_user_endpoint(provider, model, endpoint, effective_api_key)
+
     if provider:
         from refchecker.config.settings import resolve_api_key, resolve_endpoint
 
@@ -1101,8 +1144,6 @@ async def _resolve_llm_config_for_request(
             effective_api_key = resolve_api_key(provider)
         if not endpoint:
             endpoint = resolve_endpoint(provider)
-
-    _ensure_allowed_web_llm_provider(provider)
 
     return (
         provider,
@@ -1114,6 +1155,61 @@ async def _resolve_llm_config_for_request(
         context_length,
         timeout_seconds,
     )
+
+
+async def _llm_settings_of_saved_check(
+    check: Dict[str, Any],
+    user_id: Optional[int],
+    llm_config_id: Optional[LLMConfigId] = None,
+    api_key: Optional[str] = None,
+) -> tuple[Optional[LLMConfigId], tuple]:
+    """The profile a check ran with and its settings from :func:`_resolve_llm_config_for_request`.
+
+    Refuses with 409 when that profile is gone, names another model by now or
+    lacks its key. Checks from before the profile was stored take the matching one.
+    ``api_key`` is the browser's key for ``llm_config_id`` and serves no other profile.
+    """
+    provider, model = check.get('llm_provider'), check.get('llm_model')
+    if not provider:
+        return None, (None,) * 8
+
+    def refuse(problem: str, remedy: str = 'Start a new check with the profile you want to use.') -> HTTPException:
+        name = " / ".join(filter(None, (provider, model)))
+        return HTTPException(status_code=409, detail=f'The LLM profile of this check ({name}) {problem} {remedy}')
+
+    try:
+        _ensure_allowed_web_llm_provider(provider)
+    except HTTPException as exc:
+        raise refuse(f'cannot be used: {exc.detail}.') from exc
+
+    profile_id = check.get('llm_config_id')
+    if _is_env_llm_config_id(profile_id):
+        profile = {'id': profile_id}  # No profile of the user, see _used_llm_config_id.
+    elif profile_id:
+        profile = await db.get_llm_config_by_id(profile_id, user_id=user_id)
+        if profile and (
+            _normalize_llm_provider_name(profile['provider']) != _normalize_llm_provider_name(provider)
+            or (profile.get('model') or model) != model
+        ):
+            raise refuse('now names a different provider or model.')
+    else:
+        matches = await _matching_llm_configs(provider, model, user_id)
+        environment = _env_llm_config_for_provider(provider)
+        if environment and model in (None, environment['model']):
+            matches.append(environment)
+        # Prefer the match the browser has a key for.
+        profile = next((item for item in matches if str(item['id']) == str(llm_config_id)), next(iter(matches), None))
+    if not profile:
+        raise refuse('is no longer available.')
+
+    # The check names the model: the default one of the server environment is another.
+    provider, _, *settings = await _resolve_llm_config_for_request(
+        user_id=user_id, use_llm=True, llm_config_id=profile['id'], llm_provider=provider, llm_model=model,
+        api_key=api_key if str(profile['id']) == str(llm_config_id) else None,
+    )
+    if not settings[0] and _normalize_llm_provider_name(provider) not in {"vllm", "lmstudio"}:
+        raise refuse('has no API key.', 'Add the key in Settings, or start a new check with another profile.')
+    return profile['id'], (provider, model, *settings)
 
 
 async def _reuse_provider_key_for_new_config(
@@ -1527,6 +1623,20 @@ class BatchUrlsRequest(BaseModel):
     google_books_api_key: Optional[str] = None
     paperclip_api_key: Optional[str] = None
     springer_nature_api_key: Optional[str] = None
+
+
+class SourceKeysRequest(BaseModel):
+    """Keys of the reference databases, which only the browser holds in multi-user mode."""
+    semantic_scholar_api_key: Optional[str] = None
+    google_books_api_key: Optional[str] = None
+    paperclip_api_key: Optional[str] = None
+    springer_nature_api_key: Optional[str] = None
+
+
+class RecheckRequest(SourceKeysRequest):
+    """The keys for a new run of a saved check; ``api_key`` belongs to the profile ``llm_config_id``."""
+    llm_config_id: Optional[LLMConfigId] = None
+    api_key: Optional[str] = None
 
 
 class DatabaseHealthRequest(BaseModel):
@@ -2992,6 +3102,7 @@ async def start_check(
             source_type=source_type,
             llm_provider=llm_provider if use_llm else None,
             llm_model=llm_model if use_llm else None,
+            llm_config_id=await _used_llm_config_id(user_id, llm_config_id, llm_provider, llm_model) if use_llm else None,
             original_filename=original_filename,
             user_id=user_id,
             started_at=check_started_at,
@@ -5310,12 +5421,50 @@ async def get_bibliography_source(check_id: int, current_user: UserInfo = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _recheck_settings(
+    check: Dict[str, Any], user_id: Optional[int], keys: RecheckRequest,
+) -> tuple[Optional[LLMConfigId], Dict[str, Any]]:
+    """The profile and the options of run_check that repeat the first run of a saved check."""
+    profile_id, (
+        provider, model, api_key, endpoint, reasoning_effort, max_tokens, context_length, timeout_seconds,
+    ) = await _llm_settings_of_saved_check(check, user_id, keys.llm_config_id, keys.api_key)
+    return profile_id, {
+        "llm_provider": provider,
+        "llm_model": model,
+        "api_key": api_key,
+        "endpoint": endpoint,
+        "use_llm": bool(provider),
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "context_length": context_length,
+        "timeout_seconds": timeout_seconds,
+        "semantic_scholar_api_key": await _resolve_semantic_scholar_api_key(keys.semantic_scholar_api_key),
+        "google_books_api_key": await _resolve_google_books_api_key(keys.google_books_api_key),
+        "paperclip_api_key": await _resolve_paperclip_api_key(keys.paperclip_api_key),
+        "springer_nature_api_key": await _resolve_springer_nature_api_key(keys.springer_nature_api_key),
+    }
+
+
+def _lost_source_problem(source: str, source_type: str) -> Optional[str]:
+    """Why the stored upload or paste of a check cannot be read again, or None."""
+    if source_type not in ("file", "text") or (os.path.isfile(source) and os.path.getsize(source) > 0):
+        return None
+    if source_type == "text":
+        # Very old checks hold the pasted text itself instead of a path.
+        is_path = os.path.isabs(source) or os.path.basename(source).startswith("pasted_")
+        if source.strip() and ("\n" in source or not is_path):
+            return None
+        return "The pasted text of this check is no longer stored. Paste the text again in a new check."
+    return "The uploaded file of this check is no longer stored. Upload the file again in a new check."
+
+
 @app.post("/api/recheck/{check_id}")
 @_with_source_files
 async def recheck(
     check_id: int,
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
+    keys: Optional[RecheckRequest] = None,
 ):
     """Re-run a previous check"""
     slot_acquired = False
@@ -5333,8 +5482,9 @@ async def recheck(
             "url" if source.startswith("http") or "arxiv" in source.lower() else "file"
         )
         
-        llm_provider = original.get("llm_provider", "anthropic")
-        llm_model = original.get("llm_model")
+        if problem := _lost_source_problem(source, source_type):
+            raise HTTPException(status_code=409, detail=problem)
+        profile_id, settings = await _recheck_settings(original, user_id, keys or RecheckRequest())
 
         if not await _acquire_user_check_slot(user_id):
             await _log_usage_event_safe(
@@ -5364,8 +5514,9 @@ async def recheck(
             paper_title=original.get("paper_title", "Re-checking..."),
             paper_source=source,
             source_type=source_type,
-            llm_provider=llm_provider,
-            llm_model=llm_model,
+            llm_provider=settings["llm_provider"],
+            llm_model=settings["llm_model"],
+            llm_config_id=profile_id,
             original_filename=original.get("original_filename"),
             user_id=user_id,
             started_at=utcnow_sqlite(),
@@ -5392,9 +5543,9 @@ async def recheck(
             status_code=202,
             payload={
                 "recheck_of": check_id,
-                "use_llm": True,
-                "llm_provider": llm_provider,
-                "llm_model": llm_model,
+                "use_llm": settings["use_llm"],
+                "llm_provider": settings["llm_provider"],
+                "llm_model": settings["llm_model"],
             },
         )
 
@@ -5406,14 +5557,10 @@ async def recheck(
                 new_check_id,
                 source,
                 source_type,
-                llm_provider,
-                llm_model,
-                None,  # no API key for recheck (not available without re-auth)
-                None,  # no endpoint for recheck
-                True,
-                cancel_event,
-                user_id,
-                            )
+                cancel_event=cancel_event,
+                user_id=user_id,
+                **settings,
+            )
         )
         slot_acquired = False
         active_checks[session_id] = {"task": task, "cancel_event": cancel_event, "check_id": new_check_id, "user_id": user_id}
@@ -5615,6 +5762,9 @@ async def start_batch_check(
             llm_model=request.llm_model,
             api_key=request.api_key,
         )
+        profile_id = await _used_llm_config_id(
+            user_id, request.llm_config_id, llm_provider, llm_model,
+        ) if request.use_llm else None
         valid_urls = [u.strip() for u in request.urls if u.strip()]
 
         # Pre-acquire one slot per URL to enforce per-user rate limit atomically
@@ -5674,6 +5824,7 @@ async def start_batch_check(
                 source_type='url',
                 llm_provider=llm_provider if request.use_llm else None,
                 llm_model=llm_model if request.use_llm else None,
+                llm_config_id=profile_id,
                 batch_id=batch_id,
                 batch_label=batch_label,
                 user_id=user_id,
@@ -5882,6 +6033,7 @@ async def start_batch_check_files(
             api_key=api_key,
         )
         
+        profile_id = await _used_llm_config_id(user_id, llm_config_id, llm_provider, llm_model) if use_llm else None
         label = batch_label or f"Batch of {len(files_to_process)} files"
 
         # Pre-acquire one slot per file to enforce per-user rate limit atomically
@@ -5939,6 +6091,7 @@ async def start_batch_check_files(
                 source_type='file',
                 llm_provider=llm_provider if use_llm else None,
                 llm_model=llm_model if use_llm else None,
+                llm_config_id=profile_id,
                 batch_id=batch_id,
                 batch_label=label,
                 original_filename=file_info['filename'],
@@ -6203,34 +6356,52 @@ async def update_batch_label(batch_id: str, update: BatchLabelUpdate, current_us
 
 @app.post("/api/recheck/batch/{batch_id}")
 @_with_source_files
-async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_user)):
+async def recheck_batch(
+    batch_id: str,
+    current_user: UserInfo = Depends(require_user),
+    keys: Optional[RecheckRequest] = None,
+):
     """Re-run all checks in a batch"""
+    user_id = get_user_id_filter(current_user)
+    slots_acquired = 0
     try:
         # Get original batch checks
-        user_id = get_user_id_filter(current_user)
         original_checks = await db.get_batch_checks(batch_id, user_id=user_id)
         if not original_checks:
             raise HTTPException(status_code=404, detail="Batch not found")
-        
+
+        # Validate every source and profile before creating any new checks.
+        runs = []
+        keys = keys or RecheckRequest()
+        for original in original_checks:
+            source_type = original.get("source_type") or "url"
+            if problem := _lost_source_problem(original["paper_source"], source_type):
+                name = original.get("original_filename") or original.get("paper_title")
+                raise HTTPException(status_code=409, detail=f"{name}: {problem}")
+            runs.append((original, source_type, *await _recheck_settings(original, user_id, keys)))
+
+        for _ in runs:
+            if not await _acquire_user_check_slot(user_id):
+                raise HTTPException(429, f"Maximum concurrent checks ({MAX_CHECKS_PER_USER}) reached")
+            slots_acquired += 1
+
         # Create new batch
         new_batch_id = str(uuid.uuid4())
         original_label = original_checks[0].get("batch_label", "Re-checked batch")
         new_label = f"Re-check: {original_label}"
         
         checks = []
-        for original in original_checks:
+        for original, source_type, profile_id, settings in runs:
             session_id = str(uuid.uuid4())
             source = original["paper_source"]
-            source_type = original.get("source_type", "url")
-            llm_provider = original.get("llm_provider", "anthropic")
-            llm_model = original.get("llm_model")
-            
+
             check_id = await db.create_pending_check(
                 paper_title=original.get("paper_title", "Re-checking..."),
                 paper_source=source,
                 source_type=source_type,
-                llm_provider=llm_provider,
-                llm_model=llm_model,
+                llm_provider=settings["llm_provider"],
+                llm_model=settings["llm_model"],
+                llm_config_id=profile_id,
                 batch_id=new_batch_id,
                 batch_label=new_label,
                 original_filename=original.get("original_filename"),
@@ -6242,9 +6413,10 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
             task = asyncio.create_task(
                 run_check(
                     session_id, check_id, source, source_type,
-                    llm_provider, llm_model, None, None, True, cancel_event, user_id
+                    cancel_event=cancel_event, user_id=user_id, **settings,
                 )
             )
+            slots_acquired -= 1  # run_check releases its own slot
             active_checks[session_id] = {
                 "task": task,
                 "cancel_event": cancel_event,
@@ -6274,6 +6446,9 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
     except Exception as e:
         logger.error(f"Error rechecking batch: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        for _ in range(slots_acquired):
+            await _release_user_check_slot(user_id)
 
 
 # ============ End Batch Operations ============
@@ -6576,6 +6751,7 @@ async def validate_llm_config(
     Returns success or error message.
     """
     _ensure_allowed_web_llm_provider(config.provider)
+    _refuse_server_key_for_user_endpoint(config.provider, config.model, config.endpoint, config.api_key)
 
     # Map providers to their required packages
     PROVIDER_PACKAGES = {
@@ -8727,7 +8903,7 @@ async def move_reference_to_review_list(
     return {"reference": updated}
 
 
-class _VerifySingleRequest(BaseModel):
+class _VerifySingleRequest(SourceKeysRequest):
     # Document re-extraction is normally performed by the central batch action.
     reextract_from_document: bool = False
     # When true, merge ``corrected_reference`` fields into the stored ref
@@ -8789,21 +8965,13 @@ async def _run_queued_reference_search_job(**kwargs: Any) -> None:
             await _run_reference_search_job(**kwargs)
 
 
-async def _create_document_reextractor(check_id, check, user_id, **kwargs):
+async def _create_document_reextractor(check_id, settings, **kwargs):
+    """The reader of a saved document, with the options of :func:`_recheck_settings`."""
     from backend.refchecker_wrapper import ProgressRefChecker
 
-    settings = await _resolve_llm_config_for_request(
-        user_id=user_id, use_llm=bool(check.get('llm_provider')),
-        llm_config_id=None, llm_provider=check.get('llm_provider'),
-        llm_model=check.get('llm_model'), api_key=None,
-    )
-    provider, model, key, endpoint, reasoning, tokens, context, timeout = settings
     mode = await db.get_setting('extraction_mode') or os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade'
     return await asyncio.to_thread(
-        ProgressRefChecker, llm_provider=provider, llm_model=model,
-        api_key=key, endpoint=endpoint, use_llm=bool(provider),
-        reasoning_effort=reasoning, max_tokens=tokens, context_length=context,
-        timeout_seconds=timeout, extraction_mode=mode, check_id=check_id, **kwargs,
+        ProgressRefChecker, extraction_mode=mode, check_id=check_id, **settings, **kwargs,
     )
 
 
@@ -8818,10 +8986,12 @@ def _open_reference_positions(refs):
 
 
 async def _run_reference_reextraction_job(
-    *, operation_id, session_id, check_id, current_user, cancel_event,
+    *, operation_id, session_id, check_id, current_user, cancel_event, settings=None,
 ):
     """Read one source document, re-extract its error/unverified rows and check its unchecked ones."""
     owner_id = get_user_id_filter(current_user)
+    settings = settings or {}
+    source_keys = {name: settings.get(name) for name in SourceKeysRequest.model_fields}
     progress = {
         'operation_type': 'reextract-errors', 'status': 'queued', 'sequence': 0,
         'completed': 0, 'updated': 0, 'unchanged': 0, 'checked': 0, 'total': 0, 'failures': [],
@@ -8864,7 +9034,7 @@ async def _run_reference_reextraction_job(
                 await emit()
                 if targets:
                     extractor = await _create_document_reextractor(
-                        check_id, check, owner_id, cancel_event=cancel_event,
+                        check_id, settings, cancel_event=cancel_event,
                         progress_callback=extraction_progress,
                     )
                     pdf_path = await _source_pdf_path_for_check(check)
@@ -8915,7 +9085,7 @@ async def _run_reference_reextraction_job(
                                 progress['message'] = f'Checking reference [{number}] for the first time…'
                                 await emit()
                                 result = await _verify_single_reference_impl(
-                                    check_id, f'uid:{uid}', _VerifySingleRequest(), current_user,
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(**source_keys), current_user,
                                     source_reference=fresh_reference, cancel_event=cancel_event,
                                     expected_reference=current, unchecked=True,
                                 )
@@ -8925,7 +9095,7 @@ async def _run_reference_reextraction_job(
                                 progress['message'] = f'Searching all databases for changed reference [{number}]…'
                                 await emit()
                                 result = await _verify_single_reference_impl(
-                                    check_id, f'uid:{uid}', _VerifySingleRequest(force_all_databases=True),
+                                    check_id, f'uid:{uid}', _VerifySingleRequest(force_all_databases=True, **source_keys),
                                     current_user, source_reference=fresh_reference, cancel_event=cancel_event,
                                     expected_reference=current,
                                 )
@@ -8992,7 +9162,11 @@ async def get_reference_reextractions(check_id: int, current_user: UserInfo = De
 
 
 @app.post('/api/history/{check_id}/reextract-errors', status_code=202)
-async def start_reference_reextraction(check_id: int, current_user: UserInfo = Depends(require_user)):
+async def start_reference_reextraction(
+    check_id: int,
+    current_user: UserInfo = Depends(require_user),
+    keys: Optional[RecheckRequest] = None,
+):
     owner_id = get_user_id_filter(current_user)
     check = await db.get_check_by_id(check_id, user_id=owner_id)
     if check is None:
@@ -9008,6 +9182,16 @@ async def start_reference_reextraction(check_id: int, current_user: UserInfo = D
                 op['operation_id'], status='error', error_code='server_restarted',
                 error_message='The server restarted before re-extraction completed.', terminal=True,
             )
+    # Refuse here what the job could only end with as an error.
+    if not (
+        await _source_pdf_path_for_check(check)
+        or (await _extract_paper_text_for_check(check_id, check, fresh_from_document=True)).strip()
+    ):
+        raise HTTPException(status_code=409, detail=(
+            _lost_source_problem(check.get('paper_source') or '', check.get('source_type') or '')
+            or 'The original document of this check is no longer available. Start a new check.'
+        ))
+    _, settings = await _recheck_settings(check, owner_id, keys or RecheckRequest())
     operation_id, session_id = str(uuid.uuid4()), f'reference-reextract-{uuid.uuid4()}'
     cancel_event = threading.Event()
     # SQLite serializes duplicate starts. Register before its insert is visible
@@ -9025,7 +9209,7 @@ async def start_reference_reextraction(check_id: int, current_user: UserInfo = D
             await db.update_reference_search_operation(operation_id, progress={'operation_type': 'reextract-errors'})
             registration['task'] = asyncio.create_task(_run_reference_reextraction_job(
                 operation_id=operation_id, session_id=session_id, check_id=check_id,
-                current_user=current_user, cancel_event=cancel_event,
+                current_user=current_user, cancel_event=cancel_event, settings=settings,
             ))
         return {**operation, 'operation_type': 'reextract-errors'}
     except ReferenceSearchLimitReached:
@@ -9121,6 +9305,7 @@ async def _create_reference_search_checker(
     semantic_scholar_api_key: Optional[str],
     google_books_api_key: Optional[str],
     paperclip_api_key: Optional[str],
+    springer_nature_api_key: Optional[str] = None,
     progress_callback: Callable[[Dict[str, Any]], None],
     cancel_event: threading.Event,
 ):
@@ -9132,6 +9317,7 @@ async def _create_reference_search_checker(
         semantic_scholar_api_key=semantic_scholar_api_key,
         google_books_api_key=google_books_api_key,
         paperclip_api_key=paperclip_api_key,
+        springer_nature_api_key=springer_nature_api_key,
         db_path=db_paths.get("s2"),
         db_paths=db_paths,
         debug_mode=False,
@@ -9841,7 +10027,10 @@ async def _verify_single_reference_impl(
             raise HTTPException(status_code=404, detail="Check not found")
 
         try:
-            extractor = await _create_document_reextractor(check_id, check, user_id)
+            _, settings = await _recheck_settings(check, user_id, RecheckRequest())
+            extractor = await _create_document_reextractor(check_id, settings)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.exception("Single-reference extractor initialization failed")
             raise HTTPException(
@@ -10028,14 +10217,16 @@ async def _verify_single_reference_impl(
         from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
         from refchecker.core.refchecker import ArxivReferenceChecker
 
-        ss_api_key = await _resolve_semantic_scholar_api_key(None)
+        keys = body or SourceKeysRequest()
+        ss_api_key = await _resolve_semantic_scholar_api_key(keys.semantic_scholar_api_key)
         # Later card-detail and year lookups of this request use the same key.
         from refchecker.utils.semantic_scholar_rate_limiter import set_semantic_scholar_key
         set_semantic_scholar_key(ss_api_key)
         checker = await _create_reference_search_checker(
             semantic_scholar_api_key=ss_api_key,
-            google_books_api_key=await _resolve_google_books_api_key(None),
-            paperclip_api_key=await _resolve_paperclip_api_key(None),
+            google_books_api_key=await _resolve_google_books_api_key(keys.google_books_api_key),
+            paperclip_api_key=await _resolve_paperclip_api_key(keys.paperclip_api_key),
+            springer_nature_api_key=await _resolve_springer_nature_api_key(keys.springer_nature_api_key),
             progress_callback=None, cancel_event=cancel_event,
         )
         def _run_verify():
@@ -10378,6 +10569,9 @@ async def suggest_alternative_reference(
         if default_config and default_config.get("provider"):
             from refchecker.llm.base import create_llm_provider
 
+            _refuse_server_key_for_user_endpoint(
+                *(default_config.get(key) for key in ("provider", "model", "endpoint", "api_key")),
+            )
             llm_config = {
                 key: default_config[key]
                 for key in (

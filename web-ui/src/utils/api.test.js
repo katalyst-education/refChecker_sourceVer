@@ -53,6 +53,21 @@ it('logs folder routes and status without logging private request or error paylo
   expect(JSON.stringify([...mocks.logger.debug.mock.calls, ...mocks.logger.error.mock.calls])).not.toContain(secret)
 })
 
+it.each(['/recheck/17', '/recheck/batch/b1', '/history/17/reextract-errors', '/check/17/chat', '/check/17/summarize'])(
+  'does not log keys sent to %s', async (url) => {
+    const [request, requestError] = mocks.apiInstance.interceptors.request.use.mock.calls[0]
+    const [, responseError] = mocks.apiInstance.interceptors.response.use.mock.calls[0]
+    const secret = 'fixture-browser-credential'
+    const config = { method: 'post', url, data: { api_key: secret } }
+    const error = { config, response: { status: 422, data: { detail: secret } } }
+    expect(request(config)).toBe(config)
+    await expect(requestError(error)).rejects.toBe(error)
+    await expect(responseError(error)).rejects.toBe(error)
+    expect(mocks.logger.debug).toHaveBeenCalledWith('API', 'POST ' + url)
+    expect(JSON.stringify([...mocks.logger.debug.mock.calls, ...mocks.logger.error.mock.calls])).not.toContain(secret)
+  },
+)
+
 describe('database availability API', () => {
   beforeEach(() => {
     vi.clearAllMocks()

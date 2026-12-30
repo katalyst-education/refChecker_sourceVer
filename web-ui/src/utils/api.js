@@ -16,11 +16,13 @@ const api = axios.create({
 // Private folder notes and validation responses must never enter debug logs.
 const isFolderRequest = (url) => /^\/folders(?:[/?]|$)/.test(url || '')
 const loggedRoute = (url) => isFolderRequest(url) ? '/folders/*' : url
+// Nor may the keys that accompany a new run of a saved check or a question about it.
+const isPrivateRequest = (url) => isFolderRequest(url) || /^\/recheck\/|\/(?:reextract-errors|summarize|chat)$/.test(url || '')
 
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
-    if (isFolderRequest(config.url)) {
+    if (isPrivateRequest(config.url)) {
       logger.debug('API', config.method?.toUpperCase() + ' ' + loggedRoute(config.url))
       return config
     }
@@ -29,7 +31,7 @@ api.interceptors.request.use(
     return config
   },
   (error) => {
-    if (isFolderRequest(error.config?.url)) logger.error('API', 'Folder request error')
+    if (isPrivateRequest(error.config?.url)) logger.error('API', 'Request error from ' + loggedRoute(error.config.url))
     else logger.error('API', 'Request error', error)
     return Promise.reject(error)
   }
@@ -45,7 +47,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       window.dispatchEvent(new CustomEvent('auth:unauthorized'))
     }
-    if (isFolderRequest(error.config?.url)) {
+    if (isPrivateRequest(error.config?.url)) {
       logger.error('API', 'Error from ' + loggedRoute(error.config.url), { status: error.response?.status })
     } else {
       logger.error('API', `Error from ${error.config?.url}`, error.response?.data || error.message)
@@ -65,15 +67,16 @@ export const setAuthToken = (_token) => {}
 export const health = () => api.get('/health', { timeout: 5000 })
 
 // The same browser-scoped provider credentials accompany reference checks.
-export const checkDatabaseHealth = ({ force = false } = {}) => {
+export const databaseCredentials = () => {
   const keys = useKeyStore.getState()
-  const credentials = Object.fromEntries(
+  return Object.fromEntries(
     ['semantic_scholar', 'google_books', 'springer_nature', 'paperclip']
       .map(provider => [`${provider}_api_key`, keys.getKey(provider)])
       .filter(([, value]) => value),
   )
-  return api.post('/databases/health', { force, ...credentials }, { timeout: 35000 })
 }
+export const checkDatabaseHealth = ({ force = false } = {}) =>
+  api.post('/databases/health', { force, ...databaseCredentials() }, { timeout: 35000 })
 
 // -----------------------------------------------------------------------
 // Auth endpoints
@@ -192,8 +195,9 @@ export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}
 // R26: share the whole batch with a team (team_id 0 unshares) via the extended PATCH.
 export const shareBatchWithTeam = (batchId, teamId) =>
   api.patch(`/batch/${batchId}`, { team_id: teamId })
-export const recheck = (id) => api.post(`/recheck/${id}`)
-export const recheckBatch = (batchId) => api.post(`/recheck/batch/${batchId}`)
+// `keys`: the profile and keys of this browser, see savedCheckLlm and databaseCredentials.
+export const recheck = (id, keys) => api.post(`/recheck/${id}`, keys)
+export const recheckBatch = (batchId, keys) => api.post(`/recheck/batch/${batchId}`, keys)
 
 // Private folders (independent of batch and history).
 export const getFolders = (signal) => api.get('/folders', { signal })
@@ -363,8 +367,8 @@ export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
 // only waits for the job record; ReferenceSearchManager receives completion.
 export const startReferenceVerification = (checkId, refId, opts = {}) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify-async`, opts)
-export const startReferenceReextraction = (checkId) =>
-  api.post(`/history/${checkId}/reextract-errors`)
+export const startReferenceReextraction = (checkId, keys) =>
+  api.post(`/history/${checkId}/reextract-errors`, keys)
 export const getReferenceReextractions = (checkId) =>
   api.get(`/history/${checkId}/reextract-errors`, { timeout: 10000 })
 export const startReferenceSearch = (checkId, refId, payload = {}) =>

@@ -250,9 +250,11 @@ describe('InputSection bulk mode', () => {
     expect(within(refused).getAllByRole('listitem')).toHaveLength(1)
   })
 
-  it('shows why the server refused the page instead of blaming the input', async () => {
-    const detail = 'Request from another website refused.'
-    mocks.startBatchCheck.mockRejectedValueOnce({ response: { status: 403, data: { detail } } })
+  it.each([
+    [403, 'Request from another website refused.'],
+    [409, 'The LLM profile has its own endpoint and needs its own API key.'],
+  ])('shows why the server refused the start with %i instead of blaming the input', async (status, detail) => {
+    mocks.startBatchCheck.mockRejectedValueOnce({ response: { status, data: { detail } } })
     render(<InputSection />)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bulk' }))
@@ -296,6 +298,7 @@ describe('InputSection bulk mode', () => {
       paper_source: '2401.12345',
       llm_provider: 'anthropic',
       llm_model: 'claude-4',
+      llm_config_id: 7,
       batch_id: 'batch-1',
       batch_label: '2401.12345',
     }))

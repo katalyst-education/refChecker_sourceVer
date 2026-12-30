@@ -87,7 +87,7 @@ describe('CheckDetail: continuing a cancelled check', () => {
     const open = await screen.findByRole('button', { name: 'Re-check open references (2)' })
     await waitFor(() => expect(open).toBeEnabled())
     fireEvent.click(open)
-    await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(42))
+    await waitFor(() => expect(startReferenceReextraction).toHaveBeenCalledWith(42, {}))
     expect(await screen.findByRole('button', { name: 'Re-checking open references…' })).toBeDisabled()
   })
 

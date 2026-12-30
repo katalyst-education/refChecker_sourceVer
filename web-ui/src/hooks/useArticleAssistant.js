@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getArticleSummary, postArticleChat, postReferenceFulltext } from '../utils/api'
 import { useConfigStore } from '../stores/useConfigStore'
+import { llmRequest } from '../utils/savedCheckLlm'
 
 // Build an honest, real-data-only context block for a single reference. Used by
 // the per-reference Chat & Summarize mode: since the grounded backend grounds on
@@ -109,14 +110,8 @@ export default function useArticleAssistant({ checkId, reference = null, active 
   // Per-feature model routing (R34): Chat-with-PDF and Summarize each resolve
   // their own selected config. The backend accepts a per-call llm_config_id, so
   // each feature can run on a different model.
-  const chatConfigPayload = () => {
-    const c = getSelectedChatConfig?.()
-    return c ? { llm_config_id: c.id } : {}
-  }
-  const summaryConfigPayload = () => {
-    const c = getSelectedSummaryConfig?.()
-    return c ? { llm_config_id: c.id } : {}
-  }
+  const chatConfigPayload = () => llmRequest(getSelectedChatConfig?.())
+  const summaryConfigPayload = () => llmRequest(getSelectedSummaryConfig?.())
 
   // Whether we have the reference's REAL fetched full text to ground on (R43).
   const hasRefFullText = isRefMode && !!refFullText.fullText
