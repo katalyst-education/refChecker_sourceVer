@@ -2,7 +2,13 @@
 
 import codecs
 from html.parser import HTMLParser
+from pathlib import Path
 import re
+from zipfile import ZipFile
+
+from .document_xml import DOCUMENT_TEXT_XML_BYTES, read_unpacked_xml
+
+MARKUP_SUFFIXES = frozenset((".odt", ".rtf", ".md", ".markdown", ".html", ".htm"))
 
 _HTML_BLOCKS = frozenset(
     "address article aside blockquote body br caption center dd details div dl dt fieldset figcaption figure footer form "
@@ -103,6 +109,21 @@ class _RtfGroup:
         self.fallback = parent.fallback if parent else 1  # How many characters replace a \u.
         self.font = parent.font if parent else None
         self.text = parent.text if parent else []
+
+
+def has_raised_text(path: Path) -> bool:
+    """Whether the original of a converted text formats anything as superscript."""
+    if path.suffix.lower() == ".odt":
+        with ZipFile(path) as archive:
+            xml = read_unpacked_xml(archive, "content.xml", DOCUMENT_TEXT_XML_BYTES, format_name="ODT")
+        return re.search(rb'text-position="(?:super|[1-9])', xml) is not None
+    raw = path.read_bytes()
+    if path.suffix.lower() == ".rtf":  # The style sheet before the first section defines styles without using them.
+        return re.search(rb"\\(?:super|up[1-9]\d*)(?![a-z])", raw[max(raw.find(rb"\sectd"), 0):]) is not None
+    marks = rb"<sup[\s>]|vertical-align:\s*super"
+    if path.suffix.lower() in (".md", ".markdown"):
+        marks += rb"|\^\[?\d"
+    return re.search(marks, raw, re.IGNORECASE) is not None
 
 
 def extract_rtf_text(raw: bytes) -> str:

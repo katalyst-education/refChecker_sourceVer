@@ -4026,7 +4026,7 @@ async def get_citation_integrity(check_id: int, current_user: UserInfo = Depends
 
 
 async def _recompute_citation_order(check_id: int, check: dict, references: list) -> dict:
-    from backend.refchecker_wrapper import _audit_docx_citations
+    from backend.refchecker_wrapper import _audit_converted_citations, _audit_docx_citations, _converted_original
     from refchecker.core.inline_citation_checker import audit_citation_numbering
 
     source = check.get("paper_source") or ""
@@ -4038,6 +4038,8 @@ async def _recompute_citation_order(check_id: int, check: dict, references: list
         # saved Word verdict with one from lossy text if the source is missing.
         return await asyncio.to_thread(_audit_docx_citations, docx, references)
     text = await _extract_paper_text_for_check(check_id, check)
+    if check.get("source_type") == "file" and (original := _converted_original(source)):
+        return await asyncio.to_thread(_audit_converted_citations, original, text, references)
     return await asyncio.to_thread(audit_citation_numbering, text, references)
 
 

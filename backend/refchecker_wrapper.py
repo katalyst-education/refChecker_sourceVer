@@ -33,7 +33,7 @@ from backend.concurrency import create_limiter, get_default_max_concurrent
 from backend.auth import is_multiuser_mode
 from backend.database import ensure_reference_uids, get_data_dir
 from backend.docx_text import extract_docx_citation_text
-from backend.markup_text import extract_html_text
+from backend.markup_text import MARKUP_SUFFIXES, extract_html_text, has_raised_text
 from backend.scan_database_progress import ScanDatabaseProgress, record_scan_database_progress
 from backend.pasted_text_title import PASTED_TEXT_TITLE, derive_pasted_text_title
 
@@ -89,6 +89,27 @@ def _audit_docx_citations(source: Path, references: list) -> dict:
         logger.debug("Could not read DOCX run formatting: %s", exc)
         return audit_converted_document_citations("", references)
     return audit_converted_document_citations(text, references, styles_may_superscript=styles_may_superscript)
+
+
+def _converted_original(paper_source: str) -> Optional[Path]:
+    """The ODT, RTF, Markdown or HTML file that a text was converted from, or that a check names itself."""
+    path = Path(paper_source)
+    if path.suffix.lower() == ".txt":
+        path = path.with_suffix("")
+    return path if path.suffix.lower() in MARKUP_SUFFIXES and path.is_file() else None
+
+
+def _audit_converted_citations(source: Path, text: str, references: list) -> dict:
+    # The plain text shows raised digits like all others, so a citation can be missing in it.
+    try:
+        raised = has_raised_text(source)
+    except Exception as exc:  # An unreadable original must not abort reference checking.
+        logger.debug("Could not read the formatting of %s: %s", source.suffix, exc)
+        raised = True
+    if source.suffix.lower() in (".md", ".markdown"):  # "## References" and "**References**" are headings.
+        text = re.sub(r"(?m)^(?:#{1,6}[ \t]+(.+?)[ \t]*#*|\*\*([^*\n]+)\*\*)[ \t]*$",
+                      lambda match: (match[1] or match[2]).strip("*_ "), text)
+    return audit_converted_document_citations(text, references, styles_may_superscript=raised)
 
 
 def download_pdf(url: str, dest_path: str) -> None:
@@ -2605,6 +2626,8 @@ class ProgressRefChecker:
             )
             if docx_source is not None and docx_source.is_file():
                 citation_order = await asyncio.to_thread(_audit_docx_citations, docx_source, references)
+            elif source_type == "file" and (original := _converted_original(paper_source)):
+                citation_order = await asyncio.to_thread(_audit_converted_citations, original, paper_text, references)
             elif (
                 source_type == "file" and paper_source.lower().endswith((".bib", ".txt"))
                 or source_type == "text" and bibliography_source_kind in {"bib", "bbl"}
