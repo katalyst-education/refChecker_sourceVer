@@ -269,12 +269,11 @@ def project_verification_result(
         logger.debug("author recovery failed: %s", exc)
 
     external_ids = {} if is_preprint_evidence else verified.get("externalIds") or {}
-    cited_doi = extract_cited_doi(cited) or cited.get("doi") or (
-        "" if is_preprint_evidence else cited.get("verified_doi") or ""
-    )
+    # Not the verified_* identifiers of a saved row: they belong to an earlier match.
+    cited_doi = extract_cited_doi(cited) or cited.get("doi") or ""
     identity_data = {} if is_preprint_evidence else verified
-    cited_arxiv = cited.get("arxiv_id") or cited.get("verified_arxiv_id") or ""
-    cited_pmid = cited.get("pmid") or cited.get("verified_pmid") or ""
+    cited_arxiv = cited.get("arxiv_id") or ""
+    cited_pmid = cited.get("pmid") or ""
     doi = str(cited_doi).strip().lower() or normalize_doi(str(external_ids.get("DOI") or identity_data.get("doi") or ""))
     arxiv_id = str(cited_arxiv).strip().lower() or str(external_ids.get("ArXiv") or identity_data.get("arxiv_id") or "").strip().lower()
     pmid = str(cited_pmid).strip() or str(external_ids.get("PubMed") or identity_data.get("pmid") or "").strip()

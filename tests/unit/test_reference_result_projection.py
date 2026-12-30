@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.database import _sanitize_loaded_reference_results
+from backend.database import Database, _sanitize_loaded_reference_results
 from backend.refchecker_wrapper import _diff_cited_vs_truth
 from backend.reference_result import (
     citation_verification_input,
@@ -76,6 +76,40 @@ def test_projection_keeps_source_and_cited_metadata_when_display_uses_verified_d
     assert restored["extraction_provenance"] == reference["extraction_provenance"]
     restored["extraction_provenance"]["pdf_page"] = 6
     assert result["extraction_provenance"]["pdf_page"] == 5
+
+
+def _search_again(row, found):
+    """What "Search all DBs" stores: a new projection of the citation, merged into the saved row."""
+    cited = citation_verification_input(row)
+    findings = [] if found else [{"error_type": "unverified", "error_details": "Reference could not be verified"}]
+    url = f"https://doi.org/{found['doi']}" if found and found.get("doi") else None
+    return merge_fresh_verification(row, project_verification_result(cited, found, findings, url, enrich_enabled=False))
+
+
+@pytest.mark.parametrize("field, first, second", [
+    ("doi", {"doi": "10.1000/first"}, {"doi": "10.1000/second"}),
+    ("arxiv_id", {"arxiv_id": "2101.00001"}, {"arxiv_id": "2101.00002"}),
+])
+def test_identifier_of_an_earlier_match_is_not_kept_as_a_cited_one(field, first, second):
+    reference = {key: value for key, value in _reference().items() if key != "doi"}
+    base = {key: value for key, value in _verified().items() if key != "doi"}
+    row = _search_again(reference, {**base, **first})
+    assert row[field] == first[field]
+
+    changed = _search_again(row, {**base, **second})
+    assert (changed[field], changed[f"verified_{field}"]) == (second[field], second[field])
+    assert Database.reference_identity_key(changed).endswith(second[field])
+
+    lost = _search_again(row, None)
+    assert lost["status"] == "unverified" and not lost[field] and not lost.get(f"verified_{field}")
+    assert first[field] not in str(lost["authoritative_urls"])
+    assert first[field] not in Database.reference_identity_key(lost)
+
+
+@pytest.mark.parametrize("found", [{**_verified(), "doi": "10.1000/other"}, None])
+def test_a_cited_doi_is_kept_whatever_a_new_search_finds(found):
+    row = _search_again(_search_again(_reference(), _verified()), found)
+    assert row["doi"] == "10.1000/cited"
 
 
 def test_preprint_fallback_does_not_replace_publication_identity_from_doi_url():
