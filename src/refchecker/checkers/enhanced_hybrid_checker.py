@@ -1010,7 +1010,7 @@ class EnhancedHybridReferenceChecker:
                 reason = 'identifier aliases require independent work-identity evidence'
 
         if type_assessment['status'] == 'incompatible':
-            if strong_identifier_match and status != 'wrong_match':
+            if (strong_identifier_match or in_cited_book) and status != 'wrong_match':
                 status = 'same_work_type_conflict'
                 reason += '; explicit publication types conflict'
             else:

@@ -365,6 +365,26 @@ def test_chapter_registered_in_another_part_is_not_in_the_cited_one(check, conta
     assert confirmed or result['status'] != 'verified'
 
 
+@pytest.mark.parametrize('force_all', [False, True])
+@pytest.mark.parametrize('cited, registered', [
+    ('inproceedings', 'book-chapter'), ('incollection', 'proceedings-article'), ('article', 'book-chapter')])
+def test_part_of_the_cited_book_is_not_rejected_for_its_type(check, cited, registered, force_all):
+    """Crossref registers LNCS papers as chapters; they are cited as @inproceedings with the DOI of the volume."""
+    book = {**BOOK, 'type': 'proceedings' if registered == 'proceedings-article' else 'book'}
+    part = {**CHAPTER, 'type': registered}
+    by_book_doi, by_own_doi = (check(_reference(bibtex_type=cited, type=cited, doi=doi, url=None, cited_url=None), [book, part], [part],
+                                     force_all=force_all) for doi in (BOOK_DOI, part['DOI']))
+    assert by_book_doi['verified_doi'] == part['DOI'] and 'author' not in _kinds(by_book_doi)
+    assert (by_book_doi['status'], _kinds(by_book_doi)) == (by_own_doi['status'], _kinds(by_own_doi))
+    assert by_book_doi['status'] != 'unverified'
+
+
+def test_type_conflict_still_rejects_a_part_not_shown_to_be_in_the_cited_book(check):
+    other = {**CHAPTER, 'DOI': '10.1000/elsewhere', 'ISBN': []}
+    result = check(_reference(bibtex_type='inproceedings', type='inproceedings'), [BOOK], [other])
+    assert result['status'] == 'unverified'
+
+
 PART_FORMS = [', Part {}', ' – Part {}', ' — Part {}', ' - Part {}', '. Part {}', ': Part {}', '; Part {}', ' (Part {})', ' Part {}', ' – Teil {}', ', part {}']
 
 
